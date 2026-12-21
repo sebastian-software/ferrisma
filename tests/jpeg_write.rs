@@ -506,6 +506,95 @@ fn recipe_tight_budget_two_jpeg_targets_falls_back_cleanly_instead_of_oom() {
 }
 
 #[test]
+fn recipe_parallel_workers_tight_budget_two_jpeg_targets_do_not_oom() {
+    use ferrisma::recipe::RecipeLimits;
+
+    // Exact reproduction of Astra round-2 P2 finding:
+    // 403x302 RGB8 input (365,118 B CachedRegion), 2 workers, Quality::Medium
+    // (4:2:0 JPEG sink = 399,360 B each):
+    // - Concurrent shared encoding needs 486,824 + 2 * 399,360 = 1,285,544 B.
+    // - At a 1,260,000 B budget, two concurrent consumers would exhaust the
+    //   budget unless concurrency scales down or serializes consumers.
+    // - At 886,183 B (1 byte below Shared + 1 sink), sharing must also decline
+    //   and fall back to direct streaming without OOM.
+    let input = make_srgb_rgb_png(403, 302);
+    let base_recipe = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([403]))
+        .formats([OutputFormat::Jpeg, OutputFormat::Jpeg])
+        .quality(Quality::Medium);
+
+    let engine = Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+    let unconstrained = engine
+        .run(Source::bytes(&input, ImageFormat::Png), &base_recipe)
+        .unwrap();
+    assert_eq!(unconstrained.targets.len(), 2);
+    assert_eq!(unconstrained.report.shared_intermediates_materialized, 1);
+
+    let tight_parallel_recipe = base_recipe
+        .clone()
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(1_260_000));
+    let tight_parallel = engine
+        .run(
+            Source::bytes(&input, ImageFormat::Png),
+            &tight_parallel_recipe,
+        )
+        .unwrap();
+    assert_eq!(tight_parallel.targets.len(), 2);
+    assert!(tight_parallel.report.peak_managed_bytes <= 1_260_000);
+    assert_eq!(
+        tight_parallel.targets[0].bytes,
+        unconstrained.targets[0].bytes
+    );
+    assert_eq!(
+        tight_parallel.targets[1].bytes,
+        unconstrained.targets[1].bytes
+    );
+
+    let direct_fallback_limit = 886_183;
+    let direct_fallback_recipe = base_recipe
+        .clone()
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(direct_fallback_limit));
+    let direct_fallback = engine
+        .run(
+            Source::bytes(&input, ImageFormat::Png),
+            &direct_fallback_recipe,
+        )
+        .unwrap();
+    assert_eq!(direct_fallback.targets.len(), 2);
+    assert_eq!(direct_fallback.report.shared_intermediates_materialized, 0);
+    assert!(direct_fallback.report.peak_managed_bytes <= direct_fallback_limit);
+    assert_eq!(
+        direct_fallback.targets[0].bytes,
+        unconstrained.targets[0].bytes
+    );
+    assert_eq!(
+        direct_fallback.targets[1].bytes,
+        unconstrained.targets[1].bytes
+    );
+
+    // Multi-item batch execution with two workers under the same 1,260,000 B
+    // per-item budget must also succeed without concurrent-sink OOM.
+    let batch_items = [
+        ferrisma::recipe::RecipeBatchItem::new(
+            Source::bytes(&input, ImageFormat::Png),
+            &tight_parallel_recipe,
+        ),
+        ferrisma::recipe::RecipeBatchItem::new(
+            Source::bytes(&input, ImageFormat::Png),
+            &tight_parallel_recipe,
+        ),
+    ];
+    for item_res in engine.run_batch(&batch_items) {
+        let out = item_res.unwrap();
+        assert_eq!(out.targets.len(), 2);
+        assert!(out.report.peak_managed_bytes <= 1_260_000);
+        assert_eq!(out.targets[0].bytes, unconstrained.targets[0].bytes);
+        assert_eq!(out.targets[1].bytes, unconstrained.targets[1].bytes);
+    }
+}
+
+#[test]
 fn cli_transcodes_jpeg_end_to_end() {
     let dir = std::env::temp_dir().join(format!("ferrisma-jpeg-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

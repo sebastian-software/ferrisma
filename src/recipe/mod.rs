@@ -487,9 +487,12 @@ impl Quality {
     /// Any matching override in `overrides` replaces the table entry
     /// (ADR-0045 decision 7).
     ///
-    /// The numeric table is derived from the committed 2026-12-08 SSIMULACRA 2
-    /// calibration run (`docs/benchmarks/quality-calibration-2026-12-08.md`)
-    /// and is fixed and deterministic across platforms.
+    /// For AVIF, WebP, and JPEG XL, the numeric table is derived from the
+    /// committed 2026-12-08 SSIMULACRA 2 calibration run
+    /// (`docs/benchmarks/quality-calibration-2026-12-08.md`) and is fixed and
+    /// deterministic across platforms. The JPEG quality mapping is provisional
+    /// (deterministic, not yet measured in the SSIMULACRA 2 calibration run;
+    /// see ADR-0053).
     /// # Errors
     /// Returns [`ProcessingErrorKind::InvalidOptions`] when [`Quality::Lossless`]
     /// targets [`OutputFormat::Jpeg`] without an explicit

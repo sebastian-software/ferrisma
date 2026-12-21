@@ -219,6 +219,12 @@ enum BatchWork<'a> {
         active: Arc<ActiveRecipe<'a>>,
         cached: Arc<CachedRegion>,
     },
+    DirectGroupSerial {
+        item_idx: usize,
+        group_idx: usize,
+        active: Arc<ActiveRecipe<'a>>,
+        cached: Arc<CachedRegion>,
+    },
 }
 
 struct BatchItemTrack<'a> {
@@ -528,12 +534,20 @@ pub(crate) fn run_recipe_batch(
                                 deadline: active.recipe.deadline(),
                             };
                             let group = &active.groups[group_idx];
+                            let freed_source_after_resize = if active.groups.len() == 1 {
+                                cached.buffer_bytes()
+                            } else {
+                                0
+                            };
+                            let max_concurrent_consumers =
+                                workers.min(group.target_indices.len()).max(1);
                             let result = contain_panic(|| {
                                 materialize_shared_frame(
                                     group,
                                     &active.planned,
                                     &cached,
-                                    0,
+                                    freed_source_after_resize,
+                                    max_concurrent_consumers,
                                     active.size,
                                     active.transparent,
                                     active.recipe,
@@ -600,30 +614,23 @@ pub(crate) fn run_recipe_batch(
                                     }
                                 }
                                 Ok(MaterializeOutcome::FallbackDirect) => {
-                                    let count = group.target_indices.len();
                                     if let Ok(mut state) = lock.lock() {
                                         if state.item_tracks[item_idx].aborted {
                                             drop(cached);
                                             drop(active);
                                             state.finish_task_for_item(item_idx);
                                         } else {
-                                            let track = &mut state.item_tracks[item_idx];
-                                            track.remaining_cached_users =
-                                                track.remaining_cached_users - 1 + count;
-                                            track.remaining_tasks =
-                                                track.remaining_tasks - 1 + count;
-                                            for &target_idx in group.target_indices.iter().rev() {
-                                                state.resize_queue.push_front(
-                                                    BatchWork::DirectTarget {
-                                                        item_idx,
-                                                        target_idx,
-                                                        active: Arc::clone(&active),
-                                                        cached: Arc::clone(&cached),
-                                                    },
-                                                );
-                                            }
-                                            drop(cached);
-                                            drop(active);
+                                            // Materialization declined due to tight budget;
+                                            // serialize this group's direct encodes so concurrent
+                                            // sinks cannot race for the item's remaining budget.
+                                            state.resize_queue.push_front(
+                                                BatchWork::DirectGroupSerial {
+                                                    item_idx,
+                                                    group_idx,
+                                                    active,
+                                                    cached,
+                                                },
+                                            );
                                         }
                                         cv.notify_all();
                                     }
@@ -780,6 +787,105 @@ pub(crate) fn run_recipe_batch(
                                     if let Ok(mut slot) = active.slots[target_idx].lock() {
                                         *slot = Some(output);
                                     }
+                                    drop(active);
+                                    let ready = lock.lock().ok().and_then(|mut state| {
+                                        let track = &mut state.item_tracks[item_idx];
+                                        if track.remaining_cached_users > 0 {
+                                            track.remaining_cached_users -= 1;
+                                        }
+                                        if track.remaining_cached_users == 0 {
+                                            state.release_decode_slot(item_idx);
+                                        }
+                                        state.finish_task_for_item(item_idx)
+                                    });
+                                    if let Some(finished_arc) = ready {
+                                        let built = match Arc::try_unwrap(finished_arc) {
+                                            Ok(owned) => owned.into_output(),
+                                            Err(_) => Err(ProcessingError::new(
+                                                ProcessingErrorKind::Internal,
+                                                "recipe batch state remained referenced after final target",
+                                            )),
+                                        };
+                                        if let Ok(mut state) = lock.lock() {
+                                            state.complete_item_result(item_idx, built);
+                                            cv.notify_all();
+                                        }
+                                    } else {
+                                        cv.notify_all();
+                                    }
+                                }
+                                Err(err) => {
+                                    drop(active);
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.record_item_error(item_idx, err);
+                                        state.finish_task_for_item(item_idx);
+                                        cv.notify_all();
+                                    }
+                                }
+                            }
+                        }
+                        BatchWork::DirectGroupSerial {
+                            item_idx,
+                            group_idx,
+                            active,
+                            cached,
+                        } => {
+                            let aborted = lock
+                                .lock()
+                                .map_or(true, |state| state.item_tracks[item_idx].aborted);
+                            if aborted {
+                                drop(cached);
+                                drop(active);
+                                if let Ok(mut state) = lock.lock() {
+                                    state.finish_task_for_item(item_idx);
+                                    cv.notify_all();
+                                }
+                                continue;
+                            }
+                            let control = ProcessingControl {
+                                token: active.recipe.cancellation_token(),
+                                deadline: active.recipe.deadline(),
+                            };
+                            let group = &active.groups[group_idx];
+                            let result = contain_panic(|| {
+                                for &target_idx in &group.target_indices {
+                                    control.check()?;
+                                    let target = &active.planned[target_idx];
+                                    let mut view = CachedRegionView::new(&cached);
+                                    let output = execute_single_target(
+                                        target,
+                                        &mut view,
+                                        active.size,
+                                        active.transparent,
+                                        active.input_depth,
+                                        active.recipe,
+                                        &active.budget,
+                                        &control,
+                                        active.color_signal,
+                                        active.hdr_tone_mapping,
+                                        active.dec_backend,
+                                        active.decoder_internal_memory,
+                                        active.base_discarded,
+                                        active.sanitized_metadata.as_ref(),
+                                        &active.hidden_color,
+                                        Some(active.target_hidden_color[target_idx]),
+                                        active.open_duration,
+                                        1,
+                                        Some(active.decode_duration),
+                                    )?;
+                                    active
+                                        .tracker
+                                        .resize_executions
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    if let Ok(mut slot) = active.slots[target_idx].lock() {
+                                        *slot = Some(output);
+                                    }
+                                }
+                                Ok(())
+                            });
+                            drop(cached);
+                            match result {
+                                Ok(()) => {
                                     drop(active);
                                     let ready = lock.lock().ok().and_then(|mut state| {
                                         let track = &mut state.item_tracks[item_idx];
@@ -2070,55 +2176,187 @@ fn resolve_kernels_and_level(
     Ok((kernels, kernel_level, kernel_level_reason))
 }
 
-fn max_consumer_sink_bytes(
+fn target_sink_reservation_bytes(
+    target: &PlannedTarget,
+    transparent: bool,
+    is_linear_shared: bool,
+) -> Result<usize, Error> {
+    let width = usize::try_from(target.target_size.width).map_err(|_| Error::GeometryOverflow)?;
+    let height = usize::try_from(target.target_size.height).map_err(|_| Error::GeometryOverflow)?;
+    let pixels = width.checked_mul(height).ok_or(Error::GeometryOverflow)?;
+    let sample_bytes = if target.output_depth > EIGHT {
+        std::mem::size_of::<u16>()
+    } else {
+        1
+    };
+    let linear_row_bytes = if is_linear_shared {
+        width
+            .checked_mul(4)
+            .and_then(|s| s.checked_mul(sample_bytes))
+            .ok_or(Error::GeometryOverflow)?
+    } else {
+        0
+    };
+    if let OutputSettings::Jpeg(jpeg) = &target.output_settings {
+        let (_, total) =
+            crate::codecs::memory::jpeg_sink_reservation_bytes(target.target_size, jpeg.chroma())?;
+        return total
+            .checked_add(linear_row_bytes)
+            .ok_or(Error::GeometryOverflow);
+    }
+    let frame_bytes = pixels
+        .checked_mul(4)
+        .and_then(|samples| samples.checked_mul(sample_bytes))
+        .ok_or(Error::GeometryOverflow)?;
+    let extra = match &target.output_settings {
+        OutputSettings::WebP(crate::pipeline::WebpOptions::Lossy(_)) => {
+            // `WebpSink::finish` reserves YUV420(A) planes alongside its ARGB frame.
+            let chroma = width
+                .div_ceil(2)
+                .checked_mul(height.div_ceil(2))
+                .and_then(|c| c.checked_mul(2))
+                .ok_or(Error::GeometryOverflow)?;
+            pixels
+                .checked_add(chroma)
+                .and_then(|n| n.checked_add(if transparent { pixels } else { 0 }))
+                .ok_or(Error::GeometryOverflow)?
+        }
+        _ => 0,
+    };
+    frame_bytes
+        .checked_add(extra)
+        .and_then(|n| n.checked_add(linear_row_bytes))
+        .ok_or(Error::GeometryOverflow)
+}
+
+fn top_k_consumer_sink_bytes(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     transparent: bool,
+    max_concurrent: usize,
 ) -> Result<usize, Error> {
+    let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
+    let mut sinks = Vec::with_capacity(group.target_indices.len());
+    for &idx in &group.target_indices {
+        sinks.push(target_sink_reservation_bytes(
+            &planned[idx],
+            transparent,
+            is_linear_shared,
+        )?);
+    }
+    sinks.sort_unstable_by(|a, b| b.cmp(a));
+    let count = max_concurrent.max(1).min(sinks.len());
+    let mut total = 0_usize;
+    for &bytes in &sinks[..count] {
+        total = total.checked_add(bytes).ok_or(Error::GeometryOverflow)?;
+    }
+    Ok(total)
+}
+
+fn shared_frame_bytes(group: &GeometryGroup) -> Result<usize, Error> {
     let width = usize::try_from(group.target_size.width).map_err(|_| Error::GeometryOverflow)?;
     let height = usize::try_from(group.target_size.height).map_err(|_| Error::GeometryOverflow)?;
-    let pixels = width.checked_mul(height).ok_or(Error::GeometryOverflow)?;
-    let mut max_bytes = 0_usize;
-    for &idx in &group.target_indices {
-        let target = &planned[idx];
-        if let OutputSettings::Jpeg(jpeg) = &target.output_settings {
-            let (_, total) = crate::codecs::memory::jpeg_sink_reservation_bytes(
-                group.target_size,
-                jpeg.chroma(),
-            )?;
-            max_bytes = max_bytes.max(total);
-            continue;
-        }
-        let sample_bytes = if target.output_depth > EIGHT {
-            std::mem::size_of::<u16>()
-        } else {
-            1
-        };
-        let frame_bytes = pixels
-            .checked_mul(4)
-            .and_then(|samples| samples.checked_mul(sample_bytes))
-            .ok_or(Error::GeometryOverflow)?;
-        let extra = match &target.output_settings {
-            OutputSettings::WebP(crate::pipeline::WebpOptions::Lossy(_)) => {
-                // `WebpSink::finish` reserves YUV420(A) planes alongside its ARGB frame.
-                let chroma = width
-                    .div_ceil(2)
-                    .checked_mul(height.div_ceil(2))
-                    .and_then(|c| c.checked_mul(2))
-                    .ok_or(Error::GeometryOverflow)?;
-                pixels
-                    .checked_add(chroma)
-                    .and_then(|n| n.checked_add(if transparent { pixels } else { 0 }))
-                    .ok_or(Error::GeometryOverflow)?
+    let total_samples = width
+        .checked_mul(4)
+        .and_then(|row| row.checked_mul(height))
+        .ok_or(Error::GeometryOverflow)?;
+    match group.mode {
+        GroupMode::Direct => Ok(0),
+        GroupMode::SharedQuantized { depth } => {
+            if depth > EIGHT {
+                total_samples
+                    .checked_mul(std::mem::size_of::<u16>())
+                    .ok_or(Error::GeometryOverflow)
+            } else {
+                Ok(total_samples)
             }
-            _ => 0,
-        };
-        let total = frame_bytes
-            .checked_add(extra)
-            .ok_or(Error::GeometryOverflow)?;
-        max_bytes = max_bytes.max(total);
+        }
+        GroupMode::SharedLinearF32 => total_samples
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or(Error::GeometryOverflow),
     }
-    Ok(max_bytes)
+}
+
+fn effective_dag_workers(
+    groups: &[GeometryGroup],
+    planned: &[PlannedTarget],
+    source_size: Size,
+    transparent: bool,
+    cached_bytes: usize,
+    available_bytes: usize,
+    requested_workers: usize,
+) -> Result<usize, Error> {
+    if requested_workers <= 1 || groups.is_empty() {
+        return Ok(requested_workers);
+    }
+    if groups.len() == 1 {
+        let group = &groups[0];
+        if group.target_indices.len() <= 1 {
+            return Ok(1);
+        }
+        let shared = shared_frame_bytes(group)?;
+        // For a single group, `CachedRegion` is dropped immediately after the
+        // shared intermediate is materialized, so concurrent consumer sinks
+        // compete only against `available_bytes + cached_bytes - shared`.
+        let shared_headroom = available_bytes.saturating_add(cached_bytes);
+        let max_k = requested_workers.min(group.target_indices.len());
+        for k in (2..=max_k).rev() {
+            let concurrent_sinks = top_k_consumer_sink_bytes(group, planned, transparent, k)?;
+            let fits_shared = shared > 0
+                && shared <= available_bytes
+                && shared.saturating_add(concurrent_sinks) <= shared_headroom;
+            let fits_direct = shared == 0 && concurrent_sinks <= available_bytes;
+            if fits_shared || fits_direct {
+                return Ok(k);
+            }
+        }
+        return Ok(1);
+    }
+
+    // Multiple geometry groups can retain materialized frames and active
+    // consumer sinks simultaneously while `CachedRegion` stays alive. Scale
+    // down concurrency when needed, falling back to the smallest-first
+    // sequential schedule under budget pressure.
+    let mut total_shared = 0_usize;
+    let mut max_out_width = 0_usize;
+    let mut all_sinks = Vec::with_capacity(planned.len());
+    for group in groups {
+        total_shared = total_shared
+            .checked_add(shared_frame_bytes(group)?)
+            .ok_or(Error::GeometryOverflow)?;
+        let out_w =
+            usize::try_from(group.target_size.width).map_err(|_| Error::GeometryOverflow)?;
+        max_out_width = max_out_width.max(out_w);
+        let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
+        for &idx in &group.target_indices {
+            all_sinks.push(target_sink_reservation_bytes(
+                &planned[idx],
+                transparent,
+                is_linear_shared,
+            )?);
+        }
+    }
+    let src_w = usize::try_from(source_size.width).map_err(|_| Error::GeometryOverflow)?;
+    let resize_scratch_per_worker = src_w
+        .saturating_mul(64)
+        .saturating_add(max_out_width.saturating_mul(256));
+    all_sinks.sort_unstable_by(|a, b| b.cmp(a));
+    let max_k = requested_workers.min(all_sinks.len());
+    for k in (2..=max_k).rev() {
+        let concurrent_sinks = all_sinks[..k]
+            .iter()
+            .try_fold(0_usize, |acc, &b| acc.checked_add(b))
+            .ok_or(Error::GeometryOverflow)?;
+        let scratch = resize_scratch_per_worker.saturating_mul(k);
+        if total_shared
+            .saturating_add(concurrent_sinks)
+            .saturating_add(scratch)
+            <= available_bytes
+        {
+            return Ok(k);
+        }
+    }
+    Ok(1)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2127,6 +2365,7 @@ fn materialize_shared_frame(
     planned: &[PlannedTarget],
     cached: &CachedRegion,
     freed_source_after_resize: usize,
+    max_concurrent_consumers: usize,
     size: Size,
     transparent: bool,
     recipe: &Recipe,
@@ -2142,7 +2381,8 @@ fn materialize_shared_frame(
     let total_samples = row_samples
         .checked_mul(height)
         .ok_or(Error::GeometryOverflow)?;
-    let consumer_frame_bytes = max_consumer_sink_bytes(group, planned, transparent)?;
+    let consumer_frame_bytes =
+        top_k_consumer_sink_bytes(group, planned, transparent, max_concurrent_consumers)?;
 
     let mut view = CachedRegionView::new(cached);
     let mut graph = Graph::new();
@@ -2585,6 +2825,10 @@ enum DagTask {
         target_idx: usize,
         cached: Arc<CachedRegion>,
     },
+    DirectGroupSerial {
+        group_idx: usize,
+        cached: Arc<CachedRegion>,
+    },
 }
 
 struct DagQueueState {
@@ -2619,6 +2863,15 @@ fn execute_cached_targets(
 ) -> Result<(Vec<TargetOutput>, Arc<SharedIntermediateTracker>), ProcessingError> {
     let groups = build_geometry_groups(planned, &cached, recipe.precision, recipe.sharpen);
     let tracker = Arc::new(SharedIntermediateTracker::new());
+    let workers = effective_dag_workers(
+        &groups,
+        planned,
+        size,
+        transparent,
+        cached.buffer_bytes(),
+        budget.available(),
+        workers,
+    )?;
 
     if workers <= 1 {
         // Order groups smallest-first so the largest target group resizes last,
@@ -2683,6 +2936,7 @@ fn execute_cached_targets(
                             } else {
                                 0
                             },
+                            1,
                             size,
                             transparent,
                             recipe,
@@ -2891,12 +3145,20 @@ fn execute_cached_targets(
                     match task {
                         DagTask::MaterializeGroup { group_idx, cached } => {
                             let group = &groups[group_idx];
+                            let freed_source_after_resize = if groups.len() == 1 {
+                                cached.buffer_bytes()
+                            } else {
+                                0
+                            };
+                            let max_concurrent_consumers =
+                                workers.min(group.target_indices.len()).max(1);
                             let result = contain_panic(|| {
                                 materialize_shared_frame(
                                     group,
                                     planned,
                                     &cached,
-                                    0,
+                                    freed_source_after_resize,
+                                    max_concurrent_consumers,
                                     size,
                                     transparent,
                                     recipe,
@@ -2964,14 +3226,13 @@ fn execute_cached_targets(
                                         if state.aborted {
                                             return;
                                         }
-                                        let count = group.target_indices.len();
-                                        for &target_idx in group.target_indices.iter().rev() {
-                                            state.queue.push_front(DagTask::DirectTarget {
-                                                target_idx,
-                                                cached: Arc::clone(&cached),
-                                            });
-                                        }
-                                        state.remaining_tasks = state.remaining_tasks - 1 + count;
+                                        // Materialization declined due to tight budget; serialize
+                                        // this group's direct encodes so concurrent sinks cannot
+                                        // race for the remaining managed headroom.
+                                        state.queue.push_front(DagTask::DirectGroupSerial {
+                                            group_idx,
+                                            cached,
+                                        });
                                         cv.notify_all();
                                     }
                                 }
@@ -3062,6 +3323,57 @@ fn execute_cached_targets(
                                     if let Ok(mut slot) = slots[target_idx].lock() {
                                         *slot = Some(output);
                                     }
+                                    if let Ok(mut state) = lock.lock() {
+                                        state.remaining_tasks -= 1;
+                                        if state.remaining_tasks == 0 {
+                                            cv.notify_all();
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    fail(err);
+                                    return;
+                                }
+                            }
+                        }
+                        DagTask::DirectGroupSerial { group_idx, cached } => {
+                            let group = &groups[group_idx];
+                            let result = contain_panic(|| {
+                                for &target_idx in &group.target_indices {
+                                    control.check()?;
+                                    let target = &planned[target_idx];
+                                    let mut view = CachedRegionView::new(&cached);
+                                    let output = execute_single_target(
+                                        target,
+                                        &mut view,
+                                        size,
+                                        transparent,
+                                        input_depth,
+                                        recipe,
+                                        budget,
+                                        control,
+                                        color_signal,
+                                        hdr_tone_mapping,
+                                        dec_backend,
+                                        decoder_internal_memory,
+                                        base_discarded,
+                                        sanitized_metadata,
+                                        hidden_color,
+                                        Some(target_hidden_color[target_idx]),
+                                        open_duration,
+                                        1,
+                                        Some(decode_duration),
+                                    )?;
+                                    tracker.resize_executions.fetch_add(1, Ordering::Relaxed);
+                                    if let Ok(mut slot) = slots[target_idx].lock() {
+                                        *slot = Some(output);
+                                    }
+                                }
+                                Ok(())
+                            });
+                            drop(cached);
+                            match result {
+                                Ok(()) => {
                                     if let Ok(mut state) = lock.lock() {
                                         state.remaining_tasks -= 1;
                                         if state.remaining_tasks == 0 {
