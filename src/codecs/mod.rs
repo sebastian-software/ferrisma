@@ -1,12 +1,13 @@
 //! Optional codec adapters and the engine-internal [`CodecFailure`] vocabulary.
 //!
-//! Every decoder adapter (`src/codecs/{jpeg,webp,jxl,avif}.rs`) and built-in
-//! encoder sink (`src/jxl_sink.rs`, `src/webp_sink.rs`, `src/own_avif.rs`,
-//! `src/native_yuv.rs`) maps codec-crate errors only into [`CodecFailure`], and
+//! Every decoder adapter (`src/codecs/{jpeg,webp,png,jxl,avif}.rs`) and built-in
+//! encoder sink (`src/jxl_sink.rs`, `src/webp_sink.rs`, `src/png_sink.rs`,
+//! `src/own_avif.rs`, `src/native_yuv.rs`) maps codec-crate errors only into
+//! [`CodecFailure`], and
 //! one [`From<CodecFailure>`] implementation assigns the engine [`Error`] (and
 //! through it the public `ProcessingErrorKind` and `RefusalReason`, ADR-0042 D3
 //! and ADR-0043 D3).
-#[cfg(any(feature = "jpeg-read", feature = "webp-read"))]
+#[cfg(any(feature = "jpeg-read", feature = "webp-read", feature = "png-read"))]
 mod exif;
 #[cfg(feature = "jpeg-read")]
 pub(crate) mod jpeg;
@@ -20,15 +21,21 @@ pub(crate) mod memory;
 pub(crate) mod avif;
 #[cfg(feature = "avif-read")]
 mod avif_meta;
+#[cfg(feature = "png-read")]
+pub(crate) mod png;
 #[cfg(feature = "webp-read")]
 pub(crate) mod webp;
 
 use crate::error::Error;
 
 /// Maximum embedded ICC profile size copied by codec readers before color
-/// management runs (shared across WebP, JPEG XL, and AVIF; JPEG's APP2 format
-/// maximum of `255 * 65_519` bytes is strictly smaller; issue #518).
-#[cfg(any(feature = "webp-read", all(test, feature = "avif-read")))]
+/// management runs (shared across WebP, PNG, JPEG XL, and AVIF; JPEG's APP2
+/// format maximum of `255 * 65_519` bytes is strictly smaller; issue #518).
+#[cfg(any(
+    feature = "webp-read",
+    feature = "png-read",
+    all(test, feature = "avif-read")
+))]
 pub(crate) const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
 
 /// Engine-internal vocabulary for failures originating in codec decoders,
@@ -48,6 +55,8 @@ pub(crate) enum CodecFailure {
                 feature = "jpeg-read",
                 feature = "webp-read",
                 feature = "webp-write",
+                feature = "png-read",
+                feature = "png-write",
                 feature = "jpeg-xl-read",
                 feature = "jpeg-xl-write",
                 feature = "avif-read",
@@ -73,7 +82,10 @@ pub(crate) enum CodecFailure {
     ThreadSpawn,
     /// Declared, rendered, or coded frame area exceeded `max_input_pixels`.
     #[cfg_attr(
-        all(not(test), not(any(feature = "jpeg-xl-read", feature = "avif-read"))),
+        all(
+            not(test),
+            not(any(feature = "png-read", feature = "jpeg-xl-read", feature = "avif-read"))
+        ),
         allow(
             dead_code,
             reason = "constructed only by pixel-bounded decoder adapters"
@@ -96,7 +108,12 @@ pub(crate) enum CodecFailure {
     #[cfg_attr(
         all(
             not(test),
-            not(any(feature = "webp-read", feature = "jpeg-xl-read", feature = "avif-read"))
+            not(any(
+                feature = "webp-read",
+                feature = "png-read",
+                feature = "jpeg-xl-read",
+                feature = "avif-read"
+            ))
         ),
         allow(dead_code, reason = "constructed only by animated-format adapters")
     )]
@@ -105,7 +122,12 @@ pub(crate) enum CodecFailure {
     #[cfg_attr(
         all(
             not(test),
-            not(any(feature = "webp-read", feature = "jpeg-xl-read", feature = "avif-read"))
+            not(any(
+                feature = "webp-read",
+                feature = "png-read",
+                feature = "jpeg-xl-read",
+                feature = "avif-read"
+            ))
         ),
         allow(
             dead_code,
@@ -136,7 +158,12 @@ pub(crate) enum CodecFailure {
     #[cfg_attr(
         all(
             not(test),
-            not(any(feature = "jpeg-read", feature = "webp-read", feature = "avif-read"))
+            not(any(
+                feature = "jpeg-read",
+                feature = "webp-read",
+                feature = "png-read",
+                feature = "avif-read"
+            ))
         ),
         allow(dead_code, reason = "constructed only by oriented decoder adapters")
     )]
@@ -147,10 +174,10 @@ pub(crate) enum CodecFailure {
         allow(dead_code, reason = "constructed only by the AVIF reader")
     )]
     AlphaOrientationMismatch,
-    /// Container marks an unknown property as essential on a consumed item.
+    /// Container marks an unknown property or critical chunk as essential on a consumed item.
     #[cfg_attr(
-        all(not(test), not(feature = "avif-read")),
-        allow(dead_code, reason = "constructed only by the AVIF reader")
+        all(not(test), not(any(feature = "avif-read", feature = "png-read"))),
+        allow(dead_code, reason = "constructed only by the AVIF and PNG readers")
     )]
     UnsupportedEssentialProperty([u8; 4]),
     /// A documented unsupported channel layout, sample format, or YUV matrix
@@ -185,6 +212,7 @@ pub(crate) enum CodecFailure {
             not(any(
                 feature = "jpeg-read",
                 feature = "webp-read",
+                feature = "png-read",
                 feature = "jpeg-xl-read",
                 feature = "avif-read"
             ))
@@ -198,6 +226,8 @@ pub(crate) enum CodecFailure {
             not(test),
             not(any(
                 feature = "webp-write",
+                feature = "png-read",
+                feature = "png-write",
                 feature = "jpeg-xl-write",
                 feature = "avif-write"
             ))
@@ -211,6 +241,7 @@ pub(crate) enum CodecFailure {
             not(test),
             not(any(
                 feature = "webp-write",
+                feature = "png-write",
                 feature = "jpeg-xl-write",
                 feature = "avif-write"
             ))
@@ -238,6 +269,7 @@ pub(crate) enum CodecFailure {
             not(test),
             not(any(
                 feature = "webp-write",
+                feature = "png-write",
                 feature = "jpeg-xl-write",
                 feature = "avif-write"
             ))
@@ -818,6 +850,86 @@ mod failure_tests {
         }
     }
 
+    #[cfg(feature = "png-read")]
+    #[test]
+    fn png_adapter_maps_every_codec_error_variant() {
+        use ferrisma_png::Error as PngError;
+
+        for (err, expected) in [
+            (PngError::Malformed("bad"), CodecFailure::Malformed),
+            (PngError::InvalidOptions("bad"), CodecFailure::Malformed),
+            (PngError::Animation, CodecFailure::Animation),
+            (
+                PngError::UnsupportedCriticalChunk(*b"FOOo"),
+                CodecFailure::UnsupportedEssentialProperty(*b"FOOo"),
+            ),
+            (
+                PngError::PixelLimit {
+                    pixels: 20,
+                    limit: 10,
+                },
+                CodecFailure::PixelLimit {
+                    pixels: 20,
+                    limit: 10,
+                },
+            ),
+            (PngError::ProfileTooLarge, CodecFailure::ProfileTooLarge),
+            (
+                PngError::OutputLimit {
+                    needed: 17,
+                    limit: 16,
+                },
+                CodecFailure::OutputLimit {
+                    needed: 17,
+                    limit: 16,
+                },
+            ),
+            (PngError::Allocation, CodecFailure::Allocation),
+        ] {
+            assert_eq!(super::png::map_png_error(err), expected);
+        }
+    }
+
+    #[cfg(feature = "png-write")]
+    #[test]
+    fn png_sink_maps_every_encode_error_variant() {
+        use ferrisma_png::Error as PngError;
+
+        for (err, expected) in [
+            (
+                PngError::OutputLimit {
+                    needed: 17,
+                    limit: 16,
+                },
+                CodecFailure::OutputLimit {
+                    needed: 17,
+                    limit: 16,
+                },
+            ),
+            (
+                PngError::InvalidOptions("bad"),
+                CodecFailure::InvalidEncodeOptions,
+            ),
+            (PngError::Allocation, CodecFailure::Allocation),
+            (PngError::Malformed("bad"), CodecFailure::EncodeFailed),
+            (PngError::Animation, CodecFailure::EncodeFailed),
+            (
+                PngError::UnsupportedCriticalChunk(*b"FOOo"),
+                CodecFailure::EncodeFailed,
+            ),
+            (
+                PngError::PixelLimit {
+                    pixels: 20,
+                    limit: 10,
+                },
+                CodecFailure::EncodeFailed,
+            ),
+            (PngError::ProfileTooLarge, CodecFailure::EncodeFailed),
+        ] {
+            assert_eq!(crate::png_sink::map_encode_error(err), expected);
+        }
+    }
+
     #[cfg(feature = "avif-write")]
     #[test]
     fn avif_sink_maps_every_writer_error_kind() {
@@ -853,6 +965,7 @@ mod failure_tests {
 #[cfg(any(
     feature = "jpeg-read",
     feature = "webp-read",
+    feature = "png-read",
     feature = "jpeg-xl-read",
     feature = "avif-read"
 ))]
@@ -871,6 +984,10 @@ mod tests {
     /// and every format reports an injected engine worker thread-spawn failure
     /// identically through `transcode_with`.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "cross-format resource-failure parity covering all five decoder adapters"
+    )]
     fn resource_failure_parity_across_adapters() {
         let mut cases: Vec<(&str, CodecFailure)> = Vec::new();
         #[cfg(feature = "jpeg-read")]
@@ -896,6 +1013,13 @@ mod tests {
             cases.push((
                 "webp allocation / thread spawn",
                 super::webp::map_decode_error(::webp::api::decode::DecodeError::OutOfMemory),
+            ));
+        }
+        #[cfg(feature = "png-read")]
+        {
+            cases.push((
+                "png allocation",
+                super::png::map_png_error(ferrisma_png::Error::Allocation),
             ));
         }
         #[cfg(feature = "jpeg-xl-read")]
@@ -935,6 +1059,25 @@ mod tests {
         // triggered identically across every compiled format by parallel
         // resampling at >= 2 transform threads on inputs with height >= 64
         // (`fast_execute::PARALLEL_MIN_ROWS`).
+        #[cfg(feature = "png-read")]
+        let png_bytes: Vec<u8> = {
+            let mut enc = ferrisma_png::StreamingEncoder::new(ferrisma_png::EncoderConfig {
+                width: 128,
+                height: 128,
+                color_type: ferrisma_png::ColorType::Truecolor,
+                bit_depth: 8,
+                compression: ferrisma_png::PngCompression::Fastest,
+                filter: ferrisma_png::PngFilter::None,
+                color: ferrisma_png::ColorSignal::Srgb,
+                max_output_bytes: 1 << 20,
+            })
+            .unwrap();
+            let row = vec![128_u8; 128 * 3];
+            for _ in 0..128 {
+                enc.write_row_u8(&row).unwrap();
+            }
+            enc.finish().unwrap()
+        };
         let inputs: Vec<(&str, ImageFormat, &[u8])> = vec![
             #[cfg(feature = "jpeg-read")]
             (
@@ -948,6 +1091,8 @@ mod tests {
                 ImageFormat::WebP,
                 include_bytes!("../../tests/fixtures/webp/reference-lossy.webp"),
             ),
+            #[cfg(feature = "png-read")]
+            ("synthetic-64x64.png", ImageFormat::Png, &png_bytes),
             #[cfg(feature = "jpeg-xl-read")]
             (
                 "rgb-300x260.jxl",

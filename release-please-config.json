@@ -31,6 +31,11 @@
         {
           "type": "toml",
           "path": "fuzz/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-png' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "fuzz/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-avif-read' && !@.source)].version"
         },
         {
@@ -207,6 +212,11 @@
           "type": "toml",
           "path": "bindings/node/Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='ferrisma-kernels' && !@.source)].version"
+        },
+        {
+          "type": "toml",
+          "path": "bindings/node/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='ferrisma-png' && !@.source)].version"
         },
         {
           "type": "toml",

@@ -110,7 +110,7 @@ Only even-origin YUV 4:2:0 crops are representable as direct views: shifting the
 
 ## Decoder source seam (experimental)
 
-Read-only JPEG, WebP, JPEG XL and AVIF codecs are optional source adapters, bound to graph nodes only at execution. Their internal ownership remains outside graph semantics; a source reports either a known full-frame decode fallback or a codec-level ROI request. ROI requests do not guarantee avoided reconstruction. See [ADR-0012](adr/0012-codec-source-contract.md). The managed-memory budget does not cover codec-internal allocations. A full color-profile graph contract is still open.
+Read-only JPEG, WebP, PNG, JPEG XL and AVIF codecs are optional source adapters, bound to graph nodes only at execution. Their internal ownership remains outside graph semantics; a source reports either a known full-frame decode fallback or a codec-level ROI request. ROI requests do not guarantee avoided reconstruction. See [ADR-0012](adr/0012-codec-source-contract.md) and [ADR-0050](adr/0050-png-codec-and-input-output.md). The managed-memory budget does not cover codec-internal allocations. A full color-profile graph contract is still open.
 
 ## Rendered color descriptor and first codec resize (experimental)
 

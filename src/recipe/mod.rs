@@ -40,8 +40,9 @@ use crate::geometry::{Rect, Size};
 use crate::pipeline::{
     AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, DecoderWork, HdrPolicy,
     ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
-    OutputFormat, ProcessingError, ProcessingErrorKind, ProcessingReport, ResizeFilter,
-    TransformOptions, WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
+    OutputFormat, PngCompression, PngOptions, ProcessingError, ProcessingErrorKind,
+    ProcessingReport, ResizeFilter, TransformOptions, WebpLossless, WebpLossy, WebpOptions,
+    WorkingPrecision,
 };
 
 pub use crate::pipeline::OutputFormat as Format;
@@ -98,7 +99,7 @@ impl<'a> Source<'a> {
     }
 
     /// Read an image from `path`, inferring its format from the file extension
-    /// (`.jpg`, `.jpeg`, `.webp`, `.jxl`, `.avif`).
+    /// (`.jpg`, `.jpeg`, `.webp`, `.png`, `.jxl`, `.avif`).
     #[must_use]
     pub fn path(path: impl Into<PathBuf>) -> Self {
         Self::Path {
@@ -511,6 +512,7 @@ impl Quality {
                     .clone()
                     .unwrap_or_else(|| self.resolve_webp(density)),
             ),
+            OutputFormat::Png => OutputSettings::Png(overrides.png.clone().unwrap_or_default()),
             OutputFormat::JpegXl => OutputSettings::JpegXl(
                 overrides
                     .jpeg_xl
@@ -621,6 +623,7 @@ impl Quality {
 pub struct EncoderOverrides {
     pub(crate) avif: Option<AvifOptions>,
     pub(crate) webp: Option<WebpOptions>,
+    pub(crate) png: Option<PngOptions>,
     pub(crate) jpeg_xl: Option<JpegXlOptions>,
 }
 
@@ -648,6 +651,19 @@ impl EncoderOverrides {
     #[must_use]
     pub fn with_webp(mut self, options: WebpOptions) -> Self {
         self.webp = Some(options);
+        self
+    }
+
+    /// Native PNG encoder override, if set.
+    #[must_use]
+    pub fn png(&self) -> Option<&PngOptions> {
+        self.png.as_ref()
+    }
+
+    /// Override PNG output with native [`PngOptions`].
+    #[must_use]
+    pub fn with_png(mut self, options: PngOptions) -> Self {
+        self.png = Some(options);
         self
     }
 
@@ -1248,9 +1264,7 @@ impl Recipe {
             ));
         }
 
-        let mut emits_avif = false;
-        let mut emits_webp = false;
-        let mut emits_jxl = false;
+        let mut emitted = EmittedFormats::default();
         let mut total_targets = 0_usize;
         for variant in &self.variants {
             validate_crop(variant.crop)?;
@@ -1276,9 +1290,10 @@ impl Recipe {
             }
             for &format in &variant.formats {
                 match format {
-                    OutputFormat::Avif => emits_avif = true,
-                    OutputFormat::WebP => emits_webp = true,
-                    OutputFormat::JpegXl => emits_jxl = true,
+                    OutputFormat::Avif => emitted.avif = true,
+                    OutputFormat::WebP => emitted.webp = true,
+                    OutputFormat::Png => emitted.png = true,
+                    OutputFormat::JpegXl => emitted.jpeg_xl = true,
                 }
             }
             let count = widths
@@ -1308,7 +1323,7 @@ impl Recipe {
             ));
         }
 
-        validate_encoder_overrides(&self.encoder_overrides, emits_avif, emits_webp, emits_jxl)?;
+        validate_encoder_overrides(&self.encoder_overrides, emitted)?;
         Ok(())
     }
 }
@@ -1486,14 +1501,21 @@ fn validate_focus(focus: Focus) -> Result<(), ProcessingError> {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+struct EmittedFormats {
+    avif: bool,
+    webp: bool,
+    png: bool,
+    jpeg_xl: bool,
+}
+
 fn validate_encoder_overrides(
     overrides: &EncoderOverrides,
-    emits_avif: bool,
-    emits_webp: bool,
-    emits_jxl: bool,
+    emitted: EmittedFormats,
 ) -> Result<(), ProcessingError> {
     if let Some(webp) = &overrides.webp {
-        if !emits_webp {
+        if !emitted.webp {
             return Err(ProcessingError::new(
                 ProcessingErrorKind::InvalidOptions,
                 "WebP encoder override is set, but no recipe variant emits OutputFormat::WebP",
@@ -1525,7 +1547,7 @@ fn validate_encoder_overrides(
         }
     }
     if let Some(jxl) = &overrides.jpeg_xl {
-        if !emits_jxl {
+        if !emitted.jpeg_xl {
             return Err(ProcessingError::new(
                 ProcessingErrorKind::InvalidOptions,
                 "JPEG XL encoder override is set, but no recipe variant emits OutputFormat::JpegXl",
@@ -1555,7 +1577,7 @@ fn validate_encoder_overrides(
         }
     }
     if let Some(avif) = &overrides.avif {
-        if !emits_avif {
+        if !emitted.avif {
             return Err(ProcessingError::new(
                 ProcessingErrorKind::InvalidOptions,
                 "AVIF encoder override is set, but no recipe variant emits OutputFormat::Avif",
@@ -1565,6 +1587,22 @@ fn validate_encoder_overrides(
             return Err(ProcessingError::new(
                 ProcessingErrorKind::InvalidOptions,
                 "AVIF quality/alpha_quality must be 0..=100 and speed 0..=10",
+            ));
+        }
+    }
+    if let Some(png) = &overrides.png {
+        if !emitted.png {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "PNG encoder override is set, but no recipe variant emits OutputFormat::Png",
+            ));
+        }
+        if let PngCompression::Level(level) = png.compression()
+            && level > 9
+        {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "PNG compression level must be in 0..=9",
             ));
         }
     }
@@ -1689,12 +1727,13 @@ pub(crate) fn infer_input_format(path: &Path) -> Result<ImageFormat, ProcessingE
     match ext.as_str() {
         "jpg" | "jpeg" => Ok(ImageFormat::Jpeg),
         "webp" => Ok(ImageFormat::WebP),
+        "png" => Ok(ImageFormat::Png),
         "jxl" => Ok(ImageFormat::JpegXl),
         "avif" => Ok(ImageFormat::Avif),
         _ => Err(ProcessingError::new(
             ProcessingErrorKind::UnsupportedInput,
             format!(
-                "unsupported input file extension for {}; expected .jpg, .jpeg, .webp, .jxl or .avif",
+                "unsupported input file extension for {}; expected .jpg, .jpeg, .webp, .png, .jxl or .avif",
                 path.display()
             ),
         )),

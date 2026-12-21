@@ -1,0 +1,40 @@
+[package]
+name = "ferrisma-png"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.99"
+authors = ["Sebastian Software GmbH"]
+description = "Ferrisma-owned streaming PNG (ISO/IEC 15948:2025) decoder and encoder with SIMD scanline filters (ADR-0050)"
+homepage = "https://ferrisma.dev"
+repository = "https://github.com/sebastian-software/ferrisma"
+license = "MIT OR Apache-2.0"
+keywords = ["png", "image", "codec", "simd"]
+categories = ["multimedia::images"]
+include = [
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/src/**",
+    "/tests/**",
+]
+publish = ["crates-io"]
+
+[dependencies]
+crc32fast = "1.5.6"
+fdeflate = "0.3.7"
+ferrisma-simd = { path = "../ferrisma-simd", version = "0.3.0" }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+
+[dev-dependencies]
+png = "0.18.1"
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

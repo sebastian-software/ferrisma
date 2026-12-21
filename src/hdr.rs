@@ -336,7 +336,14 @@ pub enum HdrTransfer {
 impl HdrTransfer {
     /// ISO/IEC 23091-2 (H.273) transfer characteristics code point.
     #[cfg_attr(
-        all(not(test), not(any(feature = "avif-write", feature = "jpeg-xl-write"))),
+        all(
+            not(test),
+            not(any(
+                feature = "avif-write",
+                feature = "jpeg-xl-write",
+                feature = "png-write"
+            ))
+        ),
         allow(dead_code, reason = "used by HDR-capable encoder adapters")
     )]
     pub(crate) const fn h273(self) -> u16 {
@@ -362,7 +369,14 @@ pub enum HdrPrimaries {
 impl HdrPrimaries {
     /// ISO/IEC 23091-2 (H.273) colour primaries code point.
     #[cfg_attr(
-        all(not(test), not(any(feature = "avif-write", feature = "jpeg-xl-write"))),
+        all(
+            not(test),
+            not(any(
+                feature = "avif-write",
+                feature = "jpeg-xl-write",
+                feature = "png-write"
+            ))
+        ),
         allow(dead_code, reason = "used by HDR-capable encoder adapters")
     )]
     pub(crate) const fn h273(self) -> u16 {
@@ -398,10 +412,13 @@ pub struct HdrToneMappingReport {
 /// ADR-0047).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct SourceHdrMetadata {
-    /// Non-zero AVIF `clli` box on the primary item, if present.
+    /// Non-zero AVIF `clli` or PNG `cLLI` box/chunk on the primary item, if present.
     pub clli: Option<HdrContentLightLevel>,
-    /// Mastering Display Colour Volume (`mdcv`) property on a consumed AVIF item.
+    /// Mastering Display Colour Volume (`mdcv` / `mDCV`) property on a consumed item.
     pub has_mdcv: bool,
+    /// Raw 24-byte PNG Third Edition `mDCV` payload when read from a PNG input,
+    /// preserved verbatim on PNG-to-PNG HDR output (ADR-0050).
+    pub mdcv_png: Option<[u8; 24]>,
     /// JPEG XL `JxlBasicInfo::intensity_target` in cd/m², if the input is JXL.
     pub jxl_intensity_target: Option<f32>,
 }
@@ -426,6 +443,11 @@ pub(crate) struct HdrOutputSignal {
     pub primaries: HdrPrimaries,
     pub transfer: HdrTransfer,
     pub clli: Option<HdrContentLightLevel>,
+    #[cfg_attr(
+        not(feature = "png-write"),
+        allow(dead_code, reason = "written by PngSink when png-write is enabled")
+    )]
+    pub mdcv_png: Option<[u8; 24]>,
     pub intensity_target_nits: Option<f32>,
 }
 
@@ -484,6 +506,7 @@ pub(crate) fn resolve_hdr_preserve_output(
                     primaries,
                     transfer,
                     clli: metadata.clli,
+                    mdcv_png: None,
                     intensity_target_nits: None,
                 },
                 discard,
@@ -499,7 +522,25 @@ pub(crate) fn resolve_hdr_preserve_output(
                     primaries,
                     transfer,
                     clli: None,
+                    mdcv_png: None,
                     intensity_target_nits: Some(target),
+                },
+                discard,
+            )
+        }
+        OutputFormat::Png => {
+            // PNG Third Edition carries `cICP`, `cLLI`, and `mDCV` (preserved
+            // from PNG inputs; AVIF `mdcv` is opaque in libavif and reported as
+            // discarded when dropped).
+            let discard =
+                (metadata.has_mdcv && metadata.mdcv_png.is_none()) || custom_target.is_some();
+            (
+                HdrOutputSignal {
+                    primaries,
+                    transfer,
+                    clli: metadata.clli,
+                    mdcv_png: metadata.mdcv_png,
+                    intensity_target_nits: None,
                 },
                 discard,
             )
@@ -511,6 +552,7 @@ pub(crate) fn resolve_hdr_preserve_output(
                     primaries,
                     transfer,
                     clli: None,
+                    mdcv_png: None,
                     intensity_target_nits: None,
                 },
                 metadata.clli.is_some() || metadata.has_mdcv || custom_target.is_some(),

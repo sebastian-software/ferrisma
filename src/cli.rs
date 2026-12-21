@@ -14,10 +14,10 @@ use crate::pipeline::{
     DecodeScaling, EncoderBackend, ExecutionPath, HdrOutputReport, HdrPolicy, HdrPrimaries,
     HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat,
     InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason,
-    NativeYuvPolicy, Output, OutputFormat, OutputGeometry, OutputSettings, ProcessingError,
-    ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads,
-    ToneMapOperator, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode,
-    transcode_with,
+    NativeYuvPolicy, Output, OutputFormat, OutputGeometry, OutputSettings, PngCompression,
+    PngFilter, PngOptions, ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter,
+    ResizeFit, ResizeOptions, Threads, ToneMapOperator, TransformOptions, WebpLossless,
+    WebpOptions, WorkingPrecision, transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -83,10 +83,11 @@ fn parse_format(path: &Path) -> Result<ImageFormat, Box<dyn Error>> {
     match extension.as_str() {
         "jpg" | "jpeg" => Ok(ImageFormat::Jpeg),
         "webp" => Ok(ImageFormat::WebP),
+        "png" => Ok(ImageFormat::Png),
         "jxl" => Ok(ImageFormat::JpegXl),
         "avif" => Ok(ImageFormat::Avif),
         _ => Err(usage(
-            "unsupported input file extension; expected .jpg, .jpeg, .webp, .jxl or .avif",
+            "unsupported input file extension; expected .jpg, .jpeg, .webp, .png, .jxl or .avif",
         )),
     }
 }
@@ -100,10 +101,13 @@ fn parse_output_format(path: &Path) -> Result<OutputFormat, Box<dyn Error>> {
     match extension.as_str() {
         "avif" => Ok(OutputFormat::Avif),
         "webp" => Ok(OutputFormat::WebP),
+        "png" => Ok(OutputFormat::Png),
         // Lossy d1.0 by default, or --jxl-distance / --jxl-lossless;
         // requires the jpeg-xl-write feature (ADR-0039).
         "jxl" => Ok(OutputFormat::JpegXl),
-        _ => Err(usage("output must have a .avif, .webp or .jxl extension")),
+        _ => Err(usage(
+            "output must have a .avif, .webp, .png or .jxl extension",
+        )),
     }
 }
 
@@ -143,6 +147,19 @@ fn webp_setting(
     };
     let webp = change(webp.clone())?;
     Ok(options.with_output(OutputSettings::WebP(webp)))
+}
+
+/// Change the PNG settings, or name the output the flag needs.
+fn png_setting(
+    options: TransformOptions,
+    option: &str,
+    change: impl FnOnce(PngOptions) -> Result<PngOptions, Box<dyn Error>>,
+) -> Result<TransformOptions, Box<dyn Error>> {
+    let OutputSettings::Png(png) = options.output() else {
+        return Err(format!("{} requires .png output", flag_name(option)).into());
+    };
+    let png = change(png.clone())?;
+    Ok(options.with_output(OutputSettings::Png(png)))
 }
 
 /// Change the JPEG XL settings, or name the output the flag needs.
@@ -318,6 +335,46 @@ fn apply_option(
                 other => other,
             })
         })?,
+        option if option.starts_with("--png-compression=") => {
+            png_setting(options, option, |png| {
+                let value = &option["--png-compression=".len()..];
+                let compression = match value {
+                    "fastest" => PngCompression::Fastest,
+                    "fast" => PngCompression::Fast,
+                    "balanced" => PngCompression::Balanced,
+                    "best" => PngCompression::Best,
+                    other => {
+                        let level: u8 = other.parse().ok().filter(|&n| n <= 9).ok_or_else(|| {
+                        format!(
+                            "invalid value in {option}: expected fastest, fast, balanced, best, or 0..=9"
+                        )
+                    })?;
+                        PngCompression::Level(level)
+                    }
+                };
+                Ok(png.with_compression(compression))
+            })?
+        }
+        option if option.starts_with("--png-filter=") => png_setting(options, option, |png| {
+            let filter = match &option["--png-filter=".len()..] {
+                "adaptive" => PngFilter::Adaptive,
+                "none" => PngFilter::None,
+                "sub" => PngFilter::Sub,
+                "up" => PngFilter::Up,
+                "average" => PngFilter::Average,
+                "paeth" => PngFilter::Paeth,
+                _ => {
+                    return Err(format!(
+                        "invalid value in {option}: expected adaptive, none, sub, up, average, or paeth"
+                    )
+                    .into());
+                }
+            };
+            Ok(png.with_filter(filter))
+        })?,
+        option if option.starts_with("--png-depth=") => png_setting(options, option, |png| {
+            Ok(png.with_depth(BitDepth::Exact(parse_value(option, "--png-depth=")?)))
+        })?,
         // A `--jxl-depth=` given before stays.
         "--jxl-lossless" => jpeg_xl_setting(options, option, |jpeg_xl| {
             Ok(JpegXlOptions::Lossless(
@@ -467,7 +524,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.jxl|input.avif output.avif|output.webp|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -572,6 +629,8 @@ fn version_text(build_id: Option<&str>) -> String {
         (cfg!(feature = "jpeg-read"), "jpeg-read"),
         (cfg!(feature = "webp-read"), "webp-read"),
         (cfg!(feature = "webp-write"), "webp-write"),
+        (cfg!(feature = "png-read"), "png-read"),
+        (cfg!(feature = "png-write"), "png-write"),
         (cfg!(feature = "jpeg-xl-read"), "jpeg-xl-read"),
         (cfg!(feature = "jpeg-xl-write"), "jpeg-xl-write"),
         (cfg!(feature = "avif-read"), "avif-read"),
@@ -1640,6 +1699,9 @@ mod tests {
             ("out.webp", OutputFormat::WebP),
             ("OUT.WEBP", OutputFormat::WebP),
             ("out.WebP", OutputFormat::WebP),
+            ("out.png", OutputFormat::Png),
+            ("OUT.PNG", OutputFormat::Png),
+            ("out.PnG", OutputFormat::Png),
             ("out.jxl", OutputFormat::JpegXl),
             ("OUT.JXL", OutputFormat::JpegXl),
             ("out.JxL", OutputFormat::JpegXl),
@@ -1651,12 +1713,12 @@ mod tests {
             );
         }
 
-        for invalid in ["out", "out.png", "OUT.JPG"] {
+        for invalid in ["out", "out.bmp", "OUT.JPG"] {
             let error = parse_output_format(Path::new(invalid)).unwrap_err();
             assert_eq!(exit_status(&*error), 2, "{invalid}: {error}");
             assert_eq!(
                 error.to_string(),
-                "output must have a .avif, .webp or .jxl extension",
+                "output must have a .avif, .webp, .png or .jxl extension",
                 "{invalid}"
             );
         }
@@ -1689,6 +1751,8 @@ mod tests {
             ("out.Avif", "--avif-speed=6"),
             ("OUT.WEBP", "--webp-quality=80"),
             ("out.WebP", "--webp-lossless"),
+            ("OUT.PNG", "--png-compression=fast"),
+            ("out.PnG", "--png-filter=paeth"),
             ("OUT.JXL", "--jxl-lossless"),
             ("out.JxL", "--jxl-distance=1.0"),
         ] {
@@ -1706,6 +1770,114 @@ mod tests {
             assert!(
                 error.to_string().starts_with(&expected_prefix),
                 "{output} {flag}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn png_flags_parse_and_reject_foreign_and_invalid_values() {
+        use crate::pipeline::{BitDepth, PngCompression, PngFilter, PngOptions};
+
+        let mut png = options(OutputFormat::Png);
+        for flag in [
+            "--png-compression=best",
+            "--png-filter=up",
+            "--png-depth=16",
+        ] {
+            png = apply_option(png, flag).unwrap();
+        }
+        assert_eq!(
+            png.output(),
+            &OutputSettings::Png(
+                PngOptions::default()
+                    .with_compression(PngCompression::Best)
+                    .with_filter(PngFilter::Up)
+                    .with_depth(BitDepth::Exact(16))
+            )
+        );
+
+        for (flag, expected) in [
+            ("--png-compression=fastest", PngCompression::Fastest),
+            ("--png-compression=fast", PngCompression::Fast),
+            ("--png-compression=balanced", PngCompression::Balanced),
+            ("--png-compression=best", PngCompression::Best),
+            ("--png-compression=0", PngCompression::Level(0)),
+            ("--png-compression=9", PngCompression::Level(9)),
+        ] {
+            let parsed = apply_option(options(OutputFormat::Png), flag).unwrap();
+            assert_eq!(
+                parsed.output(),
+                &OutputSettings::Png(PngOptions::default().with_compression(expected)),
+                "{flag}"
+            );
+        }
+
+        for (flag, expected) in [
+            ("--png-filter=adaptive", PngFilter::Adaptive),
+            ("--png-filter=none", PngFilter::None),
+            ("--png-filter=sub", PngFilter::Sub),
+            ("--png-filter=up", PngFilter::Up),
+            ("--png-filter=average", PngFilter::Average),
+            ("--png-filter=paeth", PngFilter::Paeth),
+        ] {
+            let parsed = apply_option(options(OutputFormat::Png), flag).unwrap();
+            assert_eq!(
+                parsed.output(),
+                &OutputSettings::Png(PngOptions::default().with_filter(expected)),
+                "{flag}"
+            );
+        }
+
+        // Invalid PNG option values fail parsing (out-of-range `--png-depth=10`
+        // is refused by the engine before decoding, matching `--avif-depth=` / `--jxl-depth=`).
+        for bad in [
+            "--png-compression=10",
+            "--png-compression=ultra",
+            "--png-filter=minsum",
+            "--png-depth=abc",
+        ] {
+            assert!(
+                apply_option(options(OutputFormat::Png), bad).is_err(),
+                "{bad}"
+            );
+        }
+
+        // PNG flags on non-PNG output are refused with `.png`.
+        for flag in [
+            "--png-compression=fast",
+            "--png-filter=paeth",
+            "--png-depth=8",
+        ] {
+            for format in [OutputFormat::Avif, OutputFormat::WebP, OutputFormat::JpegXl] {
+                let err = apply_option(options(format), flag).unwrap_err();
+                assert!(
+                    err.to_string().ends_with("requires .png output"),
+                    "{flag} on {format:?}: {err}"
+                );
+            }
+        }
+
+        // Non-PNG encoder flags on `.png` output are refused before decoding.
+        for flag in ["--avif-quality=60", "--webp-quality=80", "--jxl-lossless"] {
+            let err = apply_option(options(OutputFormat::Png), flag).unwrap_err();
+            assert!(err.to_string().contains("requires ."), "{flag}: {err}");
+        }
+
+        // Repeated PNG flags fail before reading input.
+        for flags in [
+            &["--png-compression=fast", "--png-compression=best"][..],
+            &["--png-filter=none", "--png-filter=paeth"][..],
+            &["--png-depth=8", "--png-depth=16"][..],
+        ] {
+            let mut args: Vec<String> = ["ferrisma", "missing.png", "out.png", "8", "8"]
+                .map(String::from)
+                .to_vec();
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+            let err = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*err), 2, "{flags:?}: {err}");
+            assert!(
+                err.to_string().contains("may only be given once"),
+                "{flags:?}: {err}"
             );
         }
     }

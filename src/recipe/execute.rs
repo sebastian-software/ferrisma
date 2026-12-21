@@ -109,7 +109,7 @@ fn recipe_batch_work_order(items: &[RecipeBatchItem<'_>]) -> VecDeque<usize> {
 
 fn format_priority_weight(format: OutputFormat) -> u8 {
     match format {
-        OutputFormat::WebP => 1,
+        OutputFormat::WebP | OutputFormat::Png => 1,
         OutputFormat::JpegXl => 2,
         OutputFormat::Avif => 3,
     }
@@ -1702,6 +1702,13 @@ fn check_output_feature_enabled(format: OutputFormat) -> Result<(), ProcessingEr
             ProcessingErrorKind::FeatureDisabled,
             "enable the webp-write Cargo feature",
         )),
+        #[cfg(feature = "png-write")]
+        OutputFormat::Png => Ok(()),
+        #[cfg(not(feature = "png-write"))]
+        OutputFormat::Png => Err(ProcessingError::new(
+            ProcessingErrorKind::FeatureDisabled,
+            "enable the png-write Cargo feature",
+        )),
         #[cfg(feature = "jpeg-xl-write")]
         OutputFormat::JpegXl => Ok(()),
         #[cfg(not(feature = "jpeg-xl-write"))]
@@ -1730,6 +1737,12 @@ fn validate_target_encoder(
         .with_output(output_settings.clone())
         .with_max_output_bytes(max_output_bytes);
         JxlSink::validate(&tmp)?;
+    }
+    #[cfg(feature = "png-write")]
+    if format == OutputFormat::Png
+        && let OutputSettings::Png(png) = output_settings
+    {
+        crate::png_sink::PngSink::validate_options(png)?;
     }
     #[cfg(not(feature = "jpeg-xl-write"))]
     let _ = (target_size, max_output_bytes);
@@ -2807,7 +2820,7 @@ fn execute_cached_targets(
                                             .collect();
                                         ordered.sort_by_key(|&(pos, target_idx)| {
                                             let weight: u8 = match planned[target_idx].format {
-                                                OutputFormat::WebP => 1,
+                                                OutputFormat::WebP | OutputFormat::Png => 1,
                                                 OutputFormat::JpegXl => 2,
                                                 OutputFormat::Avif => 3,
                                             };

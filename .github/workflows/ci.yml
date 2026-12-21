@@ -81,21 +81,21 @@ jobs:
       - run: cargo test -p ferrisma --lib --no-default-features --features jpeg-xl-write -- jxl_output_tests jxl_lossy_tests
       # A consumer outside the test suite exercises the facade's failure kinds and limits.
       - run: cargo run -p ferrisma --example consumer --no-default-features --features jpeg-read,webp-read,webp-write -- --self-check
-      - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-simd -p ferrisma-testkit --all-targets --all-features
-      - run: cargo test --doc -p ferrisma -p ferrisma-kernels -p ferrisma-simd -p ferrisma-testkit --all-features
+      - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-simd -p ferrisma-testkit --all-targets --all-features
+      - run: cargo test --doc -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-simd -p ferrisma-testkit --all-features
       - run: cargo test -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --lib --locked
       # Codec dependencies retain their separate strict stable-Clippy jobs.
-      - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-simd -p ferrisma-testkit --all-targets --no-deps -- -D warnings
-      - run: cargo clippy -p ferrisma -p ferrisma-kernels --all-targets --all-features --no-deps -- -D warnings
+      - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-simd -p ferrisma-testkit --all-targets --no-deps -- -D warnings
+      - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-png --all-targets --all-features --no-deps -- -D warnings
       # Match `[package.metadata.docs.rs]` so writer builds without AVIF stay warning-free.
-      - run: cargo clippy -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,icc --no-deps -- -D warnings
+      - run: cargo clippy -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,png-read,png-write,jpeg-xl-read,icc --no-deps -- -D warnings
       # Match `[package.metadata.docs.rs]` so broken rustdoc links or warnings fail before docs.rs builds.
       - env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps -p ferrisma --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,icc
+        run: cargo doc --no-deps -p ferrisma --no-default-features --features jpeg-read,webp-read,webp-write,png-read,png-write,jpeg-xl-read,icc
       - run: cargo clippy -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --all-targets --no-deps --locked -- -D warnings
       - run: |
-          for feature in jpeg-read webp-read webp-write jpeg-xl-read jpeg-xl-write avif-read avif-write icc cli; do
+          for feature in jpeg-read webp-read webp-write png-read png-write jpeg-xl-read jpeg-xl-write avif-read avif-write icc cli; do
             cargo check --no-default-features --features "$feature"
           done
       - name: Check license inventory contracts and dependency metadata
@@ -133,10 +133,10 @@ jobs:
         with:
           toolchain: "1.99.0"
       - run: cargo +1.99.0 fetch --locked
-      - run: cargo +1.99.0 check -p ferrisma -p ferrisma-kernels --all-targets --features cli --locked
-      - run: cargo +1.99.0 check -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc --locked
+      - run: cargo +1.99.0 check -p ferrisma -p ferrisma-kernels -p ferrisma-png --all-targets --features cli --locked
+      - run: cargo +1.99.0 check -p ferrisma --all-targets --no-default-features --features jpeg-read,webp-read,webp-write,png-read,png-write,jpeg-xl-read,jpeg-xl-write,icc --locked
       - run: cargo +1.99.0 check -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-xtask --all-targets --locked
-      - run: cargo +1.99.0 test -p ferrisma -p ferrisma-kernels --all-targets --features cli --locked
+      - run: cargo +1.99.0 test -p ferrisma -p ferrisma-kernels -p ferrisma-png --all-targets --features cli --locked
   kernels-arm:
     needs: affected
     if: needs.affected.outputs.kernels == 'true' || needs.affected.outputs.engine == 'true' || needs.affected.outputs.adapter == 'true'
@@ -213,7 +213,7 @@ jobs:
             core-windows-msvc-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
       - run: cargo fetch --locked
       - run: cargo run --locked --offline -p ferrisma-kernels --example detect
-      - run: cargo test --locked --offline -p ferrisma-kernels -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-testkit --all-targets
+      - run: cargo test --locked --offline -p ferrisma-kernels -p ferrisma-png -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-testkit --all-targets
       - run: cargo test --locked --offline --profile checked -p ferrisma-libjpeg-turbo
       - run: cargo test --locked --offline --profile checked -p ferrisma-libwebp --lib
       - run: cargo test --locked --offline --profile checked -p ferrisma-libjxl --lib
@@ -232,7 +232,7 @@ jobs:
         run: |
           python -c "import sys; assert sys.version_info >= (3, 9), sys.version"
           python codecs/libavif-rs/tools/check_aom_golden.py --implementation rust
-      - run: cargo clippy --locked --offline -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder --all-targets --all-features --no-deps -- -D warnings
+      - run: cargo clippy --locked --offline -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder --all-targets --all-features --no-deps -- -D warnings
       - run: cargo clippy --locked --offline -p ferrisma-libjpeg-turbo --all-targets --no-deps -- -D warnings
   native-adapters:
     needs: affected

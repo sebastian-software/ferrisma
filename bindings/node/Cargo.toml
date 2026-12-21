@@ -39,6 +39,8 @@ no-avif = [
     "ferrisma/jpeg-read",
     "ferrisma/webp-read",
     "ferrisma/webp-write",
+    "ferrisma/png-read",
+    "ferrisma/png-write",
     "ferrisma/jpeg-xl-read",
     "ferrisma/jpeg-xl-write",
     "ferrisma/icc",

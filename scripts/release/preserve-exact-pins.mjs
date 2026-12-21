@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 /** The dependencies of the root `ferrisma` package that must stay exact. */
 export const EXACT_PINS = {
   "ferrisma-kernels": "crates/ferrisma-kernels",
+  "ferrisma-png": "crates/ferrisma-png",
   "ferrisma-avif-read": "crates/ferrisma-avif-read",
   "ferrisma-avif-write": "crates/ferrisma-avif-write",
   "ferrisma-jxl-decoder": "crates/ferrisma-jxl-decoder",

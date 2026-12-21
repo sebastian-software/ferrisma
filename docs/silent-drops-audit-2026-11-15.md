@@ -28,12 +28,12 @@ fixture, the row says so.
 (D) preserved (or the loss is the format's own meaning, such as
 compositing JPEG XL layers into the displayed image).
 
-| Class | Items | Inputs (J, W, X, V) | Outputs (O) | Pipeline (P) | Options (Q) |
+| Class | Items | Inputs (J, W, N, X, V) | Outputs (O) | Pipeline (P) | Options (Q) |
 | --- | --- | --- | --- | --- | --- |
 | A | 25 → 6 → 3 | 20 → 3 | 2 → 1 → 0 | 1 → 0 | 2 → 0 |
 | B | 29 → 13 → 12 → 9 → 8 → 9 | 12 → 3 → 4 | 8 → 4 → 3 → 2 → 1 | 6 → 3 | 3 → 1 |
-| C | 21 → 55 → 50 → 54 → 50 → 57 | 15 → 41 → 37 → 35 → 37 | 0 → 5 → 6 | 2 → 5 → 3 → 5 | 4 → 3 → 7 → 9 |
-| D | 11 → 16 | 8 → 10 | 3 → 4 | 0 → 2 | 0 |
+| C | 21 → 55 → 50 → 54 → 50 → 57 → 68 | 15 → 41 → 37 → 35 → 37 → 47 | 0 → 5 → 6 → 7 | 2 → 5 → 3 → 5 | 4 → 3 → 7 → 9 |
+| D | 11 → 16 → 17 | 8 → 10 → 11 | 3 → 4 | 0 → 2 | 0 |
 | resolved by decision | 0 → 1 → 3 | 0 | 0 → 2 | 0 → 1 | 0 |
 | resolved by removal | 0 → 6 | 0 → 4 | 0 → 1 | 0 | 0 → 1 |
 
@@ -110,6 +110,22 @@ classified refusal; it is counted as (C).
 | W6 | Truncated file | `MalformedInput` | `decode_into` | matrix ("malformed containers") | `silent_drops::truncated_inputs_are_malformed` | C |
 | W7 | Corrupted VP8/VP8L payload | decodes without an error. VP8 and VP8L carry no checksum, so the codec cannot notice; nothing is swallowed by the engine | — | no | `silent_drops::corrupted_webp_payload_decodes_without_an_error_today` | outside A–D (undetectable) |
 
+### Still PNG (`png-read`, `ferrisma-png`, added 2026-12-20, ADR-0050)
+
+| # | Item | Today | Code | Documented | Test | Class |
+| --- | --- | --- | --- | --- | --- | --- |
+| N1 | `eXIf` chunk (pre- or post-`IDAT`) beyond orientation | orientation 1–8 applied before crop; rest dropped and reported as `Discarded::Exif`; orientation outside 1–8 or malformed EXIF refused (`GeometricTransform` / `MalformedInput`) | `src/codecs/png.rs` `PngSource::new_bounded`, `src/codecs/exif.rs` | matrix, [ADR-0050](adr/0050-png-codec-and-input-output.md) | `png_codec::apng_unknown_critical_and_discarded_metadata_follow_adr_0042` | C |
+| N2 | `iTXt` XMP (`XML:com.adobe.xmp`, compressed or uncompressed) | read on demand by recipe `Focus::Metadata` (bounded to 1 MiB inflate); not copied to output and reported as `Discarded::Xmp` | `src/codecs/png.rs` `PngSource::xmp_packet` | matrix, ADR-0050 | `png_codec::apng_unknown_critical_and_discarded_metadata_follow_adr_0042`, `png_codec::recipe_supports_png_input_output_overrides_and_xmp_focus` | C |
+| N3 | `tEXt`, `zTXt`, non-XMP `iTXt`, `pHYs`, `tIME`, `bKGD`, `sBIT`, `sPLT`, `hIST` | not copied to output; reported as `Discarded::OtherMetadata` | `crates/ferrisma-png/src/chunk.rs`, `src/codecs/png.rs` | matrix, ADR-0050 | `png_codec::apng_unknown_critical_and_discarded_metadata_follow_adr_0042` | C |
+| N4 | Unknown ancillary chunks (lowercase first byte) | ignored per ISO/IEC 15948 and reported as `Discarded::UnknownContainerData` | `crates/ferrisma-png/src/chunk.rs`, `src/codecs/png.rs` | matrix, ADR-0050 | `png_codec::apng_unknown_critical_and_discarded_metadata_follow_adr_0042` | C |
+| N5 | Unknown critical chunks (uppercase first byte) | refused with `UnsupportedInput` / `UnsupportedEssentialProperty` | `crates/ferrisma-png/src/chunk.rs`, `src/codecs/png.rs` | matrix, ADR-0050 | `png_codec::apng_unknown_critical_and_discarded_metadata_follow_adr_0042` | C |
+| N6 | APNG (`acTL` chunk, even with `num_frames = 1`) | refused with `UnsupportedInput` / `Animation` (no first-frame fallback) | `crates/ferrisma-png/src/chunk.rs`, `src/codecs/png.rs` | matrix, ADR-0050 | `png_codec::apng_unknown_critical_and_discarded_metadata_follow_adr_0042` | C |
+| N7 | Color chunks: `cICP` > `iCCP` > `sRGB` > `gAMA`/`cHRM` > untagged | `cICP` and `sRGB` emit typed CICP (if `iCCP` also present beside `cICP`, `Discarded::IccProfile` is reported); `iCCP` converts under `UseRenderedIcc` (`Discarded::IccProfile`) and refuses >16 MiB via `ProfileTooLarge`; `gAMA`/`cHRM`-only without `cICP`/`iCCP`/`sRGB` is never silently assumed sRGB (refused with `UnsupportedColorEncoding` / `RenderedIccMissing`) | `src/codecs/png.rs` `PngSource::new_bounded` | matrix, ADR-0050 | `png_codec::color_precedence_and_refusals_follow_adr_0015_and_adr_0050`, `png_codec::png_limits_corruption_hidden_color_and_iccp_cap_match_contract` | C |
+| N8 | HDR `cICP` (PQ/HLG) + `cLLI` + `mDCV` | refused by default (`HdrTransfer`); preserved end-to-end into 16-bit HDR PNG (`cICP`+`cLLI`+`mDCV`) under `HdrPolicy::Preserve` with zero discards, or tone-mapped under `HdrPolicy::ToneMapToSdr` reporting `HdrDynamicRange` + `HdrMetadata` | `src/codecs/png.rs`, `src/png_sink.rs`, `src/hdr.rs` | matrix, ADR-0047, ADR-0050 | `png_codec::sixteen_bit_and_hdr_png_preserve_precision_cicp_clli_and_mdcv` | C |
+| N9 | Sub-byte (1/2/4-bit), indexed `PLTE` + `tRNS`, Grayscale / GrayAlpha, 16-bit | exact bit-depth scaling and `PLTE`/`tRNS` expansion; gray expanded to RGB(A) by the pipeline; 16-bit preserved in 16-bit PNG / JXL output or reported as `PrecisionReduced` when reduced | `crates/ferrisma-png/src/decode.rs`, `src/codecs/png.rs` | matrix, ADR-0050 | `png_codec::sub_byte_grayscale_palette_trns_and_gray_alpha_decode_accurately`, `png_codec::sixteen_bit_and_hdr_png_preserve_precision_cicp_clli_and_mdcv` | D |
+| N10 | Adam7 interlaced PNG | decoded via `MemoryBudget`-reserved full-frame reconstruction, honestly reported as `SourceAccess::FullFrameFallback` and `decoder_full_frame_buffers = 1` | `crates/ferrisma-png/src/decode.rs`, `src/codecs/png.rs` | matrix, ADR-0050 | `png_codec::adam7_interlaced_png_reports_full_frame_fallback_and_respects_budget` | C |
+| N11 | Truncated stream, bad chunk CRC-32, or bad zlib Adler-32 | always verified through `IEND` even on cropped reads; fails closed with `MalformedInput` | `crates/ferrisma-png/src/chunk.rs`, `crates/ferrisma-png/src/decode.rs` | matrix, ADR-0050 | `png_codec::png_limits_corruption_hidden_color_and_iccp_cap_match_contract` | C |
+
 ### JPEG XL (libjxl-rs; jxl-oxide explicit until 2026-11-15)
 
 | # | Item | Today | Code | Documented | Test | Class |
@@ -181,6 +197,7 @@ reports the float layout of `modular-rgb-alpha-float24e7.jxl` as
 | O12 | JPEG XL lossy | color under alpha 0, patches | color replaced (`keep_invisible`), patch search off. **Since `v1/engine-discarded`: hidden color reported: `Discarded::HiddenColor` (patches are an encoder setting, not input data)** | matrix, rustdoc (fixed on this branch) | `jxl_lossy_tests::text_like_content_encodes_with_patches_off` | C |
 | O13 | JPEG XL lossless | samples | exact for the 8-bit rows | ADR-0039 | `jxl_output_tests::independent_decode::sink_round_trips_exactly_through_the_workspace_decoder` | D |
 | O14 | Recipe (`Engine::run`, `Engine::run_into`; ADR-0045, unified stack since 2026-12-11, issue #495) | color policy, HDR, bit depth, and per-target discards | shares `prepare_source_stack`, `HdrSourceContext::resolve_target_output`, and `finalize_target_discarded` with `transcode` (`src/pipeline.rs`, `src/recipe/execute.rs`), so single-target and full-frame multi-target recipes match `transcode` on `color_signal`, `discarded`, `hdr_tone_mapping`, `hdr_output`, `input_depth`, `output_depth`, error kind, and `refusal_reason`. Known open edge case (filed separately): multi-target recipes with differing crops probe `HiddenColor` across the decoded union rectangle, so a target whose own crop has no hidden color can still report `Discarded::HiddenColor` if another target's crop in the union does | [ADR-0045](adr/0045-recipe-api.md), rustdoc of `Engine::run` / `Engine::run_into` | `tests/recipe_parity.rs` | C |
+| O15 | PNG (`png-write`, `ferrisma-png`, added 2026-12-20, ADR-0050) | metadata, bit depth, HDR, threads, and `max_output_bytes` | source EXIF/XMP/ICC/text not copied (reported on input side); writes 8-bit or 16-bit lossless RGB/RGBA (`FollowInput` promotes 9–16-bit inputs to 16-bit with zero `PrecisionReduced`); writes `sRGB` for SDR or `cICP`+`cLLI`+`mDCV` for 16-bit HDR `Preserve` (refuses 8-bit HDR with `HdrTransfer`); streams in `O(width)` (`encoder_output_frame_bytes = 0`), enforces `max_output_bytes` incrementally, and caps `encoder_threads` to 1 (reported) | [ADR-0050](adr/0050-png-codec-and-input-output.md), matrix | `tests/png_codec.rs`, `cli::tests::png_flags_parse_and_reject_foreign_and_invalid_values` | C |
 
 ## Pipeline: precision, range, color and alpha
 
