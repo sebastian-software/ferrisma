@@ -113,6 +113,13 @@ pub(crate) enum Error {
     #[cfg(feature = "icc")]
     IccColorSpaceMismatch,
     UnsupportedAlphaMode,
+    /// Non-opaque alpha samples (`alpha < 255`) targeting an output format
+    /// without an alpha channel (such as JPEG, ADR-0042 / ADR-0053).
+    #[cfg_attr(
+        all(not(test), not(feature = "jpeg-write")),
+        allow(dead_code, reason = "constructed only by no-alpha output sinks")
+    )]
+    UnsupportedOutputAlpha,
     /// Animated input; only still images are decoded (no first-frame
     /// fallback).
     #[cfg_attr(
@@ -276,6 +283,10 @@ impl fmt::Display for Error {
             Self::UnsupportedAlphaMode => write!(
                 f,
                 "the channel layout requires an explicit, compatible alpha-association mode"
+            ),
+            Self::UnsupportedOutputAlpha => write!(
+                f,
+                "the selected output format does not support non-opaque alpha samples"
             ),
             Self::UnsupportedAnimation => write!(
                 f,

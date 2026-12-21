@@ -72,7 +72,9 @@ impl Selection {
             self.engine = true;
             self.adapter = true;
             self.workspace = true;
-        } else if path.starts_with("crates/ferrisma-png/") {
+        } else if path.starts_with("crates/ferrisma-png/")
+            || path.starts_with("crates/ferrisma-jpeg-enc/")
+        {
             self.engine = true;
             self.adapter = true;
             self.workspace = true;

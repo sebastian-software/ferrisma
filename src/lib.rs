@@ -38,6 +38,7 @@
     all(
         not(test),
         not(any(
+            feature = "jpeg-write",
             feature = "webp-write",
             feature = "png-write",
             feature = "jpeg-xl-write"
@@ -82,6 +83,8 @@ mod geometry;
 mod graph;
 mod gray;
 mod hdr;
+#[cfg(feature = "jpeg-write")]
+mod jpeg_sink;
 #[cfg(feature = "jpeg-xl-write")]
 mod jxl_sink;
 #[cfg_attr(

@@ -162,7 +162,7 @@ fn usage_errors_exit_with_status_2() {
         ),
         (
             [jpeg.as_str(), "out.bmp", "8", "8"],
-            "error: output must have a .avif, .webp, .png or .jxl extension\n",
+            "error: output must have a .avif, .webp, .png, .jpg, .jpeg or .jxl extension\n",
         ),
         (
             ["in.bmp", webp, "8", "8"],

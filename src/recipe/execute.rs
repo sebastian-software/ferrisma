@@ -109,7 +109,7 @@ fn recipe_batch_work_order(items: &[RecipeBatchItem<'_>]) -> VecDeque<usize> {
 
 fn format_priority_weight(format: OutputFormat) -> u8 {
     match format {
-        OutputFormat::WebP | OutputFormat::Png => 1,
+        OutputFormat::WebP | OutputFormat::Png | OutputFormat::Jpeg => 1,
         OutputFormat::JpegXl => 2,
         OutputFormat::Avif => 3,
     }
@@ -1756,6 +1756,13 @@ fn check_output_feature_enabled(format: OutputFormat) -> Result<(), ProcessingEr
             ProcessingErrorKind::FeatureDisabled,
             "enable the png-write Cargo feature",
         )),
+        #[cfg(feature = "jpeg-write")]
+        OutputFormat::Jpeg => Ok(()),
+        #[cfg(not(feature = "jpeg-write"))]
+        OutputFormat::Jpeg => Err(ProcessingError::new(
+            ProcessingErrorKind::FeatureDisabled,
+            "enable the jpeg-write Cargo feature",
+        )),
         #[cfg(feature = "jpeg-xl-write")]
         OutputFormat::JpegXl => Ok(()),
         #[cfg(not(feature = "jpeg-xl-write"))]
@@ -1790,6 +1797,12 @@ fn validate_target_encoder(
         && let OutputSettings::Png(png) = output_settings
     {
         crate::png_sink::PngSink::validate_options(png)?;
+    }
+    #[cfg(feature = "jpeg-write")]
+    if format == OutputFormat::Jpeg
+        && let OutputSettings::Jpeg(jpeg) = output_settings
+    {
+        crate::jpeg_sink::JpegSink::validate_options(jpeg)?;
     }
     #[cfg(not(feature = "jpeg-xl-write"))]
     let _ = (target_size, max_output_bytes);
@@ -2492,6 +2505,7 @@ fn encode_from_shared(
         has_hidden_color,
         sanitized_metadata.map(Arc::as_ref),
         supports_metadata,
+        completed.metadata_written_override,
     );
 
     let report = build_linear_processing_report(LinearProcessingReportParams {
@@ -2901,7 +2915,9 @@ fn execute_cached_targets(
                                             .collect();
                                         ordered.sort_by_key(|&(pos, target_idx)| {
                                             let weight: u8 = match planned[target_idx].format {
-                                                OutputFormat::WebP | OutputFormat::Png => 1,
+                                                OutputFormat::WebP
+                                                | OutputFormat::Png
+                                                | OutputFormat::Jpeg => 1,
                                                 OutputFormat::JpegXl => 2,
                                                 OutputFormat::Avif => 3,
                                             };
@@ -3289,6 +3305,7 @@ fn execute_single_target(
         hidden_color_override.unwrap_or_else(|| hidden_color.load(Ordering::Relaxed)),
         sanitized_metadata.map(Arc::as_ref),
         supports_metadata,
+        completed.metadata_written_override,
     );
 
     let report = build_linear_processing_report(LinearProcessingReportParams {

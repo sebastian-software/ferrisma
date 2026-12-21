@@ -13,12 +13,12 @@ use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, Crop,
     DecodeScaling, EncoderBackend, ExecutionPath, HdrOutputReport, HdrPolicy, HdrPrimaries,
     HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat,
-    InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason,
-    MetadataPolicy, NativeYuvPolicy, Output, OutputFormat, OutputGeometry, OutputSettings,
-    PngCompression, PngFilter, PngOptions, PreservedMetadata, ProcessingError, ProcessingErrorKind,
-    RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, SharpenOptions, Threads,
-    ToneMapOperator, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode,
-    transcode_with,
+    InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlLossless, JpegXlLossy, JpegXlOptions,
+    KernelLevel, KernelLevelReason, MetadataPolicy, NativeYuvPolicy, Output, OutputFormat,
+    OutputGeometry, OutputSettings, PngCompression, PngFilter, PngOptions, PreservedMetadata,
+    ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions,
+    SharpenOptions, Threads, ToneMapOperator, TransformOptions, WebpLossless, WebpOptions,
+    WorkingPrecision, transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -103,11 +103,12 @@ fn parse_output_format(path: &Path) -> Result<OutputFormat, Box<dyn Error>> {
         "avif" => Ok(OutputFormat::Avif),
         "webp" => Ok(OutputFormat::WebP),
         "png" => Ok(OutputFormat::Png),
+        "jpg" | "jpeg" => Ok(OutputFormat::Jpeg),
         // Lossy d1.0 by default, or --jxl-distance / --jxl-lossless;
         // requires the jpeg-xl-write feature (ADR-0039).
         "jxl" => Ok(OutputFormat::JpegXl),
         _ => Err(usage(
-            "output must have a .avif, .webp, .png or .jxl extension",
+            "output must have a .avif, .webp, .png, .jpg, .jpeg or .jxl extension",
         )),
     }
 }
@@ -161,6 +162,19 @@ fn png_setting(
     };
     let png = change(png.clone())?;
     Ok(options.with_output(OutputSettings::Png(png)))
+}
+
+/// Change the JPEG settings, or name the output the flag needs.
+fn jpeg_setting(
+    options: TransformOptions,
+    option: &str,
+    change: impl FnOnce(JpegOptions) -> Result<JpegOptions, Box<dyn Error>>,
+) -> Result<TransformOptions, Box<dyn Error>> {
+    let OutputSettings::Jpeg(jpeg) = options.output() else {
+        return Err(format!("{} requires .jpg/.jpeg output", flag_name(option)).into());
+    };
+    let jpeg = change(jpeg.clone())?;
+    Ok(options.with_output(OutputSettings::Jpeg(jpeg)))
 }
 
 /// Change the JPEG XL settings, or name the output the flag needs.
@@ -424,6 +438,27 @@ fn apply_option(
         option if option.starts_with("--png-depth=") => png_setting(options, option, |png| {
             Ok(png.with_depth(BitDepth::Exact(parse_value(option, "--png-depth=")?)))
         })?,
+        option if option.starts_with("--jpeg-quality=") => jpeg_setting(options, option, |jpeg| {
+            Ok(jpeg.with_quality(parse_value(option, "--jpeg-quality=")?))
+        })?,
+        "--jpeg-chroma=444" => jpeg_setting(options, option, |jpeg| {
+            Ok(jpeg.with_chroma(ChromaSubsampling::Yuv444))
+        })?,
+        "--jpeg-chroma=422" => jpeg_setting(options, option, |jpeg| {
+            Ok(jpeg.with_chroma(ChromaSubsampling::Yuv422))
+        })?,
+        "--jpeg-chroma=420" => jpeg_setting(options, option, |jpeg| {
+            Ok(jpeg.with_chroma(ChromaSubsampling::Yuv420))
+        })?,
+        option if flag_name(option) == "--jpeg-chroma" => jpeg_setting(options, option, |_| {
+            Err(format!("unknown option: {option}").into())
+        })?,
+        "--jpeg-progressive" => jpeg_setting(options, option, |jpeg| {
+            Ok(jpeg.with_scan_mode(JpegScanMode::Progressive))
+        })?,
+        "--jpeg-baseline" => jpeg_setting(options, option, |jpeg| {
+            Ok(jpeg.with_scan_mode(JpegScanMode::Baseline))
+        })?,
         // A `--jxl-depth=` given before stays.
         "--jxl-lossless" => jpeg_xl_setting(options, option, |jpeg_xl| {
             Ok(JpegXlOptions::Lossless(
@@ -508,6 +543,7 @@ fn apply_fit(options: TransformOptions, fit: ResizeFit) -> TransformOptions {
 const EXCLUSIVE_FLAGS: &[(&str, &str)] = &[
     ("--assume-srgb", "--use-rendered-icc"),
     ("--jxl-lossless", "--jxl-distance"),
+    ("--jpeg-progressive", "--jpeg-baseline"),
     ("--webp-lossless", "--webp-quality"),
     ("--webp-lossless", "--webp-method"),
     ("--webp-level", "--webp-quality"),
@@ -632,7 +668,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jpg|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jpeg-quality=85 (1-100) --jpeg-chroma=420|422|444 --jpeg-baseline|--jpeg-progressive] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG/JPEG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --jpeg-progressive and --jpeg-baseline; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -694,6 +730,7 @@ fn reason_name(reason: RefusalReason) -> &'static str {
         RefusalReason::IccColorSpaceMismatch => "icc-color-space-mismatch",
         RefusalReason::ChromaPhaseRequiresResampling => "chroma-phase-requires-resampling",
         RefusalReason::NativeYuvPrecondition => "native-yuv-precondition",
+        RefusalReason::UnsupportedOutputAlpha => "unsupported-output-alpha",
     }
 }
 
@@ -735,6 +772,7 @@ pub fn main(args: &[String], backend: Option<&dyn EncoderBackend>) -> ExitCode {
 fn version_text(build_id: Option<&str>) -> String {
     let features: Vec<&str> = [
         (cfg!(feature = "jpeg-read"), "jpeg-read"),
+        (cfg!(feature = "jpeg-write"), "jpeg-write"),
         (cfg!(feature = "webp-read"), "webp-read"),
         (cfg!(feature = "webp-write"), "webp-write"),
         (cfg!(feature = "png-read"), "png-read"),
@@ -1843,6 +1881,9 @@ mod tests {
             ("out.png", OutputFormat::Png),
             ("OUT.PNG", OutputFormat::Png),
             ("out.PnG", OutputFormat::Png),
+            ("out.jpg", OutputFormat::Jpeg),
+            ("OUT.JPG", OutputFormat::Jpeg),
+            ("out.JpEg", OutputFormat::Jpeg),
             ("out.jxl", OutputFormat::JpegXl),
             ("OUT.JXL", OutputFormat::JpegXl),
             ("out.JxL", OutputFormat::JpegXl),
@@ -1854,12 +1895,12 @@ mod tests {
             );
         }
 
-        for invalid in ["out", "out.bmp", "OUT.JPG"] {
+        for invalid in ["out", "out.bmp", "OUT.GIF"] {
             let error = parse_output_format(Path::new(invalid)).unwrap_err();
             assert_eq!(exit_status(&*error), 2, "{invalid}: {error}");
             assert_eq!(
                 error.to_string(),
-                "output must have a .avif, .webp, .png or .jxl extension",
+                "output must have a .avif, .webp, .png, .jpg, .jpeg or .jxl extension",
                 "{invalid}"
             );
         }
@@ -1894,6 +1935,8 @@ mod tests {
             ("out.WebP", "--webp-lossless"),
             ("OUT.PNG", "--png-compression=fast"),
             ("out.PnG", "--png-filter=paeth"),
+            ("OUT.JPG", "--jpeg-quality=82"),
+            ("out.JpEg", "--jpeg-progressive"),
             ("OUT.JXL", "--jxl-lossless"),
             ("out.JxL", "--jxl-distance=1.0"),
         ] {
@@ -1913,6 +1956,73 @@ mod tests {
                 "{output} {flag}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn jpeg_flags_parse_and_reject_foreign_and_invalid_values() {
+        use crate::pipeline::{ChromaSubsampling, JpegOptions, JpegScanMode};
+
+        let mut jpeg = options(OutputFormat::Jpeg);
+        for flag in [
+            "--jpeg-quality=82",
+            "--jpeg-chroma=444",
+            "--jpeg-progressive",
+        ] {
+            jpeg = apply_option(jpeg, flag).unwrap();
+        }
+        assert_eq!(
+            jpeg.output(),
+            &OutputSettings::Jpeg(
+                JpegOptions::default()
+                    .with_quality(82)
+                    .with_chroma(ChromaSubsampling::Yuv444)
+                    .with_scan_mode(JpegScanMode::Progressive)
+            )
+        );
+
+        for (flag, expected) in [
+            ("--jpeg-chroma=420", ChromaSubsampling::Yuv420),
+            ("--jpeg-chroma=422", ChromaSubsampling::Yuv422),
+            ("--jpeg-chroma=444", ChromaSubsampling::Yuv444),
+        ] {
+            let parsed = apply_option(options(OutputFormat::Jpeg), flag).unwrap();
+            assert_eq!(
+                parsed.output(),
+                &OutputSettings::Jpeg(JpegOptions::default().with_chroma(expected))
+            );
+        }
+
+        let baseline = apply_option(options(OutputFormat::Jpeg), "--jpeg-baseline").unwrap();
+        assert_eq!(
+            baseline.output(),
+            &OutputSettings::Jpeg(JpegOptions::default().with_scan_mode(JpegScanMode::Baseline))
+        );
+
+        for bad in ["--jpeg-quality=abc", "--jpeg-chroma=411"] {
+            assert!(
+                apply_option(options(OutputFormat::Jpeg), bad).is_err(),
+                "{bad} must be rejected"
+            );
+        }
+
+        for flag in [
+            "--jpeg-quality=80",
+            "--jpeg-chroma=420",
+            "--jpeg-progressive",
+            "--jpeg-baseline",
+        ] {
+            let err = apply_option(options(OutputFormat::WebP), flag).unwrap_err();
+            assert!(
+                err.to_string().contains(".jpg/.jpeg"),
+                "foreign flag {flag} should name .jpg/.jpeg: {err}"
+            );
+        }
+
+        let exclusive = [
+            "--jpeg-progressive".to_owned(),
+            "--jpeg-baseline".to_owned(),
+        ];
+        assert!(super::refuse_exclusive_flags(&exclusive).is_err());
     }
 
     #[test]

@@ -17,8 +17,8 @@ use std::fmt;
 use crate::decoder::{ChannelLayout, DecodeAccess};
 use crate::geometry::Size;
 use crate::pipeline::{
-    AvifDecoder, ChromaSubsampling, ImageFormat, JpegXlOptions, OutputSettings, PngCompression,
-    PngOptions, WebpOptions,
+    AvifDecoder, ChromaSubsampling, ImageFormat, JpegOptions, JpegScanMode, JpegXlOptions,
+    OutputSettings, PngCompression, PngOptions, WebpOptions,
 };
 
 /// Unenforced estimate of internal memory allocated inside a decoder or encoder
@@ -229,6 +229,7 @@ pub(crate) fn estimate_encoder_internal_memory(
         OutputSettings::Avif(avif) => estimate_avif_encoder(ctx, avif.chroma()),
         OutputSettings::WebP(webp) => estimate_webp_encoder(ctx, webp),
         OutputSettings::Png(png) => estimate_png_encoder(ctx, png),
+        OutputSettings::Jpeg(jpeg) => estimate_jpeg_encoder(ctx, jpeg),
         OutputSettings::JpegXl(jpeg_xl) => estimate_jxl_encoder(ctx, jpeg_xl),
     }
 }
@@ -543,6 +544,26 @@ fn estimate_png_encoder(ctx: EncoderMemoryContext<'_>, png: &PngOptions) -> Code
     };
     let bytes = fixed.saturating_add(row_bytes.saturating_mul(4));
     CodecMemoryEstimate::Estimated { bytes, basis }
+}
+
+fn estimate_jpeg_encoder(ctx: EncoderMemoryContext<'_>, jpeg: &JpegOptions) -> CodecMemoryEstimate {
+    // Quantized DCT block planes and MCU strip scratch are reserved upfront in
+    // `MemoryBudget` (`encoder_output_frame_bytes`); codec-internal working
+    // memory beyond that reservation consists only of Huffman frequency/code
+    // tables (~16 KiB) plus progressive EOB correction bit scratch.
+    const FIXED_HUFFMAN: usize = 16 * 1024;
+    let extra = match jpeg.scan_mode() {
+        JpegScanMode::Baseline => 0,
+        JpegScanMode::Progressive => sat_pixels(ctx.width, ctx.height) / 32,
+    };
+    let basis = match jpeg.scan_mode() {
+        JpegScanMode::Baseline => "jpeg-2pass-baseline-tables",
+        JpegScanMode::Progressive => "jpeg-2pass-progressive-tables",
+    };
+    CodecMemoryEstimate::Estimated {
+        bytes: FIXED_HUFFMAN.saturating_add(extra),
+        basis,
+    }
 }
 
 fn estimate_jxl_encoder(

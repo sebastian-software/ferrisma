@@ -1,0 +1,465 @@
+//! End-to-end parity tests for opt-in JPEG output (`jpeg-write`, ADR-0053).
+
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "synthetic test image pixel and TIFF length helpers use bounded dimensions"
+)]
+#![cfg(all(
+    feature = "jpeg-read",
+    feature = "jpeg-write",
+    feature = "png-read",
+    feature = "png-write",
+    feature = "icc"
+))]
+
+use ferrisma::pipeline::{
+    ChromaSubsampling, CodecMemoryEstimate, Discarded, Engine, HdrPolicy, HdrToneMapOptions,
+    ImageFormat, InputProfilePolicy, InspectionLimits, JpegOptions, JpegScanMode, MetadataPolicy,
+    OutputFormat, OutputGeometry, OutputSettings, ProcessingErrorKind, RefusalReason, Threads,
+    TransformOptions, inspect, transcode,
+};
+use ferrisma::recipe::{Crop, EncoderOverrides, Layout, Quality, Recipe, Source};
+
+fn make_srgb_png(w: u32, h: u32, alpha: u8) -> Vec<u8> {
+    let mut enc = ferrisma_png::StreamingEncoder::new(ferrisma_png::EncoderConfig {
+        width: w,
+        height: h,
+        color_type: ferrisma_png::ColorType::TruecolorAlpha,
+        bit_depth: 8,
+        compression: ferrisma_png::PngCompression::Fastest,
+        filter: ferrisma_png::PngFilter::None,
+        color: ferrisma_png::ColorSignal::Srgb,
+        max_output_bytes: 4 * 1024 * 1024,
+    })
+    .unwrap();
+    let mut row = vec![0u8; w as usize * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = x as usize * 4;
+            row[i] = ((x * 255) / w.max(1)) as u8;
+            row[i + 1] = ((y * 255) / h.max(1)) as u8;
+            row[i + 2] = 128;
+            row[i + 3] = alpha;
+        }
+        enc.write_row_u8(&row).unwrap();
+    }
+    enc.finish().unwrap()
+}
+
+fn make_16bit_png(w: u32, h: u32, hdr_pq: bool) -> Vec<u8> {
+    let color = if hdr_pq {
+        ferrisma_png::ColorSignal::Cicp {
+            cicp: [9, 16, 0, 1],
+            clli: None,
+            mdcv: None,
+        }
+    } else {
+        ferrisma_png::ColorSignal::Srgb
+    };
+    let mut enc = ferrisma_png::StreamingEncoder::new(ferrisma_png::EncoderConfig {
+        width: w,
+        height: h,
+        color_type: ferrisma_png::ColorType::Truecolor,
+        bit_depth: 16,
+        compression: ferrisma_png::PngCompression::Fastest,
+        filter: ferrisma_png::PngFilter::None,
+        color,
+        max_output_bytes: 4 * 1024 * 1024,
+    })
+    .unwrap();
+    let mut row = vec![0u16; w as usize * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let i = x as usize * 3;
+            row[i] = ((x * 65_535) / w.max(1)) as u16;
+            row[i + 1] = ((y * 65_535) / h.max(1)) as u16;
+            row[i + 2] = 32_768;
+        }
+        enc.write_row_u16(&row).unwrap();
+    }
+    enc.finish().unwrap()
+}
+
+fn make_png_with_exif_and_xmp(w: u32, h: u32) -> Vec<u8> {
+    // Minimal little-endian TIFF with IFD0 Artist="Ferrisma" + Orientation=6.
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II*\0");
+    tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+    tiff.extend_from_slice(&2u16.to_le_bytes()); // 2 entries
+    // Entry 1: Orientation (0x0112), SHORT (3), count=1, value=6
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&6u16.to_le_bytes());
+    tiff.extend_from_slice(&0u16.to_le_bytes());
+    // Entry 2: Artist (0x013B), ASCII (2), count=9, offset=8 + 2 + 2*12 + 4 = 38
+    let artist = b"Ferrisma\0";
+    tiff.extend_from_slice(&0x013Bu16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&(artist.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&38u32.to_le_bytes());
+    // Next IFD offset = 0
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    tiff.extend_from_slice(artist);
+
+    let xmp = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Copyright 2026 Ferrisma</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+    let mut enc = ferrisma_png::StreamingEncoder::new_with_metadata(
+        ferrisma_png::EncoderConfig {
+            width: w,
+            height: h,
+            color_type: ferrisma_png::ColorType::Truecolor,
+            bit_depth: 8,
+            compression: ferrisma_png::PngCompression::Fastest,
+            filter: ferrisma_png::PngFilter::None,
+            color: ferrisma_png::ColorSignal::Srgb,
+            max_output_bytes: 4 * 1024 * 1024,
+        },
+        Some(&tiff),
+        Some(xmp),
+    )
+    .unwrap();
+    let row = vec![120u8; w as usize * 3];
+    for _ in 0..h {
+        enc.write_row_u8(&row).unwrap();
+    }
+    enc.finish().unwrap()
+}
+
+#[test]
+fn jpeg_round_trips_baseline_and_progressive_with_srgb_icc_and_clean_metadata() {
+    let input = make_srgb_png(33, 25, 255);
+    for (mode, expected_basis) in [
+        (JpegScanMode::Baseline, "jpeg-2pass-baseline-tables"),
+        (JpegScanMode::Progressive, "jpeg-2pass-progressive-tables"),
+    ] {
+        for chroma in [
+            ChromaSubsampling::Yuv420,
+            ChromaSubsampling::Yuv422,
+            ChromaSubsampling::Yuv444,
+        ] {
+            let options = TransformOptions::new(OutputGeometry::Exact {
+                width: 33,
+                height: 25,
+            })
+            .with_output(OutputSettings::Jpeg(
+                JpegOptions::default()
+                    .with_quality(88)
+                    .with_chroma(chroma)
+                    .with_scan_mode(mode),
+            ))
+            .with_encoder_threads(Threads::Count(std::num::NonZeroUsize::new(4).unwrap()));
+
+            let out = transcode(&input, ImageFormat::Png, &options).unwrap();
+            assert_eq!(out.format, OutputFormat::Jpeg);
+            assert!(out.bytes.starts_with(&[0xFF, 0xD8, 0xFF, 0xE0]));
+            assert_eq!(out.report.encoder_backend, "ferrisma-jpeg-enc");
+            assert_eq!(out.report.encoder_threads, 1);
+            assert!(!out.report.opaque_encoder_memory);
+            assert!(out.report.encoder_output_frame_bytes > 0);
+            assert!(matches!(
+                out.report.encoder_internal_memory,
+                CodecMemoryEstimate::Estimated { basis, .. } if basis == expected_basis
+            ));
+
+            // Round-trip inspect and decode through `jpeg-read` under `UseRenderedIcc`.
+            let info =
+                inspect(&out.bytes, ImageFormat::Jpeg, &InspectionLimits::default()).unwrap();
+            assert_eq!(info.width, 33);
+            assert_eq!(info.height, 25);
+
+            let round_trip = transcode(
+                &out.bytes,
+                ImageFormat::Jpeg,
+                &TransformOptions::new(OutputGeometry::Exact {
+                    width: 33,
+                    height: 25,
+                })
+                .with_profile_policy(InputProfilePolicy::UseRenderedIcc)
+                .with_output(OutputSettings::default_for(OutputFormat::Png)),
+            )
+            .unwrap();
+            assert!(
+                !round_trip
+                    .report
+                    .discarded
+                    .contains(Discarded::OtherMetadata),
+                "emitted JFIF/ICC JPEG should not report OtherMetadata on round-trip: {:?}",
+                round_trip.report.discarded
+            );
+        }
+    }
+}
+
+#[test]
+fn transparent_input_refuses_with_unsupported_output_alpha_and_opaque_rgba_succeeds() {
+    let translucent = make_srgb_png(16, 16, 128);
+    let options = TransformOptions::new(OutputGeometry::Exact {
+        width: 16,
+        height: 16,
+    })
+    .with_output(OutputSettings::default_for(OutputFormat::Jpeg));
+
+    let err = transcode(&translucent, ImageFormat::Png, &options).unwrap_err();
+    assert_eq!(err.kind(), ProcessingErrorKind::UnsupportedInput);
+    assert_eq!(
+        err.refusal_reason(),
+        Some(RefusalReason::UnsupportedOutputAlpha)
+    );
+
+    // Fully opaque RGBA PNG (alpha == 255 everywhere) must succeed cleanly.
+    let opaque_rgba = make_srgb_png(16, 16, 255);
+    let ok = transcode(&opaque_rgba, ImageFormat::Png, &options).unwrap();
+    assert_eq!(ok.format, OutputFormat::Jpeg);
+}
+
+#[test]
+fn hdr_preserve_refuses_and_tonemap_and_deep_sdr_report_expected_discards() {
+    let hdr = make_16bit_png(16, 16, true);
+    let preserve_err = transcode(
+        &hdr,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 16,
+        })
+        .with_hdr_policy(HdrPolicy::Preserve)
+        .with_output(OutputSettings::default_for(OutputFormat::Jpeg)),
+    )
+    .unwrap_err();
+    assert_eq!(preserve_err.kind(), ProcessingErrorKind::UnsupportedColor);
+    assert_eq!(
+        preserve_err.refusal_reason(),
+        Some(RefusalReason::HdrTransfer)
+    );
+
+    let tonemapped = transcode(
+        &hdr,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 16,
+        })
+        .with_hdr_policy(HdrPolicy::ToneMapToSdr(HdrToneMapOptions::default()))
+        .with_output(OutputSettings::default_for(OutputFormat::Jpeg)),
+    )
+    .unwrap();
+    assert_eq!(tonemapped.format, OutputFormat::Jpeg);
+    assert_eq!(tonemapped.report.output_depth, 8);
+    assert!(
+        tonemapped
+            .report
+            .discarded
+            .contains(Discarded::HdrDynamicRange)
+    );
+    assert!(
+        tonemapped
+            .report
+            .discarded
+            .contains(Discarded::PrecisionReduced)
+    );
+
+    let sdr16 = make_16bit_png(16, 16, false);
+    let sdr_out = transcode(
+        &sdr16,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 16,
+        })
+        .with_output(OutputSettings::default_for(OutputFormat::Jpeg)),
+    )
+    .unwrap();
+    assert_eq!(sdr_out.report.input_depth, 16);
+    assert_eq!(sdr_out.report.output_depth, 8);
+    assert!(
+        sdr_out
+            .report
+            .discarded
+            .contains(Discarded::PrecisionReduced)
+    );
+}
+
+#[test]
+fn selective_metadata_preservation_round_trips_exif_and_xmp_through_jpeg() {
+    let src = make_png_with_exif_and_xmp(16, 12);
+
+    // DropAll omits EXIF and XMP and reports them discarded.
+    let dropped = transcode(
+        &src,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 12,
+            height: 16,
+        })
+        .with_output(OutputSettings::default_for(OutputFormat::Jpeg)),
+    )
+    .unwrap();
+    assert!(dropped.report.preserved_metadata.is_empty());
+    assert!(dropped.report.discarded.contains(Discarded::Exif));
+    assert!(dropped.report.discarded.contains(Discarded::Xmp));
+
+    // KeepSafe preserves Artist + XMP rights while stripping non-identity Orientation.
+    let kept = transcode(
+        &src,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 12,
+            height: 16,
+        })
+        .with_metadata_policy(MetadataPolicy::KeepSafe)
+        .with_output(OutputSettings::default_for(OutputFormat::Jpeg)),
+    )
+    .unwrap();
+    assert!(kept.report.preserved_metadata.exif);
+    assert!(kept.report.preserved_metadata.xmp);
+    assert!(!kept.report.discarded.contains(Discarded::Exif));
+    assert!(!kept.report.discarded.contains(Discarded::Xmp));
+
+    // Round-trip inspect confirms upright dimensions (no double rotation!) and preserved EXIF/XMP.
+    let info = inspect(&kept.bytes, ImageFormat::Jpeg, &InspectionLimits::default()).unwrap();
+    assert_eq!(info.width, 12);
+    assert_eq!(info.height, 16);
+    assert!(kept.bytes.windows(8).any(|w| w == b"Ferrisma"));
+    assert!(
+        kept.bytes
+            .windows(23)
+            .any(|w| w == b"Copyright 2026 Ferrisma")
+    );
+}
+
+#[test]
+fn invalid_jpeg_options_and_limits_fail_closed() {
+    let input = make_srgb_png(16, 16, 255);
+    for bad_q in [0u8, 101u8] {
+        let err = transcode(
+            &input,
+            ImageFormat::Png,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 16,
+                height: 16,
+            })
+            .with_output(OutputSettings::Jpeg(
+                JpegOptions::default().with_quality(bad_q),
+            )),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::InvalidOptions);
+    }
+
+    let limit_err = transcode(
+        &input,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 16,
+        })
+        .with_max_output_bytes(64)
+        .with_output(OutputSettings::default_for(OutputFormat::Jpeg)),
+    )
+    .unwrap_err();
+    assert_eq!(limit_err.kind(), ProcessingErrorKind::OutputLimitExceeded);
+
+    let budget_err = transcode(
+        &input,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 16,
+            height: 16,
+        })
+        .with_max_managed_bytes(256)
+        .with_output(OutputSettings::default_for(OutputFormat::Jpeg)),
+    )
+    .unwrap_err();
+    assert_eq!(budget_err.kind(), ProcessingErrorKind::ResourceExhausted);
+}
+
+#[test]
+fn recipe_supports_jpeg_output_overrides_canonical_hash_and_refuses_lossless() {
+    let input = make_srgb_png(32, 32, 255);
+    let engine = Engine::new(Threads::ONE).unwrap();
+
+    // Lossless quality targeting JPEG must be refused before decoding.
+    let lossless_jpeg = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([16]))
+        .formats([OutputFormat::Jpeg])
+        .quality(Quality::Lossless);
+    let err = engine
+        .run(Source::bytes(&input, ImageFormat::Png), &lossless_jpeg)
+        .unwrap_err();
+    assert_eq!(err.kind(), ProcessingErrorKind::InvalidOptions);
+
+    // Unused JPEG override must be refused.
+    let unused_override = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([16]))
+        .formats([OutputFormat::Png])
+        .with_encoder_overrides(EncoderOverrides::default().with_jpeg(JpegOptions::default()));
+    assert_eq!(
+        unused_override.validate().unwrap_err().kind(),
+        ProcessingErrorKind::InvalidOptions
+    );
+
+    // Valid multi-format recipe with JPEG + PNG and deterministic canonical hash.
+    let r1 = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([16]))
+        .formats([OutputFormat::Jpeg, OutputFormat::Png])
+        .quality(Quality::High)
+        .with_encoder_overrides(
+            EncoderOverrides::default().with_jpeg(
+                JpegOptions::default()
+                    .with_quality(84)
+                    .with_scan_mode(JpegScanMode::Progressive),
+            ),
+        );
+    let r2 = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([16]))
+        .formats([OutputFormat::Jpeg, OutputFormat::Png])
+        .quality(Quality::High)
+        .with_encoder_overrides(
+            EncoderOverrides::default().with_jpeg(
+                JpegOptions::default()
+                    .with_quality(84)
+                    .with_scan_mode(JpegScanMode::Baseline),
+            ),
+        );
+    assert_ne!(r1.hash(), r2.hash());
+
+    let out = engine
+        .run(Source::bytes(&input, ImageFormat::Png), &r1)
+        .unwrap();
+    assert_eq!(out.targets.len(), 2);
+    assert_eq!(out.targets[0].format, OutputFormat::Jpeg);
+    assert_eq!(out.targets[1].format, OutputFormat::Png);
+    assert!(out.targets[0].bytes.starts_with(&[0xFF, 0xD8]));
+}
+
+#[test]
+fn cli_transcodes_jpeg_end_to_end() {
+    let dir = std::env::temp_dir().join(format!("ferrisma-jpeg-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let in_path = dir.join("in.png");
+    let out_path = dir.join("out.jpg");
+    std::fs::write(&in_path, make_srgb_png(24, 16, 255)).unwrap();
+
+    let args = vec![
+        "ferrisma".to_owned(),
+        in_path.to_str().unwrap().to_owned(),
+        out_path.to_str().unwrap().to_owned(),
+        "12".to_owned(),
+        "8".to_owned(),
+        "--jpeg-quality=80".to_owned(),
+        "--jpeg-chroma=444".to_owned(),
+        "--jpeg-progressive".to_owned(),
+    ];
+    let code = ferrisma::cli::main(&args, None);
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    let bytes = std::fs::read(&out_path).unwrap();
+    let info = inspect(&bytes, ImageFormat::Jpeg, &InspectionLimits::default()).unwrap();
+    assert_eq!((info.width, info.height), (12, 8));
+    let _ = std::fs::remove_dir_all(&dir);
+}

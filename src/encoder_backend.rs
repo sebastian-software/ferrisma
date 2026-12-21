@@ -346,9 +346,10 @@ pub trait EncoderBackend: Sync {
 }
 
 /// Shared row-order, row-length, completion, and alpha-seen tracker for
-/// built-in output sinks (`WebpSink`, `PngSink`, `JxlSink`, #544).
+/// built-in output sinks (`WebpSink`, `PngSink`, `JpegSink`, `JxlSink`, #544).
 #[cfg(any(
     test,
+    feature = "jpeg-write",
     feature = "webp-write",
     feature = "png-write",
     feature = "jpeg-xl-write"
@@ -373,6 +374,7 @@ pub(crate) struct FrameIntake {
 
 #[cfg(any(
     test,
+    feature = "jpeg-write",
     feature = "webp-write",
     feature = "png-write",
     feature = "jpeg-xl-write"

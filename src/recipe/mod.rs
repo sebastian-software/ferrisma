@@ -39,10 +39,10 @@ use std::time::{Duration, Instant};
 use crate::geometry::{Rect, Size};
 use crate::pipeline::{
     AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, DecoderWork, HdrPolicy,
-    ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
-    MetadataPolicy, OutputFormat, PngCompression, PngOptions, ProcessingError, ProcessingErrorKind,
-    ProcessingReport, ResizeFilter, SharpenOptions, TransformOptions, WebpLossless, WebpLossy,
-    WebpOptions, WorkingPrecision,
+    ImageFormat, InputProfilePolicy, JpegOptions, JpegXlLossless, JpegXlLossy, JpegXlOptions,
+    KernelLevel, MetadataPolicy, OutputFormat, PngCompression, PngOptions, ProcessingError,
+    ProcessingErrorKind, ProcessingReport, ResizeFilter, SharpenOptions, TransformOptions,
+    WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
 };
 
 pub use crate::pipeline::OutputFormat as Format;
@@ -513,12 +513,53 @@ impl Quality {
                     .unwrap_or_else(|| self.resolve_webp(density)),
             ),
             OutputFormat::Png => OutputSettings::Png(overrides.png.clone().unwrap_or_default()),
+            OutputFormat::Jpeg => OutputSettings::Jpeg(
+                overrides
+                    .jpeg
+                    .clone()
+                    .unwrap_or_else(|| self.resolve_jpeg(density)),
+            ),
             OutputFormat::JpegXl => OutputSettings::JpegXl(
                 overrides
                     .jpeg_xl
                     .clone()
                     .unwrap_or_else(|| self.resolve_jxl(density)),
             ),
+        }
+    }
+
+    fn resolve_jpeg(self, density: u8) -> JpegOptions {
+        match self {
+            Self::Low => JpegOptions::default()
+                .with_quality(match density {
+                    0 | 1 => 72,
+                    2 => 62,
+                    _ => 56,
+                })
+                .with_chroma(ChromaSubsampling::Yuv420),
+            Self::Medium => JpegOptions::default()
+                .with_quality(match density {
+                    0 | 1 => 82,
+                    2 => 75,
+                    _ => 70,
+                })
+                .with_chroma(ChromaSubsampling::Yuv420),
+            Self::High => JpegOptions::default()
+                .with_quality(match density {
+                    0 | 1 => 90,
+                    2 => 84,
+                    _ => 78,
+                })
+                .with_chroma(if density <= 1 {
+                    ChromaSubsampling::Yuv444
+                } else {
+                    ChromaSubsampling::Yuv420
+                }),
+            // `Recipe::validate` refuses `Quality::Lossless` on JPEG outputs;
+            // keep a high-fidelity fallback if `resolve_settings` is called directly.
+            Self::Lossless => JpegOptions::default()
+                .with_quality(100)
+                .with_chroma(ChromaSubsampling::Yuv444),
         }
     }
 
@@ -624,6 +665,7 @@ pub struct EncoderOverrides {
     pub(crate) avif: Option<AvifOptions>,
     pub(crate) webp: Option<WebpOptions>,
     pub(crate) png: Option<PngOptions>,
+    pub(crate) jpeg: Option<JpegOptions>,
     pub(crate) jpeg_xl: Option<JpegXlOptions>,
 }
 
@@ -664,6 +706,19 @@ impl EncoderOverrides {
     #[must_use]
     pub fn with_png(mut self, options: PngOptions) -> Self {
         self.png = Some(options);
+        self
+    }
+
+    /// Native JPEG encoder override, if set.
+    #[must_use]
+    pub fn jpeg(&self) -> Option<&JpegOptions> {
+        self.jpeg.as_ref()
+    }
+
+    /// Override JPEG output with native [`JpegOptions`].
+    #[must_use]
+    pub fn with_jpeg(mut self, options: JpegOptions) -> Self {
+        self.jpeg = Some(options);
         self
     }
 
@@ -1329,6 +1384,24 @@ impl Recipe {
                     OutputFormat::Avif => emitted.avif = true,
                     OutputFormat::WebP => emitted.webp = true,
                     OutputFormat::Png => emitted.png = true,
+                    OutputFormat::Jpeg => {
+                        emitted.jpeg = true;
+                        if self.encoder_overrides.jpeg.is_none() {
+                            for &(target_width, _) in &widths {
+                                let eff = variant
+                                    .quality_overrides
+                                    .get(&target_width)
+                                    .copied()
+                                    .unwrap_or(variant.quality);
+                                if eff == Quality::Lossless {
+                                    return Err(ProcessingError::new(
+                                        ProcessingErrorKind::InvalidOptions,
+                                        "Quality::Lossless is not supported for OutputFormat::Jpeg; use PNG, WebP, JPEG XL, or AVIF for lossless output",
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     OutputFormat::JpegXl => emitted.jpeg_xl = true,
                 }
             }
@@ -1543,9 +1616,14 @@ struct EmittedFormats {
     avif: bool,
     webp: bool,
     png: bool,
+    jpeg: bool,
     jpeg_xl: bool,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "validates native encoder overrides for all five output formats in one place"
+)]
 fn validate_encoder_overrides(
     overrides: &EncoderOverrides,
     emitted: EmittedFormats,
@@ -1639,6 +1717,20 @@ fn validate_encoder_overrides(
             return Err(ProcessingError::new(
                 ProcessingErrorKind::InvalidOptions,
                 "PNG compression level must be in 0..=9",
+            ));
+        }
+    }
+    if let Some(jpeg) = &overrides.jpeg {
+        if !emitted.jpeg {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "JPEG encoder override is set, but no recipe variant emits OutputFormat::Jpeg",
+            ));
+        }
+        if jpeg.quality() == 0 || jpeg.quality() > 100 {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                "JPEG quality must be in 1..=100",
             ));
         }
     }
