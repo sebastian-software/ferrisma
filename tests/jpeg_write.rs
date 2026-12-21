@@ -721,6 +721,89 @@ fn recipe_mixed_jpeg_and_jxl_accounts_for_jxl_codec_reservation() {
 }
 
 #[test]
+fn recipe_parallel_resize_retries_sequentially_before_fallback() {
+    use ferrisma::pipeline::ResizeFilter;
+    use ferrisma::recipe::RecipeLimits;
+
+    // Exact reproduction of Astra round-4 P2 finding 1:
+    // 1024x1024 RGB8 -> 512x512, Area, two High JPEG targets, 8 threads,
+    // 6,230,000 B budget. Parallel 8-thread resize scratch exceeds the budget
+    // while sequential 1-thread resize into the shared frame fits cleanly.
+    let input = make_srgb_rgb_png(1024, 1024);
+    let recipe = Recipe::new()
+        .variant(Crop::full())
+        .layout(Layout::widths([512]))
+        .formats([OutputFormat::Jpeg, OutputFormat::Jpeg])
+        .quality(Quality::High)
+        .with_filter(ResizeFilter::Area)
+        .with_limits(RecipeLimits::default().with_max_managed_bytes(6_230_000));
+
+    let engine = Engine::new(Threads::Count(std::num::NonZeroUsize::new(8).unwrap())).unwrap();
+    let out = engine
+        .run(Source::bytes(&input, ImageFormat::Png), &recipe)
+        .unwrap();
+    assert_eq!(out.targets.len(), 2);
+    assert_eq!(out.report.shared_intermediates_materialized, 1);
+    assert!(out.report.peak_managed_bytes <= 6_230_000);
+    assert_eq!(out.targets[0].bytes, out.targets[1].bytes);
+}
+
+#[cfg(feature = "jpeg-xl-write")]
+#[test]
+fn recipe_mixed_depth_and_opaque_rgba_jpeg_jxl_share_at_exact_sequential_peak() {
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+
+    // Exact reproductions of Astra round-4 P2 findings 2 & 3:
+    // 1) RGB16 512x512 -> 256x256 mixed-depth (SharedLinearF32) High JPEG + JXL:
+    //    `out_row` is dropped before `finish()`, so the finish peak must not add
+    //    `linear_row_bytes`.
+    // 2) Opaque RGBA 403x302 (`alpha == 255`) High JPEG + JXL:
+    //    JXL finish uses the opaque 3-channel codec model rather than the 4-channel
+    //    alpha model, matching the actual 33,142,120 B sequential peak.
+    let rgb16 = make_16bit_png(512, 512, false);
+    let opaque_rgba = make_srgb_png(403, 302, 255);
+    let engine_1t = Engine::new(Threads::ONE).unwrap();
+    let engine_2t = Engine::new(Threads::Count(std::num::NonZeroUsize::new(2).unwrap())).unwrap();
+
+    for (input, width) in [(&rgb16, 256_u32), (&opaque_rgba, 403_u32)] {
+        let base_recipe = Recipe::new()
+            .variant(Crop::full())
+            .layout(Layout::widths([width]))
+            .formats([OutputFormat::Jpeg, OutputFormat::JpegXl])
+            .quality(Quality::High);
+        let seq = engine_1t
+            .run(Source::bytes(input, ImageFormat::Png), &base_recipe)
+            .unwrap();
+        assert_eq!(seq.report.shared_intermediates_materialized, 1);
+
+        let tight_limit = seq.report.peak_managed_bytes;
+        let tight_recipe = base_recipe
+            .clone()
+            .with_limits(RecipeLimits::default().with_max_managed_bytes(tight_limit));
+
+        let single_2t = engine_2t
+            .run(Source::bytes(input, ImageFormat::Png), &tight_recipe)
+            .unwrap();
+        assert_eq!(single_2t.report.shared_intermediates_materialized, 1);
+        assert!(single_2t.report.peak_managed_bytes <= tight_limit);
+        assert_eq!(single_2t.targets[0].bytes, seq.targets[0].bytes);
+        assert_eq!(single_2t.targets[1].bytes, seq.targets[1].bytes);
+
+        let items = [
+            RecipeBatchItem::new(Source::bytes(input, ImageFormat::Png), &tight_recipe),
+            RecipeBatchItem::new(Source::bytes(input, ImageFormat::Png), &tight_recipe),
+        ];
+        for res in engine_2t.run_batch(&items) {
+            let out = res.unwrap();
+            assert_eq!(out.report.shared_intermediates_materialized, 1);
+            assert!(out.report.peak_managed_bytes <= tight_limit);
+            assert_eq!(out.targets[0].bytes, seq.targets[0].bytes);
+            assert_eq!(out.targets[1].bytes, seq.targets[1].bytes);
+        }
+    }
+}
+
+#[test]
 fn cli_transcodes_jpeg_end_to_end() {
     let dir = std::env::temp_dir().join(format!("ferrisma-jpeg-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

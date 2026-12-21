@@ -471,6 +471,7 @@ pub(crate) fn run_recipe_batch(
                                         &active.groups,
                                         &active.planned,
                                         active.transparent,
+                                        active.transparent && cached.has_non_opaque_alpha(),
                                         active.recipe,
                                         cached.supports_identity_bypass(),
                                         cached.buffer_bytes(),
@@ -1080,6 +1081,12 @@ pub(crate) fn run_recipe_batch(
                                             };
                                             match outcome {
                                                 MaterializeOutcome::Materialized(frame) => {
+                                                    let actual_alpha = active.transparent
+                                                        && cached_opt
+                                                            .as_ref()
+                                                            .is_some_and(|c| {
+                                                                c.has_non_opaque_alpha()
+                                                            });
                                                     if is_last_group {
                                                         release_cached(&mut cached_opt);
                                                     }
@@ -1088,6 +1095,7 @@ pub(crate) fn run_recipe_batch(
                                                             group,
                                                             &active.planned,
                                                             active.transparent,
+                                                            actual_alpha,
                                                         )?;
                                                     let count = ordered_targets.len();
                                                     let mut frame_opt = Some(frame);
@@ -2481,13 +2489,20 @@ fn resolve_kernels_and_level(
 }
 
 /// Return `(intake_bytes, total_bytes)` reserved by a target's encoder sink:
-/// `intake_bytes` is held while reading rows (alongside any shared frame), and
-/// `total_bytes` is the peak held during `finish()` (after the last consumer
-/// releases its `Arc<SharedResizedFrame>`).
-#[allow(clippy::too_many_lines)]
+/// `intake_bytes` is held while reading rows (alongside any shared frame and
+/// linear quantization row), and `total_bytes` is the target's overall peak
+/// (the max of `intake_bytes` and the `finish()` reservation after the
+/// linear quantization row is dropped and, for the final consumer, after the
+/// last `Arc<SharedResizedFrame>` is dropped).
+#[allow(
+    clippy::too_many_lines,
+    unused_variables,
+    reason = "`transparent` is only read when `jpeg-xl-write` or `avif-write` is enabled"
+)]
 fn target_sink_reservation_split(
     target: &PlannedTarget,
     transparent: bool,
+    actual_alpha: bool,
     is_linear_shared: bool,
 ) -> Result<(usize, usize), Error> {
     let width = usize::try_from(target.target_size.width).map_err(|_| Error::GeometryOverflow)?;
@@ -2526,7 +2541,7 @@ fn target_sink_reservation_split(
                     crate::jxl_sink::lossless_codec_reservation_bytes_for_frame(
                         width,
                         height,
-                        transparent,
+                        actual_alpha,
                         target.output_depth,
                         sink_frame_bytes,
                     )?
@@ -2535,7 +2550,7 @@ fn target_sink_reservation_split(
                     crate::jxl_sink::lossy_codec_reservation_bytes_for_frame(
                         width,
                         height,
-                        transparent,
+                        actual_alpha,
                         target.output_depth,
                         sink_frame_bytes,
                     )?
@@ -2582,7 +2597,7 @@ fn target_sink_reservation_split(
                 .ok_or(Error::GeometryOverflow)?;
             let extra = pixels
                 .checked_add(chroma)
-                .and_then(|n| n.checked_add(if transparent { pixels } else { 0 }))
+                .and_then(|n| n.checked_add(if actual_alpha { pixels } else { 0 }))
                 .ok_or(Error::GeometryOverflow)?;
             (frame_bytes, extra)
         }
@@ -2597,19 +2612,22 @@ fn target_sink_reservation_split(
     let intake = intake_bytes
         .checked_add(linear_row_bytes)
         .ok_or(Error::GeometryOverflow)?;
-    let total = intake_bytes
+    // `encode_from_shared` releases the linear quantization row (`out_row`)
+    // before `finish_output_sink`, so `linear_row_bytes` and `finish_extra_bytes`
+    // are never live simultaneously.
+    let finish_peak = intake_bytes
         .checked_add(finish_extra_bytes)
-        .and_then(|n| n.checked_add(linear_row_bytes))
         .ok_or(Error::GeometryOverflow)?;
-    Ok((intake, total))
+    Ok((intake, intake.max(finish_peak)))
 }
 
 fn target_sink_reservation_bytes(
     target: &PlannedTarget,
     transparent: bool,
+    actual_alpha: bool,
     is_linear_shared: bool,
 ) -> Result<usize, Error> {
-    Ok(target_sink_reservation_split(target, transparent, is_linear_shared)?.1)
+    Ok(target_sink_reservation_split(target, transparent, actual_alpha, is_linear_shared)?.1)
 }
 
 /// Order sequential consumers lightest-first so the consumer with the largest
@@ -2619,11 +2637,17 @@ fn ordered_sequential_consumers(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     transparent: bool,
+    actual_alpha: bool,
 ) -> Result<Vec<usize>, Error> {
     let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
     let mut keyed = Vec::with_capacity(group.target_indices.len());
     for (pos, &idx) in group.target_indices.iter().enumerate() {
-        let total = target_sink_reservation_bytes(&planned[idx], transparent, is_linear_shared)?;
+        let total = target_sink_reservation_bytes(
+            &planned[idx],
+            transparent,
+            actual_alpha,
+            is_linear_shared,
+        )?;
         keyed.push((total, pos, idx));
     }
     keyed.sort_unstable_by_key(|&(total, pos, _)| (total, pos));
@@ -2636,6 +2660,7 @@ fn shared_encode_peak_bytes(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     transparent: bool,
+    actual_alpha: bool,
     shared_bytes: usize,
     max_concurrent_consumers: usize,
 ) -> Result<usize, Error> {
@@ -2645,6 +2670,7 @@ fn shared_encode_peak_bytes(
         entries.push(target_sink_reservation_split(
             &planned[idx],
             transparent,
+            actual_alpha,
             is_linear_shared,
         )?);
     }
@@ -2797,6 +2823,7 @@ fn top_k_consumer_sink_bytes(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     transparent: bool,
+    actual_alpha: bool,
     max_concurrent: usize,
 ) -> Result<usize, Error> {
     let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
@@ -2805,6 +2832,7 @@ fn top_k_consumer_sink_bytes(
         sinks.push(target_sink_reservation_bytes(
             &planned[idx],
             transparent,
+            actual_alpha,
             is_linear_shared,
         )?);
     }
@@ -2846,6 +2874,7 @@ fn effective_dag_workers(
     groups: &[GeometryGroup],
     planned: &[PlannedTarget],
     transparent: bool,
+    actual_alpha: bool,
     recipe: &Recipe,
     supports_identity_bypass: bool,
     cached_bytes: usize,
@@ -2869,7 +2898,8 @@ fn effective_dag_workers(
         let shared_headroom = available_bytes.saturating_add(cached_bytes);
         let max_k = requested_workers.min(group.target_indices.len());
         for k in (2..=max_k).rev() {
-            let concurrent_sinks = top_k_consumer_sink_bytes(group, planned, transparent, k)?;
+            let concurrent_sinks =
+                top_k_consumer_sink_bytes(group, planned, transparent, actual_alpha, k)?;
             let fits_shared = shared > 0
                 && shared.saturating_add(resize_bytes) <= available_bytes
                 && shared.saturating_add(concurrent_sinks) <= shared_headroom;
@@ -2905,6 +2935,7 @@ fn effective_dag_workers(
             all_sinks.push(target_sink_reservation_bytes(
                 &planned[idx],
                 transparent,
+                actual_alpha,
                 is_linear_shared,
             )?);
         }
@@ -2955,6 +2986,7 @@ fn materialize_shared_frame(
         .checked_mul(height)
         .ok_or(Error::GeometryOverflow)?;
 
+    let actual_alpha = transparent && cached.has_non_opaque_alpha();
     let mut view = CachedRegionView::new(cached);
     let mut graph = Graph::new();
     let input = graph.decoded_source(size, view.info().pixel_format(), view.info().semantics())?;
@@ -2983,6 +3015,7 @@ fn materialize_shared_frame(
                 group,
                 planned,
                 transparent,
+                actual_alpha,
                 bytes,
                 max_concurrent_consumers,
             )?;
@@ -3023,16 +3056,17 @@ fn materialize_shared_frame(
             );
             let (kernels, kernel_level, kernel_level_reason) =
                 resolve_kernels_and_level(recipe, effective_precision)?;
-            let processed = match effective_precision {
-                WorkingPrecision::F32 => execute_fast_with_transfer(
+            let run_f32_resize = |threads: usize, shared_buf: &mut TrackedSharedPixels| {
+                let mut resize_view = CachedRegionView::new(cached);
+                execute_fast_with_transfer(
                     &graph,
                     finished,
                     input,
-                    &mut view,
+                    &mut resize_view,
                     request_rect,
                     budget,
                     &kernels,
-                    resize_threads,
+                    threads,
                     depth,
                     output_transfer,
                     recipe.sharpen,
@@ -3052,7 +3086,18 @@ fn materialize_shared_frame(
                         }
                         Ok(())
                     },
-                ),
+                )
+            };
+            let processed = match effective_precision {
+                WorkingPrecision::F32 => match run_f32_resize(resize_threads, &mut shared_buf) {
+                    // Parallel resize allocates per-worker scratch buffers; if
+                    // that pushes past a tight budget, retry sequentially on
+                    // the already-allocated shared frame before falling back.
+                    Err(Error::BudgetExceeded { .. }) if resize_threads > 1 => {
+                        run_f32_resize(1, &mut shared_buf)
+                    }
+                    other => other,
+                },
                 WorkingPrecision::F64Reference => execute_quality_with_transfer(
                     &graph,
                     finished,
@@ -3123,6 +3168,7 @@ fn materialize_shared_frame(
                 group,
                 planned,
                 transparent,
+                actual_alpha,
                 bytes,
                 max_concurrent_consumers,
             )?;
@@ -3448,10 +3494,12 @@ fn execute_cached_targets(
 ) -> Result<(Vec<TargetOutput>, Arc<SharedIntermediateTracker>), ProcessingError> {
     let groups = build_geometry_groups(planned, &cached, recipe.precision, recipe.sharpen);
     let tracker = Arc::new(SharedIntermediateTracker::new());
+    let actual_alpha = transparent && cached.has_non_opaque_alpha();
     let workers = effective_dag_workers(
         &groups,
         planned,
         transparent,
+        actual_alpha,
         recipe,
         cached.supports_identity_bypass(),
         cached.buffer_bytes(),
@@ -3539,8 +3587,12 @@ fn execute_cached_targets(
                                 // before encoding the largest group's targets.
                                 cached_opt = None;
                             }
-                            let ordered_targets =
-                                ordered_sequential_consumers(group, planned, transparent)?;
+                            let ordered_targets = ordered_sequential_consumers(
+                                group,
+                                planned,
+                                transparent,
+                                actual_alpha,
+                            )?;
                             let count = ordered_targets.len();
                             let mut frame_opt = Some(frame);
                             for (consumer_pos, target_idx) in
@@ -4288,6 +4340,7 @@ struct CachedRegion {
     pixels: CachedPixels,
     deferred: Option<Arc<dyn RowConversion>>,
     decode_report: DecodeReport,
+    has_non_opaque_alpha: bool,
 }
 
 impl CachedRegion {
@@ -4301,6 +4354,10 @@ impl CachedRegion {
     fn supports_identity_bypass(&self) -> bool {
         self.deferred.is_none()
             && self.info.semantics().color == crate::color::ColorEncoding::Cicp([1, 13, 0, 1])
+    }
+
+    fn has_non_opaque_alpha(&self) -> bool {
+        self.has_non_opaque_alpha
     }
 
     fn decode_once(
@@ -4332,6 +4389,7 @@ impl CachedRegion {
         };
 
         let mut expected_y = region.y;
+        let mut has_non_opaque_alpha = info.layout.has_alpha() && channels != 4;
         let decode_report = source.read_region(region, budget, &mut |y, row| {
             if y != expected_y || y >= region.bottom() {
                 return Err(Error::IncompleteDecoderOutput);
@@ -4345,11 +4403,27 @@ impl CachedRegion {
                     if src.len() != row_stride {
                         return Err(Error::IncompleteDecoderOutput);
                     }
+                    if !has_non_opaque_alpha
+                        && channels == 4
+                        && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
+                    {
+                        has_non_opaque_alpha = true;
+                    }
                     buf.as_mut_slice()[start..end].copy_from_slice(src);
                 }
                 (CachedPixels::F32(buf), DecodedRow::F32(src)) => {
                     if src.len() != row_stride {
                         return Err(Error::IncompleteDecoderOutput);
+                    }
+                    if !has_non_opaque_alpha
+                        && channels == 4
+                        && src
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .any(|px| px[3].to_bits() != 1.0_f32.to_bits())
+                    {
+                        has_non_opaque_alpha = true;
                     }
                     buf.as_mut_slice()[start..end].copy_from_slice(src);
                 }
@@ -4370,6 +4444,7 @@ impl CachedRegion {
             pixels,
             deferred,
             decode_report,
+            has_non_opaque_alpha,
         })
     }
 }
