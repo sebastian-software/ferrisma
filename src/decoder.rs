@@ -151,7 +151,7 @@ pub(crate) struct CodecWork {
 impl CodecWork {
     /// A codec that reconstructs the whole stored frame for every request.
     #[cfg_attr(
-        not(any(feature = "jpeg-xl-read", feature = "avif-read")),
+        not(any(feature = "png-read", feature = "jpeg-xl-read", feature = "avif-read")),
         allow(dead_code, reason = "used by the full-frame codec adapters")
     )]
     pub(crate) fn full_frame(request: Rect, size: Size) -> Self {
@@ -220,6 +220,7 @@ impl DecodeReport {
         not(any(
             feature = "jpeg-read",
             feature = "webp-read",
+            feature = "png-read",
             feature = "jpeg-xl-read",
             feature = "avif-read"
         )),
@@ -299,13 +300,14 @@ pub(crate) enum XmpPacket<'a> {
         not(any(
             feature = "jpeg-read",
             feature = "webp-read",
+            feature = "png-read",
             feature = "jpeg-xl-read",
             feature = "avif-read"
         )),
         allow(dead_code, reason = "constructed by codec adapters")
     )]
     Borrowed(&'a [u8]),
-    #[cfg(feature = "jpeg-xl-read")]
+    #[cfg(any(feature = "jpeg-xl-read", feature = "png-read"))]
     Owned(crate::memory::ManagedBuffer<u8>),
 }
 
@@ -315,7 +317,7 @@ impl std::ops::Deref for XmpPacket<'_> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Borrowed(bytes) => bytes,
-            #[cfg(feature = "jpeg-xl-read")]
+            #[cfg(any(feature = "jpeg-xl-read", feature = "png-read"))]
             Self::Owned(buffer) => buffer.as_slice(),
         }
     }

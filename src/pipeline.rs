@@ -22,6 +22,8 @@ use crate::jxl_sink::JxlSink;
 use crate::memory::{ExternalReservation, MemoryBudget};
 use crate::orientation::OrientedSource;
 use crate::output_depth::OutputRow;
+#[cfg(feature = "png-write")]
+use crate::png_sink::PngSink;
 use crate::quality_execute::execute_quality_with_transfer;
 #[cfg(feature = "webp-write")]
 use crate::webp_sink::WebpSink;
@@ -87,6 +89,9 @@ pub enum OutputFormat {
     Avif,
     /// Still WebP; requires `webp-write` or a WebP backend.
     WebP,
+    /// Still PNG (ISO/IEC 15948:2025, 8- or 16-bit lossless, SDR sRGB or HDR
+    /// `cICP`+`cLLI`+`mDCV`, ADR-0050); requires `png-write`.
+    Png,
     /// A raw JPEG XL codestream (ADR-0039); requires `jpeg-xl-write`.
     JpegXl,
 }
@@ -393,6 +398,87 @@ impl Default for WebpOptions {
     }
 }
 
+/// Compression preset or explicit DEFLATE level for PNG output
+/// ([`PngOptions::compression`], ADR-0050).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PngCompression {
+    /// Ultra-fast single-block PNG-tuned Huffman + zero-RLE (`fdeflate`).
+    Fastest,
+    /// Fast DEFLATE (`zlib-rs` level 1).
+    Fast,
+    /// Balanced speed and file size (`zlib-rs` level 6, default).
+    #[default]
+    Balanced,
+    /// Maximum standard DEFLATE compression (`zlib-rs` level 9).
+    Best,
+    /// Explicit DEFLATE compression level (`0..=9` via `zlib-rs`); values
+    /// above 9 are refused before decoding.
+    Level(u8),
+}
+
+/// Scanline filter strategy for PNG output ([`PngOptions::filter`], ADR-0050).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PngFilter {
+    /// Per-row minimum sum-of-absolute-differences heuristic across all five
+    /// PNG filter types (default).
+    #[default]
+    Adaptive,
+    /// Filter 0 (None).
+    None,
+    /// Filter 1 (Sub).
+    Sub,
+    /// Filter 2 (Up).
+    Up,
+    /// Filter 3 (Average).
+    Average,
+    /// Filter 4 (Paeth).
+    Paeth,
+}
+
+/// Settings for the built-in still PNG encoder (`ferrisma-png`, ADR-0050).
+///
+/// PNG is strictly lossless; compression and filter settings affect encode
+/// speed and file size without altering decoded pixel values.
+///
+/// ```
+/// use ferrisma::pipeline::{BitDepth, OutputSettings, PngCompression, PngFilter, PngOptions};
+///
+/// let png = OutputSettings::Png(
+///     PngOptions::default()
+///         .with_compression(PngCompression::Fastest)
+///         .with_filter(PngFilter::Sub)
+///         .with_depth(BitDepth::Exact(8)),
+/// );
+/// assert!(matches!(png, OutputSettings::Png(ref opts) if opts.compression() == PngCompression::Fastest));
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PngOptions {
+    compression: PngCompression,
+    filter: PngFilter,
+    depth: BitDepth,
+}
+
+impl PngOptions {
+    setting!(
+        /// DEFLATE compression preset or level; default [`PngCompression::Balanced`].
+        compression, with_compression: PngCompression
+    );
+    setting!(
+        /// Scanline filter strategy; default [`PngFilter::Adaptive`].
+        filter, with_filter: PngFilter
+    );
+    setting!(
+        /// PNG bit depth: [`BitDepth::FollowInput`] (the default) writes 8-bit
+        /// for 1–8-bit inputs and promotes 9–16-bit inputs losslessly to
+        /// 16-bit PNG; [`BitDepth::Exact`] accepts `8` or `16` and refuses
+        /// any other depth before decoding.
+        depth, with_depth: BitDepth
+    );
+}
+
 /// Settings for the built-in AVIF writer, libavif with its AOM encoder
 /// (ADR-0037), on libavif's own scales (ADR-0043 D4). The defaults are those
 /// of the original tool, `avifenc` of the pinned libavif 1.4.2 (ADR-0037,
@@ -492,6 +578,8 @@ pub enum OutputSettings {
     Avif(AvifOptions),
     /// Still WebP through the built-in libwebp encoder or a WebP backend.
     WebP(WebpOptions),
+    /// Still PNG through the built-in `ferrisma-png` encoder (ADR-0050).
+    Png(PngOptions),
     /// A JPEG XL codestream through the built-in libjxl encoder.
     JpegXl(JpegXlOptions),
 }
@@ -503,6 +591,7 @@ impl OutputSettings {
         match self {
             Self::Avif(_) => OutputFormat::Avif,
             Self::WebP(_) => OutputFormat::WebP,
+            Self::Png(_) => OutputFormat::Png,
             Self::JpegXl(_) => OutputFormat::JpegXl,
         }
     }
@@ -513,6 +602,7 @@ impl OutputSettings {
         match format {
             OutputFormat::Avif => Self::Avif(AvifOptions::default()),
             OutputFormat::WebP => Self::WebP(WebpOptions::default()),
+            OutputFormat::Png => Self::Png(PngOptions::default()),
             OutputFormat::JpegXl => Self::JpegXl(JpegXlOptions::default()),
         }
     }
@@ -521,6 +611,7 @@ impl OutputSettings {
     pub(crate) fn requested_depth(&self) -> Option<u8> {
         match self {
             Self::Avif(avif) => avif.depth.requested(),
+            Self::Png(png) => png.depth.requested(),
             Self::JpegXl(jpeg_xl) => jpeg_xl.depth().requested(),
             Self::WebP(_) => None,
         }
@@ -543,6 +634,8 @@ pub enum ImageFormat {
     Jpeg,
     /// Still WebP; requires `webp-read`.
     WebP,
+    /// Still PNG (ISO/IEC 15948:2025, ADR-0050); requires `png-read`.
+    Png,
     /// JPEG XL; requires `jpeg-xl-read` (the workspace libjxl-rs reader).
     JpegXl,
     /// Still AVIF; requires `avif-read`.
@@ -1869,7 +1962,12 @@ pub(crate) fn open_source<'a>(
     avif_decoder: AvifDecoder,
     allow_hdr: bool,
 ) -> Result<Box<dyn DecodeSource + 'a>, ProcessingError> {
-    #[cfg(not(any(feature = "avif-read", feature = "webp-read", feature = "jpeg-xl-read")))]
+    #[cfg(not(any(
+        feature = "avif-read",
+        feature = "webp-read",
+        feature = "png-read",
+        feature = "jpeg-xl-read"
+    )))]
     let _ = max_pixels;
     #[cfg(not(feature = "avif-read"))]
     let _ = avif_decoder;
@@ -1903,6 +2001,22 @@ pub(crate) fn open_source<'a>(
                 Err(ProcessingError::new(
                     ProcessingErrorKind::FeatureDisabled,
                     "enable the webp-read Cargo feature",
+                ))
+            }
+        }
+        ImageFormat::Png => {
+            #[cfg(feature = "png-read")]
+            {
+                Ok(Box::new(crate::codecs::png::PngSource::new_bounded(
+                    bytes, max_pixels,
+                )?))
+            }
+            #[cfg(not(feature = "png-read"))]
+            {
+                let _ = bytes;
+                Err(ProcessingError::new(
+                    ProcessingErrorKind::FeatureDisabled,
+                    "enable the png-read Cargo feature",
                 ))
             }
         }
@@ -1953,6 +2067,7 @@ pub(crate) fn decoder_backend(format: ImageFormat, avif_decoder: AvifDecoder) ->
     match format {
         ImageFormat::Jpeg => "libjpeg-turbo",
         ImageFormat::WebP => "libwebp",
+        ImageFormat::Png => "ferrisma-png",
         ImageFormat::JpegXl => "libjxl",
         ImageFormat::Avif => match avif_decoder {
             AvifDecoder::Dav1d => "libavif/dav1d",
@@ -2098,13 +2213,16 @@ fn inspect_headers(
             "compressed image exceeds max_input_bytes",
         ));
     }
-    if !matches!(format, ImageFormat::Jpeg | ImageFormat::WebP) {
+    if !matches!(
+        format,
+        ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Png
+    ) {
         return Err(ProcessingError::new(
             ProcessingErrorKind::UnsupportedInput,
-            "header inspection supports JPEG and WebP",
+            "header inspection supports JPEG, WebP and PNG",
         ));
     }
-    // Header inspection reads JPEG and WebP only; no AV1 decoder runs.
+    // Header inspection reads JPEG, WebP and PNG only; no AV1 decoder runs.
     let source = open_source(
         encoded,
         format,
@@ -2124,7 +2242,10 @@ fn inspect_headers(
         stored_height: stored.height,
         width: display.width,
         height: display.height,
-        has_alpha: info.layout == crate::decoder::ChannelLayout::Rgba,
+        has_alpha: matches!(
+            info.layout,
+            crate::decoder::ChannelLayout::Rgba | crate::decoder::ChannelLayout::GrayAlpha
+        ),
         rendered_icc: info.rendered_icc.clone(),
         rendered_cicp: info.rendered_cicp.map(Cicp::from_codes),
     })
@@ -2286,6 +2407,8 @@ pub(crate) struct FinishedEncode {
 pub(crate) enum Sink<'b> {
     #[cfg(feature = "webp-write")]
     WebP(Box<WebpSink>),
+    #[cfg(feature = "png-write")]
+    Png(Box<PngSink>),
     #[cfg(feature = "jpeg-xl-write")]
     JpegXl(Box<JxlSink>),
     Backend {
@@ -2304,6 +2427,8 @@ impl Sink<'_> {
         match (self, row) {
             #[cfg(feature = "webp-write")]
             (Self::WebP(sink), OutputRow::U8(row)) => sink.write_row(y, row),
+            #[cfg(feature = "png-write")]
+            (Self::Png(sink), row) => sink.write_output_row(y, row),
             #[cfg(feature = "jpeg-xl-write")]
             (Self::JpegXl(sink), row) => sink.write_output_row(y, row),
             (
@@ -2334,6 +2459,8 @@ impl Sink<'_> {
             Self::Backend { .. } => error.into(),
             #[cfg(feature = "webp-write")]
             Self::WebP(_) => error.into(),
+            #[cfg(feature = "png-write")]
+            Self::Png(_) => error.into(),
             #[cfg(feature = "jpeg-xl-write")]
             Self::JpegXl(_) => error.into(),
         }
@@ -2347,6 +2474,17 @@ impl Sink<'_> {
                 Ok(FinishedEncode {
                     image,
                     encoder_threads: threads,
+                    is_builtin: true,
+                    actual_has_alpha: Some(has_alpha),
+                    jxl_codec_internal_bytes: None,
+                })
+            }
+            #[cfg(feature = "png-write")]
+            Self::Png(sink) => {
+                let (image, has_alpha) = sink.finish()?;
+                Ok(FinishedEncode {
+                    image,
+                    encoder_threads: PngSink::MAX_THREADS,
                     is_builtin: true,
                     actual_has_alpha: Some(has_alpha),
                     jxl_codec_internal_bytes: None,
@@ -2405,6 +2543,7 @@ pub(crate) fn encoder_backend_name(
         match format {
             OutputFormat::Avif => "libavif/aom",
             OutputFormat::WebP => "libwebp",
+            OutputFormat::Png => "ferrisma-png",
             OutputFormat::JpegXl => "libjxl",
         },
         EncoderBackend::name,
@@ -2440,6 +2579,25 @@ pub(crate) fn open_output_sink<'b>(
                     Err(ProcessingError::new(
                         ProcessingErrorKind::FeatureDisabled,
                         "enable the webp-write Cargo feature",
+                    ))
+                }
+            }
+            OutputFormat::Png => {
+                #[cfg(feature = "png-write")]
+                {
+                    Ok(Sink::Png(Box::new(PngSink::new(
+                        request.target_size,
+                        request.options,
+                        request.output_depth,
+                        request.transparent,
+                        request.hdr_output,
+                    )?)))
+                }
+                #[cfg(not(feature = "png-write"))]
+                {
+                    Err(ProcessingError::new(
+                        ProcessingErrorKind::FeatureDisabled,
+                        "enable the png-write Cargo feature",
                     ))
                 }
             }
@@ -2739,6 +2897,8 @@ pub(crate) fn admitted_output_depths(
 ) -> &[u8] {
     match (backend, output_format) {
         (Some(backend), _) => backend.row_depths(),
+        // PNG admits 8 and 16 bits (ADR-0050).
+        (None, OutputFormat::Png) => &[crate::output_depth::EIGHT, crate::output_depth::MAX_DEPTH],
         // cjxl's integer depths (ADR-0021 amendment of 2026-11-15).
         (None, OutputFormat::JpegXl) => &[8, 9, 10, 11, 12, 13, 14, 15, 16],
         // WebP is 8-bit by its format.
@@ -2767,8 +2927,15 @@ pub(crate) fn resolve_output_depth_for_hdr(
     backend: Option<&dyn EncoderBackend>,
     hdr_preserve: bool,
 ) -> Result<u8, ProcessingError> {
+    let resolve_depth = |req: Option<u8>, depth: u8| {
+        if output_format == OutputFormat::Png && backend.is_none() {
+            crate::output_depth::resolve_preserving(req, depth, admitted)
+        } else {
+            crate::output_depth::resolve(req, depth, admitted)
+        }
+    };
     if !hdr_preserve {
-        return crate::output_depth::resolve(requested, input_depth, admitted).map_err(|_| {
+        return resolve_depth(requested, input_depth).map_err(|_| {
             ProcessingError::new(
                 ProcessingErrorKind::InvalidOptions,
                 "the requested output depth is not one this encoder writes",
@@ -2779,7 +2946,7 @@ pub(crate) fn resolve_output_depth_for_hdr(
     let supports_hdr = match backend {
         Some(backend) => backend.supports_hdr_output(),
         None => match output_format {
-            OutputFormat::JpegXl => true,
+            OutputFormat::JpegXl | OutputFormat::Png => true,
             OutputFormat::Avif => {
                 return Err(ProcessingError::new(
                     ProcessingErrorKind::FeatureDisabled,
@@ -2793,18 +2960,17 @@ pub(crate) fn resolve_output_depth_for_hdr(
         return Err(ProcessingError::refused(
             ProcessingErrorKind::UnsupportedColor,
             Some(RefusalReason::HdrTransfer),
-            "HDR pass-through requires an HDR-capable output format (AVIF 10/12-bit or JPEG XL 10-16-bit); WebP and SDR-only backends require HdrPolicy::ToneMapToSdr",
+            "HDR pass-through requires an HDR-capable output format (AVIF 10/12-bit, PNG 16-bit, or JPEG XL 10-16-bit); WebP and SDR-only backends require HdrPolicy::ToneMapToSdr",
         ));
     }
 
     let effective_input_depth = input_depth.max(10);
-    let resolved = crate::output_depth::resolve(requested, effective_input_depth, admitted)
-        .map_err(|_| {
-            ProcessingError::new(
-                ProcessingErrorKind::InvalidOptions,
-                "the requested output depth is not one this encoder writes",
-            )
-        })?;
+    let resolved = resolve_depth(requested, effective_input_depth).map_err(|_| {
+        ProcessingError::new(
+            ProcessingErrorKind::InvalidOptions,
+            "the requested output depth is not one this encoder writes",
+        )
+    })?;
     if resolved < 10 {
         return Err(ProcessingError::refused(
             ProcessingErrorKind::UnsupportedColor,
@@ -3125,6 +3291,12 @@ fn run(
     } else {
         encoder_threads
     };
+    #[cfg(feature = "png-write")]
+    let encoder_threads = if backend.is_none() && output_format == OutputFormat::Png {
+        encoder_threads.min(PngSink::MAX_THREADS)
+    } else {
+        encoder_threads
+    };
     // The built-in AVIF writer is the workspace libavif/AOM backend; it
     // reads every AVIF setting from the request.
     let has_external_backend = backend.is_some();
@@ -3143,6 +3315,10 @@ fn run(
     #[cfg(feature = "jpeg-xl-write")]
     if backend.is_none() && output_format == OutputFormat::JpegXl {
         JxlSink::validate(options)?;
+    }
+    #[cfg(feature = "png-write")]
+    if backend.is_none() && output_format == OutputFormat::Png {
+        PngSink::validate(options)?;
     }
     match &options.geometry {
         OutputGeometry::Exact { width, height } => {
@@ -3916,11 +4092,11 @@ fn batch_work_order(items: &[BatchItem<'_>], workers: usize) -> Vec<usize> {
             let out_weight: u8 = match item.options.output().format() {
                 OutputFormat::Avif => 3,
                 OutputFormat::JpegXl => 2,
-                OutputFormat::WebP => 1,
+                OutputFormat::WebP | OutputFormat::Png => 1,
             };
             let in_weight: u8 = match item.format {
                 ImageFormat::Avif | ImageFormat::JpegXl => 2,
-                ImageFormat::Jpeg | ImageFormat::WebP => 1,
+                ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Png => 1,
             };
             (
                 std::cmp::Reverse(out_weight),

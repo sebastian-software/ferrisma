@@ -314,19 +314,37 @@ pub trait EncoderBackend: Sync {
 }
 
 /// Shared row-order, row-length, completion, and alpha-seen tracker for
-/// built-in full-frame output sinks (`WebpSink`, `JxlSink`, #544).
-#[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+/// built-in output sinks (`WebpSink`, `PngSink`, `JxlSink`, #544).
+#[cfg(any(
+    test,
+    feature = "webp-write",
+    feature = "png-write",
+    feature = "jpeg-xl-write"
+))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrameIntake {
+    #[cfg_attr(
+        all(not(test), not(any(feature = "webp-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by full-frame sinks")
+    )]
     width: usize,
     height: usize,
+    #[cfg_attr(
+        all(not(test), not(any(feature = "webp-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by full-frame sinks")
+    )]
     pixels: usize,
     row_samples: usize,
     next_y: usize,
     has_alpha: bool,
 }
 
-#[cfg(any(test, feature = "webp-write", feature = "jpeg-xl-write"))]
+#[cfg(any(
+    test,
+    feature = "webp-write",
+    feature = "png-write",
+    feature = "jpeg-xl-write"
+))]
 impl FrameIntake {
     pub(crate) fn new(size: crate::geometry::Size) -> Result<Self, crate::error::Error> {
         let width =
@@ -349,18 +367,34 @@ impl FrameIntake {
         })
     }
 
+    #[cfg_attr(
+        all(not(test), not(any(feature = "webp-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by full-frame sinks")
+    )]
     pub(crate) const fn width(&self) -> usize {
         self.width
     }
 
+    #[cfg_attr(
+        all(not(test), not(any(feature = "webp-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by full-frame sinks")
+    )]
     pub(crate) const fn height(&self) -> usize {
         self.height
     }
 
+    #[cfg_attr(
+        all(not(test), not(any(feature = "webp-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by full-frame sinks")
+    )]
     pub(crate) const fn pixels(&self) -> usize {
         self.pixels
     }
 
+    #[cfg_attr(
+        all(not(test), not(any(feature = "webp-write", feature = "jpeg-xl-write"))),
+        allow(dead_code, reason = "used by full-frame sinks")
+    )]
     pub(crate) const fn has_alpha(&self) -> bool {
         self.has_alpha
     }

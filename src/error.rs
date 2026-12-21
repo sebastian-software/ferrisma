@@ -110,7 +110,12 @@ pub(crate) enum Error {
     /// Animated input; only still images are decoded (no first-frame
     /// fallback).
     #[cfg_attr(
-        not(any(feature = "webp-read", feature = "jpeg-xl-read", feature = "avif-read")),
+        not(any(
+            feature = "webp-read",
+            feature = "png-read",
+            feature = "jpeg-xl-read",
+            feature = "avif-read"
+        )),
         allow(dead_code, reason = "constructed only by animated-format adapters")
     )]
     UnsupportedAnimation,

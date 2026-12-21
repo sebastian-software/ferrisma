@@ -17,7 +17,8 @@ use std::fmt;
 use crate::decoder::{ChannelLayout, DecodeAccess};
 use crate::geometry::Size;
 use crate::pipeline::{
-    AvifDecoder, ChromaSubsampling, ImageFormat, JpegXlOptions, OutputSettings, WebpOptions,
+    AvifDecoder, ChromaSubsampling, ImageFormat, JpegXlOptions, OutputSettings, PngCompression,
+    PngOptions, WebpOptions,
 };
 
 /// Unenforced estimate of internal memory allocated inside a decoder or encoder
@@ -202,6 +203,7 @@ pub(crate) fn estimate_decoder_internal_memory(ctx: DecoderMemoryContext) -> Cod
     match ctx.format {
         ImageFormat::Jpeg => estimate_jpeg_decoder(ctx),
         ImageFormat::WebP => estimate_webp_decoder(ctx),
+        ImageFormat::Png => estimate_png_decoder(ctx),
         ImageFormat::JpegXl => estimate_jxl_decoder(ctx),
         ImageFormat::Avif => estimate_avif_decoder(ctx),
     }
@@ -226,6 +228,7 @@ pub(crate) fn estimate_encoder_internal_memory(
     match ctx.output {
         OutputSettings::Avif(avif) => estimate_avif_encoder(ctx, avif.chroma()),
         OutputSettings::WebP(webp) => estimate_webp_encoder(ctx, webp),
+        OutputSettings::Png(png) => estimate_png_encoder(ctx, png),
         OutputSettings::JpegXl(jpeg_xl) => estimate_jxl_encoder(ctx, jpeg_xl),
     }
 }
@@ -506,6 +509,42 @@ fn estimate_webp_encoder(ctx: EncoderMemoryContext<'_>, webp: &WebpOptions) -> C
     }
 }
 
+fn estimate_png_decoder(ctx: DecoderMemoryContext) -> CodecMemoryEstimate {
+    // zlib-rs sliding window + inflate tables (~96 KiB) plus 2 raw scanline
+    // buffers + unpacked row buffer. For Adam7 interlaced PNGs, the full frame
+    // buffer is additionally charged to `MemoryBudget` (`peak_managed_bytes`).
+    const FIXED_ZLIB_INFLATE: usize = 96 * 1024;
+    let channels = usize::from(ctx.layout.channels()).max(1);
+    let sample_bytes: usize = if ctx.depth > 8 { 2 } else { 1 };
+    let row_bytes = sat_usize(ctx.stored_size.width)
+        .saturating_mul(channels)
+        .saturating_mul(sample_bytes);
+    let bytes = FIXED_ZLIB_INFLATE.saturating_add(row_bytes.saturating_mul(3));
+    let basis = if ctx.access == DecodeAccess::FullFrameFallback {
+        "png-adam7-inflate-state"
+    } else {
+        "png-streaming-scanlines"
+    };
+    CodecMemoryEstimate::Estimated { bytes, basis }
+}
+
+fn estimate_png_encoder(ctx: EncoderMemoryContext<'_>, png: &PngOptions) -> CodecMemoryEstimate {
+    // Streaming row-by-row encoder: 4 scanline buffers (prev, cur, filtered,
+    // adaptive scratch) + 32 KiB IDAT staging + deflate state (~64 KiB for
+    // fdeflate, ~288 KiB for zlib-rs hash/window tables).
+    let channels: usize = if ctx.has_alpha { 4 } else { 3 };
+    let sample_bytes: usize = if ctx.depth > 8 { 2 } else { 1 };
+    let row_bytes = sat_usize(ctx.width)
+        .saturating_mul(channels)
+        .saturating_mul(sample_bytes);
+    let (fixed, basis): (usize, &'static str) = match png.compression() {
+        PngCompression::Fastest => (128 * 1024, "png-fdeflate-streaming"),
+        _ => (384 * 1024, "png-zlib-streaming"),
+    };
+    let bytes = fixed.saturating_add(row_bytes.saturating_mul(4));
+    CodecMemoryEstimate::Estimated { bytes, basis }
+}
+
 fn estimate_jxl_encoder(
     ctx: EncoderMemoryContext<'_>,
     jpeg_xl: &JpegXlOptions,
@@ -746,6 +785,7 @@ mod tests {
         for format in [
             ImageFormat::Jpeg,
             ImageFormat::WebP,
+            ImageFormat::Png,
             ImageFormat::JpegXl,
             ImageFormat::Avif,
         ] {

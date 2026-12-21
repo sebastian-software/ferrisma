@@ -274,6 +274,7 @@ impl<'a> AvifSource<'a> {
                 max_fall: c.max_pall,
             }),
             has_mdcv: decoded_info.has_mdcv,
+            mdcv_png: None,
             jxl_intensity_target: None,
         };
         let layout = ChannelLayout::from_parts(sequence.monochrome, has_alpha);

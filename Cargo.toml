@@ -7,6 +7,7 @@ members = [
     "crates/ferrisma-avif-write",
     "crates/ferrisma-jxl-decoder",
     "crates/ferrisma-jxl-encoder",
+    "crates/ferrisma-png",
     "crates/ferrisma-simd",
     "crates/ferrisma-testkit",
     "crates/libsharpyuv-core",
@@ -115,13 +116,16 @@ publish = ["crates-io"]
 # nightly, native targets only) out of the documentation build.
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["jpeg-read", "webp-read", "webp-write", "jpeg-xl-read", "icc"]
+features = ["jpeg-read", "webp-read", "webp-write", "png-read", "png-write", "jpeg-xl-read", "icc"]
 
 [features]
 default = []
 jpeg-read = ["dep:ferrisma-libjpeg-turbo"]
 webp-read = ["dep:ferrisma-libwebp"]
 webp-write = ["dep:ferrisma-libwebp"]
+# Still PNG input and output through the Ferrisma-owned `ferrisma-png` crate (ADR-0050).
+png-read = ["dep:ferrisma-png"]
+png-write = ["dep:ferrisma-png"]
 # The JPEG XL reader: the workspace libjxl-rs port, the only one (ADR-0032).
 # Until 2026-11-15 this name selected jxl-oxide and the port was
 # `jpeg-xl-own-read` (working decision 2026-11-15, delegated, revisable by
@@ -138,7 +142,7 @@ avif-read = ["dep:ferrisma-avif-read"]
 # (working decision 2026-11-15, delegated, revisable by the owner).
 avif-write = ["dep:ferrisma-avif-write"]
 icc = ["dep:moxcms"]
-cli = ["jpeg-read", "webp-read", "jpeg-xl-read", "avif-read", "avif-write", "webp-write", "jpeg-xl-write", "icc"]
+cli = ["jpeg-read", "webp-read", "png-read", "jpeg-xl-read", "avif-read", "avif-write", "webp-write", "png-write", "jpeg-xl-write", "icc"]
 
 
 [dependencies]
@@ -159,6 +163,8 @@ ferrisma-jxl-decoder = { path = "crates/ferrisma-jxl-decoder", version = "=0.3.0
 ferrisma-libjxl = { path = "codecs/libjxl-rs", version = "0.3.0", optional = true }
 # Safe bridge to the port's public (raw-pointer) encoder API for lossy output.
 ferrisma-jxl-encoder = { path = "crates/ferrisma-jxl-encoder", version = "=0.3.0", optional = true }
+# Ferrisma-owned streaming PNG codec with SIMD scanline filters (ADR-0050).
+ferrisma-png = { path = "crates/ferrisma-png", version = "=0.3.0", optional = true }
 
 [dev-dependencies]
 ferrisma-testkit = { path = "crates/ferrisma-testkit" }

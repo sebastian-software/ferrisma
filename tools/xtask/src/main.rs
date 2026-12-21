@@ -72,6 +72,10 @@ impl Selection {
             self.engine = true;
             self.adapter = true;
             self.workspace = true;
+        } else if path.starts_with("crates/ferrisma-png/") {
+            self.engine = true;
+            self.adapter = true;
+            self.workspace = true;
         } else if path.starts_with("crates/ferrisma-jxl-decoder/") {
             self.jxl = true;
             self.engine = true;
@@ -769,6 +773,13 @@ mod tests {
             }
         }
         assert_eq!(out.matches("\"codec\":\"jxl\"").count(), 6);
+    }
+    #[test]
+    fn ferrisma_png_selects_engine_adapter_and_workspace() {
+        let mut selection = Selection::default();
+        selection.classify("crates/ferrisma-png/src/filter.rs");
+        assert!(selection.engine && selection.adapter && selection.workspace);
+        assert!(!selection.jpeg && !selection.webp && !selection.jxl && !selection.avif);
     }
     #[test]
     fn ferrisma_simd_selects_all_consumers() {

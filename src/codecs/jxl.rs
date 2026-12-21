@@ -222,6 +222,7 @@ impl DecodeSource for JxlSource<'_> {
         crate::hdr::SourceHdrMetadata {
             clli: None,
             has_mdcv: false,
+            mdcv_png: None,
             jxl_intensity_target: Some(self.image.intensity_target),
         }
     }

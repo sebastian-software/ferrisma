@@ -35,7 +35,14 @@
 // sink; some experimental internals are unreachable outside tests. With a
 // built-in sink, dead code is reported, except scoped architecture experiments.
 #![cfg_attr(
-    all(not(test), not(any(feature = "webp-write", feature = "jpeg-xl-write"))),
+    all(
+        not(test),
+        not(any(
+            feature = "webp-write",
+            feature = "png-write",
+            feature = "jpeg-xl-write"
+        ))
+    ),
     allow(dead_code)
 )]
 
@@ -103,6 +110,8 @@ mod plan;
     )
 )]
 mod planar;
+#[cfg(feature = "png-write")]
+mod png_sink;
 mod quality;
 mod quality_execute;
 pub mod recipe;

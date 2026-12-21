@@ -15,6 +15,7 @@ export const PUBLISHED_CRATES = [
   "ferrisma-simd",
   "ferrisma-sharpyuv",
   "ferrisma-kernels",
+  "ferrisma-png",
   "ferrisma-libjpeg-turbo",
   "ferrisma-libjxl",
   "ferrisma-libaom",

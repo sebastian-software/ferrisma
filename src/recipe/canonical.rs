@@ -12,8 +12,8 @@ use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, HdrPolicy, HlgReferenceMode,
-    InputProfilePolicy, JpegXlOptions, KernelLevel, OutputFormat, ResizeFilter, ToneMapOperator,
-    WebpOptions, WorkingPrecision,
+    InputProfilePolicy, JpegXlOptions, KernelLevel, OutputFormat, PngCompression, PngFilter,
+    PngOptions, ResizeFilter, ToneMapOperator, WebpOptions, WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -118,6 +118,14 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
         first_override = false;
         out.push_str("\"jxl\":");
         write_jxl_options(&mut out, jxl);
+    }
+    if let Some(png) = &recipe.encoder_overrides.png {
+        if !first_override {
+            out.push(',');
+        }
+        first_override = false;
+        out.push_str("\"png\":");
+        write_png_options(&mut out, png);
     }
     if let Some(webp) = &recipe.encoder_overrides.webp {
         if !first_override {
@@ -348,6 +356,29 @@ fn write_webp_options(out: &mut String, opts: &WebpOptions) {
     }
 }
 
+fn write_png_options(out: &mut String, opts: &PngOptions) {
+    let comp = match opts.compression() {
+        PngCompression::Fastest => "\"fastest\"".to_owned(),
+        PngCompression::Fast => "\"fast\"".to_owned(),
+        PngCompression::Balanced => "\"balanced\"".to_owned(),
+        PngCompression::Best => "\"best\"".to_owned(),
+        PngCompression::Level(n) => format!("\"level-{n}\""),
+    };
+    let filter = match opts.filter() {
+        PngFilter::Adaptive => "adaptive",
+        PngFilter::None => "none",
+        PngFilter::Sub => "sub",
+        PngFilter::Up => "up",
+        PngFilter::Average => "average",
+        PngFilter::Paeth => "paeth",
+    };
+    let _ = write!(
+        out,
+        "{{\"compression\":{comp},\"depth\":{},\"filter\":\"{filter}\"}}",
+        bit_depth_json(opts.depth()),
+    );
+}
+
 fn write_jxl_options(out: &mut String, opts: &JpegXlOptions) {
     match opts {
         JpegXlOptions::Lossy(lossy) => {
@@ -427,6 +458,7 @@ fn format_name(format: OutputFormat) -> &'static str {
     match format {
         OutputFormat::Avif => "avif",
         OutputFormat::WebP => "webp",
+        OutputFormat::Png => "png",
         OutputFormat::JpegXl => "jxl",
     }
 }

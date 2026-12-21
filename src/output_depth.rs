@@ -94,6 +94,28 @@ pub(crate) fn resolve(requested: Option<u8>, input: u8, admitted: &[u8]) -> Resu
     }
 }
 
+/// Precision-preserving variant of [`resolve`] for formats with sparse depth
+/// ladders (PNG: `&[8, 16]`, ADR-0050): under `BitDepth::FollowInput`, selects
+/// the smallest admitted depth `>= input` (capped at the largest admitted
+/// depth), so 10- and 12-bit inputs promote losslessly to 16-bit PNG without
+/// silently dropping precision to 8-bit.
+pub(crate) fn resolve_preserving(
+    requested: Option<u8>,
+    input: u8,
+    admitted: &[u8],
+) -> Result<u8, Error> {
+    match requested {
+        Some(depth) if admitted.contains(&depth) => Ok(depth),
+        Some(_) => Err(Error::InvalidEncodeOptions),
+        None => Ok(admitted
+            .iter()
+            .copied()
+            .find(|&depth| depth >= input)
+            .or_else(|| admitted.last().copied())
+            .unwrap_or(EIGHT)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{max_code, resolve};
