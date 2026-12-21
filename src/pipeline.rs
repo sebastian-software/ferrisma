@@ -704,8 +704,9 @@ pub enum KernelLevel {
     Neon,
     /// 256-bit AVX2 with FMA (x86-64-v3).
     Avx2,
-    /// 512-bit AVX-512 F/BW/CD/DQ/VL with FMA (x86-64-v4); never selected
-    /// without an explicit ceiling (decision D6 of ADR-0020).
+    /// 512-bit AVX-512 F/BW/CD/DQ/VL with AVX2 and FMA (x86-64-v4); selected
+    /// by default on AVX-512 x86-64 hosts (ADR-0020 amendment of 2026-12-21,
+    /// issue #245).
     Avx512,
 }
 
@@ -722,9 +723,9 @@ pub enum KernelLevelReason {
     /// Limited by [`TransformOptions::kernel_level_ceiling`]; also the
     /// reason of the `f64` reference executor, which is always `Scalar`.
     Ceiling,
-    /// Limited by the default ceiling (AVX2 on x86-64, NEON on AArch64):
-    /// the machine supports an implemented level above it, which runs only
-    /// on explicit request.
+    /// Limited by `ferrisma_kernels::DEFAULT_CEILING`: the machine supports an
+    /// implemented level above the default ceiling, which runs only on
+    /// explicit request.
     DefaultCeiling,
     /// The execution path ran without invoking the `ferrisma-kernels`
     /// resamplers (the 1:1 sRGB identity pass-through, or the opt-in native
@@ -1160,12 +1161,14 @@ impl TransformOptions {
     );
     setting!(
         /// Highest SIMD kernel level to use; `None` (the default) picks the
-        /// best the machine supports up to AVX2 on x86-64 and NEON on
-        /// aarch64 (decision D6 of ADR-0020), so the default output does not
-        /// depend on AVX-512. `Some(KernelLevel::Avx512)` is the explicit
-        /// opt-in to AVX-512. Changing it never changes the result beyond
-        /// the ADR-0021 bound; it exists for verification, benchmarks and
-        /// bug reports.
+        /// best implemented level the machine supports up to
+        /// `ferrisma_kernels::DEFAULT_CEILING` (AVX-512 on x86-64 and NEON on
+        /// aarch64; ADR-0020 amendment of 2026-12-21, issue #245). Setting
+        /// `Some(KernelLevel::Avx2)` or `Some(KernelLevel::Scalar)` pins a
+        /// lower level when identical `f32` bytes across mixed x86-64 hosts
+        /// are desired. Changing it never changes the result beyond the
+        /// ADR-0021 bound; it exists for cross-host pinning, verification,
+        /// benchmarks and bug reports.
         kernel_level_ceiling, with_kernel_level_ceiling: Option<KernelLevel>
     );
     setting!(

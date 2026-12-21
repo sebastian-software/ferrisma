@@ -3512,14 +3512,19 @@ fn bench_extended_p3_area_resize() {
     }
 }
 
-/// Regression for issue #283 review findings: Area downscales of opaque
-/// linear-f32 pixels must preserve cancellation on `Kernels::best()` (default
-/// v1.0 level: `Neon` on `AArch64`, `Avx2` on x86-64) across both single-pixel
-/// tail and multi-pixel pipelined + parallel worker paths:
-/// - `[67108864, 0, -67108864, 0, 1, 0, 0, 0]` (`8x1 -> 1x1` and
-///   `64x64 -> 8x32`) -> sRGB8 red code `99`.
-/// - `[0, 0, 0, -100663296, 67108864]` (`5x1 -> 3x1` and `40x64 -> 24x32`) ->
-///   sRGB8 red code `0` (exact match to `f64` oracle).
+/// Regression for issue #283 review findings (updated for AVX-512 default
+/// under issue #245): Area downscales of opaque linear-f32 pixels must
+/// preserve large opposite-tap cancellation across both single-pixel tail and
+/// multi-pixel pipelined + parallel worker paths:
+/// - `cancel_at_tap_2` (`[67108864, 0, -67108864, 0, 1, 0, 0, 0]`, `8x1 -> 1x1`
+///   and `64x64 -> 8x32`) cancels inside slot 0 on `Scalar`/`Neon` (`SLOTS=1`)
+///   and `Avx2` (`SLOTS=2`) -> sRGB8 red code `99` (tested via explicit
+///   `Avx2` ceiling so AVX-512 hosts still exercise the `Avx2` regression).
+/// - `cancel_at_tap_4` (`[67108864, 1, 0, 0, -67108864, 0, 0, 0]`, `8x1 -> 1x1`
+///   and `64x64 -> 8x32`) cancels inside slot 0 on both `Avx2` (`SLOTS=2`) and
+///   `Avx512` (`SLOTS=4`) -> sRGB8 red code `99`.
+/// - `unequal_5` (`[0, 0, 0, -100663296, 67108864]`, `5x1 -> 3x1` and
+///   `40x64 -> 24x32`) -> sRGB8 red code `0` on every ISA level (`Kernels::best()`).
 #[test]
 #[allow(clippy::too_many_lines)]
 fn linear_f32_area_downscale_preserves_large_opposite_tap_cancellation() {
@@ -3529,8 +3534,9 @@ fn linear_f32_area_downscale_preserves_large_opposite_tap_cancellation() {
         source: (u32, u32),
         target: (u32, u32),
         expect_parallel: bool,
+        kernels: Kernels,
     }
-    let cancel_8 = [
+    let cancel_at_tap_2 = [
         67_108_864.0_f32,
         0.0,
         -67_108_864.0,
@@ -3540,21 +3546,35 @@ fn linear_f32_area_downscale_preserves_large_opposite_tap_cancellation() {
         0.0,
         0.0,
     ];
+    let cancel_at_tap_4 = [
+        67_108_864.0_f32,
+        1.0,
+        0.0,
+        0.0,
+        -67_108_864.0,
+        0.0,
+        0.0,
+        0.0,
+    ];
     let unequal_5 = [0.0_f32, 0.0, 0.0, -100_663_296.0, 67_108_864.0];
-    let cases = [
+    let best = Kernels::best();
+    let avx2_or_lower = Kernels::with_ceiling(IsaLevel::Avx2);
+    let mut cases = vec![
         Case {
-            block: &cancel_8,
+            block: &cancel_at_tap_2,
             pixel: [99, 0, 0, 255],
             source: (8, 1),
             target: (1, 1),
             expect_parallel: false,
+            kernels: avx2_or_lower,
         },
         Case {
-            block: &cancel_8,
+            block: &cancel_at_tap_2,
             pixel: [99, 0, 0, 255],
             source: (64, 64),
             target: (8, 32),
             expect_parallel: true,
+            kernels: avx2_or_lower,
         },
         Case {
             block: &unequal_5,
@@ -3562,6 +3582,7 @@ fn linear_f32_area_downscale_preserves_large_opposite_tap_cancellation() {
             source: (5, 1),
             target: (3, 1),
             expect_parallel: false,
+            kernels: best,
         },
         Case {
             block: &unequal_5,
@@ -3569,10 +3590,29 @@ fn linear_f32_area_downscale_preserves_large_opposite_tap_cancellation() {
             source: (40, 64),
             target: (24, 32),
             expect_parallel: true,
+            kernels: best,
         },
     ];
-    let kernels = Kernels::best();
+    if matches!(best.level(), IsaLevel::Avx2 | IsaLevel::Avx512) {
+        cases.push(Case {
+            block: &cancel_at_tap_4,
+            pixel: [99, 0, 0, 255],
+            source: (8, 1),
+            target: (1, 1),
+            expect_parallel: false,
+            kernels: best,
+        });
+        cases.push(Case {
+            block: &cancel_at_tap_4,
+            pixel: [99, 0, 0, 255],
+            source: (64, 64),
+            target: (8, 32),
+            expect_parallel: true,
+            kernels: best,
+        });
+    }
     for case in cases {
+        let kernels = case.kernels;
         let source_size = Size::new(case.source.0, case.source.1).unwrap();
         let target_size = Size::new(case.target.0, case.target.1).unwrap();
         let mut samples = Vec::with_capacity((case.source.0 * case.source.1 * 3) as usize);

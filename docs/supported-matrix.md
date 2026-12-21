@@ -685,22 +685,17 @@ different stages, so their difference is unsuitable as a decoder reservation.
 
 ## SIMD instruction-set levels (v1.0)
 
-**Reviewed: 2026-12-18** (decision D6; [ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md)). v1.0 executes SIMD up to **AVX2 on x86-64**
-(including the SSE2/SSSE3/SSE4.1 kernels an original selects on an AVX2
-machine) and up to **baseline NEON on AArch64** by default. Higher ISA levels
-(**AVX-512** on x86-64 and **NEON DotProd/I8MM** on AArch64) are tracked for
-active measurement and adoption in `#245` (code that already exists for them
-stays in the tree behind explicit opt-in until measured); **SVE/SVE2** is
-explicitly parked until stable Rust stabilizes `stdarch_aarch64_sve`. Every
-place in the workspace that selects code at run time:
+**Reviewed: 2026-12-21** ([ADR-0020](adr/0020-kernel-crate-and-isa-dispatch.md), issue #245, [hosted evaluation](benchmarks/issue-245-simd-eval-2026-12-21.md)). By default:
+- **Engine kernels (`crates/ferrisma-kernels`):** execute up to **AVX-512 on x86-64** (`avx512f/bw/cd/dq/vl + avx2 + fma`, falling back to AVX2 / Scalar) and **baseline NEON on AArch64** (`DEFAULT_CEILING = Avx512` on x86-64, `Neon` on AArch64; verified 22/22 differential tests and 1.14×–2.00× speedups on hosted AMD EPYC 9V45, run `50782168031`).
+- **Codec ports:** execute up to **AVX2 on x86-64** (including the SSE2/SSSE3/SSE4.1 kernels an original selects on an AVX2 machine) and **baseline NEON on AArch64** by default. Hosted C-original A/B measurements under `#245` showed **0%–3%** still-image headroom for `libaom` (AVX-512, ARM64 DotProd/I8MM) and `dav1d` (AVX-512, ARM64 DotProd/I8MM), so those levels are not ported; `ferrisma-libjxl/skcms-skx` (1.19×–1.40×) remains opt-in behind its Cargo feature, and `libjxl` Highway VarDCT AVX-512 (~5%–14%, bitstream-divergent from AVX2) is deferred. **SVE/SVE2** stays explicitly parked until stable Rust stabilizes `stdarch_aarch64_sve`. Every place in the workspace that selects code at run time:
 
-| Component | Run-time selection | Above-scope code in the tree | v1.0 default | Opt-in | Upstream equivalent of the default |
+| Component | Run-time selection | Above-scope code in the tree | Default | Opt-in / override | Upstream equivalent of the default |
 | --- | --- | --- | --- | --- | --- |
-| Engine kernels (`crates/ferrisma-kernels`) | `src/dispatch.rs` `supports`/`detect_machine`; `src/lib.rs` `select` | `Avx512` (`dispatch.rs` `mod avx512`, `lanes.rs`); `Sve2` detected only | `Avx2` / `Neon` (`DEFAULT_CEILING`); reason `DefaultCeiling` when capped | `kernel_level_ceiling = Some(KernelLevel::Avx512)`, `--kernel-level=avx512`, `Kernels::with_ceiling(IsaLevel::Avx512)` | first-party |
-| skcms in `ferrisma-libjxl` (ICC transforms) | `src/skcms/transform.rs` `cpu_type` and `engine` | SKX engine, `src/skcms/transform_x86.rs` `run_program_skx` (AVX-512F/DQ/CD/BW/VL) | HSW (AVX2/F16C) on AVX-512 CPUs; baseline NEON on AArch64 | Cargo feature `libjxl-rs/skcms-skx` | skcms built with `-DSKCMS_DISABLE_SKX` |
+| Engine kernels (`crates/ferrisma-kernels`) | `src/dispatch.rs` `supports`/`detect_machine`; `src/lib.rs` `select` | `Sve2` detected only | `Avx512` on x86-64 (`Avx2` / `Scalar` fallback), `Neon` on AArch64 (`DEFAULT_CEILING`) | `kernel_level_ceiling = Some(KernelLevel::Avx2)` or `Scalar`, `--kernel-level=avx2`, `Kernels::with_ceiling(...)` to pin a lower level | first-party |
+| skcms in `ferrisma-libjxl` (ICC transforms) | `src/skcms/transform.rs` `cpu_type` and `engine` | SKX engine, `src/skcms/transform_x86.rs` `run_program_skx` (AVX-512F/DQ/CD/BW/VL; 9/9 tests and 1.19×–1.40× measured on EPYC 9V45) | HSW (AVX2/F16C) on AVX-512 CPUs; baseline NEON on AArch64 | Cargo feature `ferrisma-libjxl/skcms-skx` | skcms built with `-DSKCMS_DISABLE_SKX` |
 | `ferrisma-libjxl` decoder outside skcms | `src/jxl/hwy/mod.rs` `decoder_default_target` (`Target::detect()` when `DECODER_SELECTS_SIMD`), applied only inside decoder entry points (port ADR 0004, "Scope of the selection") | none: only `HWY_NEON` and `HWY_AVX2` are translated, and `Target::detect` never selects AVX-512 or SVE | NEON on AArch64 since 2026-11-14; AVX2 on x86-64 since `7b48bc81` (AVX2 output can differ between CPU vendors exactly as the original's AVX2 build does); the encoder runs scalar on every target | none for callers; tests use `set_decoder_simd_for_test` and, in oracle builds, `JXL_DECODER_TARGET=scalar` | Highway dispatch with every target above `HWY_NEON`/`HWY_AVX2` in `HWY_DISABLED_TARGETS` |
-| AOM (`libavif-rs/crates/aom`) | translated RTCD: `x86_simd_caps()` (`src/libaom/…_rtcd.rs`, reports `HAS_AVX512`), `aom_arm_cpu_caps()` (`src/simd/aom_ports/aarch64_cpudetect.rs`, reports DotProd and I8MM) | none: no AVX-512, DotProd, I8MM or SVE kernel is translated, and the RTCD generator runs with `--disable-avx512` and `--disable-neon_dotprod/neon_i8mm/sve/sve2`, so no table entry dispatches on those flags (`tests/dispatch_scope.rs`) | SSE2/SSE4.1/AVX2; Neon | none (nothing to opt into; `AOM_SIMD_CAPS`/`AOM_SIMD_CAPS_MASK` only lower the selection) | CMake `-DENABLE_AVX512=0` (x86-64); `-DENABLE_NEON_DOTPROD=0 -DENABLE_NEON_I8MM=0 -DENABLE_SVE=0 -DENABLE_SVE2=0` (arm64); at run time `AOM_SIMD_CAPS_MASK=0x1ff` (x86-64) or `0x3` (arm64) |
-| dav1d (`libavif-rs/crates/dav1d`) | owned `dav1d_init_cpu` (`src/simd/cpu.rs`: NEON on AArch64; CPUID/XCR0 through `core::arch` on x86-64, as `src/x86/cpu.c`) and the dispatch of `tools/enable_dav1d_dispatch.py` (libavif-rs ADR 0062); no assembly | none: DotProd/I8MM/SVE are not reported, no AVX-512 kernel is rebuilt | NEON for msac, the inverse transforms, loop filter, CDEF, intra prediction and loop restoration; AVX2 for msac (its SSE2 entry points as in the original), the inverse transforms, loop filter, CDEF and intra prediction; CDEF and the inverse transforms are written from the algorithm on `fearless_simd` (since 2026-11-20), whose `Avx2` level needs x86-64-v3, so an AVX2 CPU without it runs C there; C for the rest; SSSE3/SSE4.1 (CPUs without AVX2) are a stated gap | `dav1d_set_cpu_flags_mask(0)` selects C | the original with its assembly, restricted with `dav1d_set_cpu_flags_mask` (NEON `0x1`, AVX2 `0x2f`) |
+| AOM (`libavif-rs/crates/aom`) | translated RTCD: `x86_simd_caps()` (`src/libaom/…_rtcd.rs`, reports `HAS_AVX512`), `aom_arm_cpu_caps()` (`src/simd/aom_ports/aarch64_cpudetect.rs`, reports DotProd and I8MM) | none: no AVX-512, DotProd, I8MM or SVE kernel is translated (hosted still-image A/B under `#245` measured `1.00×` / `-0.6%..+0.4%` for C `libaom` AVX-512, DotProd, and I8MM), and the RTCD generator runs with `--disable-avx512` and `--disable-neon_dotprod/neon_i8mm/sve/sve2`, so no table entry dispatches on those flags (`tests/dispatch_scope.rs`) | SSE2/SSE4.1/AVX2; Neon | none (nothing to opt into; `AOM_SIMD_CAPS`/`AOM_SIMD_CAPS_MASK` only lower the selection) | CMake `-DENABLE_AVX512=0` (x86-64); `-DENABLE_NEON_DOTPROD=0 -DENABLE_NEON_I8MM=0 -DENABLE_SVE=0 -DENABLE_SVE2=0` (arm64); at run time `AOM_SIMD_CAPS_MASK=0x1ff` (x86-64) or `0x3` (arm64) |
+| dav1d (`libavif-rs/crates/dav1d`) | owned `dav1d_init_cpu` (`src/simd/cpu.rs`: NEON on AArch64; CPUID/XCR0 through `core::arch` on x86-64, as `src/x86/cpu.c`) and the dispatch of `tools/enable_dav1d_dispatch.py` (libavif-rs ADR 0062); no assembly | none: DotProd/I8MM/SVE are not reported (inter-frame `mc.h` only; 0% on still images), no AVX-512 kernel is rebuilt (hosted C `dav1d` AVX-512 ICL measured only `1.00×–1.03×` on 12 MP still decode under `#245`) | NEON for msac, the inverse transforms, loop filter, CDEF, intra prediction and loop restoration; AVX2 for msac (its SSE2 entry points as in the original), the inverse transforms, loop filter, CDEF and intra prediction; CDEF and the inverse transforms are written from the algorithm on `fearless_simd` (since 2026-11-20), whose `Avx2` level needs x86-64-v3, so an AVX2 CPU without it runs C there; C for the rest; SSSE3/SSE4.1 (CPUs without AVX2) are a stated gap | `dav1d_set_cpu_flags_mask(0)` selects C | the original with its assembly, restricted with `dav1d_set_cpu_flags_mask` (NEON `0x1`, AVX2 `0x2f`) |
 | SharpYUV (`libavif-rs/crates/sharpyuv`, `crates/libsharpyuv-core`) | CPU query translated, SIMD conversion disabled | none | scalar | — | — |
 | `ferrisma-libwebp` | `src/dsp/cpu.rs` `vp8_get_cpu_info` | none (libwebp has nothing above `kAVX2`/`kNEON`) | up to AVX2 / NEON | — | — |
 | `ferrisma-libjpeg-turbo` | `src/jsimdcpu.rs` `jpeg_simd_cpu_support` | none (libjpeg-turbo has nothing above AVX2/NEON) | up to AVX2 / NEON | — | — |
@@ -717,21 +712,18 @@ comparing SKX against the unchanged original's SKX; the default HSW selection
 is compared on AVX2 hosts. On hosts without AVX-512 (all local hosts,
 including Rosetta 2) the default and the opt-in select the same code.
 
-**Reproducibility across x86-64 hosts (issue #239).** Up to 2026-11-12,
-resized output of the `f32` executor depended on the host's kernel level: on
-GitHub's x86-64 runners, AVX2 and AVX-512 hosts produced different hashes for
-some resized outputs (JPEG XL inputs, AVIF outputs, a lossy WebP input), within
-ADR-0021's bound (one code after quantization), while full-size outputs and
-hosts at the same level agreed ([CI performance record](benchmarks/v1.0-ci-performance-2026-11-12.md),
-CI run 43293971731). With the default ceiling, every x86-64 host with AVX2
-runs `avx2` and produces the same bytes. An x86-64 host without AVX2 runs
-`scalar` and can still differ from AVX2 hosts within the same bound; AArch64
-runs `neon`, which is bit-identical to `scalar`. Setting
-`--kernel-level=avx2` (or `scalar`) pins the bytes explicitly; `--kernel-level=avx512`
-reintroduces the host dependence on purpose. Not yet confirmed on AVX-512
-hardware: the next hosted run on an AVX-512 runner must show
-`chosen level: avx2 (DefaultCeiling)` in the `ferrisma-kernels` `detect` step
-and resized-output hashes equal to those of an AVX2 runner.
+**Reproducibility across hosts (issue #239, updated under #245).** Per
+[ADR-0021](adr/0021-working-precision-policy.md) rule 1, `f32` resampling paths
+are bounded within 1 quantized code of the `f64` reference oracle rather than
+required to be byte-identical across ISA widths (`Neon` uses 1-slot sequential
+accumulation, `Avx2` 2-slot, and `Avx512` 4-slot; every other `ferrisma-kernels`
+operation is 0-ULP bit-identical across `Avx2` and `Avx512`). Since 2026-12-21
+(`#245`), x86-64 hosts with AVX-512 run `avx512` by default (reported in
+`ProcessingReport::kernel_level`), while AVX2-only hosts run `avx2`,
+non-AVX2 x86-64 hosts run `scalar`, and AArch64 hosts run `neon`. Callers that
+require identical bytes across heterogeneous hosts can pin `--kernel-level=avx2`
+(across x86-64 AVX2/AVX-512 hosts), `--kernel-level=scalar` (across x86-64 and
+AArch64), or `--reference` (`WorkingPrecision::F64Reference`).
 
 **Reproducibility across CPU vendors** (owner decision of 2026-11-15,
 [ADR-0044](adr/0044-no-assembly-acceleration-through-rust-intrinsics.md)
