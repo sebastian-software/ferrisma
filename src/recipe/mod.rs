@@ -41,8 +41,8 @@ use crate::pipeline::{
     AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, DecoderWork, HdrPolicy,
     ImageFormat, InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
     MetadataPolicy, OutputFormat, PngCompression, PngOptions, ProcessingError, ProcessingErrorKind,
-    ProcessingReport, ResizeFilter, TransformOptions, WebpLossless, WebpLossy, WebpOptions,
-    WorkingPrecision,
+    ProcessingReport, ResizeFilter, SharpenOptions, TransformOptions, WebpLossless, WebpLossy,
+    WebpOptions, WorkingPrecision,
 };
 
 pub use crate::pipeline::OutputFormat as Format;
@@ -916,6 +916,7 @@ pub struct Recipe {
     pub(crate) hdr_policy: HdrPolicy,
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) filter: ResizeFilter,
+    pub(crate) sharpen: Option<SharpenOptions>,
     pub(crate) precision: WorkingPrecision,
     pub(crate) avif_decoder: AvifDecoder,
     pub(crate) kernel_level_ceiling: Option<KernelLevel>,
@@ -942,6 +943,7 @@ impl Recipe {
             hdr_policy: HdrPolicy::Refuse,
             metadata_policy: MetadataPolicy::DropAll,
             filter: ResizeFilter::Lanczos3,
+            sharpen: None,
             precision: WorkingPrecision::F32,
             avif_decoder: AvifDecoder::Dav1d,
             kernel_level_ceiling: None,
@@ -1085,6 +1087,21 @@ impl Recipe {
     #[must_use]
     pub fn with_filter(mut self, filter: ResizeFilter) -> Self {
         self.filter = filter;
+        self
+    }
+
+    /// Optional post-downscale unsharp-mask sharpening applied in linear light
+    /// after vertical resampling and before quantization (ADR-0051); default
+    /// `None` (disabled).
+    #[must_use]
+    pub fn sharpen(&self) -> Option<SharpenOptions> {
+        self.sharpen
+    }
+
+    /// Set [`Self::sharpen`].
+    #[must_use]
+    pub fn with_sharpen(mut self, sharpen: Option<SharpenOptions>) -> Self {
+        self.sharpen = sharpen;
         self
     }
 
@@ -1261,6 +1278,9 @@ impl Recipe {
     /// target count exceeds [`RecipeLimits::max_targets`].
     pub fn validate(&self) -> Result<(), ProcessingError> {
         self.hdr_policy.validate()?;
+        if let Some(sharpen) = self.sharpen {
+            sharpen.validate()?;
+        }
         if self.limits.max_targets == 0
             || self.limits.max_output_pixels == 0
             || self.limits.max_input_bytes == 0

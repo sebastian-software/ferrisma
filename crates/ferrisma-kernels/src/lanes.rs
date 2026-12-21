@@ -42,6 +42,16 @@ pub(crate) trait Lanes {
     fn splat(value: f32) -> Self::V;
     /// Slot `s` holds `weights[s]` in all four channels.
     fn slot_weights(weights: &[f32]) -> Self::V;
+    /// `a + b`, per lane.
+    fn add(a: Self::V, b: Self::V) -> Self::V;
+    /// `a - b`, per lane.
+    fn sub(a: Self::V, b: Self::V) -> Self::V;
+    /// `a * b`, per lane.
+    fn mul(a: Self::V, b: Self::V) -> Self::V;
+    /// Per lane: `if a >= b { if_ge } else { if_lt }` (`NaN` selects `if_lt`).
+    fn select_ge(a: Self::V, b: Self::V, if_ge: Self::V, if_lt: Self::V) -> Self::V;
+    /// Keep channels 0..3 of every pixel from `rgb_from` and channel 3 from `alpha_from`.
+    fn blend_alpha(rgb_from: Self::V, alpha_from: Self::V) -> Self::V;
     /// `a * b + acc`, fused, per lane.
     fn fma(acc: Self::V, a: Self::V, b: Self::V) -> Self::V;
     /// Sum of the slots, slot 0 first.
@@ -211,6 +221,31 @@ impl Lanes for Scalar {
     #[inline(always)]
     fn slot_weights(weights: &[f32]) -> [f32; 4] {
         [weights[0]; 4]
+    }
+    #[inline(always)]
+    fn add(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
+    }
+    #[inline(always)]
+    fn sub(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]]
+    }
+    #[inline(always)]
+    fn mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+        [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]]
+    }
+    #[inline(always)]
+    fn select_ge(a: [f32; 4], b: [f32; 4], if_ge: [f32; 4], if_lt: [f32; 4]) -> [f32; 4] {
+        [
+            if a[0] >= b[0] { if_ge[0] } else { if_lt[0] },
+            if a[1] >= b[1] { if_ge[1] } else { if_lt[1] },
+            if a[2] >= b[2] { if_ge[2] } else { if_lt[2] },
+            if a[3] >= b[3] { if_ge[3] } else { if_lt[3] },
+        ]
+    }
+    #[inline(always)]
+    fn blend_alpha(rgb_from: [f32; 4], alpha_from: [f32; 4]) -> [f32; 4] {
+        [rgb_from[0], rgb_from[1], rgb_from[2], alpha_from[3]]
     }
     #[inline(always)]
     fn fma(acc: [f32; 4], a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -419,15 +454,15 @@ mod neon {
     };
     use std::arch::aarch64::{
         float32x4_t, float64x2_t, uint8x8_t, uint16x4_t, uint16x8_t, vabsq_f64, vaddq_f32,
-        vaddq_f64, vaddq_u64, vandq_u64, vbslq_f64, vcgtq_f64, vcleq_f64, vcombine_u16,
-        vcvt_f64_f32, vcvtq_f32_u32, vcvtq_u32_f32, vcvtq_u64_f64, vdivq_f32, vdivq_f64,
-        vdupq_n_f32, vdupq_n_f64, vdupq_n_u64, vfmaq_f32, vfmaq_f64, vfmaq_laneq_f32,
-        vget_high_u16, vget_lane_u32, vget_lane_u64, vget_low_u16, vgetq_lane_u64, vmaxnmq_f32,
-        vmaxnmq_f64, vminnmq_f32, vminnmq_f64, vminvq_u32, vmovl_u8, vmovl_u16, vmovn_u16,
-        vmovn_u32, vmovn_u64, vmulq_f32, vmulq_f64, vorrq_u64, vreinterpret_u8_u16,
+        vaddq_f64, vaddq_u64, vandq_u64, vbslq_f32, vbslq_f64, vcgeq_f32, vcgtq_f64, vcleq_f64,
+        vcombine_u16, vcvt_f64_f32, vcvtq_f32_u32, vcvtq_u32_f32, vcvtq_u64_f64, vdivq_f32,
+        vdivq_f64, vdupq_n_f32, vdupq_n_f64, vdupq_n_u64, vfmaq_f32, vfmaq_f64, vfmaq_laneq_f32,
+        vget_high_u16, vget_lane_u32, vget_lane_u64, vget_low_u16, vgetq_lane_f32, vgetq_lane_u64,
+        vmaxnmq_f32, vmaxnmq_f64, vminnmq_f32, vminnmq_f64, vminvq_u32, vmovl_u8, vmovl_u16,
+        vmovn_u16, vmovn_u32, vmovn_u64, vmulq_f32, vmulq_f64, vorrq_u64, vreinterpret_u8_u16,
         vreinterpret_u32_u8, vreinterpret_u64_u32, vreinterpretq_f64_u64, vreinterpretq_u32_u64,
-        vreinterpretq_u64_f64, vrndaq_f64, vrndmq_f32, vshlq_n_u64, vshrq_n_u64, vsqrtq_f64,
-        vsubq_f32, vsubq_f64, vsubq_u64, vuzp1q_f32, vuzp2q_f32,
+        vreinterpretq_u64_f64, vrndaq_f64, vrndmq_f32, vsetq_lane_f32, vshlq_n_u64, vshrq_n_u64,
+        vsqrtq_f64, vsubq_f32, vsubq_f64, vsubq_u64, vuzp1q_f32, vuzp2q_f32,
     };
     use std::mem::MaybeUninit;
 
@@ -468,6 +503,40 @@ mod neon {
         #[inline(always)]
         fn slot_weights(weights: &[f32]) -> float32x4_t {
             <Self as Lanes>::splat(weights[0])
+        }
+        #[inline(always)]
+        fn add(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vaddq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vsubq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vmulq_f32(a, b) }
+        }
+        #[inline(always)]
+        fn select_ge(
+            a: float32x4_t,
+            b: float32x4_t,
+            if_ge: float32x4_t,
+            if_lt: float32x4_t,
+        ) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            let mask = unsafe { vcgeq_f32(a, b) };
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vbslq_f32(mask, if_ge, if_lt) }
+        }
+        #[inline(always)]
+        fn blend_alpha(rgb_from: float32x4_t, alpha_from: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            let alpha = unsafe { vgetq_lane_f32::<3>(alpha_from) };
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vsetq_lane_f32::<3>(alpha, rgb_from) }
         }
         #[inline(always)]
         fn fma(acc: float32x4_t, a: float32x4_t, b: float32x4_t) -> float32x4_t {
@@ -930,20 +999,20 @@ mod avx2 {
         LOG2_SPLIT_OFF, Lanes, LanesF32, LanesF64, write_uninit_array,
     };
     use std::arch::x86_64::{
-        __m128i, __m256, __m256d, __m256i, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm_cvtsi128_si64,
-        _mm_packus_epi16, _mm_packus_epi32, _mm_set1_ps, _mm_setr_epi8, _mm_shuffle_epi8,
-        _mm256_add_epi64, _mm256_add_pd, _mm256_add_ps, _mm256_and_pd, _mm256_and_si256,
-        _mm256_andnot_pd, _mm256_blendv_pd, _mm256_castpd_si256, _mm256_castps_si256,
-        _mm256_castps256_ps128, _mm256_castsi256_pd, _mm256_castsi256_ps, _mm256_castsi256_si128,
-        _mm256_cmp_pd, _mm256_cvtepi32_pd, _mm256_cvtepi32_ps, _mm256_cvtps_pd,
-        _mm256_cvttpd_epi32, _mm256_cvttps_epi32, _mm256_div_pd, _mm256_div_ps,
-        _mm256_extractf128_ps, _mm256_floor_ps, _mm256_fmadd_pd, _mm256_fmadd_ps, _mm256_max_pd,
-        _mm256_max_ps, _mm256_min_pd, _mm256_min_ps, _mm256_movemask_pd, _mm256_mul_pd,
-        _mm256_mul_ps, _mm256_or_pd, _mm256_or_si256, _mm256_packus_epi32,
-        _mm256_permute4x64_epi64, _mm256_set_m128, _mm256_set_m128i, _mm256_set1_epi32,
-        _mm256_set1_epi64x, _mm256_set1_pd, _mm256_set1_ps, _mm256_setzero_pd, _mm256_setzero_ps,
-        _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_sqrt_pd, _mm256_srli_epi32, _mm256_srli_epi64,
-        _mm256_sub_epi64, _mm256_sub_pd, _mm256_sub_ps,
+        __m128i, __m256, __m256d, __m256i, _CMP_GE_OQ, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps,
+        _mm_cvtsi128_si64, _mm_packus_epi16, _mm_packus_epi32, _mm_set1_ps, _mm_setr_epi8,
+        _mm_shuffle_epi8, _mm256_add_epi64, _mm256_add_pd, _mm256_add_ps, _mm256_and_pd,
+        _mm256_and_si256, _mm256_andnot_pd, _mm256_blend_ps, _mm256_blendv_pd, _mm256_blendv_ps,
+        _mm256_castpd_si256, _mm256_castps_si256, _mm256_castps256_ps128, _mm256_castsi256_pd,
+        _mm256_castsi256_ps, _mm256_castsi256_si128, _mm256_cmp_pd, _mm256_cmp_ps,
+        _mm256_cvtepi32_pd, _mm256_cvtepi32_ps, _mm256_cvtps_pd, _mm256_cvttpd_epi32,
+        _mm256_cvttps_epi32, _mm256_div_pd, _mm256_div_ps, _mm256_extractf128_ps, _mm256_floor_ps,
+        _mm256_fmadd_pd, _mm256_fmadd_ps, _mm256_max_pd, _mm256_max_ps, _mm256_min_pd,
+        _mm256_min_ps, _mm256_movemask_pd, _mm256_mul_pd, _mm256_mul_ps, _mm256_or_pd,
+        _mm256_or_si256, _mm256_packus_epi32, _mm256_permute4x64_epi64, _mm256_set_m128,
+        _mm256_set_m128i, _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_set1_pd, _mm256_set1_ps,
+        _mm256_setzero_pd, _mm256_setzero_ps, _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_sqrt_pd,
+        _mm256_srli_epi32, _mm256_srli_epi64, _mm256_sub_epi64, _mm256_sub_pd, _mm256_sub_ps,
     };
     use std::mem::MaybeUninit;
 
@@ -990,6 +1059,33 @@ mod avx2 {
             let high = unsafe { _mm_set1_ps(high) };
             // SAFETY: as above; the first argument is the upper half.
             unsafe { _mm256_set_m128(high, low) }
+        }
+        #[inline(always)]
+        fn add(a: __m256, b: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_add_ps(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: __m256, b: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_sub_ps(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: __m256, b: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            unsafe { _mm256_mul_ps(a, b) }
+        }
+        #[inline(always)]
+        fn select_ge(a: __m256, b: __m256, if_ge: __m256, if_lt: __m256) -> __m256 {
+            // SAFETY: AVX is available (module invariant).
+            let mask = unsafe { _mm256_cmp_ps::<_CMP_GE_OQ>(a, b) };
+            // SAFETY: AVX is available; selects `if_ge` where mask sign bit is 1.
+            unsafe { _mm256_blendv_ps(if_lt, if_ge, mask) }
+        }
+        #[inline(always)]
+        fn blend_alpha(rgb_from: __m256, alpha_from: __m256) -> __m256 {
+            // SAFETY: AVX is available; `0x88` selects lanes 3 and 7 from `alpha_from`.
+            unsafe { _mm256_blend_ps::<0x88>(rgb_from, alpha_from) }
         }
         #[inline(always)]
         fn fma(acc: __m256, a: __m256, b: __m256) -> __m256 {
@@ -1534,15 +1630,16 @@ mod avx512 {
         LOG2_SPLIT_OFF, Lanes, LanesF64,
     };
     use std::arch::x86_64::{
-        __m512, __m512d, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm256_cvtepi32_epi16,
-        _mm512_add_epi64, _mm512_add_pd, _mm512_and_si512, _mm512_andnot_si512,
+        __m512, __m512d, _CMP_GE_OQ, _CMP_GT_OQ, _CMP_LE_OQ, _mm_add_ps, _mm256_cvtepi32_epi16,
+        _mm512_add_epi64, _mm512_add_pd, _mm512_add_ps, _mm512_and_si512, _mm512_andnot_si512,
         _mm512_broadcast_f32x4, _mm512_castpd_si512, _mm512_castps512_ps128, _mm512_castsi512_pd,
-        _mm512_cmp_pd_mask, _mm512_cvtepi32_pd, _mm512_cvtps_pd, _mm512_cvttpd_epi32,
-        _mm512_div_pd, _mm512_extractf32x4_ps, _mm512_fmadd_pd, _mm512_fmadd_ps,
-        _mm512_mask_blend_pd, _mm512_max_pd, _mm512_min_pd, _mm512_mul_pd, _mm512_or_si512,
-        _mm512_permutexvar_ps, _mm512_set1_epi64, _mm512_set1_pd, _mm512_set1_ps,
-        _mm512_setr_epi32, _mm512_setzero_pd, _mm512_setzero_ps, _mm512_slli_epi64, _mm512_sqrt_pd,
-        _mm512_srli_epi64, _mm512_sub_epi64, _mm512_sub_pd,
+        _mm512_cmp_pd_mask, _mm512_cmp_ps_mask, _mm512_cvtepi32_pd, _mm512_cvtps_pd,
+        _mm512_cvttpd_epi32, _mm512_div_pd, _mm512_extractf32x4_ps, _mm512_fmadd_pd,
+        _mm512_fmadd_ps, _mm512_mask_blend_pd, _mm512_mask_blend_ps, _mm512_max_pd, _mm512_min_pd,
+        _mm512_mul_pd, _mm512_mul_ps, _mm512_or_si512, _mm512_permutexvar_ps, _mm512_set1_epi64,
+        _mm512_set1_pd, _mm512_set1_ps, _mm512_setr_epi32, _mm512_setzero_pd, _mm512_setzero_ps,
+        _mm512_slli_epi64, _mm512_sqrt_pd, _mm512_srli_epi64, _mm512_sub_epi64, _mm512_sub_pd,
+        _mm512_sub_ps,
     };
 
     /// 512-bit AVX-512, four pixels per vector: slot `s` accumulates taps
@@ -1592,6 +1689,33 @@ mod avx512 {
             // SAFETY: AVX-512F is available; lane `i` takes element
             // `index[i]`, so slot `s` holds `weights[s]` four times.
             unsafe { _mm512_permutexvar_ps(index, repeated) }
+        }
+        #[inline(always)]
+        fn add(a: __m512, b: __m512) -> __m512 {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_add_ps(a, b) }
+        }
+        #[inline(always)]
+        fn sub(a: __m512, b: __m512) -> __m512 {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_sub_ps(a, b) }
+        }
+        #[inline(always)]
+        fn mul(a: __m512, b: __m512) -> __m512 {
+            // SAFETY: AVX-512F is available (module invariant).
+            unsafe { _mm512_mul_ps(a, b) }
+        }
+        #[inline(always)]
+        fn select_ge(a: __m512, b: __m512, if_ge: __m512, if_lt: __m512) -> __m512 {
+            // SAFETY: AVX-512F is available (module invariant).
+            let mask = unsafe { _mm512_cmp_ps_mask::<_CMP_GE_OQ>(a, b) };
+            // SAFETY: AVX-512F is available; selects `if_ge` where mask bit is 1.
+            unsafe { _mm512_mask_blend_ps(mask, if_lt, if_ge) }
+        }
+        #[inline(always)]
+        fn blend_alpha(rgb_from: __m512, alpha_from: __m512) -> __m512 {
+            // SAFETY: AVX-512F is available; `0x8888` selects lane 3 of all 4 pixels from `alpha_from`.
+            unsafe { _mm512_mask_blend_ps(0x8888, rgb_from, alpha_from) }
         }
         #[inline(always)]
         fn fma(acc: __m512, a: __m512, b: __m512) -> __m512 {

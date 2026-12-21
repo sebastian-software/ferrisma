@@ -7,8 +7,8 @@ use std::time::Instant;
 use ferrisma::pipeline::{
     AvifOptions, BatchItem, BitDepth, ChromaSubsampling, Engine, ImageFormat, InputProfilePolicy,
     InspectionLimits, JpegXlLossy, JpegXlOptions, OutputFormat, OutputGeometry, OutputSettings,
-    ResizeFilter, ResizeFit, ResizeOptions, Threads, TransformOptions, WebpLossy, WebpOptions,
-    inspect as ferrisma_inspect, transcode as ferrisma_transcode,
+    ResizeFilter, ResizeFit, ResizeOptions, SharpenOptions, Threads, TransformOptions, WebpLossy,
+    WebpOptions, inspect as ferrisma_inspect, transcode as ferrisma_transcode,
 };
 use ferrisma::recipe::{Crop, Focus, Quality, Recipe, RecipeBatchItem, Source};
 use napi::bindgen_prelude::{AsyncTask, Buffer, Error, Result, Status, Task};
@@ -175,6 +175,112 @@ pub fn inspect(input: Buffer, format: Option<String>) -> Result<JsImageMetadata>
 }
 
 #[napi(object)]
+#[derive(Clone, Copy)]
+pub struct JsSharpenOptions {
+    /// Gaussian blur radius sigma in `[0.3, 10.0]` (default `1.0`).
+    pub sigma: Option<f64>,
+    /// Unsharp-mask strength in `(0.0, 5.0]` (default `0.5`).
+    pub amount: Option<f64>,
+    /// Linear-light difference threshold in `[0.0, 1.0]` (default `0.0`).
+    pub threshold: Option<f64>,
+}
+
+fn build_sharpen_options(opts: Option<JsSharpenOptions>) -> Result<Option<SharpenOptions>> {
+    let Some(raw) = opts else {
+        return Ok(None);
+    };
+    let mut sharpen = SharpenOptions::default();
+    if let Some(sigma) = raw.sigma {
+        if !sigma.is_finite() || !(0.3_f64..=10.0_f64).contains(&sigma) {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!(
+                    "sharpen.sigma must be a finite value in {}..={}",
+                    SharpenOptions::MIN_SIGMA,
+                    SharpenOptions::MAX_SIGMA
+                ),
+            ));
+        }
+        let sigma_f32 = sigma as f32;
+        if !sigma_f32.is_finite()
+            || !(SharpenOptions::MIN_SIGMA..=SharpenOptions::MAX_SIGMA).contains(&sigma_f32)
+        {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!(
+                    "sharpen.sigma must be a finite value in {}..={}",
+                    SharpenOptions::MIN_SIGMA,
+                    SharpenOptions::MAX_SIGMA
+                ),
+            ));
+        }
+        sharpen = sharpen.with_sigma(sigma_f32);
+    }
+    if let Some(amount) = raw.amount {
+        if !amount.is_finite() || amount <= 0.0_f64 || amount > 5.0_f64 {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!(
+                    "sharpen.amount must be a finite value in (0.0, {}]",
+                    SharpenOptions::MAX_AMOUNT
+                ),
+            ));
+        }
+        let amount_f32 = amount as f32;
+        if !amount_f32.is_finite() || amount_f32 <= 0.0 || amount_f32 > SharpenOptions::MAX_AMOUNT {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!(
+                    "sharpen.amount must be a finite value in (0.0, {}]",
+                    SharpenOptions::MAX_AMOUNT
+                ),
+            ));
+        }
+        sharpen = sharpen.with_amount(amount_f32);
+    }
+    if let Some(threshold) = raw.threshold {
+        if !threshold.is_finite() || !(0.0_f64..=1.0_f64).contains(&threshold) {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!(
+                    "sharpen.threshold must be a finite value in {}..={}",
+                    SharpenOptions::MIN_THRESHOLD,
+                    SharpenOptions::MAX_THRESHOLD
+                ),
+            ));
+        }
+        let threshold_f32 = threshold as f32;
+        if !threshold_f32.is_finite()
+            || !(SharpenOptions::MIN_THRESHOLD..=SharpenOptions::MAX_THRESHOLD)
+                .contains(&threshold_f32)
+        {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!(
+                    "sharpen.threshold must be a finite value in {}..={}",
+                    SharpenOptions::MIN_THRESHOLD,
+                    SharpenOptions::MAX_THRESHOLD
+                ),
+            ));
+        }
+        sharpen = sharpen.with_threshold(threshold_f32);
+    }
+    Ok(Some(sharpen))
+}
+
+fn validate_profile_policy_name(requested: Option<&str>) -> Result<()> {
+    match requested.unwrap_or("auto") {
+        "auto" | "strict" | "assume-srgb" | "rendered-icc" => Ok(()),
+        other => Err(Error::new(
+            Status::InvalidArg,
+            format!(
+                "invalid profilePolicy '{other}' (expected auto, strict, assume-srgb, rendered-icc)"
+            ),
+        )),
+    }
+}
+
+#[napi(object)]
 #[derive(Clone)]
 pub struct JsTransformOptions {
     pub width: Option<u32>,
@@ -197,6 +303,8 @@ pub struct JsTransformOptions {
     pub jxl_distance: Option<f64>,
     /// Explicit input format override
     pub input_format: Option<String>,
+    /// Optional post-downscale unsharp-mask sharpening (ADR-0051).
+    pub sharpen: Option<JsSharpenOptions>,
     pub threads: Option<u32>,
 }
 
@@ -273,6 +381,7 @@ fn build_transform_options(
 
     let mut tx = TransformOptions::new(OutputGeometry::Resize(resize))
         .with_filter(ResizeFilter::Lanczos3)
+        .with_sharpen(build_sharpen_options(opts.sharpen)?)
         .with_output(build_output_settings(opts)?)
         .with_profile_policy(policy);
     if let Some(t) = opts.threads {
@@ -311,10 +420,12 @@ impl Task for TranscodeTask {
     type JsValue = JsTranscodeOutput;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        validate_profile_policy_name(self.options.profile_policy.as_deref())?;
+        let base_tx = build_transform_options(&self.options, InputProfilePolicy::Strict)?;
         let fmt = detect_format(&self.input, self.options.input_format.as_deref())?;
         let policy =
             resolve_profile_policy(&self.input, fmt, self.options.profile_policy.as_deref())?;
-        let tx = build_transform_options(&self.options, policy)?;
+        let tx = base_tx.with_profile_policy(policy);
         let out = ferrisma_transcode(&self.input, fmt, &tx)
             .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
         Ok(TranscodeRawResult {
@@ -375,6 +486,10 @@ impl Task for BatchTask {
     type JsValue = JsBatchResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        validate_profile_policy_name(self.options.profile_policy.as_deref())?;
+        let mut batch_opts = self.options.clone();
+        batch_opts.threads = None; // Engine::transcode_batch schedules 1 thread per image across workers.
+        let base_tx = build_transform_options(&batch_opts, InputProfilePolicy::Strict)?;
         let engine = Engine::new(resolve_threads(self.threads)?)
             .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
         let started = Instant::now();
@@ -384,9 +499,7 @@ impl Task for BatchTask {
             let fmt = detect_format(bytes, self.options.input_format.as_deref())?;
             let policy =
                 resolve_profile_policy(bytes, fmt, self.options.profile_policy.as_deref())?;
-            let mut opts = self.options.clone();
-            opts.threads = None; // Engine::transcode_batch schedules 1 thread per image across workers.
-            let tx = build_transform_options(&opts, policy)?;
+            let tx = base_tx.clone().with_profile_policy(policy);
             prepared.push((bytes.as_slice(), fmt, tx));
         }
 
@@ -490,6 +603,8 @@ pub struct JsRecipeOptions {
     pub avif_chroma: Option<String>,
     pub avif_depth: Option<u32>,
     pub input_format: Option<String>,
+    /// Optional post-downscale unsharp-mask sharpening (ADR-0051).
+    pub sharpen: Option<JsSharpenOptions>,
 }
 
 #[napi(object)]
@@ -565,6 +680,7 @@ fn build_recipe(opts: &JsRecipeOptions, policy: InputProfilePolicy) -> Result<Re
 
     Ok(recipe
         .with_filter(ResizeFilter::Lanczos3)
+        .with_sharpen(build_sharpen_options(opts.sharpen)?)
         .with_webp_options(webp)
         .with_avif_options(avif)
         .with_profile_policy(policy))
@@ -614,9 +730,11 @@ fn execute_recipe_sync(
     bytes: &[u8],
     opts: &JsRecipeOptions,
 ) -> Result<RecipeRawResult> {
+    validate_profile_policy_name(opts.profile_policy.as_deref())?;
+    let base_recipe = build_recipe(opts, InputProfilePolicy::Strict)?;
     let fmt = detect_format(bytes, opts.input_format.as_deref())?;
     let policy = resolve_profile_policy(bytes, fmt, opts.profile_policy.as_deref())?;
-    let recipe = build_recipe(opts, policy)?;
+    let recipe = base_recipe.with_profile_policy(policy);
     let out = engine
         .run(Source::bytes(bytes, fmt), &recipe)
         .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
@@ -701,6 +819,8 @@ impl Task for RunRecipeBatchTask {
     type JsValue = JsRecipeBatchResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
+        validate_profile_policy_name(self.recipe.profile_policy.as_deref())?;
+        let base_recipe = build_recipe(&self.recipe, InputProfilePolicy::Strict)?;
         let total_engine = Engine::new(resolve_threads(self.threads)?)
             .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))?;
         let total_threads = total_engine.threads();
@@ -714,7 +834,7 @@ impl Task for RunRecipeBatchTask {
                 let fmt = detect_format(bytes, self.recipe.input_format.as_deref())?;
                 let policy =
                     resolve_profile_policy(bytes, fmt, self.recipe.profile_policy.as_deref())?;
-                let recipe = build_recipe(&self.recipe, policy)?;
+                let recipe = base_recipe.clone().with_profile_policy(policy);
                 prepared.push((fmt, recipe));
             }
             let batch_items: Vec<RecipeBatchItem<'_>> = self
@@ -843,4 +963,160 @@ pub fn run_recipe_batch(
         threads,
         parallel,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_transform_options(sharpen: Option<JsSharpenOptions>) -> JsTransformOptions {
+        JsTransformOptions {
+            width: Some(64),
+            height: Some(64),
+            fit: None,
+            without_enlargement: None,
+            format: "webp".to_owned(),
+            profile_policy: None,
+            webp_quality: None,
+            webp_method: None,
+            avif_quality: None,
+            avif_speed: None,
+            avif_chroma: None,
+            avif_depth: None,
+            jxl_distance: None,
+            input_format: None,
+            sharpen,
+            threads: None,
+        }
+    }
+
+    fn sample_recipe_options(sharpen: Option<JsSharpenOptions>) -> JsRecipeOptions {
+        JsRecipeOptions {
+            variants: vec![JsRecipeVariant {
+                aspect: None,
+                widths: vec![64],
+                formats: vec!["webp".to_owned()],
+            }],
+            profile_policy: None,
+            webp_quality: None,
+            webp_method: None,
+            avif_quality: None,
+            avif_speed: None,
+            avif_chroma: None,
+            avif_depth: None,
+            input_format: None,
+            sharpen,
+        }
+    }
+
+    #[test]
+    fn sharpen_options_validate_f64_before_narrowing_to_f32() {
+        // Values outside the f64 domain that would round back into bounds in f32
+        // (or underflow to 0.0_f32) must be rejected with Status::InvalidArg.
+        let invalid_cases = [
+            JsSharpenOptions {
+                sigma: Some(0.299_999_99_f64),
+                amount: None,
+                threshold: None,
+            },
+            JsSharpenOptions {
+                sigma: Some(10.000_000_1_f64),
+                amount: None,
+                threshold: None,
+            },
+            JsSharpenOptions {
+                sigma: Some(f64::NAN),
+                amount: None,
+                threshold: None,
+            },
+            JsSharpenOptions {
+                sigma: None,
+                amount: Some(5.000_000_01_f64),
+                threshold: None,
+            },
+            JsSharpenOptions {
+                sigma: None,
+                amount: Some(0.0),
+                threshold: None,
+            },
+            JsSharpenOptions {
+                sigma: None,
+                amount: Some(1.0e-50_f64),
+                threshold: None,
+            },
+            JsSharpenOptions {
+                sigma: None,
+                amount: None,
+                threshold: Some(1.000_000_01_f64),
+            },
+            JsSharpenOptions {
+                sigma: None,
+                amount: None,
+                threshold: Some(-1.0e-12_f64),
+            },
+        ];
+
+        for bad in invalid_cases {
+            let err = build_sharpen_options(Some(bad)).unwrap_err();
+            assert_eq!(err.status, Status::InvalidArg);
+        }
+
+        // Exact JS boundary values must succeed.
+        let ok = build_sharpen_options(Some(JsSharpenOptions {
+            sigma: Some(0.3_f64),
+            amount: Some(5.0_f64),
+            threshold: Some(1.0_f64),
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(ok.sigma(), SharpenOptions::MIN_SIGMA);
+        assert_eq!(ok.amount(), SharpenOptions::MAX_AMOUNT);
+        assert_eq!(ok.threshold(), SharpenOptions::MAX_THRESHOLD);
+    }
+
+    #[test]
+    fn invalid_sharpen_fails_before_input_inspection_across_all_tasks() {
+        let bad = Some(JsSharpenOptions {
+            sigma: None,
+            amount: Some(5.000_000_01_f64),
+            threshold: None,
+        });
+        let malformed = b"not-an-image".to_vec();
+
+        let mut single = TranscodeTask {
+            input: malformed.clone(),
+            options: sample_transform_options(bad),
+        };
+        let single_err = single.compute().err().expect("must fail");
+        assert_eq!(single_err.status, Status::InvalidArg);
+        assert!(single_err.reason.contains("sharpen.amount"));
+
+        let mut batch = BatchTask {
+            inputs: vec![malformed.clone()],
+            options: sample_transform_options(bad),
+            threads: Some(1),
+        };
+        let batch_err = batch.compute().err().expect("must fail");
+        assert_eq!(batch_err.status, Status::InvalidArg);
+        assert!(batch_err.reason.contains("sharpen.amount"));
+
+        let mut recipe_single = RunRecipeTask {
+            input: malformed.clone(),
+            recipe: sample_recipe_options(bad),
+            threads: Some(1),
+        };
+        let recipe_err = recipe_single.compute().err().expect("must fail");
+        assert_eq!(recipe_err.status, Status::InvalidArg);
+        assert!(recipe_err.reason.contains("sharpen.amount"));
+
+        let mut recipe_batch = RunRecipeBatchTask {
+            inputs: vec![malformed],
+            recipe: sample_recipe_options(bad),
+            threads: Some(1),
+            parallel: Some(0),
+        };
+        let recipe_batch_err = recipe_batch.compute().err().expect("must fail");
+        assert_eq!(recipe_batch_err.status, Status::InvalidArg);
+        assert!(recipe_batch_err.reason.contains("sharpen.amount"));
+    }
 }

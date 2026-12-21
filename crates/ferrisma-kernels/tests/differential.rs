@@ -1883,3 +1883,142 @@ fn linear_to_pq_and_hlg_u16_are_bit_identical_to_f64_oracle_at_all_half_codes() 
         );
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn gaussian_horizontal_and_unsharp_mask_are_bit_identical_across_all_levels() {
+    let scalar = Kernels::for_level(IsaLevel::Scalar).unwrap();
+    let available = levels();
+    let mut rng = Rng(0x7368_6172_7065_6E31);
+
+    let widths = [
+        0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 65, 257,
+    ];
+    let half_sets: [&[f32]; 4] = [
+        &[1.0],
+        &[0.5, 0.25],
+        &[0.398_942_3, 0.241_970_72, 0.053_990_966, 0.004_431_848],
+        &[
+            0.132_980_76,
+            0.125_794_41,
+            0.106_482_67,
+            0.080_656_91,
+            0.054_670_025,
+            0.033_159_046,
+            0.017_996_99,
+            0.008_740_63,
+            0.003_798_662,
+            0.001_477_282_8,
+        ],
+    ];
+
+    for &width in &widths {
+        let mut src = Vec::with_capacity(width * 4);
+        for px in 0..width {
+            let alpha = match px % 9 {
+                0 => 0.0_f32,
+                1 => 1.0e-7_f32, // below UNSHARP_ALPHA_FLOOR
+                2 => -0.02_f32,  // Lanczos3 negative alpha lobe
+                3 => 0.01_f32,   // inside cubic stability taper (< 0.0625)
+                4 => 0.04_f32,   // inside cubic stability taper (< 0.0625)
+                5 => 0.25_f32,
+                6 => 1.0_f32,
+                _ => rng.unit().max(0.01),
+            };
+            src.push(rng.unit().mul_add(1.4, -0.1) * alpha);
+            src.push(rng.unit().mul_add(1.4, -0.1) * alpha);
+            src.push(rng.unit().mul_add(1.4, -0.1) * alpha);
+            src.push(alpha);
+        }
+
+        for half in half_sets {
+            let mut expected_blur = vec![f32::NAN; width * 4];
+            scalar
+                .gaussian_horizontal_rgba(&src, half, &mut expected_blur)
+                .unwrap();
+
+            for kernels in &available {
+                let mut actual_blur = vec![f32::NAN; width * 4];
+                kernels
+                    .gaussian_horizontal_rgba(&src, half, &mut actual_blur)
+                    .unwrap();
+                for (i, (e, a)) in expected_blur.iter().zip(&actual_blur).enumerate() {
+                    assert_eq!(
+                        e.to_bits(),
+                        a.to_bits(),
+                        "{} gaussian_horizontal_rgba width={width} taps={} index={i}",
+                        kernels.level(),
+                        half.len()
+                    );
+                }
+            }
+
+            for premul in [false, true] {
+                for (amount, threshold) in [(0.5_f32, 0.0_f32), (1.25, 0.03), (3.0, 0.2)] {
+                    let mut expected_sharp = vec![f32::NAN; width * 4];
+                    scalar
+                        .unsharp_mask_rgba(
+                            &src,
+                            &expected_blur,
+                            amount,
+                            threshold,
+                            premul,
+                            &mut expected_sharp,
+                        )
+                        .unwrap();
+
+                    for kernels in &available {
+                        let mut actual_sharp = vec![f32::NAN; width * 4];
+                        kernels
+                            .unsharp_mask_rgba(
+                                &src,
+                                &expected_blur,
+                                amount,
+                                threshold,
+                                premul,
+                                &mut actual_sharp,
+                            )
+                            .unwrap();
+                        for (i, (e, a)) in expected_sharp.iter().zip(&actual_sharp).enumerate() {
+                            assert_eq!(
+                                e.to_bits(),
+                                a.to_bits(),
+                                "{} unsharp_mask_rgba width={width} premul={premul} amount={amount} threshold={threshold} index={i}",
+                                kernels.level()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Error handling checks.
+    for kernels in &available {
+        let mut out = [0.0_f32; 4];
+        assert_eq!(
+            kernels.gaussian_horizontal_rgba(&[0.0; 3], &[1.0], &mut [0.0; 3]),
+            Err(KernelError::LengthMismatch)
+        );
+        assert_eq!(
+            kernels.gaussian_horizontal_rgba(&[0.0; 4], &[], &mut out),
+            Err(KernelError::LengthMismatch)
+        );
+        assert_eq!(
+            kernels.gaussian_horizontal_rgba(&[0.0; 4], &[f32::NAN], &mut out),
+            Err(KernelError::NonFiniteSample)
+        );
+        assert_eq!(
+            kernels.unsharp_mask_rgba(&[0.0; 4], &[0.0; 8], 0.5, 0.0, false, &mut out),
+            Err(KernelError::LengthMismatch)
+        );
+        assert_eq!(
+            kernels.unsharp_mask_rgba(&[0.0; 4], &[0.0; 4], -0.1, 0.0, false, &mut out),
+            Err(KernelError::NonFiniteSample)
+        );
+        assert_eq!(
+            kernels.unsharp_mask_rgba(&[0.0; 4], &[0.0; 4], 0.5, f32::NAN, false, &mut out),
+            Err(KernelError::NonFiniteSample)
+        );
+    }
+}

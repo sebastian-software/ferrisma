@@ -16,8 +16,9 @@ use crate::pipeline::{
     InputProfilePolicy, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason,
     MetadataPolicy, NativeYuvPolicy, Output, OutputFormat, OutputGeometry, OutputSettings,
     PngCompression, PngFilter, PngOptions, PreservedMetadata, ProcessingError, ProcessingErrorKind,
-    RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, Threads, ToneMapOperator,
-    TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode, transcode_with,
+    RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, SharpenOptions, Threads,
+    ToneMapOperator, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision, transcode,
+    transcode_with,
 };
 
 pub(crate) mod destination;
@@ -202,6 +203,18 @@ fn hdr_tonemap_setting(
     Ok(options.with_hdr_policy(HdrPolicy::ToneMapToSdr(updated)))
 }
 
+/// Change the sharpening options; [`validate_sharpen_flags`] enforces that
+/// `--sharpen-threshold=` is paired with `--sharpen`, `--sharpen-sigma=`, or
+/// `--sharpen-amount=`.
+fn sharpen_setting(
+    options: TransformOptions,
+    change: impl FnOnce(SharpenOptions) -> Result<SharpenOptions, Box<dyn Error>>,
+) -> Result<TransformOptions, Box<dyn Error>> {
+    let current = options.sharpen().unwrap_or_default();
+    let updated = change(current)?;
+    Ok(options.with_sharpen(Some(updated)))
+}
+
 /// Apply one `--flag` or `--flag=value` to the options.
 #[allow(clippy::too_many_lines)] // One flat match keeps every flag visible.
 fn apply_option(
@@ -253,6 +266,39 @@ fn apply_option(
         }
         "--filter=area" => options.with_filter(ResizeFilter::Area),
         "--filter=lanczos3" => options.with_filter(ResizeFilter::Lanczos3),
+        "--sharpen" => match options.sharpen() {
+            Some(_) => options,
+            None => options.with_sharpen(Some(SharpenOptions::default())),
+        },
+        option if option.starts_with("--sharpen-sigma=") => sharpen_setting(options, |sharpen| {
+            Ok(sharpen.with_sigma(parse_sharpen_f64_in_range(
+                option,
+                "--sharpen-sigma=",
+                0.3,
+                true,
+                10.0,
+            )?))
+        })?,
+        option if option.starts_with("--sharpen-amount=") => sharpen_setting(options, |sharpen| {
+            Ok(sharpen.with_amount(parse_sharpen_f64_in_range(
+                option,
+                "--sharpen-amount=",
+                0.0,
+                false,
+                5.0,
+            )?))
+        })?,
+        option if option.starts_with("--sharpen-threshold=") => {
+            sharpen_setting(options, |sharpen| {
+                Ok(sharpen.with_threshold(parse_sharpen_f64_in_range(
+                    option,
+                    "--sharpen-threshold=",
+                    0.0,
+                    true,
+                    1.0,
+                )?))
+            })?
+        }
         "--fit=inside" => apply_fit(options, ResizeFit::Inside),
         "--fit=cover" => apply_fit(options, ResizeFit::Cover),
         "--fit=fill" => apply_fit(options, ResizeFit::Fill),
@@ -501,6 +547,65 @@ fn validate_hdr_flags(options: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Refuse `--sharpen-threshold=` when sharpening was not enabled by
+/// `--sharpen`, `--sharpen-sigma=`, or `--sharpen-amount=` (ADR-0042).
+fn validate_sharpen_flags(options: &[String]) -> Result<(), Box<dyn Error>> {
+    let has_threshold = options
+        .iter()
+        .any(|opt| flag_name(opt) == "--sharpen-threshold");
+    if !has_threshold {
+        return Ok(());
+    }
+    let enabled = options.iter().any(|opt| {
+        matches!(
+            flag_name(opt),
+            "--sharpen" | "--sharpen-sigma" | "--sharpen-amount"
+        )
+    });
+    if !enabled {
+        return Err(
+            "--sharpen-threshold requires --sharpen, --sharpen-sigma, or --sharpen-amount".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Parse a CLI sharpening decimal in `f64` and validate bounds before
+/// narrowing to `f32`, so out-of-range decimals that would round back into
+/// bounds in `f32` (such as `5.00000001` or `10.0000001`) or underflow to
+/// `0.0_f32` (`1e-50`) are rejected with exit code 2 before opening input.
+fn parse_sharpen_f64_in_range(
+    option: &str,
+    prefix: &str,
+    min: f64,
+    min_inclusive: bool,
+    max: f64,
+) -> Result<f32, Box<dyn Error>> {
+    let raw: f64 = parse_value(option, prefix)?;
+    let in_f64 =
+        raw.is_finite() && if min_inclusive { raw >= min } else { raw > min } && raw <= max;
+    if !in_f64 {
+        return Err(format!("invalid value in {option}: out of range").into());
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let narrowed = raw as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let min_f32 = min as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let max_f32 = max as f32;
+    let in_f32 = narrowed.is_finite()
+        && if min_inclusive {
+            narrowed >= min_f32
+        } else {
+            narrowed > min_f32
+        }
+        && narrowed <= max_f32;
+    if !in_f32 {
+        return Err(format!("invalid value in {option}: out of range").into());
+    }
+    Ok(narrowed)
+}
+
 /// True when `--version` or `-V` appears after the program name. It takes
 /// precedence over every other argument, and no input is read.
 fn is_version_request(args: &[String]) -> bool {
@@ -527,7 +632,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -708,6 +813,7 @@ pub fn run(
     .with_output(OutputSettings::default_for(output_format));
     refuse_exclusive_flags(&args[5..]).map_err(usage)?;
     validate_hdr_flags(&args[5..]).map_err(usage)?;
+    validate_sharpen_flags(&args[5..]).map_err(usage)?;
     let mut given: Vec<&str> = Vec::new();
     for option in args.iter().skip(5) {
         options = apply_option(options, option).map_err(usage)?;
@@ -720,6 +826,9 @@ pub fn run(
         given.push(name);
     }
     let format = parse_format(input_path)?;
+    if let Some(sharpen) = options.sharpen() {
+        sharpen.validate()?;
+    }
     if options.max_input_bytes() == 0 {
         return Err(Box::new(ProcessingError::new(
             ProcessingErrorKind::InvalidOptions,
@@ -815,7 +924,7 @@ fn report_line(output: &Output) -> String {
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
          encoder={} decoder={} color_signal={} input_depth={} depth={} \
          decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} \
-         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} discarded={}",
+         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} sharpen={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -848,6 +957,7 @@ fn report_line(output: &Output) -> String {
         hdr_output_value(report.hdr_output),
         metadata_policy_name(report.metadata_policy),
         metadata_preserved_value(report.preserved_metadata),
+        sharpen_value(report.sharpen),
         discarded_value(report.discarded),
     )
 }
@@ -867,6 +977,14 @@ fn estimate_basis_value(estimate: CodecMemoryEstimate) -> &'static str {
     match estimate {
         CodecMemoryEstimate::Estimated { basis, .. } => basis,
         CodecMemoryEstimate::Opaque { note } => note,
+    }
+}
+
+/// The `sharpen=` value: `none` when disabled, or `sigma:amount:threshold`.
+fn sharpen_value(sharpen: Option<SharpenOptions>) -> String {
+    match sharpen {
+        None => "none".to_owned(),
+        Some(opts) => format!("{}:{}:{}", opts.sigma(), opts.amount(), opts.threshold()),
     }
 }
 
@@ -1429,7 +1547,7 @@ mod tests {
                  encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
                  execution_path=linear-rgb native_yuv_policy=disabled avoided_rgb_bytes=0 \
                  hdr_policy=refuse hdr_tone_mapping=none hdr_output=none \
-                 metadata_policy=drop metadata_preserved=none \
+                 metadata_policy=drop metadata_preserved=none sharpen=none \
                  discarded=none"
             )),
             "{line}"
@@ -2103,5 +2221,90 @@ mod tests {
         let error = super::run(&dup, None).unwrap_err();
         assert_eq!(super::exit_status(&*error), 2);
         assert!(error.to_string().contains("may only be given once"));
+    }
+
+    #[test]
+    fn sharpen_flags_parse_validate_and_reject_invalid_or_repeated_values() {
+        use crate::pipeline::SharpenOptions;
+
+        let defaults = apply_option(options(OutputFormat::WebP), "--sharpen").unwrap();
+        assert_eq!(defaults.sharpen(), Some(SharpenOptions::default()));
+
+        // Sub-flags work in any order with or without --sharpen.
+        let custom = apply_option(options(OutputFormat::WebP), "--sharpen-threshold=0.05").unwrap();
+        let custom = apply_option(custom, "--sharpen-amount=1.25").unwrap();
+        let custom = apply_option(custom, "--sharpen-sigma=1.5").unwrap();
+        let custom = apply_option(custom, "--sharpen").unwrap();
+        assert_eq!(
+            custom.sharpen(),
+            Some(SharpenOptions::new(1.5, 1.25).with_threshold(0.05))
+        );
+
+        assert_eq!(super::sharpen_value(None), "none");
+        assert_eq!(
+            super::sharpen_value(Some(SharpenOptions::new(1.5, 0.75).with_threshold(0.02))),
+            "1.5:0.75:0.02"
+        );
+
+        // `--sharpen-threshold=` alone has no effect without enabling sharpen.
+        let solo_threshold: Vec<String> = [
+            "ferrisma",
+            "missing.jpg",
+            "out.webp",
+            "8",
+            "8",
+            "--sharpen-threshold=0.05",
+        ]
+        .map(String::from)
+        .to_vec();
+        let error = super::run(&solo_threshold, None).unwrap_err();
+        assert_eq!(super::exit_status(&*error), 2, "{error}");
+        assert!(error.to_string().contains("--sharpen-threshold"), "{error}");
+
+        // Invalid, non-finite, or out-of-range values fail before reading input (exit 2).
+        for flags in [
+            &["--sharpen-sigma=abc"][..],
+            &["--sharpen-amount=xyz"][..],
+            &["--sharpen-threshold=nope"][..],
+            &["--sharpen-sigma=NaN"][..],
+            &["--sharpen-sigma=inf"][..],
+            &["--sharpen-sigma=0.1"][..],
+            &["--sharpen-sigma=12.0"][..],
+            &["--sharpen-amount=0.0"][..],
+            &["--sharpen-amount=-0.5"][..],
+            &["--sharpen-amount=6.0"][..],
+            &["--sharpen", "--sharpen-threshold=-0.1"][..],
+            &["--sharpen", "--sharpen-threshold=1.5"][..],
+        ] {
+            let mut args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8"]
+                .map(String::from)
+                .to_vec();
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+            let error = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*error), 2, "{flags:?}: {error}");
+        }
+
+        // Repeated flags are rejected before reading input.
+        for flags in [
+            &["--sharpen", "--sharpen"][..],
+            &["--sharpen-sigma=1.0", "--sharpen-sigma=2.0"][..],
+            &["--sharpen-amount=0.5", "--sharpen-amount=1.0"][..],
+            &[
+                "--sharpen",
+                "--sharpen-threshold=0.0",
+                "--sharpen-threshold=0.1",
+            ][..],
+        ] {
+            let mut args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8"]
+                .map(String::from)
+                .to_vec();
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+            let error = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*error), 2, "{flags:?}: {error}");
+            assert!(
+                error.to_string().contains("may only be given once"),
+                "{flags:?}: {error}"
+            );
+        }
     }
 }

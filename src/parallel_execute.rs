@@ -50,6 +50,7 @@ use crate::fast_execute::{
 };
 use crate::memory::{ManagedBuffer, MemoryBudget, try_filled_vec, try_vec};
 use crate::output_depth::{OutputBuffer, OutputRow};
+use crate::sharpen::LinearSharpenStream;
 
 /// Maximum rows per horizontal strip job (amortizes lock, channel, and reorder
 /// overhead across workers while keeping working set L2-friendly and tail
@@ -106,6 +107,37 @@ struct HorizontalResult {
     samples: Samples,
 }
 
+/// One vertical worker output buffer: quantized `u8`/`u16` when sharpening is
+/// disabled (default), or premultiplied linear `f32` RGBA when post-resample
+/// sharpening runs on the ordered stream before quantization.
+enum VerticalBuffer {
+    Quantized(OutputBuffer),
+    Linear(ManagedBuffer<f32>),
+}
+
+impl VerticalBuffer {
+    fn allocate(plan: &RowPlan, budget: &MemoryBudget) -> Result<Self, Error> {
+        if plan.sharpen.is_some() {
+            Ok(Self::Linear(
+                budget.allocate_typed::<f32>(plan.row_samples)?,
+            ))
+        } else {
+            Ok(Self::Quantized(OutputBuffer::allocate(
+                plan.depth,
+                plan.row_samples,
+                budget,
+            )?))
+        }
+    }
+}
+
+/// Optional ordered driver-side sharpening stage used when `plan.sharpen` is
+/// enabled, producing output byte-identical to `fast_execute::run_sequential`.
+struct DriverSharpen {
+    stream: LinearSharpenStream,
+    output: OutputBuffer,
+}
+
 enum Job {
     HorizontalBatch {
         items: Vec<HorizontalItem>,
@@ -114,7 +146,7 @@ enum Job {
         start_row: usize,
         base_rank: usize,
         rows: Vec<Option<Row>>,
-        outputs: Vec<OutputBuffer>,
+        outputs: Vec<VerticalBuffer>,
     },
 }
 
@@ -124,7 +156,7 @@ enum Done {
     },
     VerticalBatch {
         start_row: usize,
-        outputs: Vec<OutputBuffer>,
+        outputs: Vec<VerticalBuffer>,
         recycled_horiz: Vec<ManagedBuffer<f32>>,
     },
 }
@@ -321,6 +353,8 @@ pub(crate) fn run<const C: usize>(
                 plan,
                 source,
                 budget,
+                kernels,
+                tables,
                 &queue,
                 &done,
                 threads,
@@ -462,66 +496,68 @@ fn vertical_batch<const C: usize>(
     start_row: usize,
     base_rank: usize,
     rows: Vec<Option<Row>>,
-    mut outputs: Vec<OutputBuffer>,
+    mut outputs: Vec<VerticalBuffer>,
     accumulator: &mut [f32],
 ) -> Result<Done, Error> {
-    for (offset, bytes) in outputs.iter_mut().enumerate() {
+    for (offset, target) in outputs.iter_mut().enumerate() {
         let row_index = start_row + offset;
         let (ranks, weights) = plan.vertical_taps(row_index);
-        match ranks {
-            [] => kernels
-                .vertical_rgba(&[], &[], accumulator)
-                .map_err(kernel_error)?,
-            &[r0] => kernels
-                .vertical_rgba(
-                    &[batch_row_slice(&rows, base_rank, r0)?],
-                    weights,
-                    accumulator,
-                )
-                .map_err(kernel_error)?,
-            &[r0, r1] => kernels
-                .vertical_rgba(
-                    &[
-                        batch_row_slice(&rows, base_rank, r0)?,
-                        batch_row_slice(&rows, base_rank, r1)?,
-                    ],
-                    weights,
-                    accumulator,
-                )
-                .map_err(kernel_error)?,
-            &[r0, r1, r2] => kernels
-                .vertical_rgba(
-                    &[
-                        batch_row_slice(&rows, base_rank, r0)?,
-                        batch_row_slice(&rows, base_rank, r1)?,
-                        batch_row_slice(&rows, base_rank, r2)?,
-                    ],
-                    weights,
-                    accumulator,
-                )
-                .map_err(kernel_error)?,
-            &[r0, r1, r2, r3] => kernels
-                .vertical_rgba(
-                    &[
-                        batch_row_slice(&rows, base_rank, r0)?,
-                        batch_row_slice(&rows, base_rank, r1)?,
-                        batch_row_slice(&rows, base_rank, r2)?,
-                        batch_row_slice(&rows, base_rank, r3)?,
-                    ],
-                    weights,
-                    accumulator,
-                )
-                .map_err(kernel_error)?,
-            _ => vertical_rows_chunked(kernels, &rows, base_rank, ranks, weights, accumulator)?,
+        {
+            let acc: &mut [f32] = match target {
+                VerticalBuffer::Quantized(_) => accumulator,
+                VerticalBuffer::Linear(buf) => buf.as_mut_slice(),
+            };
+            match ranks {
+                [] => kernels.vertical_rgba(&[], &[], acc).map_err(kernel_error)?,
+                &[r0] => kernels
+                    .vertical_rgba(&[batch_row_slice(&rows, base_rank, r0)?], weights, acc)
+                    .map_err(kernel_error)?,
+                &[r0, r1] => kernels
+                    .vertical_rgba(
+                        &[
+                            batch_row_slice(&rows, base_rank, r0)?,
+                            batch_row_slice(&rows, base_rank, r1)?,
+                        ],
+                        weights,
+                        acc,
+                    )
+                    .map_err(kernel_error)?,
+                &[r0, r1, r2] => kernels
+                    .vertical_rgba(
+                        &[
+                            batch_row_slice(&rows, base_rank, r0)?,
+                            batch_row_slice(&rows, base_rank, r1)?,
+                            batch_row_slice(&rows, base_rank, r2)?,
+                        ],
+                        weights,
+                        acc,
+                    )
+                    .map_err(kernel_error)?,
+                &[r0, r1, r2, r3] => kernels
+                    .vertical_rgba(
+                        &[
+                            batch_row_slice(&rows, base_rank, r0)?,
+                            batch_row_slice(&rows, base_rank, r1)?,
+                            batch_row_slice(&rows, base_rank, r2)?,
+                            batch_row_slice(&rows, base_rank, r3)?,
+                        ],
+                        weights,
+                        acc,
+                    )
+                    .map_err(kernel_error)?,
+                _ => vertical_rows_chunked(kernels, &rows, base_rank, ranks, weights, acc)?,
+            }
         }
-        quantize_into::<C>(
-            accumulator,
-            bytes,
-            plan.depth,
-            plan.output_transfer,
-            tables,
-            kernels,
-        )?;
+        if let VerticalBuffer::Quantized(bytes) = target {
+            quantize_into::<C>(
+                accumulator,
+                bytes,
+                plan.depth,
+                plan.output_transfer,
+                tables,
+                kernels,
+            )?;
+        }
     }
 
     // Reclaim any horizontal buffers whose last `Arc` reference lived in this
@@ -550,9 +586,12 @@ enum AllocOutcome<T> {
 }
 
 /// The driver's view of the pipeline, including zero-lock local buffer pools.
-struct Driver<'p, 'q> {
+struct Driver<'p, 'q, 'k> {
     plan: &'p RowPlan,
     queue: &'q JobQueue,
+    kernels: &'k Kernels,
+    tables: &'k Tables,
+    sharpen: Option<DriverSharpen>,
     /// Horizontal rows by rank, `None` until they arrive or after release.
     rows: Vec<Option<Row>>,
     /// Next output row to submit and to emit.
@@ -564,7 +603,7 @@ struct Driver<'p, 'q> {
     /// `self.rows`; every rank in `released..completed_prefix` is ready.
     completed_prefix: usize,
     /// Completed vertical strips keyed by their `start_row`.
-    finished: BTreeMap<usize, Vec<OutputBuffer>>,
+    finished: BTreeMap<usize, Vec<VerticalBuffer>>,
     /// Jobs submitted and not yet answered.
     outstanding: usize,
     /// Horizontal strip jobs currently submitted and not yet answered.
@@ -598,18 +637,25 @@ struct Driver<'p, 'q> {
     /// emission under tight budgets. Never cleared by horizontal pool
     /// reclamation or by lookahead horizontal rows, except as a last resort
     /// for a row required by `next_vertical` when no work is in flight.
-    reserved_output: Option<OutputBuffer>,
+    reserved_output: Option<VerticalBuffer>,
     /// Driver-local pools of already-budgeted buffers for steady-state reuse.
     source_pool: Vec<Samples>,
     horiz_pool: Vec<ManagedBuffer<f32>>,
-    output_pool: Vec<OutputBuffer>,
+    output_pool: Vec<VerticalBuffer>,
     source_pool_cap: usize,
     horiz_pool_cap: usize,
     output_pool_cap: usize,
 }
 
-impl<'p, 'q> Driver<'p, 'q> {
-    fn new(plan: &'p RowPlan, queue: &'q JobQueue, threads: usize) -> Result<Self, Error> {
+impl<'p, 'q, 'k> Driver<'p, 'q, 'k> {
+    fn new(
+        plan: &'p RowPlan,
+        queue: &'q JobQueue,
+        kernels: &'k Kernels,
+        tables: &'k Tables,
+        sharpen: Option<DriverSharpen>,
+        threads: usize,
+    ) -> Result<Self, Error> {
         let h_batch =
             (plan.needed.len() / threads.saturating_mul(8).max(1)).clamp(1, MAX_HORIZONTAL_BATCH);
         let rows_per_output = plan.needed.len().div_ceil(plan.output_rows.max(1)).max(1);
@@ -633,6 +679,9 @@ impl<'p, 'q> Driver<'p, 'q> {
         Ok(Self {
             plan,
             queue,
+            kernels,
+            tables,
+            sharpen,
             rows: try_filled_vec(plan.needed.len(), None)?,
             next_vertical: 0,
             next_emit: 0,
@@ -707,7 +756,7 @@ impl<'p, 'q> Driver<'p, 'q> {
         }
     }
 
-    fn recycle_output(&mut self, buf: OutputBuffer) {
+    fn recycle_output(&mut self, buf: VerticalBuffer) {
         if self.reserved_output.is_none() && self.next_vertical < self.plan.output_rows {
             self.reserved_output = Some(buf);
         } else if self.output_pool.len() < self.output_pool_cap {
@@ -731,7 +780,7 @@ impl<'p, 'q> Driver<'p, 'q> {
     /// `AllocOutcome::BudgetExceeded`. Any error from workers, `advance`, or
     /// `sink` (including a sink's `BudgetExceeded`) propagates immediately as
     /// `Err(...)`.
-    fn try_alloc_with_reclaim<T>(
+    fn try_alloc_with_reclaim<const C: usize, T>(
         &mut self,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
@@ -755,7 +804,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                         made_progress = true;
                     }
                     let emitted_before = self.next_emit;
-                    self.emit_finished(sink)?;
+                    self.emit_finished::<C>(sink)?;
                     if self.next_emit > emitted_before {
                         made_progress = true;
                     }
@@ -763,7 +812,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                         made_progress = true;
                     }
                     let submitted_v_before = self.next_vertical;
-                    self.advance(budget, done, sink, true)?;
+                    self.advance::<C>(budget, done, sink, true)?;
                     if self.next_vertical > submitted_v_before || self.clear_idle_pools() {
                         made_progress = true;
                     }
@@ -771,13 +820,13 @@ impl<'p, 'q> Driver<'p, 'q> {
                         continue;
                     }
                     if !self.pending_h.is_empty() {
-                        self.flush_horizontal(done, sink)?;
+                        self.flush_horizontal::<C>(done, sink)?;
                         continue;
                     }
                     if self.outstanding > 0 {
                         let result = done.recv().map_err(|_| Error::PlanInvariant)?;
                         self.absorb(result)?;
-                        self.emit_finished(sink)?;
+                        self.emit_finished::<C>(sink)?;
                         self.clear_idle_pools();
                         continue;
                     }
@@ -799,14 +848,14 @@ impl<'p, 'q> Driver<'p, 'q> {
         }
     }
 
-    fn copy_source_row(
+    fn copy_source_row<const C: usize>(
         &mut self,
         row: DecodedRow<'_>,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
     ) -> Result<Samples, Error> {
-        match self.try_alloc_with_reclaim(budget, done, sink, true, |driver, budget| {
+        match self.try_alloc_with_reclaim::<C, _>(budget, done, sink, true, |driver, budget| {
             if let Some(mut pooled) = driver.source_pool.pop() {
                 match (&mut pooled, row) {
                     (Samples::U8(copy), DecodedRow::U8(values)) => {
@@ -842,14 +891,14 @@ impl<'p, 'q> Driver<'p, 'q> {
     /// horizontal row allocation itself cannot fit after full reclamation; any
     /// sink or worker error (including a sink's `BudgetExceeded`) propagates
     /// immediately as `Err(...)`.
-    fn try_alloc_horiz_row(
+    fn try_alloc_horiz_row<const C: usize>(
         &mut self,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
     ) -> Result<Option<ManagedBuffer<f32>>, Error> {
         let row_samples = self.plan.row_samples;
-        match self.try_alloc_with_reclaim(budget, done, sink, false, |driver, budget| {
+        match self.try_alloc_with_reclaim::<C, _>(budget, done, sink, false, |driver, budget| {
             if let Some(buf) = driver.horiz_pool.pop() {
                 return Ok(buf);
             }
@@ -865,13 +914,13 @@ impl<'p, 'q> Driver<'p, 'q> {
             && self.output_pool.is_empty()
             && self.next_vertical == self.next_emit
             && self.next_vertical < self.plan.output_rows
-            && let Ok(buf) = OutputBuffer::allocate(self.plan.depth, self.plan.row_samples, budget)
+            && let Ok(buf) = VerticalBuffer::allocate(self.plan, budget)
         {
             self.reserved_output = Some(buf);
         }
     }
 
-    fn alloc_horiz_row(
+    fn alloc_horiz_row<const C: usize>(
         &mut self,
         release_reserved_output: bool,
         budget: &MemoryBudget,
@@ -879,7 +928,7 @@ impl<'p, 'q> Driver<'p, 'q> {
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
     ) -> Result<ManagedBuffer<f32>, Error> {
         let row_samples = self.plan.row_samples;
-        match self.try_alloc_with_reclaim(
+        match self.try_alloc_with_reclaim::<C, _>(
             budget,
             done,
             sink,
@@ -907,13 +956,13 @@ impl<'p, 'q> Driver<'p, 'q> {
     /// ever failing with `BudgetExceeded`; under tight budgets, returns a
     /// smaller non-empty strip (`1..target`) so vertical work can proceed and
     /// release horizontal rows promptly.
-    fn alloc_vertical_outputs(
+    fn alloc_vertical_outputs<const C: usize>(
         &mut self,
         target: usize,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
-    ) -> Result<Vec<OutputBuffer>, Error> {
+    ) -> Result<Vec<VerticalBuffer>, Error> {
         let mut outputs = try_vec(target)?;
         while outputs.len() < target {
             if let Some(buf) = self.output_pool.pop() {
@@ -926,7 +975,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                 outputs.push(buf);
                 continue;
             }
-            match OutputBuffer::allocate(self.plan.depth, self.plan.row_samples, budget) {
+            match VerticalBuffer::allocate(self.plan, budget) {
                 Ok(buf) => outputs.push(buf),
                 Err(Error::BudgetExceeded {
                     requested,
@@ -946,14 +995,14 @@ impl<'p, 'q> Driver<'p, 'q> {
                         break;
                     }
                     // Absorb any ready completions and emit finished rows to
-                    // recycle OutputBuffers before waiting.
+                    // recycle output buffers before waiting.
                     let mut made_progress = false;
                     while let Ok(result) = done.try_recv() {
                         self.absorb(result)?;
                         made_progress = true;
                     }
                     let emitted_before = self.next_emit;
-                    self.emit_finished(sink)?;
+                    self.emit_finished::<C>(sink)?;
                     if self.next_emit > emitted_before {
                         made_progress = true;
                     }
@@ -968,7 +1017,7 @@ impl<'p, 'q> Driver<'p, 'q> {
                     if self.outstanding > 0 {
                         let result = done.recv().map_err(|_| Error::PlanInvariant)?;
                         self.absorb(result)?;
-                        self.emit_finished(sink)?;
+                        self.emit_finished::<C>(sink)?;
                         self.source_pool.clear();
                         self.horiz_pool.clear();
                         continue;
@@ -1017,15 +1066,47 @@ impl<'p, 'q> Driver<'p, 'q> {
         Ok(())
     }
 
-    fn emit_finished(
+    fn emit_finished<const C: usize>(
         &mut self,
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         while let Some(outputs) = self.finished.remove(&self.next_emit) {
-            for bytes in outputs {
-                sink(self.plan.output_y(self.next_emit)?, bytes.row())?;
-                self.next_emit += 1;
-                self.recycle_output(bytes);
+            for item in outputs {
+                let row_idx = self.next_emit;
+                match item {
+                    VerticalBuffer::Quantized(bytes) => {
+                        sink(self.plan.output_y(row_idx)?, bytes.row())?;
+                        self.next_emit += 1;
+                        self.recycle_output(VerticalBuffer::Quantized(bytes));
+                    }
+                    VerticalBuffer::Linear(linear_buf) => {
+                        let Some(sharpen) = &mut self.sharpen else {
+                            return Err(Error::PlanInvariant);
+                        };
+                        let plan = self.plan;
+                        let kernels = self.kernels;
+                        let tables = self.tables;
+                        let output = &mut sharpen.output;
+                        sharpen.stream.push_row(
+                            row_idx,
+                            linear_buf.as_slice(),
+                            kernels,
+                            |out_y, sharp_row| {
+                                quantize_into::<C>(
+                                    sharp_row,
+                                    output,
+                                    plan.depth,
+                                    plan.output_transfer,
+                                    tables,
+                                    kernels,
+                                )?;
+                                sink(out_y, output.row())
+                            },
+                        )?;
+                        self.next_emit += 1;
+                        self.recycle_output(VerticalBuffer::Linear(linear_buf));
+                    }
+                }
             }
         }
         Ok(())
@@ -1034,7 +1115,7 @@ impl<'p, 'q> Driver<'p, 'q> {
     /// Push `job` to the bounded queue. When full, block on `done` to absorb
     /// completions, recycle buffers, and emit finished rows rather than
     /// letting `done` accumulate unbounded results.
-    fn submit_with_drain(
+    fn submit_with_drain<const C: usize>(
         &mut self,
         mut job: Job,
         high_priority: bool,
@@ -1054,14 +1135,14 @@ impl<'p, 'q> Driver<'p, 'q> {
                     while let Ok(more) = done.try_recv() {
                         self.absorb(more)?;
                     }
-                    self.emit_finished(sink)?;
+                    self.emit_finished::<C>(sink)?;
                 }
                 TryPush::Closed => return Err(Error::PlanInvariant),
             }
         }
     }
 
-    fn flush_horizontal(
+    fn flush_horizontal<const C: usize>(
         &mut self,
         done: &Receiver<Result<Done, Error>>,
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
@@ -1071,7 +1152,7 @@ impl<'p, 'q> Driver<'p, 'q> {
         }
         let batch_rows = self.pending_h.len();
         let items = std::mem::replace(&mut self.pending_h, try_vec(self.h_batch)?);
-        self.submit_with_drain(Job::HorizontalBatch { items }, false, done, sink)?;
+        self.submit_with_drain::<C>(Job::HorizontalBatch { items }, false, done, sink)?;
         self.in_flight_h += 1;
         self.in_flight_h_rows += batch_rows;
         Ok(())
@@ -1084,7 +1165,7 @@ impl<'p, 'q> Driver<'p, 'q> {
     /// completions, submitting prioritized vertical strips, and recycling
     /// buffers so a stalled early strip cannot let the decoder advance
     /// unboundedly ahead of vertical work.
-    fn pace_horizontal(
+    fn pace_horizontal<const C: usize>(
         &mut self,
         incoming_rank: usize,
         budget: &MemoryBudget,
@@ -1101,10 +1182,10 @@ impl<'p, 'q> Driver<'p, 'q> {
             }
             if too_many_rows {
                 if !self.pending_h.is_empty() {
-                    self.flush_horizontal(done, sink)?;
+                    self.flush_horizontal::<C>(done, sink)?;
                 }
                 let prev_released = self.released;
-                self.advance(budget, done, sink, true)?;
+                self.advance::<C>(budget, done, sink, true)?;
                 if self.released > prev_released {
                     continue;
                 }
@@ -1123,29 +1204,29 @@ impl<'p, 'q> Driver<'p, 'q> {
             }
             let result = done.recv().map_err(|_| Error::PlanInvariant)?;
             self.absorb(result)?;
-            self.advance(budget, done, sink, too_many_rows)?;
+            self.advance::<C>(budget, done, sink, too_many_rows)?;
         }
     }
 
     /// Opportunistically allocate horizontal rows for previously deferred
     /// source rows during `read_region` once budget space opens up.
-    fn try_promote_deferred(
+    fn try_promote_deferred<const C: usize>(
         &mut self,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         while let Some(item) = self.deferred_h.pop_front() {
-            self.pace_horizontal(item.rank, budget, done, sink)?;
-            if let Some(out) = self.try_alloc_horiz_row(budget, done, sink)? {
+            self.pace_horizontal::<C>(item.rank, budget, done, sink)?;
+            if let Some(out) = self.try_alloc_horiz_row::<C>(budget, done, sink)? {
                 self.pending_h.push(HorizontalItem {
                     rank: item.rank,
                     samples: item.samples,
                     out,
                 });
                 if self.pending_h.len() >= self.h_batch {
-                    self.flush_horizontal(done, sink)?;
-                    self.drain_ready(budget, done, sink, false)?;
+                    self.flush_horizontal::<C>(done, sink)?;
+                    self.drain_ready::<C>(budget, done, sink, false)?;
                 }
             } else {
                 self.deferred_h.push_front(item);
@@ -1157,7 +1238,7 @@ impl<'p, 'q> Driver<'p, 'q> {
 
     /// Drain all deferred horizontal rows after `DecodeSource::read_region`
     /// returns and drops decoder-held buffers; `BudgetExceeded` is fatal here.
-    fn drain_deferred_horizontal(
+    fn drain_deferred_horizontal<const C: usize>(
         &mut self,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
@@ -1165,27 +1246,27 @@ impl<'p, 'q> Driver<'p, 'q> {
     ) -> Result<(), Error> {
         self.ensure_reserved_output(budget);
         while let Some(item) = self.deferred_h.pop_front() {
-            self.pace_horizontal(item.rank, budget, done, sink)?;
+            self.pace_horizontal::<C>(item.rank, budget, done, sink)?;
             self.ensure_reserved_output(budget);
             // Protect `reserved_output` from lookahead horizontal rows past
             // `next_vertical`; only a row required to complete `next_vertical`
             // may release it as a last resort.
             let allow_release = !self.is_past_next_vertical(item.rank);
-            let out = self.alloc_horiz_row(allow_release, budget, done, sink)?;
+            let out = self.alloc_horiz_row::<C>(allow_release, budget, done, sink)?;
             self.pending_h.push(HorizontalItem {
                 rank: item.rank,
                 samples: item.samples,
                 out,
             });
             if self.pending_h.len() >= self.h_batch {
-                self.flush_horizontal(done, sink)?;
-                self.drain_ready(budget, done, sink, false)?;
+                self.flush_horizontal::<C>(done, sink)?;
+                self.drain_ready::<C>(budget, done, sink, false)?;
             }
         }
         Ok(())
     }
 
-    fn push_needed_row(
+    fn push_needed_row<const C: usize>(
         &mut self,
         rank: usize,
         row: DecodedRow<'_>,
@@ -1195,12 +1276,12 @@ impl<'p, 'q> Driver<'p, 'q> {
     ) -> Result<(), Error> {
         self.ensure_reserved_output(budget);
         if !self.deferred_h.is_empty() {
-            self.try_promote_deferred(budget, done, sink)?;
+            self.try_promote_deferred::<C>(budget, done, sink)?;
         }
-        self.pace_horizontal(rank, budget, done, sink)?;
-        let samples = self.copy_source_row(row, budget, done, sink)?;
+        self.pace_horizontal::<C>(rank, budget, done, sink)?;
+        let samples = self.copy_source_row::<C>(row, budget, done, sink)?;
         if self.deferred_h.is_empty() {
-            if let Some(out) = self.try_alloc_horiz_row(budget, done, sink)? {
+            if let Some(out) = self.try_alloc_horiz_row::<C>(budget, done, sink)? {
                 self.pending_h.push(HorizontalItem { rank, samples, out });
             } else {
                 self.deferred_h
@@ -1212,8 +1293,8 @@ impl<'p, 'q> Driver<'p, 'q> {
         }
         debug_assert!(!self.is_past_next_vertical(rank) || self.total_h_rows() <= self.max_h_rows);
         if self.pending_h.len() >= self.h_batch {
-            self.flush_horizontal(done, sink)?;
-            self.drain_ready(budget, done, sink, false)?;
+            self.flush_horizontal::<C>(done, sink)?;
+            self.drain_ready::<C>(budget, done, sink, false)?;
         }
         Ok(())
     }
@@ -1222,7 +1303,7 @@ impl<'p, 'q> Driver<'p, 'q> {
     /// rows no future output row needs, and emit finished rows in order while
     /// strictly enforcing `next_vertical - next_emit <= max_vertical_in_flight`
     /// (issue #210).
-    fn advance(
+    fn advance<const C: usize>(
         &mut self,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
@@ -1234,7 +1315,7 @@ impl<'p, 'q> Driver<'p, 'q> {
             while let Ok(result) = done.try_recv() {
                 self.absorb(result)?;
             }
-            self.emit_finished(sink)?;
+            self.emit_finished::<C>(sink)?;
 
             if self.next_vertical >= plan.output_rows {
                 break;
@@ -1266,10 +1347,10 @@ impl<'p, 'q> Driver<'p, 'q> {
                 while let Ok(more) = done.try_recv() {
                     self.absorb(more)?;
                 }
-                self.emit_finished(sink)?;
+                self.emit_finished::<C>(sink)?;
             }
 
-            let outputs = self.alloc_vertical_outputs(ready_count, budget, done, sink)?;
+            let outputs = self.alloc_vertical_outputs::<C>(ready_count, budget, done, sink)?;
             let batch_count = outputs.len();
             let start_row = self.next_vertical;
             let mut min_rank = usize::MAX;
@@ -1312,7 +1393,7 @@ impl<'p, 'q> Driver<'p, 'q> {
             }
             debug_assert!(self.completed_prefix >= self.released);
 
-            self.submit_with_drain(
+            self.submit_with_drain::<C>(
                 Job::VerticalBatch {
                     start_row,
                     base_rank: if span == 0 { 0 } else { min_rank },
@@ -1324,24 +1405,25 @@ impl<'p, 'q> Driver<'p, 'q> {
                 sink,
             )?;
         }
-        self.emit_finished(sink)
+        self.emit_finished::<C>(sink)
     }
 
-    fn drain_ready(
+    fn drain_ready<const C: usize>(
         &mut self,
         budget: &MemoryBudget,
         done: &Receiver<Result<Done, Error>>,
         sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
         flush_partial: bool,
     ) -> Result<(), Error> {
-        self.advance(budget, done, sink, flush_partial)
+        self.advance::<C>(budget, done, sink, flush_partial)
     }
 }
 
 /// Exact minimum managed-memory working set `Driver` needs after
 /// `DecodeSource::read_region` begins delivering callbacks to guarantee forward
 /// progress to completion (1 source row copy + `plan.capacity` horizontal `f32`
-/// rows + 1 output row; worker scratch and plan reservations are already live).
+/// rows + 1 output row; worker scratch, sharpen ring, and plan reservations
+/// are already live).
 fn min_downstream_working_bytes(plan: &RowPlan) -> usize {
     let sample_bytes = match plan.sample {
         SampleType::U8 => 1,
@@ -1349,7 +1431,9 @@ fn min_downstream_working_bytes(plan: &RowPlan) -> usize {
     };
     let source_row_bytes = plan.source_samples.saturating_mul(sample_bytes);
     let horiz_row_bytes = plan.row_samples.saturating_mul(std::mem::size_of::<f32>());
-    let output_sample_bytes = if plan.depth > crate::output_depth::EIGHT {
+    let output_sample_bytes = if plan.sharpen.is_some() {
+        std::mem::size_of::<f32>()
+    } else if plan.depth > crate::output_depth::EIGHT {
         std::mem::size_of::<u16>()
     } else {
         1
@@ -1364,18 +1448,35 @@ fn min_downstream_working_bytes(plan: &RowPlan) -> usize {
         .saturating_add(output_row_bytes)
 }
 
-#[allow(clippy::too_many_arguments)] // Plan, source, budget, queue, completion channel, thread count, lazy spawner and sink.
+#[allow(clippy::too_many_arguments)] // Plan, source, budget, kernels, tables, queue, completion channel, thread count, lazy spawner and sink.
 fn drive<const C: usize>(
     plan: &RowPlan,
     source: &mut dyn DecodeSource,
     budget: &MemoryBudget,
+    kernels: &Kernels,
+    tables: &Tables,
     queue: &JobQueue,
     done: &Receiver<Result<Done, Error>>,
     threads: usize,
     ensure_workers: &mut impl FnMut() -> Result<(), Error>,
     sink: &mut impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<(DecodeReport, Duration, Duration), Error> {
-    let mut driver = Driver::new(plan, queue, threads)?;
+    let driver_sharpen = if let Some(sharpen_opts) = plan.sharpen {
+        Some(DriverSharpen {
+            stream: LinearSharpenStream::new(
+                plan.row_samples,
+                plan.output_rows,
+                plan.requested_y,
+                sharpen_opts,
+                C == 4,
+                budget,
+            )?,
+            output: OutputBuffer::allocate(plan.depth, plan.row_samples, budget)?,
+        })
+    } else {
+        None
+    };
+    let mut driver = Driver::new(plan, queue, kernels, tables, driver_sharpen, threads)?;
     let mut decoded_rows = 0_u32;
     let mut expected_y = plan.source_y;
     let mut needed_cursor = 0_usize;
@@ -1400,7 +1501,7 @@ fn drive<const C: usize>(
             ensure_workers()?;
             let rank = needed_cursor;
             needed_cursor += 1;
-            driver.push_needed_row(rank, row, budget, done, sink)?;
+            driver.push_needed_row::<C>(rank, row, budget, done, sink)?;
         }
         transform_time += row_started.elapsed();
         Ok(())
@@ -1408,9 +1509,9 @@ fn drive<const C: usize>(
     source.set_downstream_headroom(0);
     let report = report?;
     let drain_started = Instant::now();
-    driver.drain_deferred_horizontal(budget, done, sink)?;
-    driver.flush_horizontal(done, sink)?;
-    driver.drain_ready(budget, done, sink, true)?;
+    driver.drain_deferred_horizontal::<C>(budget, done, sink)?;
+    driver.flush_horizontal::<C>(done, sink)?;
+    driver.drain_ready::<C>(budget, done, sink, true)?;
     while driver.next_emit < plan.output_rows {
         if driver.outstanding == 0 {
             // Nothing in flight and nothing submittable: the decoder did not
@@ -1419,11 +1520,18 @@ fn drive<const C: usize>(
         }
         let result = done.recv().map_err(|_| Error::PlanInvariant)?;
         driver.absorb(result)?;
-        driver.drain_ready(budget, done, sink, true)?;
+        driver.drain_ready::<C>(budget, done, sink, true)?;
     }
     debug_assert!(driver.deferred_h.is_empty());
     debug_assert_eq!(driver.in_flight_h_rows, 0);
     debug_assert_eq!(driver.retained_h_rows, 0);
+    if driver
+        .sharpen
+        .as_ref()
+        .is_some_and(|s| s.stream.emitted() != plan.output_rows)
+    {
+        return Err(Error::IncompleteDecoderOutput);
+    }
     transform_time += drain_started.elapsed();
     let source_time = started.elapsed().saturating_sub(transform_time);
     if decoded_rows != plan.source_height || report.rows != u64::from(decoded_rows) {

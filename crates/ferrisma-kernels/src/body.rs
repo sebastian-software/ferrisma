@@ -1870,6 +1870,448 @@ pub(crate) fn linear_to_hlg_u16<L: LanesF64>(linear: &[f32], max: u16, out: &mut
     }
 }
 
+/// Alpha floor for alpha-normalized premultiplied unsharp masking: pixels with
+/// `alpha <= UNSHARP_ALPHA_FLOOR` (strictly below 0.1 of one 16-bit alpha code)
+/// or `blurred_alpha <= 0.0` pass through untouched.
+const UNSHARP_ALPHA_FLOOR: f32 = 1.0e-6;
+
+/// Smooth cubic stability floor (`1/2 = 0.5`, exact IEEE-754 power of two)
+/// for `min(alpha, blurred_alpha)`: when `min(a, ba) >= 0.5`, alpha-normalized
+/// unsharp masking runs on the full-speed `f32` SIMD path at exact gain
+/// (`o - b * (a / ba)`, matching opaque RGB with zero clipping for full and
+/// `>= 50%` opacity); when `0 < min(a, ba) < 0.5`, the pixel is evaluated in
+/// `f64` with the symmetric cubic taper `t^3 = (min(a, ba) / 0.5)^3` while
+/// keeping `o * o_scale - b * b_scale == 0` identically on constant-color
+/// regions (zero halo, C^1 smooth as `a -> 0` or `ba -> 0`, `<= 1` sRGB16 code
+/// against `F64Reference` with ~10x margin, 0 ULP bit-identical across all
+/// ISAs).
+const UNSHARP_ALPHA_STABILITY_FLOOR: f32 = 0.5;
+const UNSHARP_ALPHA_STABILITY_FLOOR_F64: f64 = 0.5;
+
+/// Error-free IEEE-754 `TwoSum` transformation (`sum + err == lhs + rhs` exactly).
+#[inline(always)]
+fn two_sum_f32(lhs: f32, rhs: f32) -> (f32, f32) {
+    let sum = lhs + rhs;
+    let delta = sum - lhs;
+    let err = (lhs - (sum - delta)) + (rhs - delta);
+    (sum, err)
+}
+
+/// Error-free IEEE-754 FMA `TwoProd` transformation (`prod + err == lhs * rhs`
+/// exactly), using `0.0 - prod` to match [`two_prod_vec`] bit-for-bit on signed
+/// zeros.
+#[inline(always)]
+fn two_prod_f32(lhs: f32, rhs: f32) -> (f32, f32) {
+    let prod = lhs * rhs;
+    let err = lhs.mul_add(rhs, 0.0 - prod);
+    (prod, err)
+}
+
+#[inline(always)]
+fn dot2_step_f32(sum: f32, comp: f32, left: f32, right: f32, weight: f32) -> (f32, f32) {
+    let (pair, pair_err) = two_sum_f32(left, right);
+    let (prod, prod_err) = two_prod_f32(pair, weight);
+    let (sum_next, add_err) = two_sum_f32(sum, prod);
+    let comp_next = comp + (add_err + (prod_err + pair_err * weight));
+    (sum_next, comp_next)
+}
+
+#[inline(always)]
+fn two_sum_vec<L: Lanes>(lhs: L::V, rhs: L::V) -> (L::V, L::V) {
+    let sum = L::add(lhs, rhs);
+    let delta = L::sub(sum, lhs);
+    let err = L::add(L::sub(lhs, L::sub(sum, delta)), L::sub(rhs, delta));
+    (sum, err)
+}
+
+#[inline(always)]
+fn two_prod_vec<L: Lanes>(lhs: L::V, rhs: L::V, zero: L::V) -> (L::V, L::V) {
+    let prod = L::mul(lhs, rhs);
+    let err = L::fma(L::sub(zero, prod), lhs, rhs);
+    (prod, err)
+}
+
+#[inline(always)]
+fn dot2_step_vec<L: Lanes>(
+    sum: L::V,
+    comp: L::V,
+    left: L::V,
+    right: L::V,
+    weight_v: L::V,
+    zero: L::V,
+) -> (L::V, L::V) {
+    let (pair, pair_err) = two_sum_vec::<L>(left, right);
+    let (prod, prod_err) = two_prod_vec::<L>(pair, weight_v, zero);
+    let (sum_next, add_err) = two_sum_vec::<L>(sum, prod);
+    let comp_next = L::add(
+        comp,
+        L::add(add_err, L::add(prod_err, L::mul(pair_err, weight_v))),
+    );
+    (sum_next, comp_next)
+}
+
+#[inline(always)]
+fn gaussian_horizontal_pixel(
+    source: &[f32],
+    width: usize,
+    x: usize,
+    half_weights: &[f32],
+) -> [f32; 4] {
+    let w0 = half_weights[0];
+    let base = x * 4;
+    let (mut s0, mut c0) = two_prod_f32(source[base], w0);
+    let (mut s1, mut c1) = two_prod_f32(source[base + 1], w0);
+    let (mut s2, mut c2) = two_prod_f32(source[base + 2], w0);
+    let (mut s3, mut c3) = two_prod_f32(source[base + 3], w0);
+    let last = width - 1;
+    for (idx, &w) in half_weights[1..].iter().enumerate() {
+        let k = idx + 1;
+        let lx = x.saturating_sub(k) * 4;
+        let rx = (x + k).min(last) * 4;
+        (s0, c0) = dot2_step_f32(s0, c0, source[lx], source[rx], w);
+        (s1, c1) = dot2_step_f32(s1, c1, source[lx + 1], source[rx + 1], w);
+        (s2, c2) = dot2_step_f32(s2, c2, source[lx + 2], source[rx + 2], w);
+        (s3, c3) = dot2_step_f32(s3, c3, source[lx + 3], source[rx + 3], w);
+    }
+    [s0 + c0, s1 + c1, s2 + c2, s3 + c3]
+}
+
+/// See `Kernels::gaussian_horizontal_rgba`. The caller has validated that
+/// `source.len() == out.len()`, both are multiples of 4, and
+/// `!half_weights.is_empty()`.
+///
+/// Exploits Gaussian symmetry (`(src[x - k] + src[x + k]) * w[k]`) with
+/// Ogita-Rump-Oishi compensated `Dot2` accumulation in exact center-outward
+/// order `k = 0, 1, ..., radius` for every pixel, eliminating multi-ULP drift
+/// across up to 61 taps while staying 0 ULP bit-identical across `Scalar`,
+/// `Neon`, `Avx2`, and `Avx512`.
+#[inline(always)]
+#[allow(clippy::too_many_lines)] // Flat unrolled interior loop kept inline for register allocation.
+pub(crate) fn gaussian_horizontal_rgba<L: Lanes>(
+    source: &[f32],
+    half_weights: &[f32],
+    out: &mut [f32],
+) {
+    let width = source.len() / 4;
+    if width == 0 {
+        return;
+    }
+    let radius = half_weights.len() - 1;
+    if radius == 0 {
+        let w0 = half_weights[0];
+        let w0_v = L::splat(w0);
+        let step = L::SLOTS * 4;
+        let full = source.len() / step * step;
+        for (s, d) in source[..full]
+            .chunks_exact(step)
+            .zip(out[..full].chunks_exact_mut(step))
+        {
+            L::store(d, L::mul(L::load(s), w0_v));
+        }
+        for (s, d) in source[full..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(out[full..].as_chunks_mut::<4>().0.iter_mut())
+        {
+            *d = [s[0] * w0, s[1] * w0, s[2] * w0, s[3] * w0];
+        }
+        return;
+    }
+
+    if width <= radius.saturating_mul(2) {
+        let dst_pixels = out.as_chunks_mut::<4>().0;
+        for (x, pixel) in dst_pixels.iter_mut().enumerate() {
+            *pixel = gaussian_horizontal_pixel(source, width, x, half_weights);
+        }
+        return;
+    }
+
+    // Left border `0..radius` (clamp-to-edge).
+    for x in 0..radius {
+        let p = gaussian_horizontal_pixel(source, width, x, half_weights);
+        out[x * 4..x * 4 + 4].copy_from_slice(&p);
+    }
+
+    // Interior `radius..(width - radius)`: no horizontal clamping needed.
+    let interior_start = radius;
+    let interior_end = width - radius;
+    let w0_v = L::splat(half_weights[0]);
+    let zero = L::zero();
+    let rest = &half_weights[1..];
+    let mut x = interior_start;
+
+    // 2-vector unroll keeps `(s, c)` accumulator pairs resident in registers
+    // across NEON, AVX2, and AVX-512 with zero spilling.
+    let wide_px = L::SLOTS * 2;
+    while x + wide_px <= interior_end {
+        let b0 = x * 4;
+        let b1 = (x + L::SLOTS) * 4;
+        let (mut s0, mut c0) = two_prod_vec::<L>(L::load(&source[b0..]), w0_v, zero);
+        let (mut s1, mut c1) = two_prod_vec::<L>(L::load(&source[b1..]), w0_v, zero);
+        for (idx, &w) in rest.iter().enumerate() {
+            let d = (idx + 1) * 4;
+            let wv = L::splat(w);
+            (s0, c0) = dot2_step_vec::<L>(
+                s0,
+                c0,
+                L::load(&source[b0 - d..]),
+                L::load(&source[b0 + d..]),
+                wv,
+                zero,
+            );
+            (s1, c1) = dot2_step_vec::<L>(
+                s1,
+                c1,
+                L::load(&source[b1 - d..]),
+                L::load(&source[b1 + d..]),
+                wv,
+                zero,
+            );
+        }
+        L::store(&mut out[b0..], L::add(s0, c0));
+        L::store(&mut out[b1..], L::add(s1, c1));
+        x += wide_px;
+    }
+
+    while x + L::SLOTS <= interior_end {
+        let base = x * 4;
+        let (mut s, mut c) = two_prod_vec::<L>(L::load(&source[base..]), w0_v, zero);
+        for (idx, &w) in rest.iter().enumerate() {
+            let d = (idx + 1) * 4;
+            let wv = L::splat(w);
+            (s, c) = dot2_step_vec::<L>(
+                s,
+                c,
+                L::load(&source[base - d..]),
+                L::load(&source[base + d..]),
+                wv,
+                zero,
+            );
+        }
+        L::store(&mut out[base..], L::add(s, c));
+        x += L::SLOTS;
+    }
+
+    // Remaining interior tail + right border `(interior_end)..width`.
+    while x < width {
+        let p = gaussian_horizontal_pixel(source, width, x, half_weights);
+        out[x * 4..x * 4 + 4].copy_from_slice(&p);
+        x += 1;
+    }
+}
+
+/// Continuous soft-thresholding dead-zone: returns `0.0` for `|diff| <= threshold`
+/// and `copysign(|diff| - threshold, diff)` beyond `threshold`.
+///
+/// Matches the SIMD `L::select_ge` evaluation bit-for-bit across all IEEE-754
+/// `f32` values (including signed zeros and `threshold == 0.0`).
+#[inline(always)]
+fn soft_threshold_f32(diff: f32, threshold: f32) -> f32 {
+    let pos = if diff >= threshold {
+        diff - threshold
+    } else {
+        0.0
+    };
+    let neg = if 0.0 - diff >= threshold {
+        diff + threshold
+    } else {
+        0.0
+    };
+    pos + neg
+}
+
+#[inline(always)]
+fn soft_threshold_f64(diff: f64, threshold: f64) -> f64 {
+    if diff >= threshold {
+        diff - threshold
+    } else if -diff >= threshold {
+        diff + threshold
+    } else {
+        0.0
+    }
+}
+
+/// Evaluate one semi-transparent pixel (`a > UNSHARP_ALPHA_FLOOR && ba > 0.0
+/// && a.min(ba) < UNSHARP_ALPHA_STABILITY_FLOOR`) in `f64` so the symmetric
+/// cubic stability taper never loses low-alpha precision on 16-bit outputs
+/// (ADR-0021, ADR-0051) while staying 0 ULP bit-identical across all ISAs.
+#[inline(always)]
+fn unsharp_tapered_pixel_f64(o: &[f32], b: &[f32], amount: f32, threshold: f32, dst: &mut [f32]) {
+    let a = f64::from(o[3]);
+    let ba = f64::from(b[3]);
+    let amount_d = f64::from(amount);
+    let threshold_d = f64::from(threshold);
+    let (o_scale, b_scale, eff_thresh) = if ba <= a {
+        let t = ba / UNSHARP_ALPHA_STABILITY_FLOOR_F64;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        (
+            t3,
+            (a / UNSHARP_ALPHA_STABILITY_FLOOR_F64) * t2,
+            threshold_d * a * t3,
+        )
+    } else {
+        let t = a / UNSHARP_ALPHA_STABILITY_FLOOR_F64;
+        let t3 = t * t * t;
+        (t3, (a / ba) * t3, threshold_d * a * t3)
+    };
+    for c in 0..3 {
+        let od = f64::from(o[c]);
+        let bd = f64::from(b[c]);
+        let d = od * o_scale - bd * b_scale;
+        let excess = soft_threshold_f64(d, eff_thresh);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            dst[c] = (od + excess * amount_d) as f32;
+        }
+    }
+    dst[3] = o[3];
+}
+
+/// See `Kernels::unsharp_mask_rgba`. The caller has validated that
+/// `orig.len() == blurred.len() == out.len()`, all are multiples of 4, and
+/// `amount` and `threshold` are finite (`amount >= 0`, `threshold >= 0`).
+///
+/// Uses continuous soft-thresholding (`orig + amount * soft_threshold(diff, threshold)`)
+/// so 1-ULP floating-point differences between `f32`/`f64` or `Scalar`/`Avx2`
+/// resampling never amplify into discontinuous code jumps (ADR-0021, ADR-0051).
+/// Bit-identical (`0 ULP`) across `Scalar`, `Neon`, `Avx2`, and `Avx512`.
+#[inline(always)]
+#[allow(clippy::too_many_lines)] // Opaque and alpha-normalized premultiplied paths kept inline.
+pub(crate) fn unsharp_mask_rgba<L: Lanes>(
+    orig: &[f32],
+    blurred: &[f32],
+    amount: f32,
+    threshold: f32,
+    premultiplied_alpha: bool,
+    out: &mut [f32],
+) {
+    let step = L::SLOTS * 4;
+    let full = orig.len() / step * step;
+    let amount_v = L::splat(amount);
+    let zero = L::zero();
+
+    if !premultiplied_alpha {
+        let thresh_v = L::splat(threshold);
+        for ((o_chunk, b_chunk), out_chunk) in orig[..full]
+            .chunks_exact(step)
+            .zip(blurred[..full].chunks_exact(step))
+            .zip(out[..full].chunks_exact_mut(step))
+        {
+            let o = L::load(o_chunk);
+            let b = L::load(b_chunk);
+            let diff = L::sub(o, b);
+            let pos = L::select_ge(diff, thresh_v, L::sub(diff, thresh_v), zero);
+            let neg = L::select_ge(L::sub(zero, diff), thresh_v, L::add(diff, thresh_v), zero);
+            let excess = L::add(pos, neg);
+            let sharp = L::fma(o, excess, amount_v);
+            L::store(out_chunk, L::blend_alpha(sharp, o));
+        }
+        for ((o, b), dst) in orig[full..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(blurred[full..].as_chunks::<4>().0.iter())
+            .zip(out[full..].as_chunks_mut::<4>().0.iter_mut())
+        {
+            for c in 0..3 {
+                let d = o[c] - b[c];
+                let excess = soft_threshold_f32(d, threshold);
+                dst[c] = excess.mul_add(amount, o[c]);
+            }
+            dst[3] = o[3];
+        }
+        return;
+    }
+
+    let all_simd_mask: u8 = (1_u8 << L::SLOTS) - 1;
+    for ((o_chunk, b_chunk), out_chunk) in orig[..full]
+        .chunks_exact(step)
+        .zip(blurred[..full].chunks_exact(step))
+        .zip(out[..full].chunks_exact_mut(step))
+    {
+        let mut b_scales = [1.0_f32; 4];
+        let mut threshs = [f32::INFINITY; 4];
+        let mut simd_mask = 0_u8;
+        let mut taper_mask = 0_u8;
+        for s in 0..L::SLOTS {
+            let a = o_chunk[s * 4 + 3];
+            let ba = b_chunk[s * 4 + 3];
+            if a > UNSHARP_ALPHA_FLOOR && ba > 0.0 {
+                if a.min(ba) >= UNSHARP_ALPHA_STABILITY_FLOOR {
+                    b_scales[s] = a / ba;
+                    threshs[s] = threshold * a;
+                    simd_mask |= 1 << s;
+                } else {
+                    taper_mask |= 1 << s;
+                }
+            }
+        }
+        if simd_mask == 0 {
+            out_chunk.copy_from_slice(o_chunk);
+        } else {
+            let o = L::load(o_chunk);
+            let b = L::load(b_chunk);
+            let scaled_b = L::mul(b, L::slot_weights(&b_scales));
+            let diff = L::sub(o, scaled_b);
+            let thresh_v = L::slot_weights(&threshs);
+            let pos = L::select_ge(diff, thresh_v, L::sub(diff, thresh_v), zero);
+            let neg = L::select_ge(L::sub(zero, diff), thresh_v, L::add(diff, thresh_v), zero);
+            let excess = L::add(pos, neg);
+            let sharp = L::fma(o, excess, amount_v);
+            L::store(out_chunk, L::blend_alpha(sharp, o));
+            if simd_mask != all_simd_mask {
+                for s in 0..L::SLOTS {
+                    if (simd_mask & (1 << s)) == 0 && (taper_mask & (1 << s)) == 0 {
+                        out_chunk[s * 4..s * 4 + 4].copy_from_slice(&o_chunk[s * 4..s * 4 + 4]);
+                    }
+                }
+            }
+        }
+        if taper_mask != 0 {
+            for s in 0..L::SLOTS {
+                if (taper_mask & (1 << s)) != 0 {
+                    let off = s * 4;
+                    unsharp_tapered_pixel_f64(
+                        &o_chunk[off..off + 4],
+                        &b_chunk[off..off + 4],
+                        amount,
+                        threshold,
+                        &mut out_chunk[off..off + 4],
+                    );
+                }
+            }
+        }
+    }
+    for ((o, b), dst) in orig[full..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(blurred[full..].as_chunks::<4>().0.iter())
+        .zip(out[full..].as_chunks_mut::<4>().0.iter_mut())
+    {
+        let a = o[3];
+        let ba = b[3];
+        if a > UNSHARP_ALPHA_FLOOR && ba > 0.0 {
+            if a.min(ba) >= UNSHARP_ALPHA_STABILITY_FLOOR {
+                let ratio = a / ba;
+                let eff_thresh = threshold * a;
+                for c in 0..3 {
+                    let d = o[c] - b[c] * ratio;
+                    let excess = soft_threshold_f32(d, eff_thresh);
+                    dst[c] = excess.mul_add(amount, o[c]);
+                }
+                dst[3] = a;
+            } else {
+                unsharp_tapered_pixel_f64(o, b, amount, threshold, dst);
+            }
+        } else {
+            *dst = *o;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1901,6 +2343,36 @@ mod tests {
         }
         fn slot_weights(weights: &[f32]) -> Self::V {
             [[weights[0]; 4], [weights[1]; 4]]
+        }
+        fn add(a: Self::V, b: Self::V) -> Self::V {
+            std::array::from_fn(|s| std::array::from_fn(|c| a[s][c] + b[s][c]))
+        }
+        fn sub(a: Self::V, b: Self::V) -> Self::V {
+            std::array::from_fn(|s| std::array::from_fn(|c| a[s][c] - b[s][c]))
+        }
+        fn mul(a: Self::V, b: Self::V) -> Self::V {
+            std::array::from_fn(|s| std::array::from_fn(|c| a[s][c] * b[s][c]))
+        }
+        fn select_ge(a: Self::V, b: Self::V, if_ge: Self::V, if_lt: Self::V) -> Self::V {
+            std::array::from_fn(|s| {
+                std::array::from_fn(|c| {
+                    if a[s][c] >= b[s][c] {
+                        if_ge[s][c]
+                    } else {
+                        if_lt[s][c]
+                    }
+                })
+            })
+        }
+        fn blend_alpha(rgb_from: Self::V, alpha_from: Self::V) -> Self::V {
+            std::array::from_fn(|s| {
+                [
+                    rgb_from[s][0],
+                    rgb_from[s][1],
+                    rgb_from[s][2],
+                    alpha_from[s][3],
+                ]
+            })
         }
         fn fma(acc: Self::V, a: Self::V, b: Self::V) -> Self::V {
             std::array::from_fn(|s| std::array::from_fn(|c| a[s][c].mul_add(b[s][c], acc[s][c])))
@@ -1938,6 +2410,36 @@ mod tests {
         }
         fn slot_weights(weights: &[f32]) -> Self::V {
             std::array::from_fn(|s| [weights[s]; 4])
+        }
+        fn add(a: Self::V, b: Self::V) -> Self::V {
+            std::array::from_fn(|s| std::array::from_fn(|c| a[s][c] + b[s][c]))
+        }
+        fn sub(a: Self::V, b: Self::V) -> Self::V {
+            std::array::from_fn(|s| std::array::from_fn(|c| a[s][c] - b[s][c]))
+        }
+        fn mul(a: Self::V, b: Self::V) -> Self::V {
+            std::array::from_fn(|s| std::array::from_fn(|c| a[s][c] * b[s][c]))
+        }
+        fn select_ge(a: Self::V, b: Self::V, if_ge: Self::V, if_lt: Self::V) -> Self::V {
+            std::array::from_fn(|s| {
+                std::array::from_fn(|c| {
+                    if a[s][c] >= b[s][c] {
+                        if_ge[s][c]
+                    } else {
+                        if_lt[s][c]
+                    }
+                })
+            })
+        }
+        fn blend_alpha(rgb_from: Self::V, alpha_from: Self::V) -> Self::V {
+            std::array::from_fn(|s| {
+                [
+                    rgb_from[s][0],
+                    rgb_from[s][1],
+                    rgb_from[s][2],
+                    alpha_from[s][3],
+                ]
+            })
         }
         fn fma(acc: Self::V, a: Self::V, b: Self::V) -> Self::V {
             std::array::from_fn(|s| std::array::from_fn(|c| a[s][c].mul_add(b[s][c], acc[s][c])))
@@ -2121,6 +2623,54 @@ mod tests {
             vertical_rgba_add::<MockAvx512>(&row_slices[35..], &weights[35..], &mut actual);
             for i in 0..length {
                 assert_eq!(actual[i].to_bits(), exp[i].to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn mock_avx2_and_avx512_gaussian_and_unsharp_are_bit_identical_to_scalar() {
+        for width in [0_usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 33, 65] {
+            let src: Vec<f32> = (0..width * 4)
+                .map(|i| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let v = ((i * 37 + 13) % 97) as f32 / 96.0;
+                    if i % 4 == 3 && (i / 4) % 5 == 0 {
+                        0.0
+                    } else {
+                        v
+                    }
+                })
+                .collect();
+            for half in [
+                &[1.0_f32][..],
+                &[0.5, 0.25],
+                &[0.398_942_3, 0.241_970_72, 0.053_990_966, 0.004_431_848],
+            ] {
+                let mut exp = vec![f32::NAN; width * 4];
+                gaussian_horizontal_rgba::<Scalar>(&src, half, &mut exp);
+                let mut a2 = vec![f32::NAN; width * 4];
+                gaussian_horizontal_rgba::<MockAvx2>(&src, half, &mut a2);
+                let mut a5 = vec![f32::NAN; width * 4];
+                gaussian_horizontal_rgba::<MockAvx512>(&src, half, &mut a5);
+                for i in 0..width * 4 {
+                    assert_eq!(a2[i].to_bits(), exp[i].to_bits());
+                    assert_eq!(a5[i].to_bits(), exp[i].to_bits());
+                }
+
+                for premul in [false, true] {
+                    for thresh in [0.0_f32, 0.05] {
+                        let mut u_exp = vec![f32::NAN; width * 4];
+                        unsharp_mask_rgba::<Scalar>(&src, &exp, 0.75, thresh, premul, &mut u_exp);
+                        let mut u2 = vec![f32::NAN; width * 4];
+                        unsharp_mask_rgba::<MockAvx2>(&src, &exp, 0.75, thresh, premul, &mut u2);
+                        let mut u5 = vec![f32::NAN; width * 4];
+                        unsharp_mask_rgba::<MockAvx512>(&src, &exp, 0.75, thresh, premul, &mut u5);
+                        for i in 0..width * 4 {
+                            assert_eq!(u2[i].to_bits(), u_exp[i].to_bits());
+                            assert_eq!(u5[i].to_bits(), u_exp[i].to_bits());
+                        }
+                    }
+                }
             }
         }
     }

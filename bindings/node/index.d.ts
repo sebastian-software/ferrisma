@@ -22,6 +22,12 @@ export interface ImageMetadata {
   hasCicp: boolean;
 }
 
+export interface SharpenOptions {
+  sigma?: number;
+  amount?: number;
+  threshold?: number;
+}
+
 export interface TransformOptions {
   width?: number;
   height?: number;
@@ -37,6 +43,7 @@ export interface TransformOptions {
   avifDepth?: 8 | 10;
   jxlDistance?: number;
   inputFormat?: "jpeg" | "webp" | "avif" | "jxl";
+  sharpen?: SharpenOptions;
   threads?: number;
 }
 
@@ -73,6 +80,7 @@ export interface RecipeOptions {
   avifChroma?: "420" | "444";
   avifDepth?: 8 | 10;
   inputFormat?: "jpeg" | "webp" | "avif" | "jxl";
+  sharpen?: SharpenOptions;
 }
 
 export interface RecipeTarget {

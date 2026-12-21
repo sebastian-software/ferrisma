@@ -111,3 +111,64 @@ test("runRecipeBatch fans out multiple images and ESM wrapper re-exports API", a
   assert.equal(typeof esm.transcodeBatch, "function");
   assert.equal(esm.capabilities().version, caps.version);
 });
+
+test("sharpen works end-to-end and rejects invalid f64 options as InvalidArg before inspecting input", async () => {
+  const flower = fs.readFileSync(FLOWER_JPG);
+  const unsharp = await ferrisma.transcode(flower, {
+    width: 400,
+    height: 400,
+    fit: "inside",
+    format: "webp",
+    webpQuality: 80,
+    webpMethod: 4,
+  });
+  const sharp = await ferrisma.transcode(flower, {
+    width: 400,
+    height: 400,
+    fit: "inside",
+    format: "webp",
+    webpQuality: 80,
+    webpMethod: 4,
+    sharpen: { sigma: 1.0, amount: 0.75, threshold: 0.01 },
+  });
+  assert.equal(sharp.width, unsharp.width);
+  assert.equal(sharp.height, unsharp.height);
+  assert.notDeepEqual(sharp.data, unsharp.data);
+
+  // Invalid f64 values that would round back into bounds in f32 (or underflow to 0)
+  // must reject with InvalidArg BEFORE input format detection on malformed input.
+  const malformed = Buffer.from("not-an-image");
+  for (const sharpen of [
+    { amount: 5.00000001 },
+    { sigma: 0.29999999 },
+    { threshold: 1.00000001 },
+    { amount: 1e-50 },
+    { amount: 0 },
+  ]) {
+    await assert.rejects(
+      () => ferrisma.transcode(malformed, { width: 64, height: 64, format: "webp", sharpen }),
+      (err) => err && err.code === "InvalidArg" && /sharpen\./.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        ferrisma.transcodeBatch([malformed], { width: 64, height: 64, format: "webp", sharpen }),
+      (err) => err && err.code === "InvalidArg" && /sharpen\./.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        ferrisma.runRecipe(malformed, {
+          variants: [{ widths: [64], formats: ["webp"] }],
+          sharpen,
+        }),
+      (err) => err && err.code === "InvalidArg" && /sharpen\./.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        ferrisma.runRecipeBatch([malformed], {
+          variants: [{ widths: [64], formats: ["webp"] }],
+          sharpen,
+        }),
+      (err) => err && err.code === "InvalidArg" && /sharpen\./.test(err.message),
+    );
+  }
+});
