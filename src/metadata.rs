@@ -1951,23 +1951,61 @@ fn should_keep_nested_attr(
     }
 }
 
-fn find_rdf_root<'a>(
-    elem: &'a XmlElement,
-    parent_ns: &NsMap,
-) -> Result<Option<(&'a XmlElement, NsMap)>, Error> {
-    let scope = push_ns_scope(parent_ns, elem)?;
-    let expanded = resolve_elem_expanded(&elem.name, &scope)?;
-    if expanded.ns.as_deref() == Some(NS_RDF) && expanded.local == "RDF" {
-        return Ok(Some((elem, scope)));
-    }
-    for child in &elem.children {
-        if let XmlNode::Element(child_elem) = child
-            && let Some(found) = find_rdf_root(child_elem, &scope)?
-        {
-            return Ok(Some(found));
+struct RdfRootLookup<'a> {
+    rdf: Option<(&'a XmlElement, NsMap)>,
+    has_unpreserved_siblings: bool,
+}
+
+/// Locate the unique `rdf:RDF` subtree in the XMP document.
+///
+/// Fails closed if more than one `rdf:RDF` element exists (ISO 16684-1 §7.3.3),
+/// and reports `has_unpreserved_siblings` whenever non-`rdf:RDF` sibling
+/// elements or non-whitespace text sit outside the `rdf:RDF` subtree so
+/// ADR-0042 never silently drops content.
+fn find_rdf_root<'a>(elem: &'a XmlElement, parent_ns: &NsMap) -> Result<RdfRootLookup<'a>, Error> {
+    fn walk<'a>(
+        elem: &'a XmlElement,
+        parent_ns: &NsMap,
+        found: &mut Option<(&'a XmlElement, NsMap)>,
+        has_extra: &mut bool,
+    ) -> Result<bool, Error> {
+        let scope = push_ns_scope(parent_ns, elem)?;
+        let expanded = resolve_elem_expanded(&elem.name, &scope)?;
+        if expanded.ns.as_deref() == Some(NS_RDF) && expanded.local == "RDF" {
+            if found.is_some() {
+                return Err(Error::MalformedMetadata(
+                    "XMP packet contains multiple rdf:RDF roots",
+                ));
+            }
+            *found = Some((elem, scope));
+            return Ok(true);
         }
+        let mut contains_rdf = false;
+        for child in &elem.children {
+            match child {
+                XmlNode::Element(child_elem) => {
+                    if walk(child_elem, &scope, found, has_extra)? {
+                        contains_rdf = true;
+                    } else {
+                        *has_extra = true;
+                    }
+                }
+                XmlNode::Text(t) if !t.trim().is_empty() => {
+                    *has_extra = true;
+                }
+                XmlNode::Text(_) => {}
+            }
+        }
+        Ok(contains_rdf)
     }
-    Ok(None)
+
+    let mut found = None;
+    let mut has_extra = false;
+    let _ = walk(elem, parent_ns, &mut found, &mut has_extra)?;
+    Ok(RdfRootLookup {
+        rdf: found,
+        has_unpreserved_siblings: has_extra,
+    })
 }
 
 fn is_xmlns_attr(name: &str) -> bool {
@@ -2170,11 +2208,12 @@ fn sanitize_xmp(
 
     let root_ns = NsMap::new();
     validate_xml_namespaces(&root, &root_ns)?;
-    let Some((rdf_elem, rdf_scope)) = find_rdf_root(&root, &root_ns)? else {
+    let lookup = find_rdf_root(&root, &root_ns)?;
+    let Some((rdf_elem, rdf_scope)) = lookup.rdf else {
         return Err(Error::MalformedMetadata("XMP packet lacks rdf:RDF root"));
     };
 
-    let mut dropped_any = false;
+    let mut dropped_any = lookup.has_unpreserved_siblings;
     let mut descriptions: Vec<SanitizedElement> = Vec::new();
     let mut existing_props: BTreeSet<(String, String)> = BTreeSet::new();
 
@@ -3613,19 +3652,25 @@ mod tests {
             Err(Error::MalformedMetadata(_))
         ));
 
-        // Bare RDF at depth 63 (nesting 61 elements inside rdf:Description) hits
-        // depth 64 once wrapped in <x:xmpmeta> and must also fail closed.
+        // Bare RDF at exact input depth 63 (`rdf:RDF`=0, `rdf:Description`=1,
+        // `dc:creator`=2, 30 `<rdf:Bag><rdf:li>` pairs -> 3..=62, `<rdf:value>`=63)
+        // parses cleanly, then hits depth 64 (`MAX_XML_DEPTH`) once wrapped in
+        // `<x:xmpmeta>` during serialization and must fail closed.
         let mut deep = String::from(
             r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about=""><dc:creator>"#,
         );
-        for _ in 0..60 {
+        for _ in 0..30 {
             deep.push_str("<rdf:Bag><rdf:li>");
         }
-        deep.push('x');
-        for _ in 0..60 {
+        deep.push_str("<rdf:value>x</rdf:value>");
+        for _ in 0..30 {
             deep.push_str("</rdf:li></rdf:Bag>");
         }
         deep.push_str("</dc:creator></rdf:Description></rdf:RDF>");
+        assert!(
+            XmlParser::new(&deep).parse_document().is_ok(),
+            "depth-63 bare RDF input must pass parser so serialization depth guard is exercised"
+        );
         assert!(matches!(
             sanitize_xmp(
                 deep.as_bytes(),
@@ -3634,6 +3679,32 @@ mod tests {
             ),
             Err(Error::MalformedMetadata(_))
         ));
+
+        // Multiple sibling `rdf:RDF` roots in a single XMP packet must fail
+        // closed under both policies rather than silently dropping the second block.
+        let dual_rdf = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about="" dc:rights="First"/></rdf:RDF><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about="" dc:rights="Second"/></rdf:RDF></x:xmpmeta>"#;
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            assert!(
+                matches!(
+                    sanitize_xmp(dual_rdf, &IptcAttribution::default(), policy),
+                    Err(Error::MalformedMetadata(_))
+                ),
+                "duplicate rdf:RDF roots under {policy:?} must fail closed"
+            );
+        }
+
+        // A non-RDF sibling element outside `rdf:RDF` inside `x:xmpmeta` must
+        // report `dropped_any = true` so nothing is silently lost (ADR-0042).
+        let extra_sibling = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:Description rdf:about="" dc:rights="Kept"/></rdf:RDF><x:extra>dropped</x:extra></x:xmpmeta>"#;
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            let out = sanitize_xmp(extra_sibling, &IptcAttribution::default(), policy)
+                .expect("valid XMP with non-RDF sibling");
+            assert!(out.bytes.is_some());
+            assert!(
+                out.dropped_any,
+                "unpreserved non-RDF sibling under {policy:?} must set dropped_any"
+            );
+        }
     }
 
     #[test]
