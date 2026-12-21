@@ -64,8 +64,34 @@ jobs:
     defaults:
       run:
         working-directory: codecs/libjpeg-turbo-rs
+  t83-cache:
+    name: 'JPEG: Prime T.83 compliance cache'
+    # Fetch the ISO/IEC 10918-2 (ITU-T T.83) archive once per workflow run when
+    # the GitHub Actions cache misses, preventing concurrent oracle/simd jobs
+    # from triggering ITU's F5 WAF rate-limits (issues #673, #674). The archive
+    # stays strictly in private workflow cache and is never redistributed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Run fetch_t83 unit tests
+      run: python3 tools/test_fetch_t83.py
+    - name: Restore or prime the ISO/IEC 10918-2 compliance data cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: codecs/libjpeg-turbo-rs/build/t83/T83_data_files.zip
+        key: t83-v2-9f5ed0a74a3087c6c93f4cbb0bd5128c2a87b128e4f59f5b6649e32941da7069
+        enableCrossOsArchive: true
+    - name: Fetch and verify the compliance data if uncached
+      run: python3 tools/fetch_t83.py
+    defaults:
+      run:
+        working-directory: codecs/libjpeg-turbo-rs
   oracle:
     name: 'JPEG: Oracle (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of }})'
+    needs: t83-cache
     # The nightly tier allows 60 minutes per job (engine ADR-0027, amendments
     # 2026-11-17 and 2026-12-08). The full ARM64 release + asan-ubsan oracle
     # suite runs on ubuntu-24.04-arm (2 partitions) rather than duplicating
@@ -100,7 +126,8 @@ jobs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: codecs/libjpeg-turbo-rs/build/t83/T83_data_files.zip
-        key: t83-9f5ed0a74a3087c6c93f4cbb0bd5128c2a87b128e4f59f5b6649e32941da7069
+        key: t83-v2-9f5ed0a74a3087c6c93f4cbb0bd5128c2a87b128e4f59f5b6649e32941da7069
+        enableCrossOsArchive: true
     - name: Fetch and verify the compliance data
       run: python3 tools/fetch_t83.py
     - name: Upstream's whole test suite against both oracles
@@ -156,6 +183,7 @@ jobs:
       run: cargo run --locked -p ferrisma-xtask -- partition verify --granularity target --expect "$EXPECTED" "$RUNNER_TEMP/partitions"
   simd:
     name: 'JPEG: SIMD oracle (${{ matrix.os }})'
+    needs: t83-cache
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -184,7 +212,8 @@ jobs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: codecs/libjpeg-turbo-rs/build/t83/T83_data_files.zip
-        key: t83-9f5ed0a74a3087c6c93f4cbb0bd5128c2a87b128e4f59f5b6649e32941da7069
+        key: t83-v2-9f5ed0a74a3087c6c93f4cbb0bd5128c2a87b128e4f59f5b6649e32941da7069
+        enableCrossOsArchive: true
     - name: Fetch and verify the compliance data
       run: python3 tools/fetch_t83.py
     - name: Upstream's whole test suite against the simd oracle
@@ -247,6 +276,7 @@ jobs:
     needs:
     - checks
     - msrv
+    - t83-cache
     - oracle
     - oracle-complete
     - simd

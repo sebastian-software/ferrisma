@@ -31,17 +31,24 @@ default build/t83. Only the Python standard library is used.
 
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path, PurePosixPath
+import random
 import shutil
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DIR = ROOT / "build/t83"
 URL = "https://www.itu.int/wftp3/Public/t/testsignal/SpeImage/T83/v1994_11/T83_data_files.zip"
+USER_AGENT = "ferrisma-ci/1.0 (+https://github.com/sebastian-software/ferrisma)"
+DEFAULT_ATTEMPTS = 5
+BACKOFF_SECONDS = (5, 15, 30, 60)
 ZIP_NAME = "T83_data_files.zip"
 ZIP_SIZE = 3_924_283
 ZIP_SHA256 = "9f5ed0a74a3087c6c93f4cbb0bd5128c2a87b128e4f59f5b6649e32941da7069"
@@ -85,19 +92,64 @@ def verify_zip(path):
         raise SystemExit(f"{path}: SHA-256 {digest}, expected {ZIP_SHA256}")
 
 
-def download(destination):
-    """Download the zip from ITU into `destination` and verify it."""
-    print(f"+ download {URL}", flush=True)
-    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as part:
-        with urllib.request.urlopen(URL, timeout=120) as response:
-            shutil.copyfileobj(response, part)
-    part_path = Path(part.name)
+def _snippet(path):
+    """Return a short ASCII-safe preview for tiny non-ZIP error payloads."""
     try:
-        verify_zip(part_path)
-    except SystemExit:
-        part_path.unlink()
-        raise
-    part_path.replace(destination)
+        size = path.stat().st_size
+        if size == 0 or size > 1024:
+            return ""
+        raw = path.read_bytes()
+        if raw.startswith(b"PK\x03\x04"):
+            return ""
+        text = raw.decode("utf-8", errors="replace")
+        collapsed = " ".join(text.split())
+        safe = "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in collapsed)
+        return f" (body preview: {safe[:160]!r})" if safe else ""
+    except OSError:
+        return ""
+
+
+def download(destination, attempts=DEFAULT_ATTEMPTS, backoff_seconds=BACKOFF_SECONDS, jitter=True):
+    """Download the zip from ITU into `destination` and verify it, retrying transient failures."""
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        print(f"+ download {URL} (attempt {attempt}/{attempts})", flush=True)
+        part_path = None
+        meta = ""
+        try:
+            req = urllib.request.Request(URL, headers={"User-Agent": USER_AGENT})
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as part:
+                part_path = Path(part.name)
+                with urllib.request.urlopen(req, timeout=120) as response:
+                    status = getattr(response, "status", None)
+                    ctype = response.headers.get("Content-Type", "") if response.headers else ""
+                    meta = f" [status={status}, content-type={ctype!r}]"
+                    shutil.copyfileobj(response, part)
+            verify_zip(part_path)
+            part_path.replace(destination)
+            return
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            TimeoutError,
+            OSError,
+            SystemExit,
+        ) as exc:
+            snippet = _snippet(part_path) if part_path is not None and part_path.exists() else ""
+            if part_path is not None:
+                part_path.unlink(missing_ok=True)
+            detail = f"{exc}{meta}{snippet}"
+            last_error = detail
+            if attempt >= attempts:
+                raise SystemExit(detail) from None
+            base = backoff_seconds[min(attempt - 1, len(backoff_seconds) - 1)]
+            delay = base + (random.uniform(0.0, 3.0) if jitter else 0.0)
+            print(f"warning: attempt {attempt}/{attempts} failed: {detail}; retrying in {delay:.1f}s",
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+    raise SystemExit(last_error or "download failed")
 
 
 def extract(archive, directory):
@@ -125,7 +177,7 @@ def extract(archive, directory):
             for name, paths in folders.items()}
 
 
-def fetch(directory, zip_path=None):
+def fetch(directory, zip_path=None, attempts=DEFAULT_ATTEMPTS):
     directory.mkdir(parents=True, exist_ok=True)
     cached = directory / ZIP_NAME
     if zip_path is not None:
@@ -136,7 +188,7 @@ def fetch(directory, zip_path=None):
         verify_zip(cached)
         print(f"Using the verified {cached}", flush=True)
     else:
-        download(cached)
+        download(cached, attempts=attempts)
     folders = extract(cached, directory)
     manifest = {
         "source": URL,
@@ -157,8 +209,10 @@ def main():
     parser.add_argument("--zip", type=Path, help="use this copy of the zip instead of downloading")
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR,
                         help="output directory (default: build/t83)")
+    parser.add_argument("--attempts", type=int, default=DEFAULT_ATTEMPTS,
+                        help=f"download attempts before failing (default: {DEFAULT_ATTEMPTS})")
     args = parser.parse_args()
-    fetch(args.dir.resolve(), args.zip)
+    fetch(args.dir.resolve(), args.zip, attempts=args.attempts)
 
 
 if __name__ == "__main__":
