@@ -843,11 +843,8 @@ fn decode_iptc_string(bytes: &[u8], utf8_declared: bool) -> Option<String> {
         // Legacy IPTC-IIM without 1:90 UTF-8 marker defaults to ISO-8859-1.
         trimmed.iter().map(|&b| char::from(b)).collect()
     };
-    // Filter XML-illegal ASCII control characters (except tab, LF, CR).
-    let clean: String = text
-        .chars()
-        .filter(|&c| c >= '\u{20}' || matches!(c, '\t' | '\n' | '\r'))
-        .collect();
+    // Filter XML-illegal characters (control chars except tab/LF/CR, plus U+FFFE/U+FFFF).
+    let clean: String = text.chars().filter(|&c| is_valid_xml_char(c)).collect();
     let trimmed = clean.trim();
     if trimmed.is_empty() {
         None
@@ -1161,6 +1158,9 @@ fn escape_xml_text(s: &str, out: &mut String) {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            // XML 1.0 §2.11 normalizes literal CR on reparse; escape it as a
+            // character reference so decoded `&#xD;` round-trips verbatim.
+            '\r' => out.push_str("&#xD;"),
             _ => out.push(ch),
         }
     }
@@ -1173,6 +1173,12 @@ fn escape_xml_attr(s: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
+            // XML 1.0 §3.3.3 normalizes literal tab/LF/CR in attribute values
+            // to spaces on reparse; emit numeric character references so
+            // decoded whitespace survives round-trip parsing.
+            '\t' => out.push_str("&#x9;"),
+            '\n' => out.push_str("&#xA;"),
+            '\r' => out.push_str("&#xD;"),
             _ => out.push(ch),
         }
     }
@@ -1269,7 +1275,9 @@ impl<'a> XmlParser<'a> {
         let mut attrs = Vec::new();
         let mut seen_attrs = BTreeSet::new();
         loop {
+            let ws_start = self.pos;
             self.skip_ws();
+            let saw_ws = self.pos > ws_start;
             match self.bytes.get(self.pos) {
                 Some(b'/') if self.bytes.get(self.pos + 1) == Some(&b'>') => {
                     self.pos += 2;
@@ -1280,6 +1288,11 @@ impl<'a> XmlParser<'a> {
                     return Ok((attrs, false));
                 }
                 Some(_) => {
+                    if !saw_ws {
+                        return Err(Error::MalformedMetadata(
+                            "missing whitespace before XMP attribute",
+                        ));
+                    }
                     let attr_name = self.parse_name()?.to_owned();
                     self.skip_ws();
                     if self.bytes.get(self.pos) != Some(&b'=') {
@@ -3052,5 +3065,71 @@ mod tests {
         )
         .expect("valid Unicode NCNames must pass validation");
         assert!(kept.bytes.is_some());
+    }
+
+    #[test]
+    fn xmp_preserves_whitespace_character_references_and_rejects_adjacent_attrs() {
+        // 1. Decoded tab/LF/CR in attributes and CR in text must be re-escaped
+        // as numeric character references so conforming XML readers preserve them.
+        let packet = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" photoshop:Credit="A&#x9;B&#xA;C&#xD;D"><dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Line1&#xD;Line2</rdf:li></rdf:Alt></dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let out = sanitize_xmp(
+            packet,
+            &IptcAttribution::default(),
+            MetadataPolicy::RightsOnly,
+        )
+        .expect("valid XMP with whitespace character references");
+        let xml = std::str::from_utf8(out.bytes.as_deref().unwrap()).unwrap();
+        assert!(
+            xml.contains(r#"photoshop:Credit="A&#x9;B&#xA;C&#xD;D""#),
+            "attribute tab/LF/CR must be emitted as numeric references: {xml}"
+        );
+        assert!(
+            xml.contains("Line1&#xD;Line2"),
+            "text CR must be emitted as &#xD;: {xml}"
+        );
+
+        // Reparsing the emitted XMP succeeds and preserves the exact strings.
+        let reparsed = sanitize_xmp(
+            xml.as_bytes(),
+            &IptcAttribution::default(),
+            MetadataPolicy::RightsOnly,
+        )
+        .expect("reparse emitted XMP");
+        assert_eq!(reparsed.bytes.as_deref().unwrap(), xml.as_bytes());
+
+        // 2. Adjacent attributes without intervening XML whitespace must fail
+        // closed under both KeepSafe and RightsOnly.
+        let missing_ws = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="A"dc:creator="B"/></rdf:RDF></x:xmpmeta>"#;
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            assert!(
+                matches!(
+                    sanitize_xmp(missing_ws, &IptcAttribution::default(), policy),
+                    Err(Error::MalformedMetadata(_))
+                ),
+                "missing whitespace between attributes under {policy:?} must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn iptc_filters_non_xml_unicode_noncharacters_for_clean_retranscode() {
+        let mut raw = b"Credit ".to_vec();
+        raw.extend_from_slice("\u{FFFE}\u{FFFF}".as_bytes());
+        raw.extend_from_slice(b"OK");
+        let decoded = decode_iptc_string(&raw, true).expect("non-empty IPTC string");
+        assert_eq!(decoded, "Credit OK");
+
+        let iptc = IptcAttribution {
+            credit: Some(decoded),
+            ..IptcAttribution::default()
+        };
+        let xmp = build_xmp_from_iptc(&iptc)
+            .expect("build XMP from filtered IPTC")
+            .expect("non-empty XMP");
+        // Emitted XMP must pass Ferrisma's own XMP validation on retranscode.
+        let retranscoded =
+            sanitize_xmp(&xmp, &IptcAttribution::default(), MetadataPolicy::KeepSafe)
+                .expect("IPTC-derived XMP must reparse cleanly");
+        assert!(retranscoded.bytes.is_some());
     }
 }
