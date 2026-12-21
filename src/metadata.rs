@@ -1306,16 +1306,144 @@ impl<'a> XmlParser<'a> {
         Ok(())
     }
 
+    /// Parse an XML 1.0 §2.8 `[23] XMLDecl` (`<?xml version="..." ...?>`),
+    /// permitted only at byte offset 0 of the document.
+    fn skip_xml_decl(&mut self) -> Result<(), Error> {
+        fn skip_ws_in(bytes: &[u8], pos: &mut usize, limit: usize) -> bool {
+            let before = *pos;
+            while *pos < limit && matches!(bytes[*pos], b' ' | b'\t' | b'\r' | b'\n') {
+                *pos += 1;
+            }
+            *pos > before
+        }
+        fn read_attr<'s>(
+            bytes: &[u8],
+            src: &'s str,
+            pos: &mut usize,
+            limit: usize,
+            expected: &str,
+        ) -> Result<Option<&'s str>, Error> {
+            let saved = *pos;
+            if !skip_ws_in(bytes, pos, limit) {
+                return Ok(None);
+            }
+            if !src[*pos..limit].starts_with(expected) {
+                *pos = saved;
+                return Ok(None);
+            }
+            *pos += expected.len();
+            let _ = skip_ws_in(bytes, pos, limit);
+            if *pos >= limit || bytes[*pos] != b'=' {
+                return Err(Error::MalformedMetadata("malformed XML declaration in XMP"));
+            }
+            *pos += 1;
+            let _ = skip_ws_in(bytes, pos, limit);
+            if *pos >= limit || !matches!(bytes[*pos], b'"' | b'\'') {
+                return Err(Error::MalformedMetadata("malformed XML declaration in XMP"));
+            }
+            let quote = bytes[*pos];
+            *pos += 1;
+            let val_start = *pos;
+            while *pos < limit && bytes[*pos] != quote {
+                *pos += 1;
+            }
+            if *pos >= limit {
+                return Err(Error::MalformedMetadata("malformed XML declaration in XMP"));
+            }
+            let val = &src[val_start..*pos];
+            *pos += 1;
+            Ok(Some(val))
+        }
+
+        // Caller verified `self.pos == 0` and `starts_with("<?xml")` + whitespace.
+        let body_start = self.pos + 5;
+        let Some(rel_end) = self.src[body_start..].find("?>") else {
+            return Err(Error::MalformedMetadata(
+                "unterminated XML declaration in XMP",
+            ));
+        };
+        let decl_end = body_start + rel_end;
+        let mut cursor = body_start;
+
+        let Some(version) = read_attr(self.bytes, self.src, &mut cursor, decl_end, "version")?
+        else {
+            return Err(Error::MalformedMetadata(
+                "XML declaration missing version attribute in XMP",
+            ));
+        };
+        let Some(minor) = version.strip_prefix("1.") else {
+            return Err(Error::MalformedMetadata("unsupported XML version in XMP"));
+        };
+        if minor.is_empty() || !minor.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::MalformedMetadata("invalid XML version in XMP"));
+        }
+
+        if let Some(encoding) = read_attr(self.bytes, self.src, &mut cursor, decl_end, "encoding")?
+        {
+            let eb = encoding.as_bytes();
+            if eb.is_empty()
+                || !eb[0].is_ascii_alphabetic()
+                || !eb[1..]
+                    .iter()
+                    .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Err(Error::MalformedMetadata("invalid XML encoding in XMP"));
+            }
+        }
+
+        if let Some(standalone) =
+            read_attr(self.bytes, self.src, &mut cursor, decl_end, "standalone")?
+            && !matches!(standalone, "yes" | "no")
+        {
+            return Err(Error::MalformedMetadata(
+                "invalid XML standalone value in XMP",
+            ));
+        }
+
+        let _ = skip_ws_in(self.bytes, &mut cursor, decl_end);
+        if cursor != decl_end {
+            return Err(Error::MalformedMetadata("malformed XML declaration in XMP"));
+        }
+        self.pos = decl_end + 2;
+        Ok(())
+    }
+
+    /// Parse and validate an XML 1.0 §2.6 `[16] PI` (`<?PITarget ...?>`),
+    /// enforcing a valid `NCName` target, forbidding any case variant of `xml`,
+    /// and requiring XML whitespace before any PI body.
+    fn skip_pi(&mut self) -> Result<(), Error> {
+        self.pos += 2;
+        let target = self.parse_name()?;
+        if !is_valid_ncname(target) || target.eq_ignore_ascii_case("xml") {
+            return Err(Error::MalformedMetadata(
+                "invalid XML processing instruction target in XMP",
+            ));
+        }
+        if self.src[self.pos..].starts_with("?>") {
+            self.pos += 2;
+            return Ok(());
+        }
+        let ws_start = self.pos;
+        self.skip_ws();
+        if self.pos == ws_start {
+            return Err(Error::MalformedMetadata(
+                "missing whitespace after XML processing instruction target in XMP",
+            ));
+        }
+        let Some(end) = self.src[self.pos..].find("?>") else {
+            return Err(Error::MalformedMetadata(
+                "unterminated XML processing instruction in XMP",
+            ));
+        };
+        self.pos += end + 2;
+        Ok(())
+    }
+
     fn skip_misc(&mut self) -> Result<(), Error> {
         loop {
             self.skip_ws();
             if self.src[self.pos..].starts_with("<?") {
-                let Some(end) = self.src[self.pos + 2..].find("?>") else {
-                    return Err(Error::MalformedMetadata(
-                        "unterminated XML processing instruction in XMP",
-                    ));
-                };
-                self.pos += 2 + end + 2;
+                self.skip_pi()?;
             } else if self.src[self.pos..].starts_with("<!--") {
                 self.skip_comment()?;
             } else if self.src[self.pos..].starts_with("<!") {
@@ -1330,6 +1458,14 @@ impl<'a> XmlParser<'a> {
     }
 
     fn parse_document(&mut self) -> Result<XmlElement, Error> {
+        if self.src.starts_with("<?xml")
+            && self
+                .bytes
+                .get(5)
+                .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            self.skip_xml_decl()?;
+        }
         self.skip_misc()?;
         let root = self.parse_element(0)?;
         self.skip_misc()?;
@@ -1420,12 +1556,7 @@ impl<'a> XmlParser<'a> {
                 } else if self.src[self.pos..].starts_with("<!--") {
                     self.skip_comment()?;
                 } else if self.src[self.pos..].starts_with("<?") {
-                    let Some(end) = self.src[self.pos + 2..].find("?>") else {
-                        return Err(Error::MalformedMetadata(
-                            "unterminated processing instruction in XMP",
-                        ));
-                    };
-                    self.pos += 2 + end + 2;
+                    self.skip_pi()?;
                 } else if self.src[self.pos..].starts_with("<![CDATA[") {
                     let start = self.pos + 9;
                     let Some(rel_end) = self.src[start..].find("]]>") else {
@@ -3307,6 +3438,90 @@ mod tests {
             ),
         ];
         for &(label, packet) in bad_xml_syntax {
+            for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+                assert!(
+                    matches!(
+                        sanitize_xmp(packet, &IptcAttribution::default(), policy),
+                        Err(Error::MalformedMetadata(_))
+                    ),
+                    "{label} under {policy:?} must fail closed as MalformedMetadata"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn xmp_validates_processing_instructions_and_xml_declaration_placement() {
+        // Valid XMLDecl at byte 0 + xpacket PIs before and after root succeed.
+        let valid_xpacket = concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>",
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">",
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">",
+            "<dc:rights><?empty-pi?><rdf:Alt><rdf:li xml:lang=\"x-default\">OK</rdf:li></rdf:Alt></dc:rights>",
+            "</rdf:Description></rdf:RDF></x:xmpmeta>",
+            "<?xpacket end=\"w\"?>",
+        );
+        for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
+            let out = sanitize_xmp(
+                valid_xpacket.as_bytes(),
+                &IptcAttribution::default(),
+                policy,
+            )
+            .expect("valid XMLDecl + xpacket PIs must succeed");
+            let xml = std::str::from_utf8(out.bytes.as_deref().unwrap()).unwrap();
+            assert!(xml.contains(">OK<"), "{policy:?}: {xml}");
+        }
+
+        // Malformed PIs and misplaced/invalid XML declarations must fail closed.
+        let bad_pis: &[(&str, &[u8])] = &[
+            (
+                "empty PI inside element",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights>Jane<??>Doe</dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "empty PI in prolog",
+                br#"<??><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "colon in PI target",
+                br#"<?ns:pi data?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "missing whitespace after PI target",
+                br#"<?xpacket=1?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "XMLDecl preceded by whitespace",
+                br#" <?xml version="1.0"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "XMLDecl after xpacket PI",
+                br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><?xml version="1.0"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "XMLDecl inside element",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:rights><?xml version="1.0"?>ok</dc:rights></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "XMLDecl in epilog",
+                br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta><?xml version="1.0"?>"#,
+            ),
+            (
+                "uppercase XML PI target at start",
+                br#"<?XML version="1.0"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "empty xml PI at start",
+                br#"<?xml?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+            (
+                "malformed XMLDecl missing version",
+                br#"<?xml encoding="UTF-8"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:rights="ok"/></rdf:RDF></x:xmpmeta>"#,
+            ),
+        ];
+        for &(label, packet) in bad_pis {
             for policy in [MetadataPolicy::KeepSafe, MetadataPolicy::RightsOnly] {
                 assert!(
                     matches!(
