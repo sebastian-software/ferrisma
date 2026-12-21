@@ -6539,13 +6539,20 @@ fn needed_rows_at_least_matches_tap_table_and_predicts_without_unbudgeted_heap_a
     // Transposing orientation check runs even when `allow_parallel_resize` is false.
     assert!(
         crate::fast_execute::has_concurrent_row_producer(
-            &graph, target, input, &source, requested, false, false, true, 4,
+            &graph, target, input, &source, requested, false, false, false, true, 4,
         )
         .unwrap()
     );
     assert!(
         !crate::fast_execute::has_concurrent_row_producer(
-            &graph, target, input, &source, requested, false, false, false, 4,
+            &graph, target, input, &source, requested, false, false, false, false, 4,
+        )
+        .unwrap()
+    );
+    // Sharpening disables the 1:1 identity bypass so the parallel row producer runs.
+    assert!(
+        crate::fast_execute::has_concurrent_row_producer(
+            &graph, target, input, &source, requested, false, true, true, false, 4,
         )
         .unwrap()
     );

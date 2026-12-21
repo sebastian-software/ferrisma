@@ -16,6 +16,7 @@ use crate::graph::{Graph, NodeId, NodeKind, ResizeDomain};
 use crate::memory::{ExternalReservation, ManagedBuffer, MemoryBudget, try_filled_vec, try_vec};
 use crate::output_depth::{EIGHT, MAX_DEPTH, OutputBuffer, OutputRow, max_code};
 use crate::quality::{Filter, Tap, taps};
+use crate::sharpen::{QualitySharpenStream, SharpenOptions};
 use crate::surface::PixelFormat;
 use crate::working_color::{
     decode_straight_to_premultiplied_linear_srgb, decode_to_linear_srgb, encode_linear_srgb,
@@ -381,12 +382,13 @@ pub(crate) fn execute_quality(
         budget,
         depth,
         crate::hdr::OutputTransfer::Srgb,
+        None,
         sink,
     )
 }
 
 #[allow(clippy::too_many_lines)] // Separate planning and sink lifetime are explicit here.
-#[allow(clippy::too_many_arguments)] // The graph binding, budget, depth, transfer and sink.
+#[allow(clippy::too_many_arguments)] // The graph binding, budget, depth, transfer, sharpen and sink.
 pub(crate) fn execute_quality_with_transfer(
     graph: &Graph,
     target: NodeId,
@@ -396,6 +398,7 @@ pub(crate) fn execute_quality_with_transfer(
     budget: &MemoryBudget,
     depth: u8,
     output_transfer: crate::hdr::OutputTransfer,
+    sharpen: Option<SharpenOptions>,
     mut sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=MAX_DEPTH).contains(&depth) {
@@ -461,6 +464,20 @@ pub(crate) fn execute_quality_with_transfer(
     }
 
     let mut output = OutputBuffer::allocate(depth, width_components, budget)?;
+    let mut sharpen_state = if let Some(sharpen_opts) = sharpen {
+        let stream = QualitySharpenStream::new(
+            width_components,
+            lines.len(),
+            requested.y,
+            sharpen_opts,
+            info.layout == ChannelLayout::Rgba,
+            budget,
+        )?;
+        let resized_row = budget.allocate_typed::<f64>(width_components)?;
+        Some((stream, resized_row))
+    } else {
+        None
+    };
     let downstream_headroom =
         peak_quality_cache_bytes(&needed, &lines, &future_min_source, width_components)?;
     let mut cache: VecDeque<CachedRow> = VecDeque::new();
@@ -515,36 +532,79 @@ pub(crate) fn execute_quality_with_transfer(
                 .is_some_and(|tap| tap.index <= semantic_y)
         {
             let taps_y = &lines[output_rows];
-            for col in 0..output_width {
-                let mut acc = [0.0_f64; 4];
-                for tap in taps_y {
-                    let data = cache
-                        .iter()
-                        .find(|row| row.y == tap.index)
-                        .ok_or(Error::PlanInvariant)?;
-                    for (channel, value) in acc.iter_mut().enumerate() {
-                        *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
-                    }
-                }
-                let pixel =
-                    final_rgba(acc, info.layout == ChannelLayout::Rgb, max, output_transfer)?;
-                match &mut output {
-                    OutputBuffer::U8(bytes) => {
-                        for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
-                            .iter_mut()
-                            .zip(pixel)
-                        {
-                            *out = u8::try_from(code).map_err(|_| Error::IncompleteOutput)?;
+            if let Some((ref mut sharpen_stream, ref mut resized_row)) = sharpen_state {
+                let row_buf = resized_row.as_mut_slice();
+                for col in 0..output_width {
+                    let mut acc = [0.0_f64; 4];
+                    for tap in taps_y {
+                        let data = cache
+                            .iter()
+                            .find(|row| row.y == tap.index)
+                            .ok_or(Error::PlanInvariant)?;
+                        for (channel, value) in acc.iter_mut().enumerate() {
+                            *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
                         }
                     }
-                    OutputBuffer::U16(samples) => {
-                        samples.as_mut_slice()[col * 4..col * 4 + 4].copy_from_slice(&pixel);
+                    row_buf[col * 4..col * 4 + 4].copy_from_slice(&acc);
+                }
+                let opaque = info.layout == ChannelLayout::Rgb;
+                sharpen_stream.push_row(
+                    output_rows,
+                    resized_row.as_slice(),
+                    |out_y, sharp_row| {
+                        for (col, acc) in sharp_row.as_chunks::<4>().0.iter().enumerate() {
+                            let pixel = final_rgba(*acc, opaque, max, output_transfer)?;
+                            match &mut output {
+                                OutputBuffer::U8(bytes) => {
+                                    for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
+                                        .iter_mut()
+                                        .zip(pixel)
+                                    {
+                                        *out = u8::try_from(code)
+                                            .map_err(|_| Error::IncompleteOutput)?;
+                                    }
+                                }
+                                OutputBuffer::U16(samples) => {
+                                    samples.as_mut_slice()[col * 4..col * 4 + 4]
+                                        .copy_from_slice(&pixel);
+                                }
+                            }
+                        }
+                        sink(out_y, output.row())
+                    },
+                )?;
+            } else {
+                for col in 0..output_width {
+                    let mut acc = [0.0_f64; 4];
+                    for tap in taps_y {
+                        let data = cache
+                            .iter()
+                            .find(|row| row.y == tap.index)
+                            .ok_or(Error::PlanInvariant)?;
+                        for (channel, value) in acc.iter_mut().enumerate() {
+                            *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
+                        }
+                    }
+                    let pixel =
+                        final_rgba(acc, info.layout == ChannelLayout::Rgb, max, output_transfer)?;
+                    match &mut output {
+                        OutputBuffer::U8(bytes) => {
+                            for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
+                                .iter_mut()
+                                .zip(pixel)
+                            {
+                                *out = u8::try_from(code).map_err(|_| Error::IncompleteOutput)?;
+                            }
+                        }
+                        OutputBuffer::U16(samples) => {
+                            samples.as_mut_slice()[col * 4..col * 4 + 4].copy_from_slice(&pixel);
+                        }
                     }
                 }
+                let out_y = requested.y
+                    + u32::try_from(output_rows).map_err(|_| Error::GeometryOverflow)?;
+                sink(out_y, output.row())?;
             }
-            let out_y =
-                requested.y + u32::try_from(output_rows).map_err(|_| Error::GeometryOverflow)?;
-            sink(out_y, output.row())?;
             output_rows += 1;
             let earliest_future = future_min_source[output_rows];
             while cache.front().is_some_and(|row| row.y < earliest_future) {
@@ -562,6 +622,9 @@ pub(crate) fn execute_quality_with_transfer(
     if decoded_rows != plan.source.height
         || output_rows != lines.len()
         || report.rows != u64::from(decoded_rows)
+        || sharpen_state
+            .as_ref()
+            .is_some_and(|(stream, _)| stream.emitted() != lines.len())
     {
         return Err(Error::IncompleteDecoderOutput);
     }

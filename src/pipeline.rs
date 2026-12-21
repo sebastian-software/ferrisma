@@ -44,6 +44,7 @@ pub use crate::metadata::{MetadataPolicy, PreservedMetadata};
 pub use crate::own_avif::LibavifBackend;
 pub use crate::quality::Filter as ResizeFilter;
 pub use crate::resize_geometry::{CoverAnchor, ResizeFit, ResizeOptions};
+pub use crate::sharpen::SharpenOptions;
 
 /// One setting of an option type in the construction style of the facade
 /// (ADR-0040 amendment of 2026-11-16): a private field, a `with_*` method
@@ -1047,6 +1048,7 @@ pub struct TransformOptions {
     decode_scaling: DecodeScaling,
     native_yuv_policy: NativeYuvPolicy,
     filter: ResizeFilter,
+    sharpen: Option<SharpenOptions>,
     precision: WorkingPrecision,
     kernel_level_ceiling: Option<KernelLevel>,
     transform_threads: Threads,
@@ -1090,6 +1092,7 @@ impl TransformOptions {
             decode_scaling: DecodeScaling::FullResolution,
             native_yuv_policy: NativeYuvPolicy::Disabled,
             filter: ResizeFilter::Lanczos3,
+            sharpen: None,
             precision: WorkingPrecision::F32,
             kernel_level_ceiling: None,
             transform_threads: Threads::Automatic,
@@ -1144,6 +1147,12 @@ impl TransformOptions {
     setting!(
         /// Resampling filter; default Lanczos3.
         filter, with_filter: ResizeFilter
+    );
+    setting!(
+        /// Optional post-downscale unsharp-mask sharpening applied in linear
+        /// light after vertical resampling and before quantization (ADR-0051);
+        /// `None` (the default) disables sharpening.
+        sharpen, with_sharpen: Option<SharpenOptions>
     );
     setting!(
         /// Working precision of the resample chain; default `F32`.
@@ -1540,6 +1549,9 @@ pub struct ProcessingReport {
     /// Which sanitized metadata blocks were written into the output container
     /// (ADR-0052).
     pub preserved_metadata: PreservedMetadata,
+    /// Post-downscale unsharp-mask sharpening settings that ran for this
+    /// image, or `None` when sharpening was disabled (ADR-0051).
+    pub sharpen: Option<SharpenOptions>,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -2781,6 +2793,7 @@ pub(crate) struct ProcessingReportParams {
     pub(crate) hdr_output: Option<HdrOutputReport>,
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) preserved_metadata: PreservedMetadata,
+    pub(crate) sharpen: Option<SharpenOptions>,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -2820,6 +2833,7 @@ pub(crate) fn build_processing_report(params: ProcessingReportParams) -> Process
         hdr_output: params.hdr_output,
         metadata_policy: params.metadata_policy,
         preserved_metadata: params.preserved_metadata,
+        sharpen: params.sharpen,
         discarded: params.discarded,
         timings: params.timings,
     }
@@ -2852,6 +2866,7 @@ pub(crate) struct LinearProcessingReportParams<'a> {
     pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) preserved_metadata: PreservedMetadata,
+    pub(crate) sharpen: Option<SharpenOptions>,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -2926,6 +2941,7 @@ pub(crate) fn build_linear_processing_report(
             .map(crate::hdr::HdrOutputSignal::to_report),
         metadata_policy: params.metadata_policy,
         preserved_metadata: params.preserved_metadata,
+        sharpen: params.sharpen,
         discarded: params.discarded,
         timings: params.timings,
     })
@@ -3363,6 +3379,9 @@ fn run(
 ) -> Result<Output, ProcessingError> {
     let started = Instant::now();
     options.hdr_policy.validate()?;
+    if let Some(sharpen) = options.sharpen {
+        sharpen.validate()?;
+    }
     if options.max_output_bytes == 0 {
         return Err(ProcessingError::new(
             ProcessingErrorKind::InvalidOptions,
@@ -3574,36 +3593,47 @@ fn run(
             )
         })?;
         if let Some(color_signal) = native_color_signal {
-            match crate::native_yuv::plan_native_yuv(
-                avif_source.native_yuv_info(),
-                avif_source.orientation().is_identity(),
-                has_icc,
-                color_signal,
-                avif_options,
-                output_depth,
-                crop,
-                target_size,
-            ) {
-                Ok(plan) => {
-                    return crate::native_yuv::execute_native_yuv(
-                        avif_source,
-                        plan,
-                        avif_options,
-                        options,
-                        color_signal,
-                        crop,
-                        target_size,
-                        transform_threads,
-                        encoder_threads,
-                        control,
-                        started,
-                    );
+            if options.sharpen.is_some() {
+                if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                    return Err(crate::native_yuv::strict_ineligible_error(
+                        &crate::native_yuv::NativeYuvIneligible::Precondition(
+                            "native YUV cannot execute post-downscale linear-light sharpening; use LinearRgb or GammaDomainOrFallback",
+                        ),
+                    ));
                 }
-                Err(ineligible) => {
-                    if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
-                        return Err(crate::native_yuv::strict_ineligible_error(&ineligible));
+                Some(Box::new(avif_source))
+            } else {
+                match crate::native_yuv::plan_native_yuv(
+                    avif_source.native_yuv_info(),
+                    avif_source.orientation().is_identity(),
+                    has_icc,
+                    color_signal,
+                    avif_options,
+                    output_depth,
+                    crop,
+                    target_size,
+                ) {
+                    Ok(plan) => {
+                        return crate::native_yuv::execute_native_yuv(
+                            avif_source,
+                            plan,
+                            avif_options,
+                            options,
+                            color_signal,
+                            crop,
+                            target_size,
+                            transform_threads,
+                            encoder_threads,
+                            control,
+                            started,
+                        );
                     }
-                    Some(Box::new(avif_source))
+                    Err(ineligible) => {
+                        if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                            return Err(crate::native_yuv::strict_ineligible_error(&ineligible));
+                        }
+                        Some(Box::new(avif_source))
+                    }
                 }
             }
         } else {
@@ -3719,6 +3749,21 @@ fn run(
         crate::hdr::OutputTransfer::Srgb,
         crate::hdr::HdrOutputSignal::output_transfer,
     );
+    let effective_precision = crate::sharpen::effective_working_precision(
+        options.precision,
+        output_depth,
+        Size {
+            width: crop.width,
+            height: crop.height,
+        },
+        target_size,
+        options.filter,
+        options.sharpen,
+    );
+    let transform_threads = match effective_precision {
+        WorkingPrecision::F64Reference => 1,
+        WorkingPrecision::F32 => transform_threads,
+    };
     let request_rect = Rect::new(0, 0, target_size.width, target_size.height)?;
     control.check()?;
     let concurrent_row_producer = if backend.is_some() {
@@ -3734,7 +3779,8 @@ fn run(
             &*actual,
             request_rect,
             has_deferred_conversion,
-            options.precision == WorkingPrecision::F32,
+            options.sharpen.is_some(),
+            effective_precision == WorkingPrecision::F32,
             actual.has_transposing_orientation(),
             transform_threads,
         )?
@@ -3767,7 +3813,7 @@ fn run(
         Some(ceiling) => ferrisma_kernels::Kernels::with_ceiling(ceiling.to_kernels()),
         None => ferrisma_kernels::Kernels::best(),
     };
-    let (kernel_level, kernel_level_reason) = match options.precision {
+    let (kernel_level, kernel_level_reason) = match effective_precision {
         WorkingPrecision::F32 => (
             KernelLevel::from_kernels(kernels.level()),
             KernelLevelReason::from_kernels(kernels.reason()),
@@ -3786,7 +3832,7 @@ fn run(
         ));
     };
     let mut sink_time = Duration::ZERO;
-    let processed = match options.precision {
+    let processed = match effective_precision {
         WorkingPrecision::F32 => execute_fast_with_transfer(
             &graph,
             finished,
@@ -3798,6 +3844,7 @@ fn run(
             transform_threads,
             output_depth,
             output_transfer,
+            options.sharpen,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -3815,6 +3862,7 @@ fn run(
             &budget,
             output_depth,
             output_transfer,
+            options.sharpen,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -3827,7 +3875,7 @@ fn run(
     let processed = processed.map_err(|error| output_sink.explain(error))?;
     control.check()?;
     let (kernel_level, kernel_level_reason) =
-        if options.precision == WorkingPrecision::F32 && !processed.used_kernels {
+        if effective_precision == WorkingPrecision::F32 && !processed.used_kernels {
             (KernelLevel::Scalar, KernelLevelReason::Bypassed)
         } else {
             (kernel_level, kernel_level_reason)
@@ -3876,7 +3924,7 @@ fn run(
             DecodeScaling::FullResolution
         },
         color_signal,
-        working_precision: options.precision,
+        working_precision: effective_precision,
         kernel_level,
         kernel_level_reason,
         transform_threads: processed.transform_threads,
@@ -3890,6 +3938,7 @@ fn run(
         hdr_output,
         metadata_policy: options.metadata_policy,
         preserved_metadata,
+        sharpen: options.sharpen,
         discarded,
         timings: StageTimings {
             open,

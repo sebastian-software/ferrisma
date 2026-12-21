@@ -38,6 +38,7 @@ use crate::quality::taps_into;
 use crate::quality_execute::{
     Prepared, QualityReport, prepare, reserve_resize_plan, tap_entry_bound,
 };
+use crate::sharpen::{LinearSharpenStream, SharpenOptions};
 use crate::working_color::{
     decode_srgb, display_p3_linear_to_srgb_linear, encode_linear_srgb8, p3_to_srgb_matrix,
 };
@@ -549,6 +550,7 @@ pub(crate) fn execute_fast(
         threads,
         depth,
         crate::hdr::OutputTransfer::Srgb,
+        None,
         sink,
     )
 }
@@ -565,6 +567,7 @@ pub(crate) fn execute_fast_with_transfer(
     threads: usize,
     depth: u8,
     output_transfer: crate::hdr::OutputTransfer,
+    sharpen: Option<SharpenOptions>,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=crate::output_depth::MAX_DEPTH).contains(&depth) {
@@ -583,6 +586,7 @@ pub(crate) fn execute_fast_with_transfer(
             threads,
             depth,
             output_transfer,
+            sharpen,
             sink,
         ),
         (ChannelLayout::Rgba, AlphaMode::Straight) => run::<4>(
@@ -596,6 +600,7 @@ pub(crate) fn execute_fast_with_transfer(
             threads,
             depth,
             output_transfer,
+            sharpen,
             sink,
         ),
         (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
@@ -638,6 +643,7 @@ pub(crate) fn execute_fast_linear(
     requested: Rect,
     budget: &MemoryBudget,
     kernels: &Kernels,
+    sharpen: Option<SharpenOptions>,
     sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
 ) -> Result<LinearFastOutcome, Error> {
     let info = source.info().clone();
@@ -650,6 +656,7 @@ pub(crate) fn execute_fast_linear(
             requested,
             budget,
             kernels,
+            sharpen,
             sink,
         ),
         (ChannelLayout::Rgba, AlphaMode::Straight) => run_linear::<4>(
@@ -660,6 +667,7 @@ pub(crate) fn execute_fast_linear(
             requested,
             budget,
             kernels,
+            sharpen,
             sink,
         ),
         (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
@@ -1188,6 +1196,8 @@ pub(crate) struct RowPlan {
     pub depth: u8,
     /// Final output transfer curve (SDR sRGB, HDR PQ, or HDR HLG).
     pub output_transfer: crate::hdr::OutputTransfer,
+    /// Optional post-resample linear-light unsharp mask (ADR-0051).
+    pub sharpen: Option<SharpenOptions>,
     /// A source conversion deferred to the executor (ADR-0023): applied to
     /// every needed row, on the worker that linearizes it.
     pub conversion: Option<Arc<dyn RowConversion>>,
@@ -1244,11 +1254,13 @@ fn is_identity_eligible(
 }
 
 impl RowPlan {
+    #[allow(clippy::too_many_arguments)]
     fn from_prepared<const C: usize>(
         plan: Prepared,
         sample: SampleType,
         depth: u8,
         output_transfer: crate::hdr::OutputTransfer,
+        sharpen: Option<SharpenOptions>,
         conversion: Option<Arc<dyn RowConversion>>,
         requested: Rect,
         primaries: Primaries,
@@ -1333,6 +1345,7 @@ impl RowPlan {
             sample,
             depth,
             output_transfer,
+            sharpen,
             conversion,
             source_region: plan.source,
             source_y: plan.source.y,
@@ -1413,7 +1426,7 @@ pub(crate) fn partition_transform_threads(
 /// `needed_rows >= PARALLEL_MIN_ROWS` predicate (with `partition_transform_threads`
 /// always keeping `worker_threads >= 2` when `used_threads > 1`) with zero
 /// unbudgeted heap allocations via [`crate::quality::needed_rows_at_least`].
-#[allow(clippy::too_many_arguments)] // Graph binding, source, request and thread state.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)] // Graph binding, source, request and thread state.
 pub(crate) fn has_concurrent_row_producer(
     graph: &Graph,
     target: NodeId,
@@ -1421,6 +1434,7 @@ pub(crate) fn has_concurrent_row_producer(
     source: &dyn DecodeSource,
     requested: Rect,
     has_deferred_conversion: bool,
+    has_sharpen: bool,
     allow_parallel_resize: bool,
     has_transposing_orientation: bool,
     threads: usize,
@@ -1441,6 +1455,7 @@ pub(crate) fn has_concurrent_row_producer(
     }
     let primaries = primaries_from_color(&source.info().semantics().color)?;
     let identity = !has_deferred_conversion
+        && !has_sharpen
         && primaries == Primaries::Srgb
         && prepared.input == prepared.output
         && prepared.footprint == prepared.resize
@@ -1458,7 +1473,7 @@ pub(crate) fn has_concurrent_row_producer(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // Graph binding, budget, kernels, threads, depth and sink.
+#[allow(clippy::too_many_arguments)] // Graph binding, budget, kernels, threads, depth, sharpen and sink.
 fn run<const C: usize>(
     graph: &Graph,
     target: NodeId,
@@ -1470,6 +1485,7 @@ fn run<const C: usize>(
     threads: usize,
     depth: u8,
     output_transfer: crate::hdr::OutputTransfer,
+    sharpen: Option<SharpenOptions>,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     let prepared = prepare(graph, target, bound_source, source, requested)?;
@@ -1483,7 +1499,8 @@ fn run<const C: usize>(
         .as_ref()
         .map_or(info.sample, |conv| conv.input_sample());
 
-    if output_transfer == crate::hdr::OutputTransfer::Srgb
+    if sharpen.is_none()
+        && output_transfer == crate::hdr::OutputTransfer::Srgb
         && is_identity_eligible(&prepared, requested, primaries, conversion.as_ref())
     {
         return run_identity::<C>(&prepared, sample, requested, source, budget, depth, sink);
@@ -1495,6 +1512,7 @@ fn run<const C: usize>(
         sample,
         depth,
         output_transfer,
+        sharpen,
         conversion,
         requested,
         primaries,
@@ -1547,6 +1565,7 @@ fn run_linear<const C: usize>(
     requested: Rect,
     budget: &MemoryBudget,
     kernels: &Kernels,
+    sharpen: Option<SharpenOptions>,
     sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
 ) -> Result<LinearFastOutcome, Error> {
     let prepared = prepare(graph, target, bound_source, source, requested)?;
@@ -1558,7 +1577,9 @@ fn run_linear<const C: usize>(
         .as_ref()
         .map_or(info.sample, |conv| conv.input_sample());
 
-    if is_identity_eligible(&prepared, requested, primaries, conversion.as_ref()) {
+    if sharpen.is_none()
+        && is_identity_eligible(&prepared, requested, primaries, conversion.as_ref())
+    {
         return Ok(LinearFastOutcome::IdentityEligible);
     }
 
@@ -1568,6 +1589,7 @@ fn run_linear<const C: usize>(
         sample,
         EIGHT,
         crate::hdr::OutputTransfer::Srgb,
+        sharpen,
         conversion,
         requested,
         primaries,
@@ -1923,6 +1945,7 @@ fn run_sequential<const C: usize>(
 
 /// Core sequential `f32` separable resampler emitting premultiplied linear-light
 /// `f32` RGBA rows in output order.
+#[allow(clippy::too_many_lines)]
 fn run_sequential_linear<const C: usize>(
     plan: &RowPlan,
     source: &mut dyn DecodeSource,
@@ -1941,6 +1964,18 @@ fn run_sequential_linear<const C: usize>(
     )?;
     let mut ring_rank = try_filled_vec(capacity, usize::MAX)?;
     let mut accumulator = budget.allocate_typed::<f32>(row_samples)?;
+    let mut sharpen_stream = if let Some(sharpen_opts) = plan.sharpen {
+        Some(LinearSharpenStream::new(
+            row_samples,
+            plan.output_rows,
+            plan.requested_y,
+            sharpen_opts,
+            C == 4,
+            budget,
+        )?)
+    } else {
+        None
+    };
 
     let mut emitted = 0_usize;
     let mut needed_cursor = 0_usize;
@@ -2013,7 +2048,13 @@ fn run_sequential_linear<const C: usize>(
                     .map_err(kernel_error)?,
                 _ => vertical_ring_chunked(kernels, ring_view, ranks, weights, acc)?,
             }
-            on_linear_row(plan.output_y(emitted)?, acc)?;
+            if let Some(ref mut stream) = sharpen_stream {
+                stream.push_row(emitted, acc, kernels, |out_y, sharp_row| {
+                    on_linear_row(out_y, sharp_row)
+                })?;
+            } else {
+                on_linear_row(plan.output_y(emitted)?, acc)?;
+            }
             emitted += 1;
         }
         transform_time += row_started.elapsed();
@@ -2024,6 +2065,9 @@ fn run_sequential_linear<const C: usize>(
     if decoded_rows != plan.source_height
         || emitted != plan.output_rows
         || report.rows != u64::from(decoded_rows)
+        || sharpen_stream
+            .as_ref()
+            .is_some_and(|stream| stream.emitted() != plan.output_rows)
     {
         return Err(Error::IncompleteDecoderOutput);
     }

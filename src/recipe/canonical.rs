@@ -158,6 +158,15 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
         ",\"profile_policy\":\"{}\"",
         profile_policy_name(recipe.profile_policy)
     );
+    if let Some(sharpen) = recipe.sharpen {
+        let _ = write!(
+            out,
+            ",\"sharpen\":{{\"amount\":{},\"sigma\":{},\"threshold\":{}}}",
+            canonical_f32(sharpen.amount()),
+            canonical_f32(sharpen.sigma()),
+            canonical_f32(sharpen.threshold()),
+        );
+    }
     out.push_str(",\"variants\":[");
     for (idx, variant) in variants.iter().enumerate() {
         if idx > 0 {

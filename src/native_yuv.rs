@@ -715,6 +715,7 @@ pub(crate) fn execute_native_yuv(
         hdr_output: None,
         metadata_policy: options.metadata_policy(),
         preserved_metadata,
+        sharpen: None,
         discarded,
         timings: StageTimings {
             open,

@@ -875,6 +875,70 @@ impl Kernels {
         (self.table.rgb_u16_to_yuv_u16)(params, src, dst);
         Ok(())
     }
+
+    /// Symmetric horizontal 1D Gaussian blur over one RGBA `f32` row (four
+    /// channels per pixel) with clamp-to-edge boundaries.
+    ///
+    /// `half_weights` holds `[w_0, w_1, ..., w_radius]` where `w_0` is the
+    /// center tap and `w_k` is the symmetric weight applied to `(x - k, x + k)`.
+    /// Bit-identical (`0 ULP`) across `Scalar`, `Neon`, `Avx2`, and `Avx512`.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `source.len() != out.len()`, if
+    /// `source.len()` is not a multiple of 4, or if `half_weights` is empty.
+    /// [`KernelError::NonFiniteSample`] if any weight in `half_weights` is not
+    /// finite.
+    pub fn gaussian_horizontal_rgba(
+        &self,
+        source: &[f32],
+        half_weights: &[f32],
+        out: &mut [f32],
+    ) -> Result<(), KernelError> {
+        if source.len() != out.len() || !source.len().is_multiple_of(4) || half_weights.is_empty() {
+            return Err(KernelError::LengthMismatch);
+        }
+        if half_weights.iter().any(|w| !w.is_finite()) {
+            return Err(KernelError::NonFiniteSample);
+        }
+        (self.table.gaussian_horizontal_rgba)(source, half_weights, out);
+        Ok(())
+    }
+
+    /// Unsharp mask combine over one RGBA `f32` row (four channels per pixel):
+    /// applies continuous soft-thresholded detail enhancement
+    /// `orig + amount * copysign(max(|diff| - threshold, 0), diff)` to RGB
+    /// channels while preserving channel 3 (alpha) verbatim.
+    ///
+    /// When `premultiplied_alpha` is `true`, `orig` and `blurred` are
+    /// premultiplied linear-light RGBA rows; the blurred color is normalized by
+    /// `blurred[3]` (with effective threshold `threshold * orig[3]`) so
+    /// transparent neighbors never bleed halos into opaque or semi-transparent
+    /// edges (ADR-0051). Bit-identical (`0 ULP`) across `Scalar`, `Neon`,
+    /// `Avx2`, and `Avx512`.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `orig`, `blurred`, and `out` differ
+    /// in length or are not multiples of 4.
+    /// [`KernelError::NonFiniteSample`] if `amount` or `threshold` is not
+    /// finite or is negative.
+    pub fn unsharp_mask_rgba(
+        &self,
+        orig: &[f32],
+        blurred: &[f32],
+        amount: f32,
+        threshold: f32,
+        premultiplied_alpha: bool,
+        out: &mut [f32],
+    ) -> Result<(), KernelError> {
+        if orig.len() != blurred.len() || orig.len() != out.len() || !orig.len().is_multiple_of(4) {
+            return Err(KernelError::LengthMismatch);
+        }
+        if !amount.is_finite() || amount < 0.0 || !threshold.is_finite() || threshold < 0.0 {
+            return Err(KernelError::NonFiniteSample);
+        }
+        (self.table.unsharp_mask_rgba)(orig, blurred, amount, threshold, premultiplied_alpha, out);
+        Ok(())
+    }
 }
 
 /// Selection logic against injected feature sets (decision D6): this host

@@ -1185,7 +1185,24 @@ fn decode_recipe_batch_item<'a>(
     let _ = hidden_color_crops.set(stored_probes);
 
     let decode_started = Instant::now();
-    let cached = CachedRegion::decode_once(&mut *actual, union_rect, recipe.precision, &budget)?;
+    let cache_precision = if planned.iter().any(|target| {
+        crate::sharpen::effective_working_precision(
+            recipe.precision,
+            target.output_depth,
+            Size {
+                width: target.crop.width,
+                height: target.crop.height,
+            },
+            target.target_size,
+            recipe.filter,
+            recipe.sharpen,
+        ) == WorkingPrecision::F64Reference
+    }) {
+        WorkingPrecision::F64Reference
+    } else {
+        recipe.precision
+    };
+    let cached = CachedRegion::decode_once(&mut *actual, union_rect, cache_precision, &budget)?;
     let decode_duration = decode_started.elapsed();
     drop(actual);
     control.check()?;
@@ -1260,7 +1277,7 @@ fn decode_recipe_batch_item<'a>(
         })));
     }
 
-    let groups = build_geometry_groups(&planned, &cached, recipe.precision);
+    let groups = build_geometry_groups(&planned, &cached, recipe.precision, recipe.sharpen);
     let slots = planned.iter().map(|_| Mutex::new(None)).collect();
     let active = Arc::new(ActiveRecipe {
         recipe,
@@ -1554,8 +1571,24 @@ fn run_recipe_inner(
         let _ = hidden_color_crops.set(stored_probes);
 
         let decode_started = Instant::now();
-        let cached =
-            CachedRegion::decode_once(&mut *actual, union_rect, recipe.precision, &budget)?;
+        let cache_precision = if planned.iter().any(|target| {
+            crate::sharpen::effective_working_precision(
+                recipe.precision,
+                target.output_depth,
+                Size {
+                    width: target.crop.width,
+                    height: target.crop.height,
+                },
+                target.target_size,
+                recipe.filter,
+                recipe.sharpen,
+            ) == WorkingPrecision::F64Reference
+        }) {
+            WorkingPrecision::F64Reference
+        } else {
+            recipe.precision
+        };
+        let cached = CachedRegion::decode_once(&mut *actual, union_rect, cache_precision, &budget)?;
         let decode_duration = decode_started.elapsed();
         control.check()?;
 
@@ -1822,6 +1855,7 @@ fn build_geometry_groups(
     planned: &[PlannedTarget],
     cached: &CachedRegion,
     precision: WorkingPrecision,
+    sharpen: Option<crate::sharpen::SharpenOptions>,
 ) -> Vec<GeometryGroup> {
     let mut bucket_index: BTreeMap<GeometryKey, usize> = BTreeMap::new();
     let mut raw_buckets: Vec<(Rect, Size, Vec<usize>)> = Vec::new();
@@ -1873,7 +1907,7 @@ fn build_geometry_groups(
         let is_identity = plain_srgb_no_deferred
             && crop.width == target_size.width
             && crop.height == target_size.height;
-        if precision == WorkingPrecision::F32 && !is_identity {
+        if precision == WorkingPrecision::F32 && !is_identity && sharpen.is_none() {
             groups.push(GeometryGroup {
                 crop,
                 target_size,
@@ -1974,6 +2008,7 @@ struct ResizeMeta {
     decoder: DecodeReport,
     decoder_requests: u32,
     transform_threads: usize,
+    working_precision: WorkingPrecision,
     kernel_level: KernelLevel,
     kernel_level_reason: KernelLevelReason,
     transform_time: Duration,
@@ -1991,12 +2026,13 @@ enum MaterializeOutcome {
 
 fn resolve_kernels_and_level(
     recipe: &Recipe,
+    precision: WorkingPrecision,
 ) -> Result<(ferrisma_kernels::Kernels, KernelLevel, KernelLevelReason), ProcessingError> {
     let kernels = match recipe.kernel_level_ceiling {
         Some(ceiling) => ferrisma_kernels::Kernels::with_ceiling(ceiling.to_kernels()),
         None => ferrisma_kernels::Kernels::best(),
     };
-    let (kernel_level, kernel_level_reason) = match recipe.precision {
+    let (kernel_level, kernel_level_reason) = match precision {
         WorkingPrecision::F32 => (
             KernelLevel::from_kernels(kernels.level()),
             KernelLevelReason::from_kernels(kernels.reason()),
@@ -2081,8 +2117,6 @@ fn materialize_shared_frame(
         .ok_or(Error::GeometryOverflow)?;
     let consumer_frame_bytes = max_consumer_sink_bytes(group, planned, transparent)?;
 
-    let (kernels, kernel_level, kernel_level_reason) = resolve_kernels_and_level(recipe)?;
-
     let mut view = CachedRegionView::new(cached);
     let mut graph = Graph::new();
     let input = graph.decoded_source(size, view.info().pixel_format(), view.info().semantics())?;
@@ -2131,7 +2165,20 @@ fn materialize_shared_frame(
                 crate::hdr::OutputTransfer::Srgb,
                 crate::hdr::HdrOutputSignal::output_transfer,
             );
-            let processed = match recipe.precision {
+            let effective_precision = crate::sharpen::effective_working_precision(
+                recipe.precision,
+                depth,
+                Size {
+                    width: group.crop.width,
+                    height: group.crop.height,
+                },
+                group.target_size,
+                recipe.filter,
+                recipe.sharpen,
+            );
+            let (kernels, kernel_level, kernel_level_reason) =
+                resolve_kernels_and_level(recipe, effective_precision)?;
+            let processed = match effective_precision {
                 WorkingPrecision::F32 => execute_fast_with_transfer(
                     &graph,
                     finished,
@@ -2143,6 +2190,7 @@ fn materialize_shared_frame(
                     resize_threads,
                     depth,
                     output_transfer,
+                    recipe.sharpen,
                     |y, row| {
                         control.check()?;
                         let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
@@ -2169,6 +2217,7 @@ fn materialize_shared_frame(
                     budget,
                     depth,
                     output_transfer,
+                    recipe.sharpen,
                     |y, row| {
                         control.check()?;
                         let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
@@ -2196,7 +2245,7 @@ fn materialize_shared_frame(
                 Err(err) => return Err(err.into()),
             };
             let (kernel_level, kernel_level_reason) =
-                if recipe.precision == WorkingPrecision::F32 && !processed.used_kernels {
+                if effective_precision == WorkingPrecision::F32 && !processed.used_kernels {
                     (KernelLevel::Scalar, KernelLevelReason::Bypassed)
                 } else {
                     (kernel_level, kernel_level_reason)
@@ -2210,6 +2259,7 @@ fn materialize_shared_frame(
                         decoder: processed.decoder,
                         decoder_requests: processed.decoder_requests,
                         transform_threads: processed.transform_threads,
+                        working_precision: effective_precision,
                         kernel_level,
                         kernel_level_reason,
                         transform_time: processed.transform_time,
@@ -2218,6 +2268,8 @@ fn materialize_shared_frame(
             )))
         }
         GroupMode::SharedLinearF32 => {
+            let (kernels, kernel_level, kernel_level_reason) =
+                resolve_kernels_and_level(recipe, recipe.precision)?;
             let bytes = total_samples
                 .checked_mul(std::mem::size_of::<f32>())
                 .ok_or(Error::GeometryOverflow)?;
@@ -2242,6 +2294,7 @@ fn materialize_shared_frame(
                 request_rect,
                 budget,
                 &kernels,
+                recipe.sharpen,
                 |y, acc| {
                     control.check()?;
                     let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
@@ -2270,6 +2323,7 @@ fn materialize_shared_frame(
                         decoder: processed.decoder,
                         decoder_requests: processed.decoder_requests,
                         transform_threads: processed.transform_threads,
+                        working_precision: recipe.precision,
                         kernel_level,
                         kernel_level_reason,
                         transform_time: processed.transform_time,
@@ -2309,6 +2363,7 @@ fn encode_from_shared(
     })
     .with_output(target.output_settings.clone())
     .with_filter(recipe.filter)
+    .with_sharpen(recipe.sharpen)
     .with_precision(recipe.precision)
     .with_kernel_level_ceiling(recipe.kernel_level_ceiling)
     .with_encoder_threads(Threads::ONE)
@@ -2374,7 +2429,7 @@ fn encode_from_shared(
             }
         }
         SharedPixels::LinearF32(buf) => {
-            let (kernels, _, _) = resolve_kernels_and_level(recipe)?;
+            let (kernels, _, _) = resolve_kernels_and_level(recipe, frame.meta.working_precision)?;
             let output_transfer = target.hdr_output.map_or(
                 crate::hdr::OutputTransfer::Srgb,
                 crate::hdr::HdrOutputSignal::output_transfer,
@@ -2450,7 +2505,7 @@ fn encode_from_shared(
         decode_scaling_requested: DecodeScaling::FullResolution,
         decode_scaling_achieved: DecodeScaling::FullResolution,
         color_signal,
-        working_precision: recipe.precision,
+        working_precision: meta.working_precision,
         kernel_level: meta.kernel_level,
         kernel_level_reason: meta.kernel_level_reason,
         transform_threads: meta.transform_threads,
@@ -2464,6 +2519,7 @@ fn encode_from_shared(
         hdr_output: target.hdr_output,
         metadata_policy: recipe.metadata_policy,
         preserved_metadata,
+        sharpen: recipe.sharpen,
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -2533,7 +2589,7 @@ fn execute_cached_targets(
     workers: usize,
     engine_threads: usize,
 ) -> Result<(Vec<TargetOutput>, Arc<SharedIntermediateTracker>), ProcessingError> {
-    let groups = build_geometry_groups(planned, &cached, recipe.precision);
+    let groups = build_geometry_groups(planned, &cached, recipe.precision, recipe.sharpen);
     let tracker = Arc::new(SharedIntermediateTracker::new());
 
     if workers <= 1 {
@@ -3073,13 +3129,29 @@ fn execute_single_target(
     // Single encoder thread per target guarantees bit-identity with standalone
     // `transcode` (whose default is `Threads::ONE`) for every format including AVIF.
     let encoder_threads = 1_usize;
+    let effective_precision = crate::sharpen::effective_working_precision(
+        recipe.precision,
+        target.output_depth,
+        Size {
+            width: target.crop.width,
+            height: target.crop.height,
+        },
+        target.target_size,
+        recipe.filter,
+        recipe.sharpen,
+    );
+    let transform_threads = match effective_precision {
+        WorkingPrecision::F64Reference => 1,
+        WorkingPrecision::F32 => transform_threads,
+    };
     let transform_options = TransformOptions::new(OutputGeometry::Exact {
         width: target.target_size.width,
         height: target.target_size.height,
     })
     .with_output(target.output_settings.clone())
     .with_filter(recipe.filter)
-    .with_precision(recipe.precision)
+    .with_sharpen(recipe.sharpen)
+    .with_precision(effective_precision)
     .with_kernel_level_ceiling(recipe.kernel_level_ceiling)
     .with_encoder_threads(Threads::ONE)
     .with_max_output_bytes(recipe.limits.max_output_bytes())
@@ -3107,7 +3179,8 @@ fn execute_single_target(
             source,
             request_rect,
             has_deferred_conversion,
-            recipe.precision == WorkingPrecision::F32,
+            recipe.sharpen.is_some(),
+            effective_precision == WorkingPrecision::F32,
             source.has_transposing_orientation(),
             transform_threads,
         )?
@@ -3131,14 +3204,15 @@ fn execute_single_target(
 
     let enc_backend = encoder_backend_name(target.format, backend);
 
-    let (kernels, kernel_level, kernel_level_reason) = resolve_kernels_and_level(recipe)?;
+    let (kernels, kernel_level, kernel_level_reason) =
+        resolve_kernels_and_level(recipe, effective_precision)?;
 
     let output_transfer = target.hdr_output.map_or(
         crate::hdr::OutputTransfer::Srgb,
         crate::hdr::HdrOutputSignal::output_transfer,
     );
     let mut sink_time = Duration::ZERO;
-    let processed = match recipe.precision {
+    let processed = match effective_precision {
         WorkingPrecision::F32 => execute_fast_with_transfer(
             &graph,
             finished,
@@ -3150,6 +3224,7 @@ fn execute_single_target(
             transform_threads,
             target.output_depth,
             output_transfer,
+            recipe.sharpen,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -3167,6 +3242,7 @@ fn execute_single_target(
             budget,
             target.output_depth,
             output_transfer,
+            recipe.sharpen,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -3180,7 +3256,7 @@ fn execute_single_target(
     control.check()?;
 
     let (kernel_level, kernel_level_reason) =
-        if recipe.precision == WorkingPrecision::F32 && !processed.used_kernels {
+        if effective_precision == WorkingPrecision::F32 && !processed.used_kernels {
             (KernelLevel::Scalar, KernelLevelReason::Bypassed)
         } else {
             (kernel_level, kernel_level_reason)
@@ -3226,7 +3302,7 @@ fn execute_single_target(
         decode_scaling_requested: DecodeScaling::FullResolution,
         decode_scaling_achieved: DecodeScaling::FullResolution,
         color_signal,
-        working_precision: recipe.precision,
+        working_precision: effective_precision,
         kernel_level,
         kernel_level_reason,
         transform_threads: processed.transform_threads,
@@ -3240,6 +3316,7 @@ fn execute_single_target(
         hdr_output: target.hdr_output,
         metadata_policy: recipe.metadata_policy,
         preserved_metadata,
+        sharpen: recipe.sharpen,
         discarded,
         timings: StageTimings {
             open: open_duration,

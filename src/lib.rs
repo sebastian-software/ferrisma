@@ -117,6 +117,7 @@ mod quality;
 mod quality_execute;
 pub mod recipe;
 mod resize_geometry;
+mod sharpen;
 #[cfg_attr(
     not(test),
     allow(

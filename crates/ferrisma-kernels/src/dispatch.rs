@@ -8,6 +8,8 @@
 use crate::lanes::Scalar;
 use crate::{IsaLevel, RgbPlane, RgbToYuvParams, Taps, YuvPlanesMut, body, rgb_to_yuv};
 
+type UnsharpMaskFn = fn(&[f32], &[f32], f32, f32, bool, &mut [f32]);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Table {
     pub horizontal_rgba: fn(&[f32], &Taps, &mut [f32]),
@@ -26,6 +28,8 @@ pub(crate) struct Table {
     pub rgb_u8_to_yuv_u8: fn(&RgbToYuvParams, RgbPlane<'_, u8>, YuvPlanesMut<'_, u8>),
     pub rgb_u8_to_yuv_u16: fn(&RgbToYuvParams, RgbPlane<'_, u8>, YuvPlanesMut<'_, u16>),
     pub rgb_u16_to_yuv_u16: fn(&RgbToYuvParams, RgbPlane<'_, u16>, YuvPlanesMut<'_, u16>),
+    pub gaussian_horizontal_rgba: fn(&[f32], &[f32], &mut [f32]),
+    pub unsharp_mask_rgba: UnsharpMaskFn,
 }
 
 /// The seven x86-64 CPU features enabled on `avx512::*_entry`:
@@ -95,6 +99,8 @@ pub(crate) fn scalar_table() -> Table {
         rgb_u8_to_yuv_u8: rgb_to_yuv::rgb_u8_to_yuv_u8::<Scalar>,
         rgb_u8_to_yuv_u16: rgb_to_yuv::rgb_u8_to_yuv_u16::<Scalar>,
         rgb_u16_to_yuv_u16: rgb_to_yuv::rgb_u16_to_yuv_u16::<Scalar>,
+        gaussian_horizontal_rgba: body::gaussian_horizontal_rgba::<Scalar>,
+        unsharp_mask_rgba: body::unsharp_mask_rgba::<Scalar>,
     }
 }
 
@@ -124,6 +130,8 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             rgb_u8_to_yuv_u8: neon::rgb_u8_to_yuv_u8,
             rgb_u8_to_yuv_u16: neon::rgb_u8_to_yuv_u16,
             rgb_u16_to_yuv_u16: neon::rgb_u16_to_yuv_u16,
+            gaussian_horizontal_rgba: neon::gaussian_horizontal_rgba,
+            unsharp_mask_rgba: neon::unsharp_mask_rgba,
         }),
         #[cfg(target_arch = "x86_64")]
         IsaLevel::Avx2 => Some(Table {
@@ -143,6 +151,8 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             rgb_u8_to_yuv_u8: avx2::rgb_u8_to_yuv_u8,
             rgb_u8_to_yuv_u16: avx2::rgb_u8_to_yuv_u16,
             rgb_u16_to_yuv_u16: avx2::rgb_u16_to_yuv_u16,
+            gaussian_horizontal_rgba: avx2::gaussian_horizontal_rgba,
+            unsharp_mask_rgba: avx2::unsharp_mask_rgba,
         }),
         #[cfg(target_arch = "x86_64")]
         IsaLevel::Avx512 => Some(Table {
@@ -162,6 +172,8 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             rgb_u8_to_yuv_u8: avx512::rgb_u8_to_yuv_u8,
             rgb_u8_to_yuv_u16: avx512::rgb_u8_to_yuv_u16,
             rgb_u16_to_yuv_u16: avx512::rgb_u16_to_yuv_u16,
+            gaussian_horizontal_rgba: avx512::gaussian_horizontal_rgba,
+            unsharp_mask_rgba: avx512::unsharp_mask_rgba,
         }),
         _ => None,
     }
@@ -264,6 +276,23 @@ mod neon {
         rgb_to_yuv::rgb_u16_to_yuv_u16::<Neon>(params, src, dst);
     }
 
+    #[target_feature(enable = "neon")]
+    fn gaussian_horizontal_rgba_entry(source: &[f32], half_weights: &[f32], out: &mut [f32]) {
+        body::gaussian_horizontal_rgba::<Neon>(source, half_weights, out);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn unsharp_mask_rgba_entry(
+        orig: &[f32],
+        blurred: &[f32],
+        amount: f32,
+        threshold: f32,
+        premultiplied_alpha: bool,
+        out: &mut [f32],
+    ) {
+        body::unsharp_mask_rgba::<Neon>(orig, blurred, amount, threshold, premultiplied_alpha, out);
+    }
+
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
         // SAFETY: this wrapper is only placed in a `Table` by `table` after
         // `supports(IsaLevel::Neon)` returned true.
@@ -355,6 +384,25 @@ mod neon {
     ) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { rgb_u16_to_yuv_u16_entry(params, src, dst) }
+    }
+
+    pub(super) fn gaussian_horizontal_rgba(source: &[f32], half_weights: &[f32], out: &mut [f32]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { gaussian_horizontal_rgba_entry(source, half_weights, out) }
+    }
+
+    pub(super) fn unsharp_mask_rgba(
+        orig: &[f32],
+        blurred: &[f32],
+        amount: f32,
+        threshold: f32,
+        premultiplied_alpha: bool,
+        out: &mut [f32],
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe {
+            unsharp_mask_rgba_entry(orig, blurred, amount, threshold, premultiplied_alpha, out);
+        }
     }
 }
 
@@ -455,6 +503,23 @@ mod avx2 {
         rgb_to_yuv::rgb_u16_to_yuv_u16::<Avx2>(params, src, dst);
     }
 
+    #[target_feature(enable = "avx2,fma")]
+    fn gaussian_horizontal_rgba_entry(source: &[f32], half_weights: &[f32], out: &mut [f32]) {
+        body::gaussian_horizontal_rgba::<Avx2>(source, half_weights, out);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
+    fn unsharp_mask_rgba_entry(
+        orig: &[f32],
+        blurred: &[f32],
+        amount: f32,
+        threshold: f32,
+        premultiplied_alpha: bool,
+        out: &mut [f32],
+    ) {
+        body::unsharp_mask_rgba::<Avx2>(orig, blurred, amount, threshold, premultiplied_alpha, out);
+    }
+
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
         // SAFETY: this wrapper is only placed in a `Table` by `table` after
         // `supports(IsaLevel::Avx2)` confirmed AVX2 and FMA.
@@ -546,6 +611,25 @@ mod avx2 {
     ) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { rgb_u16_to_yuv_u16_entry(params, src, dst) }
+    }
+
+    pub(super) fn gaussian_horizontal_rgba(source: &[f32], half_weights: &[f32], out: &mut [f32]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { gaussian_horizontal_rgba_entry(source, half_weights, out) }
+    }
+
+    pub(super) fn unsharp_mask_rgba(
+        orig: &[f32],
+        blurred: &[f32],
+        amount: f32,
+        threshold: f32,
+        premultiplied_alpha: bool,
+        out: &mut [f32],
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe {
+            unsharp_mask_rgba_entry(orig, blurred, amount, threshold, premultiplied_alpha, out);
+        }
     }
 }
 
@@ -646,6 +730,30 @@ mod avx512 {
         rgb_to_yuv::rgb_u16_to_yuv_u16::<Avx2>(params, src, dst);
     }
 
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn gaussian_horizontal_rgba_entry(source: &[f32], half_weights: &[f32], out: &mut [f32]) {
+        body::gaussian_horizontal_rgba::<Avx512>(source, half_weights, out);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn unsharp_mask_rgba_entry(
+        orig: &[f32],
+        blurred: &[f32],
+        amount: f32,
+        threshold: f32,
+        premultiplied_alpha: bool,
+        out: &mut [f32],
+    ) {
+        body::unsharp_mask_rgba::<Avx512>(
+            orig,
+            blurred,
+            amount,
+            threshold,
+            premultiplied_alpha,
+            out,
+        );
+    }
+
     pub(super) fn horizontal_rgba(source: &[f32], taps: &Taps, out: &mut [f32]) {
         // SAFETY: this wrapper is only placed in a `Table` by `table` after
         // `supports(IsaLevel::Avx512)` confirmed F, BW, CD, DQ, VL and FMA.
@@ -737,6 +845,25 @@ mod avx512 {
     ) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { rgb_u16_to_yuv_u16_entry(params, src, dst) }
+    }
+
+    pub(super) fn gaussian_horizontal_rgba(source: &[f32], half_weights: &[f32], out: &mut [f32]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { gaussian_horizontal_rgba_entry(source, half_weights, out) }
+    }
+
+    pub(super) fn unsharp_mask_rgba(
+        orig: &[f32],
+        blurred: &[f32],
+        amount: f32,
+        threshold: f32,
+        premultiplied_alpha: bool,
+        out: &mut [f32],
+    ) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe {
+            unsharp_mask_rgba_entry(orig, blurred, amount, threshold, premultiplied_alpha, out);
+        }
     }
 }
 
