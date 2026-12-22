@@ -10,15 +10,15 @@ use std::process::ExitCode;
 use std::str::FromStr;
 
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, Crop,
-    DecodeScaling, EncoderBackend, ExecutionPath, HdrOutputReport, HdrPolicy, HdrPrimaries,
-    HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat,
-    InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlLossless, JpegXlLossy, JpegXlOptions,
-    KernelLevel, KernelLevelReason, MetadataPolicy, NativeYuvPolicy, Output, OutputFormat,
-    OutputGeometry, OutputSettings, PngCompression, PngFilter, PngOptions, PreservedMetadata,
-    ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions,
-    SharpenOptions, Threads, ToneMapOperator, TransformOptions, WebpLossless, WebpOptions,
-    WorkingPrecision, transcode, transcode_with,
+    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, CompositeGravity,
+    CompositeLayer, CompositeSource, Crop, DecodeScaling, EncoderBackend, ExecutionPath,
+    HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions, HdrToneMappingReport, HdrTransfer,
+    HlgReferenceMode, ImageFormat, InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlLossless,
+    JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason, MetadataPolicy, NativeYuvPolicy,
+    Output, OutputFormat, OutputGeometry, OutputSettings, PngCompression, PngFilter, PngOptions,
+    PreservedMetadata, ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter,
+    ResizeFit, ResizeOptions, SharpenOptions, Threads, ToneMapOperator, TransformOptions,
+    WebpLossless, WebpOptions, WorkingPrecision, transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -229,6 +229,53 @@ fn sharpen_setting(
     Ok(options.with_sharpen(Some(updated)))
 }
 
+/// Update the single CLI composite layer in any flag order;
+/// [`validate_composite_flags`] enforces that `--composite-gravity=`,
+/// `--composite-offset=`, and `--composite-opacity=` are paired with
+/// `--composite=<path>`.
+fn composite_setting(
+    options: TransformOptions,
+    change: impl FnOnce(CompositeLayer) -> Result<CompositeLayer, Box<dyn Error>>,
+) -> Result<TransformOptions, Box<dyn Error>> {
+    let current = options
+        .composites()
+        .first()
+        .cloned()
+        .unwrap_or_else(|| CompositeLayer::new(CompositeSource::path("")));
+    let updated = change(current)?;
+    Ok(options.with_composites([updated]))
+}
+
+fn parse_composite_gravity(value: &str) -> Result<CompositeGravity, Box<dyn Error>> {
+    match value {
+        "top-left" => Ok(CompositeGravity::TopLeft),
+        "top" => Ok(CompositeGravity::Top),
+        "top-right" => Ok(CompositeGravity::TopRight),
+        "left" => Ok(CompositeGravity::Left),
+        "center" => Ok(CompositeGravity::Center),
+        "right" => Ok(CompositeGravity::Right),
+        "bottom-left" => Ok(CompositeGravity::BottomLeft),
+        "bottom" => Ok(CompositeGravity::Bottom),
+        "bottom-right" => Ok(CompositeGravity::BottomRight),
+        _ => Err(format!(
+            "invalid value in --composite-gravity={value}: expected top-left, top, top-right, left, center, right, bottom-left, bottom, or bottom-right"
+        )
+        .into()),
+    }
+}
+
+fn parse_composite_offset(value: &str) -> Result<(i32, i32), Box<dyn Error>> {
+    let parts: Vec<i32> = value
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("invalid value in --composite-offset={value}: {error}"))?;
+    let [x, y] = parts[..] else {
+        return Err("composite offset must be X,Y".into());
+    };
+    Ok((x, y))
+}
+
 /// Apply one `--flag` or `--flag=value` to the options.
 #[allow(clippy::too_many_lines)] // One flat match keeps every flag visible.
 fn apply_option(
@@ -312,6 +359,29 @@ fn apply_option(
                     1.0,
                 )?))
             })?
+        }
+        option if option.starts_with("--composite=") => {
+            let path = &option["--composite=".len()..];
+            if path.is_empty() {
+                return Err("--composite requires a non-empty overlay file path".into());
+            }
+            let format = parse_format(Path::new(path))?;
+            composite_setting(options, |layer| {
+                Ok(layer.with_source(CompositeSource::path_with_format(path, format)))
+            })?
+        }
+        option if option.starts_with("--composite-gravity=") => {
+            let gravity = parse_composite_gravity(&option["--composite-gravity=".len()..])?;
+            composite_setting(options, |layer| Ok(layer.with_gravity(gravity)))?
+        }
+        option if option.starts_with("--composite-offset=") => {
+            let (x, y) = parse_composite_offset(&option["--composite-offset=".len()..])?;
+            composite_setting(options, |layer| Ok(layer.with_offset(x, y)))?
+        }
+        option if option.starts_with("--composite-opacity=") => {
+            let opacity =
+                parse_sharpen_f64_in_range(option, "--composite-opacity=", 0.0, true, 1.0)?;
+            composite_setting(options, |layer| Ok(layer.with_opacity(opacity)))?
         }
         "--fit=inside" => apply_fit(options, ResizeFit::Inside),
         "--fit=cover" => apply_fit(options, ResizeFit::Cover),
@@ -606,6 +676,25 @@ fn validate_sharpen_flags(options: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Refuse `--composite-gravity=`, `--composite-offset=`, or
+/// `--composite-opacity=` when `--composite=<path>` was not passed (ADR-0042).
+fn validate_composite_flags(options: &[String]) -> Result<(), Box<dyn Error>> {
+    let has_composite = options.iter().any(|opt| flag_name(opt) == "--composite");
+    if has_composite {
+        return Ok(());
+    }
+    for sub_flag in [
+        "--composite-gravity",
+        "--composite-offset",
+        "--composite-opacity",
+    ] {
+        if options.iter().any(|opt| flag_name(opt) == sub_flag) {
+            return Err(format!("{sub_flag} requires --composite=<path>").into());
+        }
+    }
+    Ok(())
+}
+
 /// Parse a CLI sharpening decimal in `f64` and validate bounds before
 /// narrowing to `f32`, so out-of-range decimals that would round back into
 /// bounds in `f32` (such as `5.00000001` or `10.0000001`) or underflow to
@@ -668,7 +757,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jpg|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jpeg-quality=85 (1-100) --jpeg-chroma=420|422|444 --jpeg-baseline|--jpeg-progressive] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG/JPEG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --jpeg-progressive and --jpeg-baseline; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jpg|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jpeg-quality=85 (1-100) --jpeg-chroma=420|422|444 --jpeg-baseline|--jpeg-progressive] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--composite=<path> --composite-gravity=top-left|top|top-right|left|center|right|bottom-left|bottom|bottom-right --composite-offset=X,Y --composite-opacity=1.0 (0.0..=1.0)] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG/JPEG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --jpeg-progressive and --jpeg-baseline; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -852,6 +941,7 @@ pub fn run(
     refuse_exclusive_flags(&args[5..]).map_err(usage)?;
     validate_hdr_flags(&args[5..]).map_err(usage)?;
     validate_sharpen_flags(&args[5..]).map_err(usage)?;
+    validate_composite_flags(&args[5..]).map_err(usage)?;
     let mut given: Vec<&str> = Vec::new();
     for option in args.iter().skip(5) {
         options = apply_option(options, option).map_err(usage)?;
@@ -962,7 +1052,7 @@ fn report_line(output: &Output) -> String {
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
          encoder={} decoder={} color_signal={} input_depth={} depth={} \
          decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} \
-         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} sharpen={} discarded={}",
+         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} sharpen={} composites={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -996,6 +1086,7 @@ fn report_line(output: &Output) -> String {
         metadata_policy_name(report.metadata_policy),
         metadata_preserved_value(report.preserved_metadata),
         sharpen_value(report.sharpen),
+        report.composite_layers,
         discarded_value(report.discarded),
     )
 }
@@ -1585,7 +1676,7 @@ mod tests {
                  encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
                  execution_path=linear-rgb native_yuv_policy=disabled avoided_rgb_bytes=0 \
                  hdr_policy=refuse hdr_tone_mapping=none hdr_output=none \
-                 metadata_policy=drop metadata_preserved=none sharpen=none \
+                 metadata_policy=drop metadata_preserved=none sharpen=none composites=0 \
                  discarded=none"
             )),
             "{line}"
@@ -2403,6 +2494,114 @@ mod tests {
                 "--sharpen",
                 "--sharpen-threshold=0.0",
                 "--sharpen-threshold=0.1",
+            ][..],
+        ] {
+            let mut args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8"]
+                .map(String::from)
+                .to_vec();
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+            let error = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*error), 2, "{flags:?}: {error}");
+            assert!(
+                error.to_string().contains("may only be given once"),
+                "{flags:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn composite_flags_parse_validate_and_reject_invalid_or_orphan_values() {
+        use crate::pipeline::{CompositeGravity, CompositeLayer, CompositeSource, ImageFormat};
+
+        // Modifiers work in any order relative to `--composite=`.
+        let parsed = apply_option(options(OutputFormat::WebP), "--composite-opacity=0.6").unwrap();
+        let parsed = apply_option(parsed, "--composite-offset=-12,8").unwrap();
+        let parsed = apply_option(parsed, "--composite-gravity=bottom-right").unwrap();
+        let parsed = apply_option(parsed, "--composite=mark.png").unwrap();
+        assert_eq!(
+            parsed.composites(),
+            &[CompositeLayer::new(CompositeSource::path_with_format(
+                "mark.png",
+                ImageFormat::Png,
+            ))
+            .with_gravity(CompositeGravity::BottomRight)
+            .with_offset(-12, 8)
+            .with_opacity(0.6)]
+        );
+
+        // All 9 gravity names parse cleanly.
+        for (name, expected) in [
+            ("top-left", CompositeGravity::TopLeft),
+            ("top", CompositeGravity::Top),
+            ("top-right", CompositeGravity::TopRight),
+            ("left", CompositeGravity::Left),
+            ("center", CompositeGravity::Center),
+            ("right", CompositeGravity::Right),
+            ("bottom-left", CompositeGravity::BottomLeft),
+            ("bottom", CompositeGravity::Bottom),
+            ("bottom-right", CompositeGravity::BottomRight),
+        ] {
+            let opts = apply_option(
+                options(OutputFormat::WebP),
+                &format!("--composite-gravity={name}"),
+            )
+            .unwrap();
+            assert_eq!(opts.composites()[0].gravity(), expected);
+        }
+
+        // Orphan modifiers without `--composite=` are refused before reading input (exit 2).
+        for flag in [
+            "--composite-gravity=center",
+            "--composite-offset=1,2",
+            "--composite-opacity=0.5",
+        ] {
+            let args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8", flag]
+                .map(String::from)
+                .to_vec();
+            let error = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*error), 2, "{flag}: {error}");
+            assert!(error.to_string().contains("--composite"), "{error}");
+        }
+
+        // Invalid values fail before reading input (exit 2).
+        for flags in [
+            &["--composite="][..],
+            &["--composite=mark.bmp"][..],
+            &["--composite=mark.png", "--composite-gravity=middle"][..],
+            &["--composite=mark.png", "--composite-offset=10"][..],
+            &["--composite=mark.png", "--composite-offset=10,20,30"][..],
+            &["--composite=mark.png", "--composite-offset=a,b"][..],
+            &["--composite=mark.png", "--composite-opacity=NaN"][..],
+            &["--composite=mark.png", "--composite-opacity=inf"][..],
+            &["--composite=mark.png", "--composite-opacity=-0.01"][..],
+            &["--composite=mark.png", "--composite-opacity=1.01"][..],
+            &["--composite=mark.png", "--composite-opacity=1.00000001"][..],
+        ] {
+            let mut args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8"]
+                .map(String::from)
+                .to_vec();
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+            let error = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*error), 2, "{flags:?}: {error}");
+        }
+
+        // Repeated flags fail before reading input (exit 2).
+        for flags in [
+            &["--composite=a.png", "--composite=b.png"][..],
+            &[
+                "--composite=a.png",
+                "--composite-gravity=center",
+                "--composite-gravity=top",
+            ][..],
+            &[
+                "--composite=a.png",
+                "--composite-offset=1,2",
+                "--composite-offset=3,4",
+            ][..],
+            &[
+                "--composite=a.png",
+                "--composite-opacity=0.5",
+                "--composite-opacity=0.8",
             ][..],
         ] {
             let mut args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8"]

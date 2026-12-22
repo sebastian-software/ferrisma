@@ -136,6 +136,7 @@ impl VerticalBuffer {
 struct DriverSharpen {
     stream: LinearSharpenStream,
     output: OutputBuffer,
+    composite_row: Option<ManagedBuffer<f32>>,
 }
 
 enum Job {
@@ -549,6 +550,12 @@ fn vertical_batch<const C: usize>(
             }
         }
         if let VerticalBuffer::Quantized(bytes) = target {
+            if let Some(composite) = &plan.composite {
+                let out_y = plan.output_y(row_index)?;
+                if composite.row_has_overlap(out_y) {
+                    composite.blend_row::<C>(out_y, accumulator)?;
+                }
+            }
             quantize_into::<C>(
                 accumulator,
                 bytes,
@@ -1087,13 +1094,26 @@ impl<'p, 'q, 'k> Driver<'p, 'q, 'k> {
                         let kernels = self.kernels;
                         let tables = self.tables;
                         let output = &mut sharpen.output;
+                        let composite_row = &mut sharpen.composite_row;
                         sharpen.stream.push_row(
                             row_idx,
                             linear_buf.as_slice(),
                             kernels,
                             |out_y, sharp_row| {
+                                let row_to_quantize = if let Some(composite) = &plan.composite
+                                    && composite.row_has_overlap(out_y)
+                                {
+                                    let Some(buf) = composite_row.as_mut() else {
+                                        return Err(Error::PlanInvariant);
+                                    };
+                                    buf.as_mut_slice().copy_from_slice(sharp_row);
+                                    composite.blend_row::<C>(out_y, buf.as_mut_slice())?;
+                                    buf.as_slice()
+                                } else {
+                                    sharp_row
+                                };
                                 quantize_into::<C>(
-                                    sharp_row,
+                                    row_to_quantize,
                                     output,
                                     plan.depth,
                                     plan.output_transfer,
@@ -1472,6 +1492,11 @@ fn drive<const C: usize>(
                 budget,
             )?,
             output: OutputBuffer::allocate(plan.depth, plan.row_samples, budget)?,
+            composite_row: if plan.composite.is_some() {
+                Some(budget.allocate_typed::<f32>(plan.row_samples)?)
+            } else {
+                None
+            },
         })
     } else {
         None

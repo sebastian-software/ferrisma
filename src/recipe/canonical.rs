@@ -11,10 +11,10 @@
 use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, HdrPolicy, HlgReferenceMode,
-    InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlOptions, KernelLevel, MetadataPolicy,
-    OutputFormat, PngCompression, PngFilter, PngOptions, ResizeFilter, ToneMapOperator,
-    WebpOptions, WorkingPrecision,
+    AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CompositeLayer, CompositeSource,
+    HdrPolicy, HlgReferenceMode, ImageFormat, InputProfilePolicy, JpegOptions, JpegScanMode,
+    JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression, PngFilter,
+    PngOptions, ResizeFilter, ToneMapOperator, WebpOptions, WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -105,6 +105,10 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
         ",\"avif_decoder\":\"{}\"",
         avif_decoder_name(recipe.avif_decoder)
     );
+    if !recipe.composites.is_empty() {
+        out.push_str(",\"composites\":");
+        write_composites(&mut out, &recipe.composites);
+    }
     out.push_str(",\"encoder_overrides\":{");
     let mut first_override = true;
     if let Some(avif) = &recipe.encoder_overrides.avif {
@@ -190,6 +194,11 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
 fn canonical_variant(variant: &Variant) -> String {
     let mut out = String::with_capacity(128);
     out.push('{');
+    if !variant.composites.is_empty() {
+        out.push_str("\"composites\":");
+        write_composites(&mut out, &variant.composites);
+        out.push(',');
+    }
     out.push_str("\"crop\":");
     write_crop(&mut out, variant);
 
@@ -559,6 +568,73 @@ fn metadata_policy_name(policy: MetadataPolicy) -> &'static str {
         MetadataPolicy::RightsOnly => "rights",
         MetadataPolicy::KeepSafe => "safe",
     }
+}
+
+fn image_format_name(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Jpeg => "jpeg",
+        ImageFormat::WebP => "webp",
+        ImageFormat::Png => "png",
+        ImageFormat::JpegXl => "jxl",
+        ImageFormat::Avif => "avif",
+    }
+}
+
+fn write_json_escaped_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_composites(out: &mut String, layers: &[CompositeLayer]) {
+    out.push('[');
+    for (idx, layer) in layers.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"blend_mode\":\"{}\",\"gravity\":\"{}\",\"offset\":[{},{}],\"opacity\":{},\"source\":",
+            layer.blend_mode().as_str(),
+            layer.gravity().as_str(),
+            layer.offset_x(),
+            layer.offset_y(),
+            canonical_f32(layer.opacity()),
+        );
+        match layer.source() {
+            CompositeSource::Bytes { data, format } => {
+                let digest = RecipeHash::sha256(data);
+                let _ = write!(
+                    out,
+                    "{{\"format\":\"{}\",\"kind\":\"bytes\",\"sha256\":\"{digest}\"}}",
+                    image_format_name(*format)
+                );
+            }
+            CompositeSource::Path { path, format } => {
+                out.push('{');
+                if let Some(fmt) = format {
+                    let _ = write!(out, "\"format\":\"{}\",", image_format_name(*fmt));
+                }
+                out.push_str("\"kind\":\"path\",\"path\":");
+                write_json_escaped_str(out, &path.to_string_lossy());
+                out.push('}');
+            }
+        }
+        out.push('}');
+    }
+    out.push(']');
 }
 
 // ---------------------------------------------------------------------------

@@ -32,6 +32,7 @@ use crate::webp_sink::WebpSink;
 
 pub use crate::cancellation::CancellationToken;
 pub use crate::codecs::memory::CodecMemoryEstimate;
+pub use crate::composite::{CompositeBlendMode, CompositeGravity, CompositeLayer, CompositeSource};
 pub use crate::decoder::WorkCount;
 pub use crate::discarded::{Discarded, DiscardedSet};
 pub use crate::encoder_backend::{
@@ -1128,6 +1129,7 @@ pub struct TransformOptions {
     native_yuv_policy: NativeYuvPolicy,
     filter: ResizeFilter,
     sharpen: Option<SharpenOptions>,
+    composites: Vec<CompositeLayer>,
     precision: WorkingPrecision,
     kernel_level_ceiling: Option<KernelLevel>,
     transform_threads: Threads,
@@ -1172,6 +1174,7 @@ impl TransformOptions {
             native_yuv_policy: NativeYuvPolicy::Disabled,
             filter: ResizeFilter::Lanczos3,
             sharpen: None,
+            composites: Vec::new(),
             precision: WorkingPrecision::F32,
             kernel_level_ceiling: None,
             transform_threads: Threads::Automatic,
@@ -1233,6 +1236,30 @@ impl TransformOptions {
         /// `None` (the default) disables sharpening.
         sharpen, with_sharpen: Option<SharpenOptions>
     );
+
+    /// Overlay layers composited onto the processed base image in declared
+    /// order after resampling and sharpening, right before quantization
+    /// (ADR-0057); empty by default.
+    #[must_use]
+    pub fn composites(&self) -> &[CompositeLayer] {
+        &self.composites
+    }
+
+    /// Append one [`CompositeLayer`] to be composited on top of previously
+    /// added layers (ADR-0057).
+    #[must_use]
+    pub fn with_composite(mut self, layer: CompositeLayer) -> Self {
+        self.composites.push(layer);
+        self
+    }
+
+    /// Replace the configured composite layers with `layers`, applied in
+    /// iterator order (ADR-0057).
+    #[must_use]
+    pub fn with_composites(mut self, layers: impl IntoIterator<Item = CompositeLayer>) -> Self {
+        self.composites = layers.into_iter().collect();
+        self
+    }
     setting!(
         /// Working precision of the resample chain; default `F32`.
         precision, with_precision: WorkingPrecision
@@ -1633,6 +1660,9 @@ pub struct ProcessingReport {
     /// Post-downscale unsharp-mask sharpening settings that ran for this
     /// image, or `None` when sharpening was disabled (ADR-0051).
     pub sharpen: Option<SharpenOptions>,
+    /// Number of composite overlay layers configured for this image (ADR-0057);
+    /// `0` when compositing is disabled.
+    pub composite_layers: usize,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -2930,6 +2960,7 @@ pub(crate) struct ProcessingReportParams {
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) sharpen: Option<SharpenOptions>,
+    pub(crate) composite_layers: usize,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -2970,6 +3001,7 @@ pub(crate) fn build_processing_report(params: ProcessingReportParams) -> Process
         metadata_policy: params.metadata_policy,
         preserved_metadata: params.preserved_metadata,
         sharpen: params.sharpen,
+        composite_layers: params.composite_layers,
         discarded: params.discarded,
         timings: params.timings,
     }
@@ -3003,6 +3035,7 @@ pub(crate) struct LinearProcessingReportParams<'a> {
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) sharpen: Option<SharpenOptions>,
+    pub(crate) composite_layers: usize,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -3078,6 +3111,7 @@ pub(crate) fn build_linear_processing_report(
         metadata_policy: params.metadata_policy,
         preserved_metadata: params.preserved_metadata,
         sharpen: params.sharpen,
+        composite_layers: params.composite_layers,
         discarded: params.discarded,
         timings: params.timings,
     })
@@ -3528,6 +3562,7 @@ fn run(
     if let Some(sharpen) = options.sharpen {
         sharpen.validate()?;
     }
+    crate::composite::validate_layers(&options.composites)?;
     if options.max_output_bytes == 0 {
         return Err(ProcessingError::new(
             ProcessingErrorKind::InvalidOptions,
@@ -3599,7 +3634,10 @@ fn run(
         ));
     }
     // The AV1 decoder choice has no effect on other inputs (ADR-0042).
-    if format != ImageFormat::Avif && options.avif_decoder != AvifDecoder::default() {
+    if format != ImageFormat::Avif
+        && !crate::composite::any_layer_is_avif(&options.composites)
+        && options.avif_decoder != AvifDecoder::default()
+    {
         return Err(ProcessingError::new(
             ProcessingErrorKind::InvalidOptions,
             "avif_decoder applies to AVIF input only",
@@ -3758,6 +3796,15 @@ fn run(
                     ));
                 }
                 Some(Box::new(avif_source))
+            } else if !options.composites.is_empty() {
+                if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                    return Err(crate::native_yuv::strict_ineligible_error(
+                        &crate::native_yuv::NativeYuvIneligible::Precondition(
+                            "native YUV cannot execute linear-light image compositing; use LinearRgb or GammaDomainOrFallback",
+                        ),
+                    ));
+                }
+                Some(Box::new(avif_source))
             } else {
                 match crate::native_yuv::plan_native_yuv(
                     avif_source.native_yuv_info(),
@@ -3861,6 +3908,11 @@ fn run(
             icc_cache,
         },
     )?;
+    if !options.composites.is_empty() && hdr.is_preserving() {
+        return Err(crate::composite::refuse_hdr_preserve_composite(
+            "HDR images",
+        ));
+    }
     let size = actual.info().size;
     let crop = if let Some(crop) = options.crop {
         Rect::new(crop.x, crop.y, crop.width, crop.height)?
@@ -3936,6 +3988,7 @@ fn run(
             request_rect,
             has_deferred_conversion,
             options.sharpen.is_some(),
+            !options.composites.is_empty(),
             effective_precision == WorkingPrecision::F32,
             actual.has_transposing_orientation(),
             transform_threads,
@@ -3987,6 +4040,24 @@ fn run(
             "the kernels selected a level or reason this release does not name",
         ));
     };
+    let (composite_f32, composite_f64, overlay_discarded, overlay_max_depth) =
+        crate::composite::prepare_single_target_composite(
+            &options.composites,
+            target_size,
+            effective_precision,
+            crate::composite::OverlayDecodeContext {
+                max_input_bytes: options.max_input_bytes,
+                max_input_pixels: options.max_input_pixels,
+                profile_policy: options.profile_policy,
+                hdr_policy: options.hdr_policy,
+                avif_decoder: options.avif_decoder,
+                kernels: &kernels,
+                budget: &budget,
+                control,
+                #[cfg(feature = "icc")]
+                icc_cache,
+            },
+        )?;
     let mut sink_time = Duration::ZERO;
     let processed = match effective_precision {
         WorkingPrecision::F32 => execute_fast_with_transfer(
@@ -4001,6 +4072,7 @@ fn run(
             output_depth,
             output_transfer,
             options.sharpen,
+            composite_f32,
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -4019,6 +4091,7 @@ fn run(
             output_depth,
             output_transfer,
             options.sharpen,
+            composite_f64.as_ref(),
             |y, row| {
                 control.check()?;
                 let row_started = Instant::now();
@@ -4028,6 +4101,7 @@ fn run(
             },
         ),
     };
+    drop(composite_f64);
     let processed = processed.map_err(|error| output_sink.explain(error))?;
     control.check()?;
     let (kernel_level, kernel_level_reason) =
@@ -4054,7 +4128,7 @@ fn run(
         sink_time,
         completed.encode_elapsed,
     );
-    let (discarded, preserved_metadata) = finalize_target_discarded(
+    let (mut discarded, preserved_metadata) = finalize_target_discarded(
         base_discarded,
         discard_hdr_metadata,
         input_depth,
@@ -4063,6 +4137,11 @@ fn run(
         sanitized_metadata.as_deref(),
         supports_metadata,
         completed.metadata_written_override,
+    );
+    discarded = crate::composite::union_discarded(discarded, overlay_discarded);
+    discarded.insert_if(
+        output_depth < overlay_max_depth,
+        Discarded::PrecisionReduced,
     );
     let report = build_linear_processing_report(LinearProcessingReportParams {
         crop: half_scale
@@ -4096,6 +4175,7 @@ fn run(
         metadata_policy: options.metadata_policy,
         preserved_metadata,
         sharpen: options.sharpen,
+        composite_layers: options.composites.len(),
         discarded,
         timings: StageTimings {
             open,

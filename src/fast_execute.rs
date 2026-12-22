@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use ferrisma_kernels::{KernelError, Kernels, Taps};
 
 use crate::color::{AlphaMode, ColorEncoding};
+use crate::composite::CompositePlanF32;
 use crate::decoder::{
     ChannelLayout, DecodeReport, DecodeSource, DecodedRow, RowConversion, SampleType,
 };
@@ -551,6 +552,7 @@ pub(crate) fn execute_fast(
         depth,
         crate::hdr::OutputTransfer::Srgb,
         None,
+        None,
         sink,
     )
 }
@@ -568,6 +570,7 @@ pub(crate) fn execute_fast_with_transfer(
     depth: u8,
     output_transfer: crate::hdr::OutputTransfer,
     sharpen: Option<SharpenOptions>,
+    composite: Option<Arc<CompositePlanF32>>,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=crate::output_depth::MAX_DEPTH).contains(&depth) {
@@ -587,6 +590,7 @@ pub(crate) fn execute_fast_with_transfer(
             depth,
             output_transfer,
             sharpen,
+            composite,
             sink,
         ),
         (ChannelLayout::Rgba, AlphaMode::Straight) => run::<4>(
@@ -601,6 +605,7 @@ pub(crate) fn execute_fast_with_transfer(
             depth,
             output_transfer,
             sharpen,
+            composite,
             sink,
         ),
         (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
@@ -644,6 +649,7 @@ pub(crate) fn execute_fast_linear(
     budget: &MemoryBudget,
     kernels: &Kernels,
     sharpen: Option<SharpenOptions>,
+    composite: Option<Arc<CompositePlanF32>>,
     sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
 ) -> Result<LinearFastOutcome, Error> {
     let info = source.info().clone();
@@ -657,6 +663,7 @@ pub(crate) fn execute_fast_linear(
             budget,
             kernels,
             sharpen,
+            composite,
             sink,
         ),
         (ChannelLayout::Rgba, AlphaMode::Straight) => run_linear::<4>(
@@ -668,6 +675,7 @@ pub(crate) fn execute_fast_linear(
             budget,
             kernels,
             sharpen,
+            composite,
             sink,
         ),
         (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
@@ -1198,6 +1206,9 @@ pub(crate) struct RowPlan {
     pub output_transfer: crate::hdr::OutputTransfer,
     /// Optional post-resample linear-light unsharp mask (ADR-0051).
     pub sharpen: Option<SharpenOptions>,
+    /// Optional linear-light overlay compositing plan applied after resampling
+    /// and sharpening, right before quantization (ADR-0057).
+    pub composite: Option<Arc<CompositePlanF32>>,
     /// A source conversion deferred to the executor (ADR-0023): applied to
     /// every needed row, on the worker that linearizes it.
     pub conversion: Option<Arc<dyn RowConversion>>,
@@ -1261,6 +1272,7 @@ impl RowPlan {
         depth: u8,
         output_transfer: crate::hdr::OutputTransfer,
         sharpen: Option<SharpenOptions>,
+        composite: Option<Arc<CompositePlanF32>>,
         conversion: Option<Arc<dyn RowConversion>>,
         requested: Rect,
         primaries: Primaries,
@@ -1346,6 +1358,7 @@ impl RowPlan {
             depth,
             output_transfer,
             sharpen,
+            composite,
             conversion,
             source_region: plan.source,
             source_y: plan.source.y,
@@ -1435,6 +1448,7 @@ pub(crate) fn has_concurrent_row_producer(
     requested: Rect,
     has_deferred_conversion: bool,
     has_sharpen: bool,
+    has_composite: bool,
     allow_parallel_resize: bool,
     has_transposing_orientation: bool,
     threads: usize,
@@ -1456,6 +1470,7 @@ pub(crate) fn has_concurrent_row_producer(
     let primaries = primaries_from_color(&source.info().semantics().color)?;
     let identity = !has_deferred_conversion
         && !has_sharpen
+        && !has_composite
         && primaries == Primaries::Srgb
         && prepared.input == prepared.output
         && prepared.footprint == prepared.resize
@@ -1473,7 +1488,7 @@ pub(crate) fn has_concurrent_row_producer(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // Graph binding, budget, kernels, threads, depth, sharpen and sink.
+#[allow(clippy::too_many_arguments)] // Graph binding, budget, kernels, threads, depth, sharpen, composite and sink.
 fn run<const C: usize>(
     graph: &Graph,
     target: NodeId,
@@ -1486,6 +1501,7 @@ fn run<const C: usize>(
     depth: u8,
     output_transfer: crate::hdr::OutputTransfer,
     sharpen: Option<SharpenOptions>,
+    composite: Option<Arc<CompositePlanF32>>,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     let prepared = prepare(graph, target, bound_source, source, requested)?;
@@ -1500,6 +1516,7 @@ fn run<const C: usize>(
         .map_or(info.sample, |conv| conv.input_sample());
 
     if sharpen.is_none()
+        && composite.is_none()
         && output_transfer == crate::hdr::OutputTransfer::Srgb
         && is_identity_eligible(&prepared, requested, primaries, conversion.as_ref())
     {
@@ -1513,6 +1530,7 @@ fn run<const C: usize>(
         depth,
         output_transfer,
         sharpen,
+        composite,
         conversion,
         requested,
         primaries,
@@ -1566,6 +1584,7 @@ fn run_linear<const C: usize>(
     budget: &MemoryBudget,
     kernels: &Kernels,
     sharpen: Option<SharpenOptions>,
+    composite: Option<Arc<CompositePlanF32>>,
     sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
 ) -> Result<LinearFastOutcome, Error> {
     let prepared = prepare(graph, target, bound_source, source, requested)?;
@@ -1578,6 +1597,7 @@ fn run_linear<const C: usize>(
         .map_or(info.sample, |conv| conv.input_sample());
 
     if sharpen.is_none()
+        && composite.is_none()
         && is_identity_eligible(&prepared, requested, primaries, conversion.as_ref())
     {
         return Ok(LinearFastOutcome::IdentityEligible);
@@ -1590,6 +1610,7 @@ fn run_linear<const C: usize>(
         EIGHT,
         crate::hdr::OutputTransfer::Srgb,
         sharpen,
+        composite,
         conversion,
         requested,
         primaries,
@@ -1976,6 +1997,11 @@ fn run_sequential_linear<const C: usize>(
     } else {
         None
     };
+    let mut sharpen_composite_row = if plan.sharpen.is_some() && plan.composite.is_some() {
+        Some(budget.allocate_typed::<f32>(row_samples)?)
+    } else {
+        None
+    };
 
     let mut emitted = 0_usize;
     let mut needed_cursor = 0_usize;
@@ -2050,10 +2076,27 @@ fn run_sequential_linear<const C: usize>(
             }
             if let Some(ref mut stream) = sharpen_stream {
                 stream.push_row(emitted, acc, kernels, |out_y, sharp_row| {
-                    on_linear_row(out_y, sharp_row)
+                    if let Some(composite) = &plan.composite
+                        && composite.row_has_overlap(out_y)
+                    {
+                        let Some(buf) = &mut sharpen_composite_row else {
+                            return Err(Error::PlanInvariant);
+                        };
+                        buf.as_mut_slice().copy_from_slice(sharp_row);
+                        composite.blend_row::<C>(out_y, buf.as_mut_slice())?;
+                        on_linear_row(out_y, buf.as_slice())
+                    } else {
+                        on_linear_row(out_y, sharp_row)
+                    }
                 })?;
             } else {
-                on_linear_row(plan.output_y(emitted)?, acc)?;
+                let out_y = plan.output_y(emitted)?;
+                if let Some(composite) = &plan.composite
+                    && composite.row_has_overlap(out_y)
+                {
+                    composite.blend_row::<C>(out_y, acc)?;
+                }
+                on_linear_row(out_y, acc)?;
             }
             emitted += 1;
         }
