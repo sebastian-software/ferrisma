@@ -39,10 +39,11 @@ use std::time::{Duration, Instant};
 use crate::geometry::{Rect, Size};
 use crate::pipeline::{
     AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, CompositeLayer, DecoderWork,
-    ExtendOptions, HdrPolicy, ImageFormat, InputProfilePolicy, JpegOptions, JpegXlLossless,
-    JpegXlLossy, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression,
-    PngOptions, ProcessingError, ProcessingErrorKind, ProcessingReport, ResizeFilter,
-    SharpenOptions, TransformOptions, WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
+    ExtendOptions, FlattenOptions, HdrPolicy, ImageFormat, InputProfilePolicy, JpegOptions,
+    JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat,
+    PngCompression, PngOptions, ProcessingError, ProcessingErrorKind, ProcessingReport,
+    ResizeFilter, SharpenOptions, TransformOptions, WebpLossless, WebpLossy, WebpOptions,
+    WorkingPrecision,
 };
 
 pub use crate::pipeline::OutputFormat as Format;
@@ -738,6 +739,16 @@ impl EncoderOverrides {
     }
 }
 
+/// Per-variant alpha flattening resolution state: either inherit
+/// [`Recipe::flatten`] or override it explicitly (including `None` to preserve
+/// alpha on one variant while another variant flattens).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VariantFlatten {
+    #[default]
+    Inherit,
+    Override(Option<FlattenOptions>),
+}
+
 /// One crop branch of a [`Recipe`], producing `widths × formats` targets.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -750,6 +761,7 @@ pub struct Variant {
     pub(crate) without_enlargement: bool,
     pub(crate) composites: Vec<CompositeLayer>,
     pub(crate) extend: Option<ExtendOptions>,
+    pub(crate) flatten: VariantFlatten,
 }
 
 impl Variant {
@@ -765,6 +777,7 @@ impl Variant {
             without_enlargement: false,
             composites: Vec::new(),
             extend: None,
+            flatten: VariantFlatten::Inherit,
         }
     }
 
@@ -896,6 +909,28 @@ impl Variant {
         self.extend = extend;
         self
     }
+
+    /// Override alpha flattening for this variant (`Some(opts)` to flatten
+    /// onto `opts`, or `None` to keep alpha even if [`Recipe::flatten`] is
+    /// configured; ADR-0054).
+    #[must_use]
+    pub fn with_flatten(mut self, flatten: Option<FlattenOptions>) -> Self {
+        self.flatten = VariantFlatten::Override(flatten);
+        self
+    }
+
+    /// Resolve effective alpha flattening for this variant given the
+    /// recipe-wide default (`recipe.flatten()`).
+    #[must_use]
+    pub fn effective_flatten(
+        &self,
+        recipe_flatten: Option<FlattenOptions>,
+    ) -> Option<FlattenOptions> {
+        match self.flatten {
+            VariantFlatten::Inherit => recipe_flatten,
+            VariantFlatten::Override(flatten) => flatten,
+        }
+    }
 }
 
 /// Resource and shape limits enforced before decoding and during execution
@@ -1021,6 +1056,7 @@ pub struct Recipe {
     pub(crate) sharpen: Option<SharpenOptions>,
     pub(crate) composites: Vec<CompositeLayer>,
     pub(crate) extend: Option<ExtendOptions>,
+    pub(crate) flatten: Option<FlattenOptions>,
     pub(crate) precision: WorkingPrecision,
     pub(crate) avif_decoder: AvifDecoder,
     pub(crate) kernel_level_ceiling: Option<KernelLevel>,
@@ -1050,6 +1086,7 @@ impl Recipe {
             sharpen: None,
             composites: Vec::new(),
             extend: None,
+            flatten: None,
             precision: WorkingPrecision::F32,
             avif_decoder: AvifDecoder::Dav1d,
             kernel_level_ceiling: None,
@@ -1164,6 +1201,15 @@ impl Recipe {
         self
     }
 
+    /// Override alpha flattening on the current variant (`Some(opts)` to
+    /// flatten onto `opts`, or `None` to keep alpha even when
+    /// [`Recipe::with_flatten`] is set; ADR-0054).
+    #[must_use]
+    pub fn variant_flatten(mut self, flatten: Option<FlattenOptions>) -> Self {
+        self.current_variant_mut().flatten = VariantFlatten::Override(flatten);
+        self
+    }
+
     /// Variants declared in this recipe.
     #[must_use]
     pub fn variants(&self) -> &[Variant] {
@@ -1264,10 +1310,26 @@ impl Recipe {
         self
     }
 
+    /// Optional recipe-wide default linear-light alpha flattening background
+    /// color (ADR-0054); default `None` (disabled). Applied after compositing
+    /// and before quantization / canvas extension. Individual variants may
+    /// override this via [`Variant::with_flatten`] or [`Recipe::variant_flatten`].
+    #[must_use]
+    pub fn flatten(&self) -> Option<FlattenOptions> {
+        self.flatten
+    }
+
+    /// Set [`Self::flatten`].
+    #[must_use]
+    pub fn with_flatten(mut self, flatten: Option<FlattenOptions>) -> Self {
+        self.flatten = flatten;
+        self
+    }
+
     /// Optional recipe-wide canvas padding applied after crop, resize,
-    /// sharpening, and compositing, before encoding (ADR-0056); default `None`
-    /// (disabled). Individual variants may override this via
-    /// [`Variant::with_extend`] or [`Recipe::variant_extend`].
+    /// sharpening, compositing, and alpha flattening, before encoding
+    /// (ADR-0056); default `None` (disabled). Individual variants may override
+    /// this via [`Variant::with_extend`] or [`Recipe::variant_extend`].
     #[must_use]
     pub fn extend(&self) -> Option<ExtendOptions> {
         self.extend
@@ -1284,7 +1346,6 @@ impl Recipe {
     pub(crate) fn effective_extend(&self, variant: &Variant) -> Option<ExtendOptions> {
         variant.extend.or(self.extend).filter(|ext| !ext.is_zero())
     }
-
     /// Working precision; default [`WorkingPrecision::F32`].
     #[must_use]
     pub fn precision(&self) -> WorkingPrecision {

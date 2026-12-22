@@ -148,6 +148,7 @@ struct CachedProfile {
     hash: u64,
     bytes: Vec<u8>,
     gray: bool,
+    neutral_gray: bool,
     table: CachedTable,
     // Covers `Vec<u8>` key capacity; dropped after `bytes`. Table storage is
     // reserved inside the shared `Arc<ChannelTable>` / `Arc<GrayTable>` itself
@@ -179,6 +180,7 @@ impl CachedProfile {
 /// or `moxcms` executors.
 struct CacheHit {
     gray: bool,
+    neutral_gray: bool,
     table: CachedTable,
 }
 
@@ -284,6 +286,7 @@ impl IccTableCache {
         let entry = &state.entries[0];
         Some(CacheHit {
             gray: entry.gray,
+            neutral_gray: entry.neutral_gray,
             table: entry.table.clone(),
         })
     }
@@ -522,6 +525,7 @@ impl IccTableCache {
                         hash,
                         bytes: key,
                         gray: false,
+                        neutral_gray: false,
                         table: CachedTable::Rgb(Some(arc.clone())),
                         _key_reservation: key_res,
                     },
@@ -541,6 +545,7 @@ impl IccTableCache {
                     hash,
                     bytes: key,
                     gray: false,
+                    neutral_gray: false,
                     table: CachedTable::Rgb(None),
                     _key_reservation: key_res,
                 },
@@ -548,7 +553,18 @@ impl IccTableCache {
         }
     }
 
-    fn insert_gray(&self, hash: u64, bytes: &[u8], mut table: GrayTable) -> Arc<GrayTable> {
+    #[cfg(test)]
+    fn insert_gray(&self, hash: u64, bytes: &[u8], table: GrayTable) -> Arc<GrayTable> {
+        self.insert_gray_with_neutrality(hash, bytes, table, true)
+    }
+
+    fn insert_gray_with_neutrality(
+        &self,
+        hash: u64,
+        bytes: &[u8],
+        mut table: GrayTable,
+        neutral_gray: bool,
+    ) -> Arc<GrayTable> {
         match self.prepare_insert(hash, bytes, gray_table_retained_bytes()) {
             PrepareInsert::Existing(CachedTable::Gray(Some(existing))) => existing,
             PrepareInsert::Existing(_) | PrepareInsert::Skip => Arc::new(table),
@@ -561,6 +577,7 @@ impl IccTableCache {
                         hash,
                         bytes: key,
                         gray: true,
+                        neutral_gray,
                         table: CachedTable::Gray(Some(arc.clone())),
                         _key_reservation: key_res,
                     },
@@ -570,7 +587,7 @@ impl IccTableCache {
         }
     }
 
-    fn insert_negative_gray(&self, hash: u64, bytes: &[u8]) {
+    fn insert_negative_gray(&self, hash: u64, bytes: &[u8], neutral_gray: bool) {
         if let PrepareInsert::Ready(mut state, key, key_res, _) =
             self.prepare_insert(hash, bytes, 0)
         {
@@ -580,6 +597,7 @@ impl IccTableCache {
                     hash,
                     bytes: key,
                     gray: true,
+                    neutral_gray,
                     table: CachedTable::Gray(None),
                     _key_reservation: key_res,
                 },
@@ -592,6 +610,9 @@ pub(crate) struct IccSrgbSource<'a> {
     source: Box<dyn DecodeSource + 'a>,
     output: DecoderInfo,
     state: IccState<'a>,
+    /// True when a gray/gray-alpha input converts through a standard TRC gray
+    /// ICC profile into guaranteed neutral `R == G == B` linear sRGB (ADR-0054).
+    neutral_gray: bool,
     /// The executor took the conversion; rows pass through unconverted.
     deferred: bool,
 }
@@ -611,6 +632,7 @@ struct PendingIcc<'a> {
     hash: u64,
     cacheable: bool,
     gray: bool,
+    neutral_gray: bool,
     channels: usize,
     output_channels: usize,
     input: SampleType,
@@ -1359,7 +1381,7 @@ impl<'a> IccSrgbSource<'a> {
             0
         };
 
-        let outcome = if let (Some(cache), true) = (cache, cacheable)
+        let (outcome, neutral_gray) = if let (Some(cache), true) = (cache, cacheable)
             && let Some(cached) = cache.get(hash, bytes)
         {
             if cached.gray != gray {
@@ -1376,17 +1398,23 @@ impl<'a> IccSrgbSource<'a> {
             } else {
                 None
             };
-            ValidatedProfile::CacheHit {
-                table: cached.table,
-                cicp_transformer,
-            }
+            (
+                ValidatedProfile::CacheHit {
+                    table: cached.table,
+                    cicp_transformer,
+                },
+                cached.neutral_gray,
+            )
         } else {
-            let (transformer, extended_matrix_shaper) =
-                build_moxcms_transform(bytes, gray, info.rendered_cicp)?;
-            ValidatedProfile::Miss {
-                transformer,
-                extended_matrix_shaper,
-            }
+            let (transformer, extended_matrix_shaper, extended_gray) =
+                build_moxcms_transform_details(bytes, gray, info.rendered_cicp)?;
+            (
+                ValidatedProfile::Miss {
+                    transformer,
+                    extended_matrix_shaper,
+                },
+                extended_gray,
+            )
         };
 
         let mut output = info.clone();
@@ -1406,14 +1434,23 @@ impl<'a> IccSrgbSource<'a> {
                 hash,
                 cacheable,
                 gray,
+                neutral_gray,
                 channels,
                 output_channels,
                 input,
                 source_pixels,
                 outcome,
             })),
+            neutral_gray,
             deferred: false,
         })
+    }
+
+    /// True when this ICC conversion maps a grayscale input through a standard
+    /// TRC gray profile into guaranteed neutral `R == G == B` linear sRGB.
+    #[must_use]
+    pub(crate) const fn is_neutral_gray(&self) -> bool {
+        self.neutral_gray
     }
 
     #[allow(clippy::too_many_lines)] // Cache-hit and stack-probe-before-budget-reserve miss paths stay side-by-side.
@@ -1491,14 +1528,23 @@ impl<'a> IccSrgbSource<'a> {
                             };
                             let table =
                                 if let (Some(cache), true) = (pending.cache, pending.cacheable) {
-                                    cache.insert_gray(pending.hash, bytes, built)
+                                    cache.insert_gray_with_neutrality(
+                                        pending.hash,
+                                        bytes,
+                                        built,
+                                        pending.neutral_gray,
+                                    )
                                 } else {
                                     Arc::new(built)
                                 };
                             (None, None, Some(table), gray_res)
                         } else {
                             if let (Some(cache), true) = (pending.cache, pending.cacheable) {
-                                cache.insert_negative_gray(pending.hash, bytes);
+                                cache.insert_negative_gray(
+                                    pending.hash,
+                                    bytes,
+                                    pending.neutral_gray,
+                                );
                             }
                             (Some(Arc::clone(transformer)), None, None, None)
                         }
@@ -1566,6 +1612,16 @@ fn build_moxcms_transform(
     gray: bool,
     decoder_cicp: Option<[u8; 4]>,
 ) -> Result<(Arc<TransformF32Executor>, bool), Error> {
+    let (transformer, extended_matrix_shaper, _) =
+        build_moxcms_transform_details(bytes, gray, decoder_cicp)?;
+    Ok((transformer, extended_matrix_shaper))
+}
+
+fn build_moxcms_transform_details(
+    bytes: &[u8],
+    gray: bool,
+    decoder_cicp: Option<[u8; 4]>,
+) -> Result<(Arc<TransformF32Executor>, bool, bool), Error> {
     // The same bounded header check as the color contract (ADR-0015):
     // moxcms accepts a header whose declared size exceeds the data.
     crate::color_contract::IccHeader::inspect(bytes)
@@ -1629,7 +1685,7 @@ fn build_moxcms_transform(
         .create_transform_f32(layout, &dst, Layout::Rgb, options)
         .map_err(|_| Error::UnsupportedColorEncoding)?;
     check_cicp_beside(decoder_cicp, &src, transformer.as_ref(), gray)?;
-    Ok((transformer, extended_matrix_shaper))
+    Ok((transformer, extended_matrix_shaper, extended_gray))
 }
 
 /// Decoder-reported CICP evidence beside the rendered profile.

@@ -26,13 +26,57 @@ use crate::pipeline::{ProcessingError, ProcessingErrorKind, ResizeFilter, Workin
 /// full-speed `f32` SIMD (ADR-0021, ADR-0051).
 const MAX_F32_SHARPEN_RESAMPLE_TAPS: u64 = 128;
 
-/// Effective working precision for a transform target: when opt-in sharpening
-/// or image compositing is active, deep (`> 8`-bit) outputs and extreme-ratio
-/// downscales whose combined resampling tap count exceeds
-/// [`MAX_F32_SHARPEN_RESAMPLE_TAPS`] promote to [`WorkingPrecision::F64Reference`]
-/// so pre-stage `f32` resampling accumulation never exceeds ADR-0021's 1-code
-/// bound (ADR-0051, ADR-0057).
+/// Maximum combined horizontal + vertical Area resampling tap count kept on
+/// the `f32` SIMD path when alpha flattening is active on 8-bit outputs.
+///
+/// For non-negative normalized Area weights, the worst-case 2D `f32`
+/// rounding drift on both premultiplied color and alpha is bounded by
+/// `(N_x + N_y + 2) * u_f32` (`u_f32 = 2^-24`), so linear-light `source-over`
+/// compositing introduces at most `2 * (N_x + N_y + 2) * 2^-24` linear error.
+/// At `N_x + N_y <= 128`, this is `<= 1.55e-5` linear (`<= 0.051` sRGB8 codes
+/// even on the steep `12.92x` dark toe), well below ADR-0021's 1-code bound,
+/// while long Area downscales (such as `104×104 → 1×1`, `1000×1 → 1×1`, or
+/// `40000×1 → 1×1`) promote cleanly to `WorkingPrecision::F64Reference`
+/// (ADR-0054).
+const MAX_F32_FLATTEN_AREA_TAPS: u64 = 128;
+
+/// True when the decoded/color-converted source may emit linear-light samples
+/// outside `[0.0, 1.0]` (negative or >1.0 extended-range values):
+/// - Any `SampleType::F32` source (including rendered ICC conversions via
+///   `IccSrgbSource`, JPEG XL float/VarDCT streams, and linear-light F32
+///   sources), OR
+/// - Any non-sRGB-primaries typed encoding (such as Display P3 `[12, 13, 0, 1]`,
+///   whose primaries matrix into linear sRGB emits negative channels, or
+///   linear sRGB `[1, 8, 0, 1]`).
+///
+/// Only `SampleType::U8` sRGB `[1, 13, 0, 1]` is strictly bounded in
+/// `[0.0, 1.0]` after linearization (preventing opposite-sign cancellation
+/// during short `f32` Area resizes when alpha flattening is active; ADR-0054).
 #[inline]
+pub(crate) fn source_may_have_extended_linear(info: &crate::decoder::DecoderInfo) -> bool {
+    info.sample == crate::decoder::SampleType::F32
+        || info.semantics().color != crate::color::ColorEncoding::Cicp([1, 13, 0, 1])
+}
+
+/// Effective working precision for a transform target:
+/// - When opt-in sharpening (ADR-0051) or image compositing (ADR-0057) is
+///   active, deep (`> 8`-bit) outputs and extreme-ratio downscales whose
+///   combined resampling tap count exceeds [`MAX_F32_SHARPEN_RESAMPLE_TAPS`]
+///   promote to [`WorkingPrecision::F64Reference`] so pre-stage `f32`
+///   resampling accumulation never exceeds ADR-0021's 1-code bound.
+/// - When opt-in alpha flattening (ADR-0054) is active on a transparent input
+///   and resampling occurs (`crop != target_size`):
+///   - `ResizeFilter::Lanczos3` promotes to [`WorkingPrecision::F64Reference`]
+///     because negative Lanczos3 lobes can cancel alpha across `0.0`
+///     differently in `f32` vs `f64`, flipping the `alpha <= 0` cutoff.
+///   - `ResizeFilter::Area` promotes to [`WorkingPrecision::F64Reference`] for
+///     deep (`> 8`-bit) outputs, extended-range inputs (ICC, Display P3, or
+///     `F32` sources whose signed/large linear samples can cancel in `f32`), or
+///     when combined horizontal + vertical taps exceed
+///     [`MAX_F32_FLATTEN_AREA_TAPS`], preventing `f32` alpha weight-sum drift
+///     from leaking background into opaque pixels.
+#[inline]
+#[allow(clippy::too_many_arguments)]
 pub(crate) const fn effective_working_precision(
     requested: WorkingPrecision,
     output_depth: u8,
@@ -41,6 +85,8 @@ pub(crate) const fn effective_working_precision(
     filter: ResizeFilter,
     sharpen: Option<SharpenOptions>,
     has_composites: bool,
+    flatten: Option<crate::flatten::FlattenOptions>,
+    has_extended_linear: bool,
 ) -> WorkingPrecision {
     const fn axis_taps(src: u32, dst: u32, filter: ResizeFilter) -> u64 {
         let s = src as u64;
@@ -62,22 +108,36 @@ pub(crate) const fn effective_working_precision(
         };
         if raw < s { raw } else { s }
     }
-    if sharpen.is_none() && !has_composites {
+    if sharpen.is_none() && !has_composites && flatten.is_none() {
         return requested;
-    }
-    if output_depth > 8 {
-        return WorkingPrecision::F64Reference;
     }
     let total_taps = axis_taps(crop.width, target_size.width, filter).saturating_add(axis_taps(
         crop.height,
         target_size.height,
         filter,
     ));
-    if total_taps > MAX_F32_SHARPEN_RESAMPLE_TAPS {
-        WorkingPrecision::F64Reference
-    } else {
-        requested
+    if (sharpen.is_some() || has_composites)
+        && (output_depth > 8 || total_taps > MAX_F32_SHARPEN_RESAMPLE_TAPS)
+    {
+        return WorkingPrecision::F64Reference;
     }
+    if flatten.is_some() {
+        let is_resizing = crop.width != target_size.width || crop.height != target_size.height;
+        if is_resizing {
+            match filter {
+                ResizeFilter::Lanczos3 => return WorkingPrecision::F64Reference,
+                ResizeFilter::Area => {
+                    if output_depth > 8
+                        || has_extended_linear
+                        || total_taps > MAX_F32_FLATTEN_AREA_TAPS
+                    {
+                        return WorkingPrecision::F64Reference;
+                    }
+                }
+            }
+        }
+    }
+    requested
 }
 
 /// Alpha floor matching `ferrisma_kernels` (`UNSHARP_ALPHA_FLOOR`): pixels
@@ -871,6 +931,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn mixed_axis_lanczos3_upscale_respects_clamped_scale_tap_bound() {
         let sharpen = Some(SharpenOptions::new(1.0, 5.0));
         // 205x6 -> 10x36 Lanczos3: X uses 123 taps (est 125), upscaled Y uses
@@ -889,6 +950,8 @@ mod tests {
                 },
                 ResizeFilter::Lanczos3,
                 sharpen,
+                false,
+                None,
                 false,
             ),
             WorkingPrecision::F64Reference
@@ -909,6 +972,8 @@ mod tests {
                 ResizeFilter::Lanczos3,
                 sharpen,
                 false,
+                None,
+                false,
             ),
             WorkingPrecision::F32
         );
@@ -928,6 +993,8 @@ mod tests {
                 ResizeFilter::Lanczos3,
                 None,
                 true,
+                None,
+                false,
             ),
             WorkingPrecision::F64Reference
         );
@@ -946,6 +1013,8 @@ mod tests {
                 ResizeFilter::Area,
                 None,
                 true,
+                None,
+                false,
             ),
             WorkingPrecision::F64Reference
         );
@@ -964,8 +1033,148 @@ mod tests {
                 ResizeFilter::Lanczos3,
                 None,
                 true,
+                None,
+                false,
             ),
             WorkingPrecision::F32
         );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn flatten_precision_promotes_lanczos3_deep_area_and_long_area_resizes() {
+        let white = Some(crate::flatten::FlattenOptions::white());
+        // Resizing Lanczos3 with flatten promotes to F64Reference (even 7x1 -> 6x1 8-bit).
+        assert_eq!(
+            effective_working_precision(
+                WorkingPrecision::F32,
+                8,
+                Size {
+                    width: 7,
+                    height: 1,
+                },
+                Size {
+                    width: 6,
+                    height: 1,
+                },
+                ResizeFilter::Lanczos3,
+                None,
+                false,
+                white,
+                false,
+            ),
+            WorkingPrecision::F64Reference
+        );
+        // 1:1 with flatten stays on F32 for both 8-bit and 16-bit (single tap = 1.0),
+        // even for extended-range sources (no multi-tap cancellation).
+        for depth in [8_u8, 16_u8] {
+            for extended in [false, true] {
+                assert_eq!(
+                    effective_working_precision(
+                        WorkingPrecision::F32,
+                        depth,
+                        Size {
+                            width: 32,
+                            height: 32,
+                        },
+                        Size {
+                            width: 32,
+                            height: 32,
+                        },
+                        ResizeFilter::Lanczos3,
+                        None,
+                        false,
+                        white,
+                        extended,
+                    ),
+                    WorkingPrecision::F32
+                );
+            }
+        }
+        // Short 8-bit bounded sRGB Area downscale stays on F32 SIMD; deep Area
+        // or extended-range (ICC/P3/F32) Area promotes to F64Reference.
+        assert_eq!(
+            effective_working_precision(
+                WorkingPrecision::F32,
+                8,
+                Size {
+                    width: 128,
+                    height: 128,
+                },
+                Size {
+                    width: 64,
+                    height: 64,
+                },
+                ResizeFilter::Area,
+                None,
+                false,
+                white,
+                false,
+            ),
+            WorkingPrecision::F32
+        );
+        assert_eq!(
+            effective_working_precision(
+                WorkingPrecision::F32,
+                8,
+                Size {
+                    width: 4,
+                    height: 1,
+                },
+                Size {
+                    width: 1,
+                    height: 1,
+                },
+                ResizeFilter::Area,
+                None,
+                false,
+                white,
+                true,
+            ),
+            WorkingPrecision::F64Reference
+        );
+        assert_eq!(
+            effective_working_precision(
+                WorkingPrecision::F32,
+                16,
+                Size {
+                    width: 128,
+                    height: 128,
+                },
+                Size {
+                    width: 64,
+                    height: 64,
+                },
+                ResizeFilter::Area,
+                None,
+                false,
+                white,
+                false,
+            ),
+            WorkingPrecision::F64Reference
+        );
+        // Long Area downscales (104x104->1x1, 1000x1->1x1, 40000x1->1x1) promote to F64Reference.
+        for (w, h) in [(104_u32, 104_u32), (1000, 1), (40_000, 1)] {
+            assert_eq!(
+                effective_working_precision(
+                    WorkingPrecision::F32,
+                    8,
+                    Size {
+                        width: w,
+                        height: h,
+                    },
+                    Size {
+                        width: 1,
+                        height: 1,
+                    },
+                    ResizeFilter::Area,
+                    None,
+                    false,
+                    white,
+                    false,
+                ),
+                WorkingPrecision::F64Reference
+            );
+        }
     }
 }

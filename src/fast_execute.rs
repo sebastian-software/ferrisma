@@ -31,6 +31,7 @@ use crate::decoder::{
     ChannelLayout, DecodeReport, DecodeSource, DecodedRow, RowConversion, SampleType,
 };
 use crate::error::Error;
+use crate::flatten::{FlattenOptions, composite_premultiplied_f32_to_f32};
 use crate::geometry::Rect;
 use crate::graph::{Graph, NodeId};
 use crate::memory::{MemoryBudget, try_filled_vec, try_vec};
@@ -553,6 +554,7 @@ pub(crate) fn execute_fast(
         crate::hdr::OutputTransfer::Srgb,
         None,
         None,
+        None,
         sink,
     )
 }
@@ -571,10 +573,14 @@ pub(crate) fn execute_fast_with_transfer(
     output_transfer: crate::hdr::OutputTransfer,
     sharpen: Option<SharpenOptions>,
     composite: Option<Arc<CompositePlanF32>>,
+    flatten: Option<FlattenOptions>,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=crate::output_depth::MAX_DEPTH).contains(&depth) {
         return Err(Error::InvalidEncodeOptions);
+    }
+    if flatten.is_some() && output_transfer != crate::hdr::OutputTransfer::Srgb {
+        return Err(Error::HdrTransfer);
     }
     let info = source.info().clone();
     match (info.layout, info.alpha) {
@@ -591,6 +597,7 @@ pub(crate) fn execute_fast_with_transfer(
             output_transfer,
             sharpen,
             composite,
+            None,
             sink,
         ),
         (ChannelLayout::Rgba, AlphaMode::Straight) => run::<4>(
@@ -606,6 +613,7 @@ pub(crate) fn execute_fast_with_transfer(
             output_transfer,
             sharpen,
             composite,
+            flatten,
             sink,
         ),
         (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
@@ -650,6 +658,7 @@ pub(crate) fn execute_fast_linear(
     kernels: &Kernels,
     sharpen: Option<SharpenOptions>,
     composite: Option<Arc<CompositePlanF32>>,
+    flatten: Option<FlattenOptions>,
     sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
 ) -> Result<LinearFastOutcome, Error> {
     let info = source.info().clone();
@@ -664,6 +673,7 @@ pub(crate) fn execute_fast_linear(
             kernels,
             sharpen,
             composite,
+            None,
             sink,
         ),
         (ChannelLayout::Rgba, AlphaMode::Straight) => run_linear::<4>(
@@ -676,6 +686,7 @@ pub(crate) fn execute_fast_linear(
             kernels,
             sharpen,
             composite,
+            flatten,
             sink,
         ),
         (ChannelLayout::Rgb | ChannelLayout::Rgba, _) => {
@@ -704,9 +715,9 @@ pub(crate) fn quantize_linear_row(
 ) -> Result<(), Error> {
     let tables = tables();
     if transparent {
-        quantize_into::<4>(acc, output, depth, output_transfer, tables, kernels)
+        quantize_into::<4>(acc, output, depth, output_transfer, None, tables, kernels)
     } else {
-        quantize_into::<3>(acc, output, depth, output_transfer, tables, kernels)
+        quantize_into::<3>(acc, output, depth, output_transfer, None, tables, kernels)
     }
 }
 
@@ -1023,12 +1034,32 @@ pub(crate) fn source_row_to_linear<const C: usize>(
     linearize_row::<C>(row, plan.primaries, &plan.p3, kernels, linear)
 }
 
-/// Encode one row of filtered linear samples to straight sRGB8 RGBA.
+/// Encode one row of filtered linear samples to straight sRGB8 RGBA, optionally
+/// compositing transparent pixels over an explicit sRGB background (ADR-0054).
 pub(crate) fn quantize_row<const C: usize>(
     acc: &[f32],
     output: &mut [u8],
+    flatten: Option<FlattenOptions>,
     tables: &Tables,
 ) -> Result<(), Error> {
+    if C == 4
+        && let Some(flatten_opts) = flatten
+    {
+        let bg = flatten_opts.linear_rgb_f64();
+        for (pixel, rgba) in acc
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(output.as_chunks_mut::<4>().0)
+        {
+            let rgb = composite_premultiplied_f32_to_f32(*pixel, bg)?;
+            rgba[0] = tables.encode(rgb[0].clamp(0.0, 1.0));
+            rgba[1] = tables.encode(rgb[1].clamp(0.0, 1.0));
+            rgba[2] = tables.encode(rgb[2].clamp(0.0, 1.0));
+            rgba[3] = u8::MAX;
+        }
+        return Ok(());
+    }
     for (pixel, rgba) in acc
         .as_chunks::<4>()
         .0
@@ -1061,6 +1092,44 @@ pub(crate) fn quantize_row<const C: usize>(
     Ok(())
 }
 
+/// Flatten and encode one row of premultiplied linear-light `f32` RGBA samples
+/// to opaque sRGB RGBA at `depth` bits (> 8).
+fn quantize_row_deep_flattened(
+    in_pixels: &[[f32; 4]],
+    out_pixels: &mut [[u16; 4]],
+    max: u16,
+    flatten: FlattenOptions,
+    kernels: &Kernels,
+) -> Result<(), Error> {
+    let mut rgb_in = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
+    let mut rgb_out = [0_u16; TRANSFER_CHUNK_PIXELS * 3];
+    let bg = flatten.linear_rgb_f64();
+    for (chunk_in, chunk_out) in in_pixels
+        .chunks(TRANSFER_CHUNK_PIXELS)
+        .zip(out_pixels.chunks_mut(TRANSFER_CHUNK_PIXELS))
+    {
+        let rgb_len = chunk_in.len() * 3;
+        for (i, pixel) in chunk_in.iter().enumerate() {
+            let rgb = composite_premultiplied_f32_to_f32(*pixel, bg)?;
+            rgb_in[i * 3] = rgb[0];
+            rgb_in[i * 3 + 1] = rgb[1];
+            rgb_in[i * 3 + 2] = rgb[2];
+        }
+        kernels
+            .linear_to_srgb_u16(&rgb_in[..rgb_len], max, &mut rgb_out[..rgb_len])
+            .map_err(kernel_error)?;
+        for (encoded, rgba) in rgb_out[..rgb_len]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(chunk_out.iter_mut())
+        {
+            *rgba = [encoded[0], encoded[1], encoded[2], max];
+        }
+    }
+    Ok(())
+}
+
 /// Encode one row of filtered linear samples to straight sRGB RGBA at
 /// `depth` bits (above 8), scaled to `0..=2^depth - 1`. The same steps as
 /// [`quantize_row`] in the same order (clamp, alpha rounded in `f32`,
@@ -1072,17 +1141,23 @@ pub(crate) fn quantize_row_deep<const C: usize>(
     acc: &[f32],
     output: &mut [u16],
     depth: u8,
+    flatten: Option<FlattenOptions>,
     kernels: &Kernels,
 ) -> Result<(), Error> {
     if max_abs_bits(acc) >= 0x7F80_0000 {
         return Err(Error::NonFinitePixelSample);
     }
     let max = max_code(depth);
+    let in_pixels = acc.as_chunks::<4>().0;
+    let out_pixels = output.as_chunks_mut::<4>().0;
+    if C == 4
+        && let Some(flatten_opts) = flatten
+    {
+        return quantize_row_deep_flattened(in_pixels, out_pixels, max, flatten_opts, kernels);
+    }
     let scale = f32::from(max);
     let mut rgb_in = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
     let mut rgb_out = [0_u16; TRANSFER_CHUNK_PIXELS * 3];
-    let in_pixels = acc.as_chunks::<4>().0;
-    let out_pixels = output.as_chunks_mut::<4>().0;
     for (chunk_in, chunk_out) in in_pixels
         .chunks(TRANSFER_CHUNK_PIXELS)
         .zip(out_pixels.chunks_mut(TRANSFER_CHUNK_PIXELS))
@@ -1163,36 +1238,49 @@ pub(crate) fn quantize_into<const C: usize>(
     output: &mut OutputBuffer,
     depth: u8,
     output_transfer: crate::hdr::OutputTransfer,
+    flatten: Option<FlattenOptions>,
     tables: &Tables,
     kernels: &Kernels,
 ) -> Result<(), Error> {
     match output_transfer {
         crate::hdr::OutputTransfer::Srgb => match output {
-            OutputBuffer::U8(bytes) => quantize_row::<C>(acc, bytes.as_mut_slice(), tables),
+            OutputBuffer::U8(bytes) => {
+                quantize_row::<C>(acc, bytes.as_mut_slice(), flatten, tables)
+            }
             OutputBuffer::U16(samples) => {
-                quantize_row_deep::<C>(acc, samples.as_mut_slice(), depth, kernels)
+                quantize_row_deep::<C>(acc, samples.as_mut_slice(), depth, flatten, kernels)
             }
         },
-        crate::hdr::OutputTransfer::Pq => match output {
-            OutputBuffer::U16(samples) => crate::hdr::quantize_row_hdr::<C>(
-                acc,
-                samples.as_mut_slice(),
-                depth,
-                crate::hdr::HdrTransfer::Pq,
-                kernels,
-            ),
-            OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
-        },
-        crate::hdr::OutputTransfer::Hlg => match output {
-            OutputBuffer::U16(samples) => crate::hdr::quantize_row_hdr::<C>(
-                acc,
-                samples.as_mut_slice(),
-                depth,
-                crate::hdr::HdrTransfer::Hlg,
-                kernels,
-            ),
-            OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
-        },
+        crate::hdr::OutputTransfer::Pq => {
+            if flatten.is_some() {
+                return Err(Error::HdrTransfer);
+            }
+            match output {
+                OutputBuffer::U16(samples) => crate::hdr::quantize_row_hdr::<C>(
+                    acc,
+                    samples.as_mut_slice(),
+                    depth,
+                    crate::hdr::HdrTransfer::Pq,
+                    kernels,
+                ),
+                OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
+            }
+        }
+        crate::hdr::OutputTransfer::Hlg => {
+            if flatten.is_some() {
+                return Err(Error::HdrTransfer);
+            }
+            match output {
+                OutputBuffer::U16(samples) => crate::hdr::quantize_row_hdr::<C>(
+                    acc,
+                    samples.as_mut_slice(),
+                    depth,
+                    crate::hdr::HdrTransfer::Hlg,
+                    kernels,
+                ),
+                OutputBuffer::U8(_) => Err(Error::InvalidEncodeOptions),
+            }
+        }
     }
 }
 
@@ -1207,8 +1295,12 @@ pub(crate) struct RowPlan {
     /// Optional post-resample linear-light unsharp mask (ADR-0051).
     pub sharpen: Option<SharpenOptions>,
     /// Optional linear-light overlay compositing plan applied after resampling
-    /// and sharpening, right before quantization (ADR-0057).
+    /// and sharpening, right before alpha flattening and quantization (ADR-0057).
     pub composite: Option<Arc<CompositePlanF32>>,
+    /// Optional linear-light alpha flattening background applied after
+    /// compositing and before quantization (ADR-0054; `None` for opaque
+    /// `C == 3` inputs).
+    pub flatten: Option<FlattenOptions>,
     /// A source conversion deferred to the executor (ADR-0023): applied to
     /// every needed row, on the worker that linearizes it.
     pub conversion: Option<Arc<dyn RowConversion>>,
@@ -1273,6 +1365,7 @@ impl RowPlan {
         output_transfer: crate::hdr::OutputTransfer,
         sharpen: Option<SharpenOptions>,
         composite: Option<Arc<CompositePlanF32>>,
+        flatten: Option<FlattenOptions>,
         conversion: Option<Arc<dyn RowConversion>>,
         requested: Rect,
         primaries: Primaries,
@@ -1359,6 +1452,7 @@ impl RowPlan {
             output_transfer,
             sharpen,
             composite,
+            flatten,
             conversion,
             source_region: plan.source,
             source_y: plan.source.y,
@@ -1449,6 +1543,7 @@ pub(crate) fn has_concurrent_row_producer(
     has_deferred_conversion: bool,
     has_sharpen: bool,
     has_composite: bool,
+    has_flatten: bool,
     allow_parallel_resize: bool,
     has_transposing_orientation: bool,
     threads: usize,
@@ -1471,6 +1566,7 @@ pub(crate) fn has_concurrent_row_producer(
     let identity = !has_deferred_conversion
         && !has_sharpen
         && !has_composite
+        && !has_flatten
         && primaries == Primaries::Srgb
         && prepared.input == prepared.output
         && prepared.footprint == prepared.resize
@@ -1488,7 +1584,7 @@ pub(crate) fn has_concurrent_row_producer(
     )
 }
 
-#[allow(clippy::too_many_arguments)] // Graph binding, budget, kernels, threads, depth, sharpen, composite and sink.
+#[allow(clippy::too_many_arguments)] // Graph binding, budget, kernels, threads, depth, sharpen, composite, flatten and sink.
 fn run<const C: usize>(
     graph: &Graph,
     target: NodeId,
@@ -1502,6 +1598,7 @@ fn run<const C: usize>(
     output_transfer: crate::hdr::OutputTransfer,
     sharpen: Option<SharpenOptions>,
     composite: Option<Arc<CompositePlanF32>>,
+    flatten: Option<FlattenOptions>,
     sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     let prepared = prepare(graph, target, bound_source, source, requested)?;
@@ -1517,6 +1614,7 @@ fn run<const C: usize>(
 
     if sharpen.is_none()
         && composite.is_none()
+        && flatten.is_none()
         && output_transfer == crate::hdr::OutputTransfer::Srgb
         && is_identity_eligible(&prepared, requested, primaries, conversion.as_ref())
     {
@@ -1531,6 +1629,7 @@ fn run<const C: usize>(
         output_transfer,
         sharpen,
         composite,
+        flatten,
         conversion,
         requested,
         primaries,
@@ -1585,6 +1684,7 @@ fn run_linear<const C: usize>(
     kernels: &Kernels,
     sharpen: Option<SharpenOptions>,
     composite: Option<Arc<CompositePlanF32>>,
+    flatten: Option<FlattenOptions>,
     sink: impl FnMut(u32, &[f32]) -> Result<(), Error>,
 ) -> Result<LinearFastOutcome, Error> {
     let prepared = prepare(graph, target, bound_source, source, requested)?;
@@ -1598,6 +1698,7 @@ fn run_linear<const C: usize>(
 
     if sharpen.is_none()
         && composite.is_none()
+        && flatten.is_none()
         && is_identity_eligible(&prepared, requested, primaries, conversion.as_ref())
     {
         return Ok(LinearFastOutcome::IdentityEligible);
@@ -1611,6 +1712,7 @@ fn run_linear<const C: usize>(
         crate::hdr::OutputTransfer::Srgb,
         sharpen,
         composite,
+        flatten,
         conversion,
         requested,
         primaries,
@@ -1957,6 +2059,7 @@ fn run_sequential<const C: usize>(
             &mut output,
             plan.depth,
             plan.output_transfer,
+            plan.flatten,
             tables,
             kernels,
         )?;

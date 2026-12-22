@@ -717,6 +717,7 @@ pub(crate) fn execute_native_yuv(
         metadata_policy: options.metadata_policy(),
         preserved_metadata,
         sharpen: None,
+        flatten: None,
         composite_layers: 0,
         overlay_decoder_requests: 0,
         overlay_buffer_bytes: 0,

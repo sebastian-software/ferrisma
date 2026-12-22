@@ -2561,7 +2561,7 @@ fn straight_alpha_lanczos3_refines_premultiplied_f32_boundaries() {
             .horizontal_rgba(&ref_linear, &col_taps, &mut expected_acc)
             .unwrap();
         let mut expected_u16 = [0_u16; 16];
-        quantize_row_deep::<4>(&expected_acc, &mut expected_u16, 16, &kernels).unwrap();
+        quantize_row_deep::<4>(&expected_acc, &mut expected_u16, 16, None, &kernels).unwrap();
 
         let fast = render_depth(
             &source,
@@ -2737,7 +2737,7 @@ fn transparent_p3_signed_zero_and_deep_unpremul_overflow_match_reference() {
 
         let acc = [f32::MAX, -f32::MAX, 0.5_f32, 0.001_f32];
         let mut out = [0_u16; 4];
-        quantize_row_deep::<4>(&acc, &mut out, 16, &kernels).unwrap();
+        quantize_row_deep::<4>(&acc, &mut out, 16, None, &kernels).unwrap();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let expected_alpha = (0.001_f32 * 65_535.0).round() as u16;
         assert_eq!(
@@ -3111,7 +3111,7 @@ fn transparent_deep_chunks_match_reference() {
     }
     for kernels in Kernels::available() {
         let mut out = vec![u16::MAX; N * 4];
-        quantize_row_deep::<4>(&acc, &mut out, 16, &kernels).unwrap();
+        quantize_row_deep::<4>(&acc, &mut out, 16, None, &kernels).unwrap();
         assert!(
             out.iter().all(|&v| v == 0),
             "{} fully transparent row",
@@ -3122,7 +3122,7 @@ fn transparent_deep_chunks_match_reference() {
             let mut partial = acc.clone();
             partial[visible_idx * 4..visible_idx * 4 + 4].copy_from_slice(&[0.25, 0.5, 0.125, 0.5]);
             let mut partial_out = vec![u16::MAX; N * 4];
-            quantize_row_deep::<4>(&partial, &mut partial_out, 16, &kernels).unwrap();
+            quantize_row_deep::<4>(&partial, &mut partial_out, 16, None, &kernels).unwrap();
             for (idx, px) in partial_out.as_chunks::<4>().0.iter().enumerate() {
                 if idx == visible_idx {
                     let expected = [
@@ -3150,7 +3150,7 @@ fn transparent_deep_chunks_match_reference() {
 
         let mut bad = acc.clone();
         bad[0] = f32::NAN;
-        let err = quantize_row_deep::<4>(&bad, &mut out, 16, &kernels).unwrap_err();
+        let err = quantize_row_deep::<4>(&bad, &mut out, 16, None, &kernels).unwrap_err();
         assert_eq!(err, Error::NonFinitePixelSample);
     }
 }
@@ -6579,27 +6579,34 @@ fn needed_rows_at_least_matches_tap_table_and_predicts_without_unbudgeted_heap_a
     // Transposing orientation check runs even when `allow_parallel_resize` is false.
     assert!(
         crate::fast_execute::has_concurrent_row_producer(
-            &graph, target, input, &source, requested, false, false, false, false, true, 4,
+            &graph, target, input, &source, requested, false, false, false, false, false, true, 4,
         )
         .unwrap()
     );
     assert!(
         !crate::fast_execute::has_concurrent_row_producer(
-            &graph, target, input, &source, requested, false, false, false, false, false, 4,
+            &graph, target, input, &source, requested, false, false, false, false, false, false, 4,
         )
         .unwrap()
     );
     // Sharpening disables the 1:1 identity bypass so the parallel row producer runs.
     assert!(
         crate::fast_execute::has_concurrent_row_producer(
-            &graph, target, input, &source, requested, false, true, false, true, false, 4,
+            &graph, target, input, &source, requested, false, true, false, false, true, false, 4,
         )
         .unwrap()
     );
     // Compositing also disables the 1:1 identity bypass so the parallel row producer runs.
     assert!(
         crate::fast_execute::has_concurrent_row_producer(
-            &graph, target, input, &source, requested, false, false, true, true, false, 4,
+            &graph, target, input, &source, requested, false, false, true, false, true, false, 4,
+        )
+        .unwrap()
+    );
+    // Alpha flattening also disables the 1:1 identity bypass.
+    assert!(
+        crate::fast_execute::has_concurrent_row_producer(
+            &graph, target, input, &source, requested, false, false, false, true, true, false, 4,
         )
         .unwrap()
     );

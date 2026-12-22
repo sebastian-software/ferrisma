@@ -563,6 +563,24 @@ impl StreamingEncoder {
         self.encode_current_row()
     }
 
+    /// Write one 8-bit Grayscale scanline directly from 4-channel achromatic
+    /// RGBA input (taking the red/luma channel without an intermediate frame copy).
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidOptions`] on wrong row length/layout or
+    /// [`Error::OutputLimit`] when `max_output_bytes` is exceeded.
+    pub fn write_row_gray_from_rgba_u8(&mut self, rgba: &[u8]) -> Result<(), Error> {
+        if self.bit_depth != 8 || self.channels != 1 || rgba.len() != self.width * 4 {
+            return Err(Error::InvalidOptions(
+                "RGBA->Gray row length or layout mismatch",
+            ));
+        }
+        for (dst, src) in self.cur_row.iter_mut().zip(rgba.as_chunks::<4>().0.iter()) {
+            *dst = src[0];
+        }
+        self.encode_current_row()
+    }
+
     /// Write one 16-bit native-endian scanline matching the configured channel count.
     ///
     /// # Errors
@@ -612,6 +630,30 @@ impl StreamingEncoder {
             dst[3] = g[1];
             dst[4] = b[0];
             dst[5] = b[1];
+        }
+        self.encode_current_row()
+    }
+
+    /// Write one 16-bit Grayscale scanline directly from 4-channel native-endian
+    /// achromatic RGBA16 input (taking the red/luma channel on the fly).
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidOptions`] on wrong row length/layout or
+    /// [`Error::OutputLimit`] when `max_output_bytes` is exceeded.
+    pub fn write_row_gray_from_rgba_u16(&mut self, rgba: &[u16]) -> Result<(), Error> {
+        if self.bit_depth != 16 || self.channels != 1 || rgba.len() != self.width * 4 {
+            return Err(Error::InvalidOptions(
+                "RGBA16->Gray16 row length or layout mismatch",
+            ));
+        }
+        for (dst, src) in self
+            .cur_row
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(rgba.as_chunks::<4>().0.iter())
+        {
+            *dst = src[0].to_be_bytes();
         }
         self.encode_current_row()
     }
