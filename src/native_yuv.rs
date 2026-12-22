@@ -338,7 +338,7 @@ pub(crate) fn plan_native_yuv(
 ) -> Result<NativeYuvPlan, NativeYuvIneligible> {
     if !orientation_is_identity {
         return Err(NativeYuvIneligible::Precondition(
-            "native YUV requires identity orientation (irot/imir transforms require RGB reorientation)",
+            "native YUV requires identity orientation (irot/imir or explicit rotate/flip/flop transforms require RGB reorientation)",
         ));
     }
     if has_icc {

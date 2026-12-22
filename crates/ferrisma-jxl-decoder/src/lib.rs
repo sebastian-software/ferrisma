@@ -16,7 +16,7 @@ use jxl::brotli::status::{
     BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT, BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT,
     BROTLI_DECODER_RESULT_SUCCESS,
 };
-use jxl::jxl::codestream_header::{JxlBasicInfo, JxlFrameHeader};
+use jxl::jxl::codestream_header::{JxlBasicInfo, JxlFrameHeader, JxlOrientation};
 use jxl::jxl::color_encoding::{self as enc, JxlColorEncoding, TransferFunction as RawTransfer};
 use jxl::jxl::decode::{
     self as api, JxlColorProfileTarget, JxlDecoder, JxlDecoderFrameLimits,
@@ -280,6 +280,11 @@ pub struct ImageInfo {
     pub have_preview: bool,
     /// Nominal upper bound on pixel luminance in cd/m² (`JxlBasicInfo::intensity_target`).
     pub intensity_target: f32,
+    /// Original codestream orientation tag (`1..=8`, matching EXIF orientation).
+    /// Decoded samples and [`Self::width`]/[`Self::height`] are still upright;
+    /// this preserves the pre-reorientation tag so stored-coordinate metadata
+    /// (such as IPTC XMP regions) maps through the true codestream orientation.
+    pub codestream_orientation: u16,
 }
 
 /// Transfer function of an enum-signalled color encoding.
@@ -847,7 +852,10 @@ struct Decoder<'a> {
 impl<'a> Decoder<'a> {
     fn new_for_inspect(input: &'a [u8]) -> Result<Self, Error> {
         let (in_use_cap, total_cap) = inspect_memory_caps();
-        Self::new_bounded(input, 1, in_use_cap, total_cap, None)
+        // Keep the codestream's original orientation tag during header
+        // inspection so `ImageInfo::codestream_orientation` records it;
+        // `Decoder::info` still returns upright `width`/`height` for callers.
+        Self::new_bounded(input, 1, in_use_cap, total_cap, None, true)
     }
 
     fn new_for_decode(
@@ -863,6 +871,7 @@ impl<'a> Decoder<'a> {
             in_use_cap,
             total_cap,
             Some(frame_limits(max_pixels)),
+            false,
         )
     }
 
@@ -872,6 +881,7 @@ impl<'a> Decoder<'a> {
         in_use_cap: u64,
         total_cap: u64,
         limits: Option<JxlDecoderFrameLimits>,
+        keep_orientation: bool,
     ) -> Result<Self, Error> {
         // Declared first so on any early `?` before `Decoder` is built,
         // `runner` drops before `memory_manager` (reverse declaration order).
@@ -934,7 +944,14 @@ impl<'a> Decoder<'a> {
         if api::jxl_decoder_set_unpremultiply_alpha(decoder.get(), 1) != Status::SUCCESS {
             return Err(decoder.decode_error());
         }
-        // Default keep_orientation=false makes dimensions and samples upright.
+        if keep_orientation
+            && api::jxl_decoder_set_keep_orientation(decoder.get(), 1) != Status::SUCCESS
+        {
+            return Err(decoder.decode_error());
+        }
+        // Decode keeps default keep_orientation=false so dimensions and samples
+        // are upright; inspect sets keep_orientation=true to read the original
+        // codestream orientation tag before swapping dimensions to upright.
         // SAFETY: `input` is immutable and remains live through this decoder's
         // lifetime; a zero length input still has a valid slice pointer.
         if unsafe { api::jxl_decoder_set_input(decoder.get(), input.as_ptr(), input.len()) }
@@ -1048,9 +1065,22 @@ impl<'a> Decoder<'a> {
             return Err(Error::Unsupported);
         }
         let channels = basic.num_color_channels + u32::from(alpha);
+        let codestream_orientation = u16::try_from(basic.orientation.0)
+            .ok()
+            .filter(|o| (1..=8).contains(o))
+            .unwrap_or(1);
+        // When `keep_orientation` is set (during `inspect`), libjxl leaves
+        // `xsize`/`ysize` in stored order and preserves `basic.orientation`.
+        // Swap back to upright display dimensions so `ImageInfo::{width,height}`
+        // always match the upright samples produced by `decode_into`.
+        let (width, height) = if basic.orientation.0 >= JxlOrientation::TRANSPOSE.0 {
+            (basic.ysize, basic.xsize)
+        } else {
+            (basic.xsize, basic.ysize)
+        };
         Ok(ImageInfo {
-            width: basic.xsize,
-            height: basic.ysize,
+            width,
+            height,
             channels,
             alpha_premultiplied: alpha && basic.alpha_premultiplied != 0,
             rendered_icc: Vec::new(),
@@ -1061,6 +1091,7 @@ impl<'a> Decoder<'a> {
             alpha_bits: basic.alpha_bits,
             have_preview: basic.have_preview != 0,
             intensity_target: basic.intensity_target,
+            codestream_orientation,
         })
     }
 
@@ -2180,6 +2211,11 @@ mod tests {
             let bytes = encode_test_jxl(300, 300, orientation, false, None);
             let info = inspect(&bytes, 1 << 24).unwrap();
             assert_eq!((info.width, info.height), (300, 300));
+            assert_eq!(
+                u32::from(info.codestream_orientation),
+                orientation.0,
+                "inspect must report original codestream orientation"
+            );
             let crop = rect(180, 180, 110, 110);
             let mut serial = vec![f32::NAN; info.region_sample_count(crop).unwrap()];
             decode_region_into_with_threads(&bytes, &info, crop, &mut serial, 1 << 24, 1).unwrap();
@@ -3120,5 +3156,33 @@ mod tests {
             decompress_brob_payload(&[0xff, 0xff, 0xff, 0xff], 1024),
             Ok(None)
         );
+    }
+
+    #[test]
+    fn inspect_reports_codestream_orientation_and_upright_dimensions_for_non_square_jxl() {
+        use jxl::jxl::codestream_header::JxlOrientation;
+
+        for orientation in [
+            JxlOrientation::IDENTITY,
+            JxlOrientation::FLIP_HORIZONTAL,
+            JxlOrientation::ROTATE_180,
+            JxlOrientation::FLIP_VERTICAL,
+            JxlOrientation::TRANSPOSE,
+            JxlOrientation::ROTATE_90_CW,
+            JxlOrientation::ANTI_TRANSPOSE,
+            JxlOrientation::ROTATE_90_CCW,
+        ] {
+            let bytes = encode_test_jxl(24, 16, orientation, true, None);
+            let info = inspect(&bytes, 1 << 20).unwrap();
+            assert_eq!(u32::from(info.codestream_orientation), orientation.0);
+            let expected_dims = if orientation.0 >= JxlOrientation::TRANSPOSE.0 {
+                (16, 24)
+            } else {
+                (24, 16)
+            };
+            assert_eq!((info.width, info.height), expected_dims);
+            let mut out = vec![0.0_f32; info.sample_count().unwrap()];
+            decode_into(&bytes, &info, &mut out, 1 << 20).unwrap();
+        }
     }
 }

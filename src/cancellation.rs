@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::decoder::{DecodeReport, DecodeSource, DecodedRow, DecoderInfo, RowConversion};
 use crate::discarded::DiscardedSet;
 use crate::error::Error;
-use crate::geometry::Rect;
+use crate::geometry::{Rect, Size};
 use crate::memory::MemoryBudget;
 use crate::orientation::Orientation;
 
@@ -80,6 +80,14 @@ impl DecodeSource for ControlledSource<'_> {
 
     fn orientation(&self) -> Orientation {
         self.source.orientation()
+    }
+
+    fn metadata_orientation(&self) -> Orientation {
+        self.source.metadata_orientation()
+    }
+
+    fn metadata_stored_size(&self) -> Size {
+        self.source.metadata_stored_size()
     }
 
     fn defer_conversion(&mut self) -> Option<Arc<dyn RowConversion>> {

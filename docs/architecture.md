@@ -162,21 +162,32 @@ reservation seam; compressed output and opaque codec scratch remain excluded.
 ## Orientation and selective metadata preservation (experimental)
 
 JPEG, WebP, and PNG sources report EXIF orientation; AVIF reports its `irot`/`imir`
-item transforms. A non-identity source is wrapped in `OrientedSource`, which
-streams EXIF orientation 2 (`flip_x` only) row by row in a single row buffer
-(`orientation_buffer_bytes = 0`) for row-streaming sources such as JPEG, and
-for frame-backed sources (WebP/AVIF) or orientations 3–8 maps each display
+item transforms. Explicit user-requested orthogonal transforms (`Rotation::{None,
+Deg90, Deg180, Deg270}` clockwise, `flip` vertical, `flop` horizontal;
+[ADR-0055](adr/0055-explicit-flip-flop-and-orthogonal-rotation.md)) compose
+algebraically with source orientation in the dihedral group `D4`
+(`source_orientation.compose(user_orientation)`, in canonical order
+`auto-orient → rotate → flip → flop`). Whenever the fused transform is non-identity,
+the source is wrapped once in `OrientedSource`, which streams horizontal mirror
+(EXIF 2) row by row in a single row buffer (`orientation_buffer_bytes = 0`) for
+row-streaming sources such as JPEG and non-interlaced PNG, and for frame-backed
+sources (WebP/AVIF/JXL) or orientations 3–8 maps each post-transform display
 rectangle back to its stored rectangle, reads it once into a budgeted buffer
 reported as `orientation_buffer_bytes` (so frame-backed decoders release their
-frame before downstream resize buffers are allocated), and emits upright rows
+frame before downstream resize buffers are allocated), and emits transformed rows
 (copying or reversing whole rows for non-transposing orientations and tiling
-transposing gathers for 5–8 without nested thread-pool oversubscription). The
-graph therefore stays orientation-free and crops are display coordinates. JPEG XL
-input applies orientation by default and returns upright dimensions and samples,
-verified against the eight independent fixtures. See
+transposing gathers for 5–8 without nested thread-pool oversubscription). When
+source orientation and explicit transform cancel to identity (e.g., EXIF 6 +
+`Deg270`), `OrientedSource` is bypassed with zero materialization. The graph
+therefore stays orientation-free and crops and `Focus::Metadata` XMP regions
+operate in post-transform display coordinates. JPEG XL input applies its
+codestream orientation by default and returns upright dimensions and samples,
+verified against the eight independent fixtures; explicit user transforms compose
+on top of that upright frame. See
 [ADR-0019](adr/0019-source-side-orientation.md),
-[ADR-0031](adr/0031-workspace-libavif-input-experiment.md) and
-[ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md).
+[ADR-0031](adr/0031-workspace-libavif-input-experiment.md),
+[ADR-0032](adr/0032-jpeg-xl-workspace-decoder-input.md) and
+[ADR-0055](adr/0055-explicit-flip-flop-and-orthogonal-rotation.md).
 
 By default (`MetadataPolicy::DropAll`), non-color metadata is omitted from every
 output and reported via `ProcessingReport::discarded` (ADR-0042). Under explicit

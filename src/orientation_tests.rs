@@ -1972,3 +1972,240 @@ fn gather_sink_panic_wakes_workers_and_releases_memory() {
     );
     assert_eq!(live_after, 0, "no managed memory reservation may leak");
 }
+
+#[test]
+fn d4_composition_matches_sequential_application_for_all_64_pairs() {
+    let stored = stored_grid(5, 3);
+    let stored_size = Size::new(5, 3).unwrap();
+    let budget = MemoryBudget::new(1 << 16);
+
+    for a_code in 1..=8_u16 {
+        let a = Orientation::from_exif(a_code).unwrap();
+        let after_a = exif_reference(a_code, &stored);
+        // Identity and inverse axioms.
+        assert_eq!(
+            a.compose(Orientation::IDENTITY),
+            a,
+            "right identity {a_code}"
+        );
+        assert_eq!(
+            Orientation::IDENTITY.compose(a),
+            a,
+            "left identity {a_code}"
+        );
+        assert_eq!(
+            a.compose(a.inverse()),
+            Orientation::IDENTITY,
+            "right inverse {a_code}"
+        );
+        assert_eq!(
+            a.inverse().compose(a),
+            Orientation::IDENTITY,
+            "left inverse {a_code}"
+        );
+
+        for b_code in 1..=8_u16 {
+            let b = Orientation::from_exif(b_code).unwrap();
+            let composed = a.compose(b);
+            let expected = exif_reference(b_code, &after_a);
+
+            // Pixel-by-pixel equivalence through `OrientedSource::new_with_orientation`.
+            let mut source = OrientedSource::new_with_orientation(
+                Box::new(GridSource::new(
+                    stored.clone(),
+                    Orientation::IDENTITY,
+                    false,
+                )),
+                composed,
+            )
+            .unwrap();
+            let display_size = source.info().size;
+            assert_eq!(
+                display_size,
+                composed.display_size(stored_size).unwrap(),
+                "a={a_code}, b={b_code}"
+            );
+            assert_eq!(display_size.width as usize, expected[0].len());
+            assert_eq!(display_size.height as usize, expected.len());
+            let actual = read(
+                &mut source,
+                Rect::new(0, 0, display_size.width, display_size.height).unwrap(),
+                &budget,
+            );
+            assert_eq!(
+                actual, expected,
+                "D4 composition mismatch for EXIF {a_code} followed by EXIF {b_code}"
+            );
+
+            // Verify `display_normalized_region` also satisfies group homomorphism:
+            // (a.compose(b))(r) == b(a(r)).
+            let (ax, ay, aw, ah) = a.display_normalized_region(0.1, 0.2, 0.3, 0.25);
+            let (bx, by, bw, bh) = b.display_normalized_region(ax, ay, aw, ah);
+            let (cx, cy, cw, ch) = composed.display_normalized_region(0.1, 0.2, 0.3, 0.25);
+            assert!(
+                (bx - cx).abs() < 1e-5
+                    && (by - cy).abs() < 1e-5
+                    && (bw - cw).abs() < 1e-5
+                    && (bh - ch).abs() < 1e-5,
+                "display_normalized_region mismatch for a={a_code}, b={b_code}: seq=({bx},{by},{bw},{bh}) vs fused=({cx},{cy},{cw},{ch})"
+            );
+
+            // Verify associativity across a third element `c`.
+            for c_code in 1..=8_u16 {
+                let c = Orientation::from_exif(c_code).unwrap();
+                assert_eq!(
+                    a.compose(b).compose(c),
+                    a.compose(b.compose(c)),
+                    "associativity failed for ({a_code}, {b_code}, {c_code})"
+                );
+            }
+        }
+    }
+    assert_eq!(budget.snapshot().live, 0);
+}
+
+#[test]
+fn user_transform_composition_order_and_cancellations() {
+    use super::Rotation;
+
+    let stored = stored_grid(4, 3);
+    let budget = MemoryBudget::new(1 << 16);
+
+    // Canonical order: rotation (CW) -> flip (vertical) -> flop (horizontal).
+    for rotation in [
+        Rotation::None,
+        Rotation::Deg90,
+        Rotation::Deg180,
+        Rotation::Deg270,
+    ] {
+        for vertical_flip in [false, true] {
+            for horizontal_flop in [false, true] {
+                let mut expected = match rotation {
+                    Rotation::None => stored.clone(),
+                    Rotation::Deg90 => rotate_cw(&stored),
+                    Rotation::Deg180 => flip_v(&flip_h(&stored)),
+                    Rotation::Deg270 => rotate_ccw(&stored),
+                };
+                if vertical_flip {
+                    expected = flip_v(&expected);
+                }
+                if horizontal_flop {
+                    expected = flip_h(&expected);
+                }
+                let orient =
+                    Orientation::from_user_transform(rotation, vertical_flip, horizontal_flop);
+                let mut source = OrientedSource::new_with_orientation(
+                    Box::new(GridSource::new(
+                        stored.clone(),
+                        Orientation::IDENTITY,
+                        false,
+                    )),
+                    orient,
+                )
+                .unwrap();
+                let size = source.info().size;
+                let got = read(
+                    &mut source,
+                    Rect::new(0, 0, size.width, size.height).unwrap(),
+                    &budget,
+                );
+                assert_eq!(
+                    got, expected,
+                    "user transform mismatch for rot={rotation:?}, flip={vertical_flip}, flop={horizontal_flop}"
+                );
+            }
+        }
+    }
+
+    // Key algebraic identities.
+    assert_eq!(
+        Orientation::from_user_transform(Rotation::None, true, true),
+        Orientation::from_rotation(Rotation::Deg180)
+    );
+    assert_eq!(
+        Orientation::from_user_transform(Rotation::Deg180, true, true),
+        Orientation::IDENTITY
+    );
+    // Flip and flop commute.
+    assert_eq!(
+        Orientation::FLIP_VERTICAL.compose(Orientation::FLOP_HORIZONTAL),
+        Orientation::FLOP_HORIZONTAL.compose(Orientation::FLIP_VERTICAL)
+    );
+    // EXIF 6 (90 CW) + user Deg270 cancels to identity; EXIF 8 + Deg90 cancels to identity.
+    assert_eq!(
+        Orientation::from_exif(6)
+            .unwrap()
+            .compose(Orientation::from_rotation(Rotation::Deg270)),
+        Orientation::IDENTITY
+    );
+    assert_eq!(
+        Orientation::from_exif(8)
+            .unwrap()
+            .compose(Orientation::from_rotation(Rotation::Deg90)),
+        Orientation::IDENTITY
+    );
+    // All 8 D4 elements have distinct canonical names (None for Identity, 7 unique strings).
+    let mut names = std::collections::BTreeSet::new();
+    for code in 1..=8_u16 {
+        let orient = Orientation::from_exif(code).unwrap();
+        let name = orient.canonical_transform_name();
+        if code == 1 {
+            assert_eq!(name, None);
+        } else {
+            assert!(
+                names.insert(name.expect("non-identity transform has canonical name")),
+                "duplicate canonical name for EXIF {code}"
+            );
+        }
+    }
+    assert_eq!(names.len(), 7);
+}
+
+#[test]
+fn display_normalized_point_respects_d4_composition_and_preserves_exact_midpoints() {
+    // All 64 (a, b) D4 pairs satisfy b(a(p)) == (a.compose(b))(p).
+    let samples = [(0.125_f64, 0.375_f64), (0.5_f64, 0.5_f64), (0.75, 0.25)];
+    let stored = Size::new(24, 16).unwrap();
+    let pixel_samples = [
+        (13.0_f64, 4.0_f64),
+        (10.0_f64, 8.0_f64),
+        (12.0_f64, 8.0_f64),
+    ];
+    for a_code in 1..=8_u16 {
+        let a = Orientation::from_exif(a_code).unwrap();
+        let mid_size = a.display_size(stored).unwrap();
+        for b_code in 1..=8_u16 {
+            let b = Orientation::from_exif(b_code).unwrap();
+            let composed = a.compose(b);
+            for (sx, sy) in samples {
+                let (mid_x, mid_y) = a.display_normalized_point(sx, sy);
+                let seq = b.display_normalized_point(mid_x, mid_y);
+                let fused = composed.display_normalized_point(sx, sy);
+                assert_eq!(
+                    seq, fused,
+                    "point composition mismatch for EXIF {a_code} then {b_code} at ({sx}, {sy})"
+                );
+            }
+            for (px, py) in pixel_samples {
+                let (mid_x, mid_y) = a.display_pixel_point(px, py, stored);
+                let seq = b.display_pixel_point(mid_x, mid_y, mid_size);
+                let fused = composed.display_pixel_point(px, py, stored);
+                assert_eq!(
+                    seq, fused,
+                    "pixel point composition mismatch for EXIF {a_code} then {b_code} at ({px}, {py})"
+                );
+            }
+        }
+    }
+
+    // Exact midpoint preservation under all 8 D4 transforms (no floating-point drift).
+    for code in 1..=8_u16 {
+        let orient = Orientation::from_exif(code).unwrap();
+        assert_eq!(orient.display_normalized_point(0.5, 0.5), (0.5, 0.5));
+    }
+    // Exact pixel mirror on 24×16 (e.g. rbX=5, rbW=16 -> stored center x=13 -> mirrored x=11).
+    assert_eq!(
+        Orientation::FLOP_HORIZONTAL.display_pixel_point(13.0, 4.0, stored),
+        (11.0, 4.0)
+    );
+}

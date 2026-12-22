@@ -163,6 +163,9 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
         write_extend_options(&mut out, extend);
     }
     let _ = write!(out, ",\"filter\":\"{}\"", filter_name(recipe.filter));
+    if let Some(transform) = recipe.user_orientation().canonical_transform_name() {
+        let _ = write!(out, ",\"geometry_transform\":\"{transform}\"");
+    }
     out.push_str(",\"hdr_policy\":");
     write_hdr_policy(&mut out, recipe.hdr_policy);
     if let Some(ceiling) = recipe.kernel_level_ceiling {
