@@ -372,12 +372,30 @@ impl<'a> BatchPoolState<'a> {
     }
 }
 
+#[cfg(test)]
+type BatchRowHook = dyn Fn(usize, u32) + Send + Sync;
+
 /// Execute a batch of `(source, recipe)` items across a shared worker pool.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn run_recipe_batch(
     engine_threads: usize,
     icc_cache_bytes: Option<usize>,
     items: &[RecipeBatchItem<'_>],
+) -> Vec<Result<RecipeOutput, ProcessingError>> {
+    run_recipe_batch_inner(
+        engine_threads,
+        icc_cache_bytes,
+        items,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_recipe_batch_inner(
+    engine_threads: usize,
+    icc_cache_bytes: Option<usize>,
+    items: &[RecipeBatchItem<'_>],
+    #[cfg(test)] on_row: Option<&BatchRowHook>,
 ) -> Vec<Result<RecipeOutput, ProcessingError>> {
     if items.is_empty() {
         return Vec::new();
@@ -470,6 +488,10 @@ pub(crate) fn run_recipe_batch(
                                     item.recipe(),
                                     #[cfg(feature = "icc")]
                                     Some(icc_cache_ref),
+                                    #[cfg(test)]
+                                    item_idx,
+                                    #[cfg(test)]
+                                    on_row,
                                 )
                             });
                             match result {
@@ -1575,6 +1597,8 @@ fn decode_recipe_batch_item<'a>(
     source: Source<'_>,
     recipe: &'a Recipe,
     #[cfg(feature = "icc")] icc_cache: Option<&crate::cms::IccTableCache>,
+    #[cfg(test)] item_idx: usize,
+    #[cfg(test)] on_row: Option<&BatchRowHook>,
 ) -> Result<DecodeBatchItemOutcome<'a>, ProcessingError> {
     let started = Instant::now();
     recipe.validate()?;
@@ -1609,7 +1633,11 @@ fn decode_recipe_batch_item<'a>(
     control.check()?;
     let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let stored_size = raw_source.info().size;
-    let orientation = raw_source.orientation();
+    let source_orientation = raw_source.orientation();
+    let metadata_stored_size = raw_source.metadata_stored_size();
+    let metadata_orientation = raw_source.metadata_orientation();
+    let user_orientation = recipe.user_orientation();
+    let effective_orientation = source_orientation.compose(user_orientation);
     let needs_metadata_focus = recipe.variants.iter().any(|v| {
         matches!(
             v.crop.kind,
@@ -1620,9 +1648,14 @@ fn decode_recipe_batch_item<'a>(
         )
     });
     let metadata_focus = if needs_metadata_focus {
-        raw_source
-            .xmp_packet(&budget)?
-            .and_then(|xmp| xmp_focus::extract_focus_from_xmp(&xmp, stored_size, orientation))
+        raw_source.xmp_packet(&budget)?.and_then(|xmp| {
+            xmp_focus::extract_focus_from_xmp(
+                &xmp,
+                metadata_stored_size,
+                metadata_orientation,
+                user_orientation,
+            )
+        })
     } else {
         None
     };
@@ -1655,6 +1688,7 @@ fn decode_recipe_batch_item<'a>(
             decode_threads,
             max_input_pixels: recipe.limits.max_input_pixels(),
             pixel_count_override: None,
+            user_orientation,
             profile_policy: recipe.profile_policy,
             hdr_policy: recipe.hdr_policy,
             metadata_policy: recipe.metadata_policy,
@@ -1882,7 +1916,7 @@ fn decode_recipe_batch_item<'a>(
     let stored_probes = unique_crops
         .iter()
         .map(|&crop| {
-            let stored_crop = orientation.stored_rect(crop, stored_size)?;
+            let stored_crop = effective_orientation.stored_rect(crop, stored_size)?;
             Ok((stored_crop, AtomicBool::new(false)))
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -1909,7 +1943,15 @@ fn decode_recipe_batch_item<'a>(
     } else {
         recipe.precision
     };
-    let cached = CachedRegion::decode_once(&mut *actual, union_rect, cache_precision, &budget)?;
+    let cached = CachedRegion::decode_once(
+        &mut *actual,
+        union_rect,
+        cache_precision,
+        &budget,
+        control,
+        #[cfg(test)]
+        on_row.map(|hook| (item_idx, hook)),
+    )?;
     let decode_duration = decode_started.elapsed();
     drop(actual);
     control.check()?;
@@ -2083,7 +2125,11 @@ fn run_recipe_inner(
     control.check()?;
     let budget = MemoryBudget::new(recipe.limits.max_managed_bytes());
     let stored_size = raw_source.info().size;
-    let orientation = raw_source.orientation();
+    let source_orientation = raw_source.orientation();
+    let metadata_stored_size = raw_source.metadata_stored_size();
+    let metadata_orientation = raw_source.metadata_orientation();
+    let user_orientation = recipe.user_orientation();
+    let effective_orientation = source_orientation.compose(user_orientation);
     // Extract XMP focus from the adapter's single metadata walk only if at
     // least one variant requests `Focus::Metadata` (#546). Any owned
     // decompression buffer (such as JXL `brob`) is accounted against `budget`,
@@ -2099,9 +2145,14 @@ fn run_recipe_inner(
         )
     });
     let metadata_focus = if needs_metadata_focus {
-        raw_source
-            .xmp_packet(&budget)?
-            .and_then(|xmp| xmp_focus::extract_focus_from_xmp(&xmp, stored_size, orientation))
+        raw_source.xmp_packet(&budget)?.and_then(|xmp| {
+            xmp_focus::extract_focus_from_xmp(
+                &xmp,
+                metadata_stored_size,
+                metadata_orientation,
+                user_orientation,
+            )
+        })
     } else {
         None
     };
@@ -2137,6 +2188,7 @@ fn run_recipe_inner(
             decode_threads,
             max_input_pixels: recipe.limits.max_input_pixels(),
             pixel_count_override: None,
+            user_orientation,
             profile_policy: recipe.profile_policy,
             hdr_policy: recipe.hdr_policy,
             metadata_policy: recipe.metadata_policy,
@@ -2366,7 +2418,7 @@ fn run_recipe_inner(
         let stored_probes = unique_crops
             .iter()
             .map(|&crop| {
-                let stored_crop = orientation.stored_rect(crop, stored_size)?;
+                let stored_crop = effective_orientation.stored_rect(crop, stored_size)?;
                 Ok((stored_crop, AtomicBool::new(false)))
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -2393,7 +2445,15 @@ fn run_recipe_inner(
         } else {
             recipe.precision
         };
-        let cached = CachedRegion::decode_once(&mut *actual, union_rect, cache_precision, &budget)?;
+        let cached = CachedRegion::decode_once(
+            &mut *actual,
+            union_rect,
+            cache_precision,
+            &budget,
+            control,
+            #[cfg(test)]
+            None,
+        )?;
         let decode_duration = decode_started.elapsed();
         control.check()?;
 
@@ -5306,7 +5366,10 @@ impl CachedRegion {
         region: Rect,
         precision: WorkingPrecision,
         budget: &MemoryBudget,
+        control: ProcessingControl<'_>,
+        #[cfg(test)] on_row: Option<(usize, &BatchRowHook)>,
     ) -> Result<Self, Error> {
+        control.check()?;
         let info = source.info().clone();
         let deferred = match precision {
             WorkingPrecision::F32 => source.defer_conversion(),
@@ -5332,6 +5395,7 @@ impl CachedRegion {
         let mut expected_y = region.y;
         let mut has_non_opaque_alpha = info.layout.has_alpha() && channels != 4;
         let decode_report = source.read_region(region, budget, &mut |y, row| {
+            control.check()?;
             if y != expected_y || y >= region.bottom() {
                 return Err(Error::IncompleteDecoderOutput);
             }
@@ -5369,6 +5433,10 @@ impl CachedRegion {
                     buf.as_mut_slice()[start..end].copy_from_slice(src);
                 }
                 _ => return Err(Error::PixelFormatMismatch),
+            }
+            #[cfg(test)]
+            if let Some((item_idx, hook)) = on_row {
+                hook(item_idx, y);
             }
             Ok(())
         })?;
@@ -5557,5 +5625,258 @@ mod tests {
         let err = read_bounded(&mut oversized, 4, "big.jpg").unwrap_err();
         assert_eq!(err.kind(), ProcessingErrorKind::InputLimitExceeded);
         assert!(err.source().is_none());
+    }
+
+    struct CancelOnLastStoredRowSource {
+        info: crate::decoder::DecoderInfo,
+        token: crate::cancellation::CancellationToken,
+    }
+
+    impl crate::decoder::DecodeSource for CancelOnLastStoredRowSource {
+        fn info(&self) -> &crate::decoder::DecoderInfo {
+            &self.info
+        }
+
+        fn read_region(
+            &mut self,
+            region: Rect,
+            _budget: &MemoryBudget,
+            sink: &mut dyn FnMut(u32, DecodedRow<'_>) -> Result<(), Error>,
+        ) -> Result<DecodeReport, Error> {
+            let row = vec![128_u8; region.width as usize * 3];
+            for y in region.y..region.bottom() {
+                sink(y, DecodedRow::U8(&row))?;
+                if y + 1 == region.bottom() {
+                    // Cancel immediately after the last stored row is accepted,
+                    // right before `OrientedSource` gathers display rows.
+                    self.token.cancel();
+                }
+            }
+            Ok(DecodeReport {
+                requested: region,
+                access: crate::decoder::DecodeAccess::FullFrameFallback,
+                rows: u64::from(region.height),
+                output_sample_bytes: 0,
+                known_full_frame_buffers: 0,
+                peak_engine_managed_bytes: 0,
+                opaque_codec_memory_unbounded: false,
+                engine_buffer_bytes: 0,
+                engine_copied_bytes: 0,
+                work: crate::decoder::CodecWork::region_at_least(region),
+            })
+        }
+    }
+
+    #[test]
+    fn cached_region_aborts_mid_orientation_gather_after_cancellation() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        use crate::cancellation::CancellationToken;
+        use crate::color::AlphaMode;
+        use crate::decoder::{ChannelLayout, DecodeAccess, DecodeSource, DecoderInfo};
+        use crate::orientation::{Orientation, OrientedSource};
+        use crate::pipeline::Rotation;
+
+        // Stored 256×16 rotated 90° CW -> display 16×256 (8 blocks of 32 rows).
+        // With `threads == 2`, `emit_parallel` pre-submits at most `threads + 1 = 3`
+        // blocks before waiting on block 0's row delivery; aborting on row 0
+        // guarantees blocks 3..8 are never submitted (`gathered_blocks <= 3 < 8`).
+        let stored_size = Size::new(256, 16).unwrap();
+        let display_rect = Rect::new(0, 0, 16, 256).unwrap();
+        let info = DecoderInfo {
+            depth: 8,
+            size: stored_size,
+            layout: ChannelLayout::Rgb,
+            sample: SampleType::U8,
+            access: DecodeAccess::FullFrameFallback,
+            alpha: AlphaMode::Opaque,
+            rendered_icc: None,
+            rendered_cicp: Some([1, 13, 0, 1]),
+        };
+
+        for (threads, wrap_outer) in [(1_usize, true), (2_usize, true), (2_usize, false)] {
+            let token = CancellationToken::new();
+            let control = ProcessingControl {
+                token: Some(&token),
+                deadline: None,
+            };
+            let raw = CancelOnLastStoredRowSource {
+                info: info.clone(),
+                token: token.clone(),
+            };
+            let gathered_blocks = Arc::new(AtomicUsize::new(0));
+            let gathered_clone = gathered_blocks.clone();
+            let oriented = OrientedSource::new_with_orientation(
+                control.wrap_source(Box::new(raw)),
+                Orientation::from_rotation(Rotation::Deg90),
+            )
+            .unwrap()
+            .with_threads(threads)
+            .with_gather_block_hook(Arc::new(move |_| {
+                gathered_clone.fetch_add(1, Ordering::Relaxed);
+            }));
+            let mut source: Box<dyn DecodeSource> = if wrap_outer {
+                control.wrap_source(Box::new(oriented))
+            } else {
+                Box::new(oriented)
+            };
+            let budget = MemoryBudget::new(4 * 1024 * 1024);
+            let err = CachedRegion::decode_once(
+                &mut *source,
+                display_rect,
+                WorkingPrecision::F32,
+                &budget,
+                control,
+                None,
+            )
+            .err()
+            .expect("mid-gather cancellation must abort CachedRegion::decode_once");
+            assert_eq!(err, Error::CallerCancelled);
+            assert_eq!(
+                budget.snapshot().live,
+                0,
+                "aborted orientation gather must release all managed buffers (threads={threads}, wrap_outer={wrap_outer})"
+            );
+            assert!(
+                gathered_blocks.load(Ordering::Relaxed) <= 3,
+                "expected mid-gather abort before remaining blocks were submitted (got {} of 8)",
+                gathered_blocks.load(Ordering::Relaxed)
+            );
+        }
+    }
+
+    #[cfg(all(feature = "jpeg-read", feature = "webp-write"))]
+    #[test]
+    fn two_worker_rotated_batch_aborts_in_flight_gather_and_isolates_uncancelled() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+
+        use crate::cancellation::CancellationToken;
+        use crate::pipeline::{InputProfilePolicy, OutputFormat, Rotation};
+        use crate::recipe::{Crop as RecipeCrop, Recipe, RecipeBatchItem, Source};
+
+        // 24×16 JPEG rotated Deg90 -> 16×24 display rows (24 gathered rows per item).
+        let jpeg = include_bytes!("../../tests/fixtures/orientation/jpeg-1.jpg");
+        let token = CancellationToken::new();
+        let cancel_recipe = Recipe::new()
+            .with_rotation(Rotation::Deg90)
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+            .with_cancellation_token(Some(token.clone()))
+            .variant(RecipeCrop::full())
+            .widths([8, 16])
+            .formats([OutputFormat::WebP]);
+        let ok_recipe = Recipe::new()
+            .with_rotation(Rotation::Deg90)
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+            .variant(RecipeCrop::full())
+            .widths([8, 16])
+            .formats([OutputFormat::WebP]);
+        let items = [
+            RecipeBatchItem::new(Source::bytes(jpeg, ImageFormat::Jpeg), &cancel_recipe),
+            RecipeBatchItem::new(Source::bytes(jpeg, ImageFormat::Jpeg), &cancel_recipe),
+            RecipeBatchItem::new(Source::bytes(jpeg, ImageFormat::Jpeg), &ok_recipe),
+        ];
+        let rows_item0 = Arc::new(AtomicUsize::new(0));
+        let rows_item0_hook = rows_item0.clone();
+        let token_hook = token.clone();
+        let hook = move |item_idx: usize, y: u32| {
+            if item_idx == 0 {
+                rows_item0_hook.fetch_add(1, Ordering::Relaxed);
+                if y == 0 {
+                    token_hook.cancel();
+                }
+            }
+        };
+        let results = run_recipe_batch_inner(2, None, &items, Some(&hook));
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            results[0]
+                .as_ref()
+                .expect_err("item 0 must abort mid-gather")
+                .kind(),
+            ProcessingErrorKind::Cancelled
+        );
+        assert_eq!(
+            rows_item0.load(Ordering::Relaxed),
+            1,
+            "item 0 must stop right after row 0 instead of completing all 24 gathered rows"
+        );
+        assert_eq!(
+            results[1]
+                .as_ref()
+                .expect_err("item 1 sharing token must fail Cancelled")
+                .kind(),
+            ProcessingErrorKind::Cancelled
+        );
+        let ok_out = results[2]
+            .as_ref()
+            .expect("uncancelled item 2 must still succeed");
+        assert_eq!(ok_out.targets.len(), 2);
+        assert_eq!((ok_out.targets[0].width, ok_out.targets[0].height), (8, 12));
+        assert_eq!(
+            (ok_out.targets[1].width, ok_out.targets[1].height),
+            (16, 24)
+        );
+    }
+
+    #[cfg(all(feature = "jpeg-read", feature = "webp-write"))]
+    #[test]
+    fn four_worker_rotated_batch_aborts_concurrent_in_flight_workers_at_barrier() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Arc, Barrier};
+
+        use crate::cancellation::CancellationToken;
+        use crate::pipeline::{InputProfilePolicy, OutputFormat, Rotation};
+        use crate::recipe::{Crop as RecipeCrop, Recipe, RecipeBatchItem, Source};
+
+        // Four-worker batch (`max_active_decodes == 2`) with a Barrier
+        // synchronizing two concurrently active decode workers on row 0 before
+        // signalling cancellation: BOTH in-flight workers must abort mid-gather.
+        let jpeg = include_bytes!("../../tests/fixtures/orientation/jpeg-1.jpg");
+        let token = CancellationToken::new();
+        let recipe = Recipe::new()
+            .with_rotation(Rotation::Deg90)
+            .with_profile_policy(InputProfilePolicy::AssumeSrgbIfMissing)
+            .with_cancellation_token(Some(token.clone()))
+            .variant(RecipeCrop::full())
+            .widths([8, 16])
+            .formats([OutputFormat::WebP]);
+        let items = [
+            RecipeBatchItem::new(Source::bytes(jpeg, ImageFormat::Jpeg), &recipe),
+            RecipeBatchItem::new(Source::bytes(jpeg, ImageFormat::Jpeg), &recipe),
+        ];
+        let barrier = Arc::new(Barrier::new(2));
+        let concurrent_rows = Arc::new(AtomicUsize::new(0));
+        let barrier_hook = barrier.clone();
+        let concurrent_rows_hook = concurrent_rows.clone();
+        let token_hook = token.clone();
+        let hook = move |_item_idx: usize, y: u32| {
+            concurrent_rows_hook.fetch_add(1, Ordering::Relaxed);
+            if y == 0 {
+                if barrier_hook.wait().is_leader() {
+                    token_hook.cancel();
+                }
+                // Second barrier guarantees both active workers observe
+                // `cancel()` before either proceeds to row 1.
+                barrier_hook.wait();
+            }
+        };
+        let results = run_recipe_batch_inner(4, None, &items, Some(&hook));
+        assert_eq!(results.len(), 2);
+        for (idx, res) in results.iter().enumerate() {
+            assert_eq!(
+                res.as_ref()
+                    .expect_err("concurrent in-flight worker must abort mid-gather")
+                    .kind(),
+                ProcessingErrorKind::Cancelled,
+                "item {idx} did not abort with Cancelled"
+            );
+        }
+        assert_eq!(
+            concurrent_rows.load(Ordering::Relaxed),
+            2,
+            "each of the 2 concurrently active workers must stop after row 0"
+        );
     }
 }

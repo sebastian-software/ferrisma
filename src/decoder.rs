@@ -361,6 +361,21 @@ pub(crate) trait DecodeSource {
     fn orientation(&self) -> Orientation {
         Orientation::IDENTITY
     }
+    /// Original codestream orientation for mapping stored-coordinate metadata
+    /// (such as IPTC XMP regions) into upright display coordinates.
+    ///
+    /// Equals [`Self::orientation`] for codecs whose decoded samples stay in
+    /// stored order, and carries the codestream's pre-reorientation tag for
+    /// decoders that already emit upright samples (such as JPEG XL).
+    fn metadata_orientation(&self) -> Orientation {
+        self.orientation()
+    }
+    /// Stored (pre-reorientation) pixel dimensions corresponding to
+    /// [`Self::metadata_orientation`], used to convert pixel-unit stored
+    /// metadata (such as IPTC `rbUnit="pixel"`) into normalized coordinates.
+    fn metadata_stored_size(&self) -> Size {
+        self.info().size
+    }
     /// Stop applying this source's per-row conversion and return it; the
     /// caller then applies it to every row before using the row. Called
     /// before `read_region`. `None`, the default, means rows arrive

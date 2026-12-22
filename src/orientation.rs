@@ -17,9 +17,42 @@ use crate::error::Error;
 use crate::geometry::{Rect, Size};
 use crate::memory::{ManagedBuffer, MemoryBudget};
 
-/// One of the eight EXIF orientations. Display pixel `(x, y)` reads the
-/// stored pixel obtained by optionally swapping the axes (`transpose`) and
-/// then mirroring the stored x and/or y coordinate.
+/// Explicit clockwise orthogonal rotation applied after source EXIF/AVIF
+/// auto-orientation and before explicit [`TransformOptions::flip`],
+/// [`TransformOptions::flop`], and cropping
+/// ([ADR-0055](https://github.com/sebastian-software/ferrisma/blob/main/docs/adr/0055-explicit-flip-flop-and-orthogonal-rotation.md)).
+///
+/// ```
+/// use ferrisma::pipeline::{OutputGeometry, Rotation, TransformOptions};
+///
+/// let options = TransformOptions::new(OutputGeometry::Exact { width: 64, height: 64 })
+///     .with_rotation(Rotation::Deg90)
+///     .with_flip(true);
+/// assert_eq!(options.rotation(), Rotation::Deg90);
+/// assert!(options.flip());
+/// assert!(!options.flop());
+/// ```
+///
+/// [`TransformOptions::flip`]: crate::pipeline::TransformOptions::flip
+/// [`TransformOptions::flop`]: crate::pipeline::TransformOptions::flop
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Rotation {
+    /// No rotation (0°, default).
+    #[default]
+    None,
+    /// Rotate 90° clockwise (swaps width and height).
+    Deg90,
+    /// Rotate 180°.
+    Deg180,
+    /// Rotate 270° clockwise (90° counter-clockwise; swaps width and height).
+    Deg270,
+}
+
+/// One of the eight EXIF orientations (elements of the dihedral group `D4`).
+/// Display pixel `(x, y)` reads the stored pixel obtained by optionally
+/// swapping the axes (`transpose`) and then mirroring the stored x and/or y
+/// coordinate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Orientation {
     transpose: bool,
@@ -33,6 +66,113 @@ impl Orientation {
         flip_x: false,
         flip_y: false,
     };
+
+    /// Vertical mirror (top-to-bottom), equivalent to EXIF orientation 4.
+    pub(crate) const FLIP_VERTICAL: Self = Self {
+        transpose: false,
+        flip_x: false,
+        flip_y: true,
+    };
+
+    /// Horizontal mirror (left-to-right), equivalent to EXIF orientation 2.
+    pub(crate) const FLOP_HORIZONTAL: Self = Self {
+        transpose: false,
+        flip_x: true,
+        flip_y: false,
+    };
+
+    /// Clockwise orthogonal rotation as a `D4` group element.
+    pub(crate) const fn from_rotation(rotation: Rotation) -> Self {
+        match rotation {
+            Rotation::None => Self::IDENTITY,
+            Rotation::Deg90 => Self {
+                transpose: true,
+                flip_x: false,
+                flip_y: true,
+            },
+            Rotation::Deg180 => Self {
+                transpose: false,
+                flip_x: true,
+                flip_y: true,
+            },
+            Rotation::Deg270 => Self {
+                transpose: true,
+                flip_x: true,
+                flip_y: false,
+            },
+        }
+    }
+
+    /// Compose two orthogonal transforms in `D4`: applies `self` first, then
+    /// `next`.
+    ///
+    /// Because `Orientation` pulls a display coordinate back to its stored
+    /// coordinate (optional axis swap followed by optional coordinate mirrors),
+    /// applying `self` then `next` pulls back through `next` and then `self`,
+    /// fusing both transforms into a single `D4` element so `OrientedSource`
+    /// runs at most one materialization pass (ADR-0055).
+    pub(crate) const fn compose(self, next: Self) -> Self {
+        if self.transpose {
+            Self {
+                transpose: !next.transpose,
+                flip_x: self.flip_x ^ next.flip_y,
+                flip_y: self.flip_y ^ next.flip_x,
+            }
+        } else {
+            Self {
+                transpose: next.transpose,
+                flip_x: self.flip_x ^ next.flip_x,
+                flip_y: self.flip_y ^ next.flip_y,
+            }
+        }
+    }
+
+    /// The `D4` group inverse of `self`: `self.compose(self.inverse()) == IDENTITY`.
+    #[cfg(test)]
+    pub(crate) const fn inverse(self) -> Self {
+        if self.transpose {
+            Self {
+                transpose: true,
+                flip_x: self.flip_y,
+                flip_y: self.flip_x,
+            }
+        } else {
+            self
+        }
+    }
+
+    /// Canonical user-requested orthogonal transform in `D4` (ADR-0055):
+    /// applies clockwise `rotation` first, then vertical `flip`, then
+    /// horizontal `flop` (`flip` and `flop` commute).
+    pub(crate) const fn from_user_transform(
+        rotation: Rotation,
+        flip_vertical: bool,
+        flop_horizontal: bool,
+    ) -> Self {
+        let mut out = Self::from_rotation(rotation);
+        if flip_vertical {
+            out = out.compose(Self::FLIP_VERTICAL);
+        }
+        if flop_horizontal {
+            out = out.compose(Self::FLOP_HORIZONTAL);
+        }
+        out
+    }
+
+    /// Canonical `D4` name for [`crate::recipe::Recipe::canonical_json`], or
+    /// `None` when the transform reduces to identity (e.g. `Deg180 + flip + flop`).
+    pub(crate) const fn canonical_transform_name(self) -> Option<&'static str> {
+        match (self.transpose, self.flip_x, self.flip_y) {
+            (false, false, false) => None,
+            (false, true, false) => Some("flop"),
+            (false, true, true) => Some("rotate-180"),
+            (false, false, true) => Some("flip"),
+            (true, false, false) => Some("rotate-90-flop"),
+            (true, false, true) => Some("rotate-90"),
+            (true, true, true) => Some("rotate-270-flop"),
+            (true, true, false) => Some("rotate-270"),
+        }
+    }
 
     /// EXIF/TIFF `Orientation` values 1–8; anything else is not an orientation.
     pub(crate) fn from_exif(value: u16) -> Option<Self> {
@@ -76,12 +216,8 @@ impl Orientation {
         Self::from_exif(exif)
     }
 
-    #[cfg_attr(
-        not(feature = "avif-write"),
-        allow(dead_code, reason = "used by the facade")
-    )]
-    pub(crate) fn is_identity(self) -> bool {
-        self == Self::IDENTITY
+    pub(crate) const fn is_identity(self) -> bool {
+        !self.transpose && !self.flip_x && !self.flip_y
     }
 
     /// True for EXIF orientation 2 (`flip_x` only), which can stream row by
@@ -97,6 +233,50 @@ impl Orientation {
         } else {
             Ok(stored)
         }
+    }
+
+    /// Map a normalized `[0, 1]` point `(sx, sy)` in stored coordinates to
+    /// upright display coordinates (consistent with
+    /// [`Self::display_normalized_region`]).
+    ///
+    /// Transforming a region's center directly in `f64` avoids floating-point
+    /// drift from reconstructing `x + width * 0.5` after subtracting and
+    /// re-adding half the width under a mirror (for example
+    /// `1.0_f64 - 0.5_f64 == 0.5_f64` exactly).
+    pub(crate) fn display_normalized_point(self, sx: f64, sy: f64) -> (f64, f64) {
+        let x = if self.flip_x {
+            (1.0 - sx).clamp(0.0, 1.0)
+        } else {
+            sx.clamp(0.0, 1.0)
+        };
+        let y = if self.flip_y {
+            (1.0 - sy).clamp(0.0, 1.0)
+        } else {
+            sy.clamp(0.0, 1.0)
+        };
+        if self.transpose { (y, x) } else { (x, y) }
+    }
+
+    /// Map a point `(sx, sy)` in stored pixel coordinates (`[0, stored.width] ×
+    /// [0, stored.height]`) to post-transform display pixel coordinates.
+    ///
+    /// Computing mirrors directly in pixel space avoids rounding errors from
+    /// normalizing by non-power-of-two dimensions and multiplying back during
+    /// crop placement (for example IPTC `rbUnit="pixel"` on a 24×16 image).
+    pub(crate) fn display_pixel_point(self, sx: f64, sy: f64, stored: Size) -> (f64, f64) {
+        let sw = f64::from(stored.width);
+        let sh = f64::from(stored.height);
+        let x = if self.flip_x {
+            (sw - sx).clamp(0.0, sw)
+        } else {
+            sx.clamp(0.0, sw)
+        };
+        let y = if self.flip_y {
+            (sh - sy).clamp(0.0, sh)
+        } else {
+            sy.clamp(0.0, sh)
+        };
+        if self.transpose { (y, x) } else { (x, y) }
     }
 
     /// Map a normalized `[0, 1]` rectangle in stored coordinates to upright
@@ -167,8 +347,22 @@ pub(crate) struct OrientedSource<'a> {
 }
 
 impl<'a> OrientedSource<'a> {
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "convenience constructor for tests")
+    )]
     pub(crate) fn new(source: Box<dyn DecodeSource + 'a>) -> Result<Self, Error> {
         let orientation = source.orientation();
+        Self::new_with_orientation(source, orientation)
+    }
+
+    /// Wrap `source` with an explicit fused `orientation` (e.g., source
+    /// EXIF/AVIF orientation composed with user-requested `rotate`/`flip`/`flop`,
+    /// ADR-0055).
+    pub(crate) fn new_with_orientation(
+        source: Box<dyn DecodeSource + 'a>,
+        orientation: Orientation,
+    ) -> Result<Self, Error> {
         let mut info = source.info().clone();
         info.size = orientation.display_size(info.size)?;
         Ok(Self {

@@ -9,14 +9,28 @@
 use crate::geometry::Size;
 use crate::orientation::Orientation;
 
+/// Transformed focus center in post-transform display coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FocusCenter {
+    /// Normalized `[0.0, 1.0]` center computed directly in `f64` from the
+    /// source center so symmetric mirroring (e.g. `0.5 -> 0.5`) avoids
+    /// floating-point drift.
+    Normalized { x: f64, y: f64 },
+    /// Exact pixel-space center in post-transform display coordinates (used
+    /// for IPTC `rbUnit="pixel"` so mirroring never loses precision through
+    /// dividing and multiplying back by image dimensions).
+    DisplayPixels { x: f64, y: f64 },
+}
+
 /// A normalized `[0, 1]` focus region extracted from image XMP metadata,
-/// expressed in upright display coordinates (`top-left` origin).
+/// expressed in post-transform display coordinates (`top-left` origin).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MetadataFocus {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    pub center: FocusCenter,
     pub source: MetadataFocusSource,
 }
 
@@ -27,30 +41,36 @@ pub(crate) enum MetadataFocusSource {
 }
 
 /// Extract a focus region from raw XMP metadata bytes supplied by a decoder
-/// adapter's single metadata walk (#546).
+/// adapter's single metadata walk (#546), mapped into the post-transform
+/// display coordinate system after applying `source_orientation` (EXIF/AVIF)
+/// followed by `user_orientation` (`rotate`/`flip`/`flop`, ADR-0055).
 ///
 /// Order of preference (ADR-0045 decision 4):
-/// 1. IPTC Image Region (`Iptc4xmpExt:RegionBoundary`)
-/// 2. MWG Region (`mwg-rs:RegionList`, preferring `Face` / `Focus` over other types)
+/// 1. IPTC Image Region (`Iptc4xmpExt:RegionBoundary`, stored coordinates)
+/// 2. MWG Region (`mwg-rs:RegionList`, EXIF-upright display coordinates,
+///    preferring `Face` / `Focus` over other types)
 pub(crate) fn extract_focus_from_xmp(
     xmp_bytes: &[u8],
     stored_size: Size,
-    orientation: Orientation,
+    source_orientation: Orientation,
+    user_orientation: Orientation,
 ) -> Option<MetadataFocus> {
     let xmp = std::str::from_utf8(xmp_bytes).ok()?;
-    parse_xmp_focus(xmp, stored_size, orientation)
+    parse_xmp_focus(xmp, stored_size, source_orientation, user_orientation)
 }
 
 /// Parse IPTC Image Region or MWG Region from an XMP XML string.
 pub(crate) fn parse_xmp_focus(
     xmp: &str,
     stored_size: Size,
-    orientation: Orientation,
+    source_orientation: Orientation,
+    user_orientation: Orientation,
 ) -> Option<MetadataFocus> {
-    if let Some(iptc) = parse_iptc_region(xmp, stored_size, orientation) {
+    let effective_orientation = source_orientation.compose(user_orientation);
+    if let Some(iptc) = parse_iptc_region(xmp, stored_size, effective_orientation) {
         return Some(iptc);
     }
-    parse_mwg_region(xmp)
+    parse_mwg_region(xmp, user_orientation)
 }
 
 const IPTC_BLOCK_CAP_BYTES: usize = 2048;
@@ -152,21 +172,36 @@ fn parse_iptc_boundary_block(
         return None;
     }
     let unit = xml_field(block, "rbUnit")?;
-    let x: f32 = xml_field(block, "rbX")?.parse().ok()?;
-    let y: f32 = xml_field(block, "rbY")?.parse().ok()?;
-    let w: f32 = xml_field(block, "rbW")?.parse().ok()?;
-    let h: f32 = xml_field(block, "rbH")?.parse().ok()?;
-    let (nx, ny, nw, nh) = if unit.eq_ignore_ascii_case("relative") {
-        (x, y, w, h)
+    let x: f64 = xml_field(block, "rbX")?.parse().ok()?;
+    let y: f64 = xml_field(block, "rbY")?.parse().ok()?;
+    let w: f64 = xml_field(block, "rbW")?.parse().ok()?;
+    let h: f64 = xml_field(block, "rbH")?.parse().ok()?;
+    let (nx, ny, nw, nh, center) = if unit.eq_ignore_ascii_case("relative") {
+        let (rx, ry, rw, rh) = validate_normalized_region_f64(x, y, w, h)?;
+        let horiz_center = rx + rw * 0.5;
+        let vert_center = ry + rh * 0.5;
+        let (cx, cy) = orientation.display_normalized_point(horiz_center, vert_center);
+        #[allow(clippy::cast_possible_truncation)]
+        let (fx, fy, fw, fh) = (rx as f32, ry as f32, rw as f32, rh as f32);
+        (fx, fy, fw, fh, FocusCenter::Normalized { x: cx, y: cy })
     } else if unit.eq_ignore_ascii_case("pixel") {
-        #[allow(clippy::cast_precision_loss)]
-        let sw = stored_size.width as f32;
-        #[allow(clippy::cast_precision_loss)]
-        let sh = stored_size.height as f32;
+        let sw = f64::from(stored_size.width);
+        let sh = f64::from(stored_size.height);
         if sw <= 0.0 || sh <= 0.0 {
             return None;
         }
-        (x / sw, y / sh, w / sw, h / sh)
+        let (px, py, pw, ph) = validate_pixel_region_f64(x, y, w, h, sw, sh)?;
+        let horiz_center = px + pw * 0.5;
+        let vert_center = py + ph * 0.5;
+        let (cx, cy) = orientation.display_pixel_point(horiz_center, vert_center, stored_size);
+        #[allow(clippy::cast_possible_truncation)]
+        let (fx, fy, fw, fh) = (
+            (px / sw) as f32,
+            (py / sh) as f32,
+            (pw / sw) as f32,
+            (ph / sh) as f32,
+        );
+        (fx, fy, fw, fh, FocusCenter::DisplayPixels { x: cx, y: cy })
     } else {
         return None;
     };
@@ -177,13 +212,18 @@ fn parse_iptc_boundary_block(
         y: dy,
         width: dw,
         height: dh,
+        center,
         source: MetadataFocusSource::Iptc,
     })
 }
 
 /// Parse MWG Regions (`mwg-rs:RegionList`, `stArea:x/y/w/h` center-based
 /// normalized coordinates). Prefers `Face` or `Focus` entries over other types.
-fn parse_mwg_region(xmp: &str) -> Option<MetadataFocus> {
+///
+/// MWG regions are defined in EXIF-oriented (upright) display coordinates, so
+/// any explicit user transform (`user_orientation`, ADR-0055) is applied to
+/// map the region into the final post-transform display frame.
+fn parse_mwg_region(xmp: &str, user_orientation: Orientation) -> Option<MetadataFocus> {
     const LI_OPEN: &str = "<rdf:li";
     const LI_CLOSE: &str = "</rdf:li>";
 
@@ -203,7 +243,25 @@ fn parse_mwg_region(xmp: &str) -> Option<MetadataFocus> {
             .find(LI_CLOSE)
             .map_or(window.len(), |i| i + LI_CLOSE.len());
         let item = &window[..li_end];
-        if let Some((region, preferred)) = parse_mwg_item(item) {
+        if let Some((mut region, preferred)) = parse_mwg_item(item) {
+            let (dx, dy, dw, dh) = user_orientation.display_normalized_region(
+                region.x,
+                region.y,
+                region.width,
+                region.height,
+            );
+            let FocusCenter::Normalized { x: cx, y: cy } = region.center else {
+                unreachable!("MWG focus always produces a normalized center");
+            };
+            let (center_x, center_y) = user_orientation.display_normalized_point(cx, cy);
+            region.x = dx;
+            region.y = dy;
+            region.width = dw;
+            region.height = dh;
+            region.center = FocusCenter::Normalized {
+                x: center_x,
+                y: center_y,
+            };
             if preferred {
                 return Some(region);
             }
@@ -222,19 +280,26 @@ fn parse_mwg_item(item: &str) -> Option<(MetadataFocus, bool)> {
     {
         return None;
     }
-    let cx: f32 = xml_field(item, "x")?.parse().ok()?;
-    let cy: f32 = xml_field(item, "y")?.parse().ok()?;
-    let w: f32 = xml_field(item, "w")?.parse().ok()?;
-    let h: f32 = xml_field(item, "h")?.parse().ok()?;
+    let cx: f64 = xml_field(item, "x")?.parse().ok()?;
+    let cy: f64 = xml_field(item, "y")?.parse().ok()?;
+    let w: f64 = xml_field(item, "w")?.parse().ok()?;
+    let h: f64 = xml_field(item, "h")?.parse().ok()?;
     if !cx.is_finite() || !cy.is_finite() || !w.is_finite() || !h.is_finite() {
         return None;
     }
     if w <= 0.0 || h <= 0.0 || w > 1.0 || h > 1.0 {
         return None;
     }
-    let x = (cx - w * 0.5).clamp(0.0, 1.0 - w);
-    let y = (cy - h * 0.5).clamp(0.0, 1.0 - h);
-    let (x, y, w, h) = validate_normalized_region(x, y, w, h)?;
+    let half_w = w * 0.5;
+    let half_h = h * 0.5;
+    let center_x = cx.clamp(half_w, 1.0 - half_w);
+    let center_y = cy.clamp(half_h, 1.0 - half_h);
+    #[allow(clippy::cast_possible_truncation)]
+    let x = ((cx - half_w).clamp(0.0, 1.0 - w)) as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let y = ((cy - half_h).clamp(0.0, 1.0 - h)) as f32;
+    #[allow(clippy::cast_possible_truncation)]
+    let (x, y, w, h) = validate_normalized_region(x, y, w as f32, h as f32)?;
     let preferred = xml_field(item, "Type")
         .is_none_or(|ty| ty.eq_ignore_ascii_case("Face") || ty.eq_ignore_ascii_case("Focus"));
     Some((
@@ -243,10 +308,51 @@ fn parse_mwg_item(item: &str) -> Option<(MetadataFocus, bool)> {
             y,
             width: w,
             height: h,
+            center: FocusCenter::Normalized {
+                x: center_x,
+                y: center_y,
+            },
             source: MetadataFocusSource::Mwg,
         },
         preferred,
     ))
+}
+
+fn validate_normalized_region_f64(x: f64, y: f64, w: f64, h: f64) -> Option<(f64, f64, f64, f64)> {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+        return None;
+    }
+    if x < 0.0 || y < 0.0 || w <= 0.0 || h <= 0.0 || x + w > 1.0001 || y + h > 1.0001 {
+        return None;
+    }
+    let w = w.min(1.0 - x);
+    let h = h.min(1.0 - y);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some((x, y, w, h))
+}
+
+fn validate_pixel_region_f64(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    sw: f64,
+    sh: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+        return None;
+    }
+    if x < 0.0 || y < 0.0 || w <= 0.0 || h <= 0.0 || x + w > sw * 1.0001 || y + h > sh * 1.0001 {
+        return None;
+    }
+    let w = w.min(sw - x);
+    let h = h.min(sh - y);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some((x, y, w, h))
 }
 
 fn validate_normalized_region(x: f32, y: f32, w: f32, h: f32) -> Option<(f32, f32, f32, f32)> {
@@ -342,8 +448,13 @@ mod tests {
             </rdf:Description>
           </rdf:RDF>
         </x:xmpmeta>"#;
-        let focus = parse_xmp_focus(xmp, Size::new(1000, 500).unwrap(), Orientation::IDENTITY)
-            .expect("IPTC focus");
+        let focus = parse_xmp_focus(
+            xmp,
+            Size::new(1000, 500).unwrap(),
+            Orientation::IDENTITY,
+            Orientation::IDENTITY,
+        )
+        .expect("IPTC focus");
         assert_eq!(focus.source, MetadataFocusSource::Iptc);
         assert!((focus.x - 0.2).abs() < 1e-6);
         assert!((focus.y - 0.1).abs() < 1e-6);
@@ -372,8 +483,13 @@ mod tests {
             </rdf:Description>
           </rdf:RDF>
         </x:xmpmeta>"#;
-        let focus = parse_xmp_focus(xmp, Size::new(800, 600).unwrap(), Orientation::IDENTITY)
-            .expect("MWG focus");
+        let focus = parse_xmp_focus(
+            xmp,
+            Size::new(800, 600).unwrap(),
+            Orientation::IDENTITY,
+            Orientation::IDENTITY,
+        )
+        .expect("MWG focus");
         assert_eq!(focus.source, MetadataFocusSource::Mwg);
         assert!((focus.x - 0.6).abs() < 1e-6);
         assert!((focus.y - 0.2).abs() < 1e-6);
@@ -402,6 +518,7 @@ mod tests {
             metadata.xmp.expect("JPEG XMP packet"),
             Size::new(400, 400).unwrap(),
             Orientation::IDENTITY,
+            Orientation::IDENTITY,
         )
         .expect("JPEG XMP focus");
         assert_eq!(focus.source, MetadataFocusSource::Mwg);
@@ -428,6 +545,7 @@ mod tests {
         let focus = super::extract_focus_from_xmp(
             metadata.xmp.expect("WebP XMP packet"),
             Size::new(400, 400).unwrap(),
+            Orientation::IDENTITY,
             Orientation::IDENTITY,
         )
         .expect("WebP XMP focus");
@@ -489,7 +607,10 @@ mod tests {
                     "</Iptc4xmpExt:Name></Iptc4xmpExt:RegionBoundary>",
                 );
                 let xmp = format!("<x:xmpmeta><Iptc4xmpExt:{body}</x:xmpmeta>");
-                assert_eq!(parse_xmp_focus(&xmp, size, Orientation::IDENTITY), None);
+                assert_eq!(
+                    parse_xmp_focus(&xmp, size, Orientation::IDENTITY, Orientation::IDENTITY),
+                    None
+                );
 
                 // Polygon region followed by a long localized Name whose multi-byte
                 // char straddles byte 2048 from the closing `RegionBoundary` tag.
@@ -506,7 +627,12 @@ mod tests {
                      </rdf:Description></rdf:RDF></x:xmpmeta>"
                 );
                 assert_eq!(
-                    parse_xmp_focus(&xmp_polygon, size, Orientation::IDENTITY),
+                    parse_xmp_focus(
+                        &xmp_polygon,
+                        size,
+                        Orientation::IDENTITY,
+                        Orientation::IDENTITY,
+                    ),
                     None
                 );
             }
@@ -536,7 +662,8 @@ mod tests {
             </rdf:Description>
           </rdf:RDF>
         </x:xmpmeta>"#;
-        let focus = parse_xmp_focus(xmp, size, Orientation::IDENTITY).expect("valid second IPTC");
+        let focus = parse_xmp_focus(xmp, size, Orientation::IDENTITY, Orientation::IDENTITY)
+            .expect("valid second IPTC");
         assert_eq!(focus.source, MetadataFocusSource::Iptc);
         assert!((focus.x - 0.5).abs() < 1e-6);
         assert!((focus.y - 0.25).abs() < 1e-6);
@@ -561,8 +688,8 @@ mod tests {
             </rdf:Description>
           </rdf:RDF>
         </x:xmpmeta>"#;
-        let focus =
-            parse_xmp_focus(xmp, size, Orientation::IDENTITY).expect("element-form IPTC focus");
+        let focus = parse_xmp_focus(xmp, size, Orientation::IDENTITY, Orientation::IDENTITY)
+            .expect("element-form IPTC focus");
         assert_eq!(focus.source, MetadataFocusSource::Iptc);
         assert!((focus.x - 0.2).abs() < 1e-6);
         assert!((focus.y - 0.2).abs() < 1e-6);
@@ -584,7 +711,10 @@ mod tests {
                     "</mwg-rs:Name></rdf:li></rdf:Bag>",
                 );
                 let xmp = format!("<x:xmpmeta><mwg-rs:{body}</x:xmpmeta>");
-                assert_eq!(parse_xmp_focus(&xmp, size, Orientation::IDENTITY), None);
+                assert_eq!(
+                    parse_xmp_focus(&xmp, size, Orientation::IDENTITY, Orientation::IDENTITY),
+                    None
+                );
 
                 // Valid MWG region early in an unclosed RegionList whose tail
                 // straddles byte 65536 still parses cleanly.
@@ -596,8 +726,13 @@ mod tests {
                     "</mwg-rs:Name></rdf:li></rdf:Bag>",
                 );
                 let xmp_valid = format!("<x:xmpmeta><mwg-rs:{body_with_face}</x:xmpmeta>");
-                let focus = parse_xmp_focus(&xmp_valid, size, Orientation::IDENTITY)
-                    .expect("valid Face before 65536 cap");
+                let focus = parse_xmp_focus(
+                    &xmp_valid,
+                    size,
+                    Orientation::IDENTITY,
+                    Orientation::IDENTITY,
+                )
+                .expect("valid Face before 65536 cap");
                 assert_eq!(focus.source, MetadataFocusSource::Mwg);
                 assert!((focus.x - 0.4).abs() < 1e-6);
             }
@@ -623,8 +758,13 @@ mod tests {
                      <mwg-rs:Area stArea:x=\"0.7\" stArea:y=\"0.3\" stArea:w=\"0.2\" stArea:h=\"0.2\"/>\
                      </rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"
                 );
-                let focus = parse_xmp_focus(&xmp_closed, size, Orientation::IDENTITY)
-                    .expect("second Face item still parses after oversized first item");
+                let focus = parse_xmp_focus(
+                    &xmp_closed,
+                    size,
+                    Orientation::IDENTITY,
+                    Orientation::IDENTITY,
+                )
+                .expect("second Face item still parses after oversized first item");
                 assert_eq!(focus.source, MetadataFocusSource::Mwg);
                 assert!((focus.x - 0.6).abs() < 1e-6);
 
@@ -635,10 +775,182 @@ mod tests {
                     "<x:xmpmeta><mwg-rs:RegionList><rdf:Bag>{unclosed_li}</rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"
                 );
                 assert_eq!(
-                    parse_xmp_focus(&xmp_unclosed, size, Orientation::IDENTITY),
+                    parse_xmp_focus(
+                        &xmp_unclosed,
+                        size,
+                        Orientation::IDENTITY,
+                        Orientation::IDENTITY,
+                    ),
                     None
                 );
             }
+        }
+    }
+
+    #[test]
+    fn iptc_and_mwg_regions_transform_through_user_geometry_transform() {
+        use crate::pipeline::Rotation;
+
+        let size = Size::new(1000, 500).unwrap();
+        // IPTC region in stored coordinates at top-left (0.1, 0.2, 0.2, 0.3).
+        // With EXIF 6 (90 CW) + user Deg270 (270 CW), the fused transform is
+        // Identity, so the region stays at (0.1, 0.2, 0.2, 0.3).
+        let iptc_xmp = r#"
+        <x:xmpmeta><rdf:RDF><rdf:Description>
+          <Iptc4xmpExt:RegionBoundary Iptc4xmpExt:rbShape="rectangle" Iptc4xmpExt:rbUnit="relative"
+            Iptc4xmpExt:rbX="0.1" Iptc4xmpExt:rbY="0.2" Iptc4xmpExt:rbW="0.2" Iptc4xmpExt:rbH="0.3"/>
+        </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let cancelled = parse_xmp_focus(
+            iptc_xmp,
+            size,
+            Orientation::from_exif(6).unwrap(),
+            Orientation::from_rotation(Rotation::Deg270),
+        )
+        .expect("cancelled IPTC focus");
+        assert!((cancelled.x - 0.1).abs() < 1e-6);
+        assert!((cancelled.y - 0.2).abs() < 1e-6);
+        assert!((cancelled.width - 0.2).abs() < 1e-6);
+        assert!((cancelled.height - 0.3).abs() < 1e-6);
+
+        // MWG region in EXIF-upright coordinates centered at (0.2, 0.2), size (0.2, 0.2)
+        // -> box (0.1, 0.1, 0.2, 0.2) in top-left.
+        // After user Deg90 (90 CW), top-left moves to top-right (0.7, 0.1, 0.2, 0.2).
+        let mwg_xmp = r#"
+        <x:xmpmeta><mwg-rs:RegionList><rdf:Bag><rdf:li>
+          <mwg-rs:Type>Face</mwg-rs:Type>
+          <mwg-rs:Area stArea:x="0.2" stArea:y="0.2" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/>
+        </rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"#;
+        let rotated = parse_xmp_focus(
+            mwg_xmp,
+            size,
+            Orientation::from_exif(6).unwrap(),
+            Orientation::from_rotation(Rotation::Deg90),
+        )
+        .expect("rotated MWG focus");
+        assert_eq!(rotated.source, MetadataFocusSource::Mwg);
+        assert!((rotated.x - 0.7).abs() < 1e-6);
+        assert!((rotated.y - 0.1).abs() < 1e-6);
+        assert!((rotated.width - 0.2).abs() < 1e-6);
+        assert!((rotated.height - 0.2).abs() < 1e-6);
+        let super::FocusCenter::Normalized { x: cx, y: cy } = rotated.center else {
+            panic!("expected normalized MWG center");
+        };
+        assert!((cx - 0.8).abs() < 1e-12);
+        assert!((cy - 0.2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn centered_mwg_region_preserves_exact_midpoint_under_mirrors_and_rotations() {
+        use crate::pipeline::Rotation;
+
+        // Regression test: an MWG region centered at x=0.5, w=0.3 has
+        // top-left x = 0.35_f32; reconstructing center via (1.0 - 0.35 - 0.3) + 0.15
+        // gave 0.49999997_f32 and shifted an 8px crop on a 16px image from x=4 to x=3.
+        let mwg_xmp = r#"
+        <x:xmpmeta><mwg-rs:RegionList><rdf:Bag><rdf:li>
+          <mwg-rs:Type>Face</mwg-rs:Type>
+          <mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.3" stArea:h="0.3" stArea:unit="normalized"/>
+        </rdf:li></rdf:Bag></mwg-rs:RegionList></x:xmpmeta>"#;
+        let size = Size::new(16, 8).unwrap();
+        for (rotation, flip_v, flop_h) in [
+            (Rotation::None, false, false),
+            (Rotation::None, false, true),
+            (Rotation::None, true, false),
+            (Rotation::Deg180, false, false),
+            (Rotation::Deg90, false, false),
+            (Rotation::Deg270, false, false),
+        ] {
+            let user_orient = Orientation::from_user_transform(rotation, flip_v, flop_h);
+            let focus = parse_xmp_focus(mwg_xmp, size, Orientation::IDENTITY, user_orient)
+                .expect("centered MWG focus");
+            assert_eq!(focus.source, MetadataFocusSource::Mwg);
+            assert_eq!(
+                focus.center,
+                super::FocusCenter::Normalized { x: 0.5, y: 0.5 },
+                "exact center drifted for rot={rotation:?}, flip={flip_v}, flop={flop_h}"
+            );
+        }
+    }
+
+    #[test]
+    fn iptc_pixel_region_preserves_exact_mirrored_center_for_every_integer_offset() {
+        use crate::pipeline::Rotation;
+
+        // Regression test: on a 24×16 image with IPTC rbUnit="pixel",
+        // rbX=5, rbW=16 (or rbX=2, rbW=16) under flop, normalizing by 24 and
+        // multiplying back loses precision and floors to x-1.
+        let size = Size::new(24, 16).unwrap();
+        for rb_x in 0..=8_u32 {
+            let xmp = format!(
+                r#"<x:xmpmeta><rdf:RDF><rdf:Description>
+                  <Iptc4xmpExt:RegionBoundary Iptc4xmpExt:rbShape="rectangle" Iptc4xmpExt:rbUnit="pixel"
+                    Iptc4xmpExt:rbX="{rb_x}" Iptc4xmpExt:rbY="2" Iptc4xmpExt:rbW="16" Iptc4xmpExt:rbH="4"/>
+                </rdf:Description></rdf:RDF></x:xmpmeta>"#
+            );
+            let stored_cx = f64::from(rb_x) + 8.0;
+            let mirrored_cx = 24.0 - stored_cx;
+
+            let horiz_mirror = parse_xmp_focus(
+                &xmp,
+                size,
+                Orientation::IDENTITY,
+                Orientation::FLOP_HORIZONTAL,
+            )
+            .expect("flopped IPTC pixel focus");
+            assert_eq!(
+                horiz_mirror.center,
+                super::FocusCenter::DisplayPixels {
+                    x: mirrored_cx,
+                    y: 4.0,
+                },
+                "exact pixel center drifted under flop for rbX={rb_x}"
+            );
+
+            let vert_mirror = parse_xmp_focus(
+                &xmp,
+                size,
+                Orientation::IDENTITY,
+                Orientation::FLIP_VERTICAL,
+            )
+            .expect("flipped IPTC pixel focus");
+            assert_eq!(
+                vert_mirror.center,
+                super::FocusCenter::DisplayPixels {
+                    x: stored_cx,
+                    y: 12.0,
+                },
+                "exact pixel center drifted under flip for rbX={rb_x}"
+            );
+
+            let rot90 = parse_xmp_focus(
+                &xmp,
+                size,
+                Orientation::IDENTITY,
+                Orientation::from_rotation(Rotation::Deg90),
+            )
+            .expect("Deg90 IPTC pixel focus");
+            assert_eq!(
+                rot90.center,
+                super::FocusCenter::DisplayPixels {
+                    x: 12.0,
+                    y: stored_cx,
+                }
+            );
+
+            let rot270 = parse_xmp_focus(
+                &xmp,
+                size,
+                Orientation::IDENTITY,
+                Orientation::from_rotation(Rotation::Deg270),
+            )
+            .expect("Deg270 IPTC pixel focus");
+            assert_eq!(
+                rot270.center,
+                super::FocusCenter::DisplayPixels {
+                    x: 4.0,
+                    y: mirrored_cx,
+                }
+            );
         }
     }
 }

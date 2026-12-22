@@ -37,12 +37,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::geometry::{Rect, Size};
+use crate::orientation::Orientation;
 use crate::pipeline::{
     AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, CompositeLayer, DecoderWork,
     ExtendOptions, FlattenOptions, HdrPolicy, ImageFormat, InputProfilePolicy, JpegOptions,
     JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat,
     PngCompression, PngOptions, ProcessingError, ProcessingErrorKind, ProcessingReport,
-    ResizeFilter, SharpenOptions, TransformOptions, WebpLossless, WebpLossy, WebpOptions,
+    ResizeFilter, Rotation, SharpenOptions, TransformOptions, WebpLossless, WebpLossy, WebpOptions,
     WorkingPrecision,
 };
 
@@ -64,7 +65,7 @@ pub fn __fuzz_parse_xmp_focus(
     let size = Size::new(stored_width, stored_height).ok()?;
     let orientation = crate::orientation::Orientation::from_exif(exif_orientation)
         .unwrap_or(crate::orientation::Orientation::IDENTITY);
-    let focus = xmp_focus::parse_xmp_focus(xmp, size, orientation)?;
+    let focus = xmp_focus::parse_xmp_focus(xmp, size, orientation, Orientation::IDENTITY)?;
     Some((focus.x, focus.y, focus.width, focus.height))
 }
 
@@ -169,8 +170,12 @@ impl<'a> RecipeBatchItem<'a> {
 
 /// Focus specification for aspect-ratio crops ([`Crop::aspect`], ADR-0045 decision 4).
 ///
-/// Normalized coordinates use top-left origin `(0.0, 0.0)` to bottom-right
-/// `(1.0, 1.0)` in upright display coordinates.
+/// Explicit normalized coordinates ([`Focus::Point`] and [`Focus::Region`]) use
+/// top-left origin `(0.0, 0.0)` to bottom-right `(1.0, 1.0)` in post-transform
+/// display coordinates (after source auto-orientation and any explicit
+/// [`Recipe::with_rotation`], [`Recipe::with_flip`], or [`Recipe::with_flop`],
+/// ADR-0055). [`Focus::Metadata`] automatically transforms IPTC and MWG XMP
+/// regions into the same post-transform display coordinate system.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum Focus {
@@ -261,7 +266,8 @@ impl Default for Crop {
 }
 
 impl Crop {
-    /// Use the full upright source image without cropping.
+    /// Use the full post-transform display image without cropping (after
+    /// source auto-orientation and any explicit rotation, flip, or flop).
     #[must_use]
     pub fn full() -> Self {
         Self {
@@ -270,8 +276,8 @@ impl Crop {
     }
 
     /// Compute the largest rectangle of aspect ratio `width : height` that
-    /// fits inside the upright source image, placed around its [`Focus`]
-    /// (default [`Focus::Center`]).
+    /// fits inside the post-transform display image, placed around its
+    /// [`Focus`] (default [`Focus::Center`]).
     #[must_use]
     pub fn aspect(width: u32, height: u32) -> Self {
         Self {
@@ -283,7 +289,9 @@ impl Crop {
         }
     }
 
-    /// Explicit crop rectangle in upright display pixel coordinates.
+    /// Explicit crop rectangle in post-transform display pixel coordinates
+    /// (after source auto-orientation and any explicit rotation, flip, or
+    /// flop, ADR-0055).
     #[must_use]
     pub fn rect(x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
@@ -1049,6 +1057,9 @@ impl RecipeLimits {
 #[non_exhaustive]
 pub struct Recipe {
     pub(crate) variants: Vec<Variant>,
+    pub(crate) rotation: Rotation,
+    pub(crate) flip: bool,
+    pub(crate) flop: bool,
     pub(crate) profile_policy: InputProfilePolicy,
     pub(crate) hdr_policy: HdrPolicy,
     pub(crate) metadata_policy: MetadataPolicy,
@@ -1079,6 +1090,9 @@ impl Recipe {
     pub fn new() -> Self {
         Self {
             variants: Vec::new(),
+            rotation: Rotation::None,
+            flip: false,
+            flop: false,
             profile_policy: InputProfilePolicy::Strict,
             hdr_policy: HdrPolicy::Refuse,
             metadata_policy: MetadataPolicy::DropAll,
@@ -1214,6 +1228,57 @@ impl Recipe {
     #[must_use]
     pub fn variants(&self) -> &[Variant] {
         &self.variants
+    }
+
+    /// Explicit clockwise orthogonal rotation applied after source EXIF/AVIF
+    /// auto-orientation and before [`Self::flip`], [`Self::flop`], and variant
+    /// crops (ADR-0055); default [`Rotation::None`].
+    #[must_use]
+    pub fn rotation(&self) -> Rotation {
+        self.rotation
+    }
+
+    /// Set [`Self::rotation`].
+    #[must_use]
+    pub fn with_rotation(mut self, rotation: Rotation) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// Mirror vertically (top-to-bottom) after source auto-orientation and
+    /// [`Self::rotation`], and before variant crops (ADR-0055); default
+    /// `false`. Commutes with [`Self::flop`].
+    #[must_use]
+    pub fn flip(&self) -> bool {
+        self.flip
+    }
+
+    /// Set [`Self::flip`].
+    #[must_use]
+    pub fn with_flip(mut self, flip: bool) -> Self {
+        self.flip = flip;
+        self
+    }
+
+    /// Mirror horizontally (left-to-right) after source auto-orientation and
+    /// [`Self::rotation`], and before variant crops (ADR-0055); default
+    /// `false`. Commutes with [`Self::flip`].
+    #[must_use]
+    pub fn flop(&self) -> bool {
+        self.flop
+    }
+
+    /// Set [`Self::flop`].
+    #[must_use]
+    pub fn with_flop(mut self, flop: bool) -> Self {
+        self.flop = flop;
+        self
+    }
+
+    /// The explicit user-requested orthogonal transform fused in `D4`
+    /// (`rotation` -> `flip` -> `flop`, ADR-0055).
+    pub(crate) fn user_orientation(&self) -> Orientation {
+        Orientation::from_user_transform(self.rotation, self.flip, self.flop)
     }
 
     /// Input color profile policy; default [`InputProfilePolicy::Strict`].
@@ -1668,7 +1733,8 @@ pub struct TargetOutput {
     pub height: u32,
     /// Screen pixel density (`1` for [`Layout::Widths`], or the density from [`Layout::Css`]).
     pub density: u8,
-    /// Resolved upright crop rectangle used for this variant.
+    /// Resolved crop rectangle in post-transform display coordinates used for
+    /// this variant.
     pub crop: crate::pipeline::Crop,
     /// How this variant's crop focus was resolved.
     pub focus_used: ResolvedFocus,
@@ -1697,7 +1763,8 @@ pub struct RecipeReport {
     pub decoder_requests: u32,
     /// Work performed by the single decode covering [`Self::union_crop`].
     pub decoder_work: DecoderWork,
-    /// Bounding rectangle in upright display coordinates covering all variants.
+    /// Bounding rectangle in post-transform display coordinates covering all
+    /// variants.
     pub union_crop: crate::pipeline::Crop,
     /// Peak engine-managed memory observed across the single decode and target
     /// executions.
@@ -1993,38 +2060,52 @@ pub(crate) fn resolve_variant_crop(
             focus,
         } => {
             let (crop_w, crop_h) = aspect_crop_dimensions(size, aw, ah)?;
-            let (focus_center_x, focus_center_y, resolved) = match focus {
-                Focus::Center => (None, None, ResolvedFocus::Center),
-                Focus::Point { x, y } => (Some(x), Some(y), ResolvedFocus::ExplicitPoint),
+            let (focus_center, resolved) = match focus {
+                Focus::Center => (None, ResolvedFocus::Center),
+                Focus::Point { x, y } => (
+                    Some(xmp_focus::FocusCenter::Normalized {
+                        x: f64::from(x),
+                        y: f64::from(y),
+                    }),
+                    ResolvedFocus::ExplicitPoint,
+                ),
                 Focus::Region {
                     x,
                     y,
                     width,
                     height,
                 } => (
-                    Some(x + width * 0.5),
-                    Some(y + height * 0.5),
+                    Some(xmp_focus::FocusCenter::Normalized {
+                        x: f64::from(x + width * 0.5),
+                        y: f64::from(y + height * 0.5),
+                    }),
                     ResolvedFocus::ExplicitRegion,
                 ),
                 Focus::Metadata => match metadata_focus {
                     Some(mf) => (
-                        Some(mf.x + mf.width * 0.5),
-                        Some(mf.y + mf.height * 0.5),
+                        Some(mf.center),
                         match mf.source {
                             xmp_focus::MetadataFocusSource::Iptc => ResolvedFocus::MetadataIptc,
                             xmp_focus::MetadataFocusSource::Mwg => ResolvedFocus::MetadataMwg,
                         },
                     ),
-                    None => (None, None, ResolvedFocus::MetadataFallbackCenter),
+                    None => (None, ResolvedFocus::MetadataFallbackCenter),
                 },
             };
-            let x = match focus_center_x {
-                None => (size.width - crop_w) / 2,
-                Some(fx) => place_axis(size.width, crop_w, fx),
-            };
-            let y = match focus_center_y {
-                None => (size.height - crop_h) / 2,
-                Some(fy) => place_axis(size.height, crop_h, fy),
+            let snap_metadata_ulp = matches!(
+                resolved,
+                ResolvedFocus::MetadataIptc | ResolvedFocus::MetadataMwg
+            );
+            let (x, y) = match focus_center {
+                None => ((size.width - crop_w) / 2, (size.height - crop_h) / 2),
+                Some(xmp_focus::FocusCenter::Normalized { x: fx, y: fy }) => (
+                    place_axis(size.width, crop_w, fx, snap_metadata_ulp),
+                    place_axis(size.height, crop_h, fy, snap_metadata_ulp),
+                ),
+                Some(xmp_focus::FocusCenter::DisplayPixels { x: px, y: py }) => (
+                    place_axis_pixels(size.width, crop_w, px, snap_metadata_ulp),
+                    place_axis_pixels(size.height, crop_h, py, snap_metadata_ulp),
+                ),
             };
             Ok((Rect::new(x, y, crop_w, crop_h)?, resolved))
         }
@@ -2055,13 +2136,32 @@ fn aspect_crop_dimensions(size: Size, aw: u32, ah: u32) -> Result<(u32, u32), Pr
     }
 }
 
-fn place_axis(total: u32, crop: u32, normalized_center: f32) -> u32 {
+fn place_axis(total: u32, crop: u32, normalized_center: f64, snap_metadata_ulp: bool) -> u32 {
+    place_axis_pixels(
+        total,
+        crop,
+        normalized_center * f64::from(total),
+        snap_metadata_ulp,
+    )
+}
+
+fn place_axis_pixels(total: u32, crop: u32, center_px: f64, snap_metadata_ulp: bool) -> u32 {
     let max_origin = total.saturating_sub(crop);
     if max_origin == 0 {
         return 0;
     }
-    let center = f64::from(normalized_center) * f64::from(total);
-    let desired = (center - f64::from(crop) * 0.5).floor();
+    // For metadata-derived centers (`Focus::Metadata`), absorb a few f64 ULPs
+    // of decimal/mirror rounding error (e.g.
+    // `(1.0 - (0.37 + 0.4 * 0.5)) * 100.0 - 20.0 == 22.999999999999993`) so
+    // exact integer crop origins never floor to `N - 1`. Explicit
+    // `Focus::Point` and `Focus::Region` keep strict `.floor()` (zero
+    // tolerance) for exact compatibility across all `f32` bit patterns.
+    let tol = if snap_metadata_ulp {
+        64.0 * f64::EPSILON * f64::from(total).max(1.0)
+    } else {
+        0.0
+    };
+    let desired = (center_px - f64::from(crop) * 0.5 + tol).floor();
     if desired <= 0.0 {
         return 0;
     }
@@ -2316,5 +2416,87 @@ mod tests {
         empty
             .validate()
             .expect("empty encoder overrides should pass");
+    }
+
+    #[test]
+    fn resolve_variant_crop_preserves_integer_boundaries_for_explicit_and_metadata_focus() {
+        use crate::orientation::Orientation;
+
+        // 1. Explicit Focus::Region { x: 0.45, width: 0.1 } on 24×16 (center = 0.5)
+        //    must stay at x = 4 (matching pre-ADR-0055 behavior).
+        let (rect, resolved) = resolve_variant_crop(
+            Crop::aspect(1, 1).focus(Focus::Region {
+                x: 0.45,
+                y: 0.0,
+                width: 0.1,
+                height: 1.0,
+            }),
+            Size::new(24, 16).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolved, ResolvedFocus::ExplicitRegion);
+        assert_eq!(rect, Rect::new(4, 0, 16, 16).unwrap());
+
+        // 2. Explicit Focus::Point keeps strict `.floor()` with zero tolerance,
+        //    even for `f32` values landing within `64 * f64::EPSILON * total`
+        //    below an integer boundary (e.g. `8851×16` with `0x3ab1_b465`).
+        let (sub_rect, _) = resolve_variant_crop(
+            Crop::aspect(1, 1).focus(Focus::Point {
+                x: 0.5_f32.next_down(),
+                y: 0.5,
+            }),
+            Size::new(24, 16).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sub_rect, Rect::new(3, 0, 16, 16).unwrap());
+
+        let (strict_point_rect, strict_point_resolved) = resolve_variant_crop(
+            Crop::aspect(1, 1).focus(Focus::Point {
+                x: f32::from_bits(0x3ab1_b465),
+                y: 0.5,
+            }),
+            Size::new(8851, 16).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(strict_point_resolved, ResolvedFocus::ExplicitPoint);
+        assert_eq!(strict_point_rect, Rect::new(3, 0, 16, 16).unwrap());
+
+        // 3. IPTC relative region x=0.37, w=0.4 on 100×40 (center = 0.57, mirrored
+        //    under flop to 0.43 -> 43 - 20 = 23) must not floor to 22 from f64 ULP drift.
+        let iptc_xmp = r#"<x:xmpmeta><rdf:RDF><rdf:Description>
+          <Iptc4xmpExt:RegionBoundary Iptc4xmpExt:rbShape="rectangle" Iptc4xmpExt:rbUnit="relative"
+            Iptc4xmpExt:rbX="0.37" Iptc4xmpExt:rbY="0.0" Iptc4xmpExt:rbW="0.4" Iptc4xmpExt:rbH="1.0"/>
+        </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+        let mf_id = xmp_focus::parse_xmp_focus(
+            iptc_xmp,
+            Size::new(100, 40).unwrap(),
+            Orientation::IDENTITY,
+            Orientation::IDENTITY,
+        );
+        let (rect_id, _) = resolve_variant_crop(
+            Crop::aspect(1, 1).focus(Focus::Metadata),
+            Size::new(100, 40).unwrap(),
+            mf_id,
+        )
+        .unwrap();
+        assert_eq!(rect_id, Rect::new(37, 0, 40, 40).unwrap());
+
+        let mf_flop = xmp_focus::parse_xmp_focus(
+            iptc_xmp,
+            Size::new(100, 40).unwrap(),
+            Orientation::IDENTITY,
+            Orientation::FLOP_HORIZONTAL,
+        );
+        let (rect_flop, resolved_flop) = resolve_variant_crop(
+            Crop::aspect(1, 1).focus(Focus::Metadata),
+            Size::new(100, 40).unwrap(),
+            mf_flop,
+        )
+        .unwrap();
+        assert_eq!(resolved_flop, ResolvedFocus::MetadataIptc);
+        assert_eq!(rect_flop, Rect::new(23, 0, 40, 40).unwrap());
     }
 }

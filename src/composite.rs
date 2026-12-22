@@ -1153,6 +1153,7 @@ fn decode_overlay_entry(
             decode_threads: 1,
             max_input_pixels: ctx.max_input_pixels,
             pixel_count_override: None,
+            user_orientation: crate::orientation::Orientation::IDENTITY,
             profile_policy: ctx.profile_policy,
             hdr_policy: ctx.hdr_policy,
             metadata_policy: MetadataPolicy::DropAll,

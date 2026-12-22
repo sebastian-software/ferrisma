@@ -22,7 +22,7 @@ use crate::jpeg_sink::JpegSink;
 #[cfg(feature = "jpeg-xl-write")]
 use crate::jxl_sink::JxlSink;
 use crate::memory::{ExternalReservation, MemoryBudget};
-use crate::orientation::OrientedSource;
+use crate::orientation::{Orientation, OrientedSource};
 use crate::output_depth::OutputRow;
 #[cfg(feature = "png-write")]
 use crate::png_sink::PngSink;
@@ -45,6 +45,7 @@ pub use crate::hdr::{
     HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ToneMapOperator,
 };
 pub use crate::metadata::{MetadataPolicy, PreservedMetadata};
+pub use crate::orientation::Rotation;
 #[cfg(feature = "avif-write")]
 pub use crate::own_avif::LibavifBackend;
 pub use crate::quality::Filter as ResizeFilter;
@@ -939,10 +940,12 @@ impl Threads {
     }
 }
 
-/// A rectangle in pixels. [`TransformOptions::crop`] uses original upright
-/// display coordinates. Each [`DecoderWork`] rectangle documents its frame.
-/// Constructed with [`Crop::new`] and read through its getters (since
-/// 2026-11-16; public fields before).
+/// A rectangle in pixels. [`TransformOptions::crop`] uses post-transform
+/// display coordinates (after source EXIF/AVIF auto-orientation and any
+/// explicit [`TransformOptions::rotation`], [`TransformOptions::flip`], or
+/// [`TransformOptions::flop`], ADR-0055). Each [`DecoderWork`] rectangle
+/// documents its frame. Constructed with [`Crop::new`] and read through its
+/// getters (since 2026-11-16; public fields before).
 ///
 /// ```
 /// use ferrisma::pipeline::Crop;
@@ -1126,6 +1129,9 @@ pub enum ExecutionPath {
 pub struct TransformOptions {
     output: OutputSettings,
     geometry: OutputGeometry,
+    rotation: Rotation,
+    flip: bool,
+    flop: bool,
     crop: Option<Crop>,
     decode_scaling: DecodeScaling,
     native_yuv_policy: NativeYuvPolicy,
@@ -1173,6 +1179,9 @@ impl TransformOptions {
         Self {
             output: OutputSettings::default(),
             geometry,
+            rotation: Rotation::None,
+            flip: false,
+            flop: false,
             crop: None,
             decode_scaling: DecodeScaling::FullResolution,
             native_yuv_policy: NativeYuvPolicy::Disabled,
@@ -1228,7 +1237,27 @@ impl TransformOptions {
     }
 
     setting!(
-        /// Optional crop in upright display coordinates, applied before
+        /// Explicit clockwise orthogonal rotation applied after source
+        /// EXIF/AVIF auto-orientation and before [`Self::flip`],
+        /// [`Self::flop`], and [`Self::crop`] (ADR-0055); default
+        /// [`Rotation::None`].
+        rotation, with_rotation: Rotation
+    );
+    setting!(
+        /// Mirror vertically (top-to-bottom) after source auto-orientation and
+        /// [`Self::rotation`], and before [`Self::crop`] (ADR-0055); default
+        /// `false`. Commutes with [`Self::flop`].
+        flip, with_flip: bool
+    );
+    setting!(
+        /// Mirror horizontally (left-to-right) after source auto-orientation
+        /// and [`Self::rotation`], and before [`Self::crop`] (ADR-0055);
+        /// default `false`. Commutes with [`Self::flip`].
+        flop, with_flop: bool
+    );
+    setting!(
+        /// Optional crop in post-transform display coordinates, applied after
+        /// source auto-orientation and explicit rotation/flip/flop and before
         /// resizing; `None` (the default) is the whole image.
         crop, with_crop: Option<Crop>
     );
@@ -1412,6 +1441,12 @@ impl TransformOptions {
         /// in a batch. It is checked at the same points as cancellation.
         deadline, with_deadline: Option<Instant>
     );
+
+    /// The explicit user-requested orthogonal transform fused in `D4`
+    /// (`rotation` -> `flip` -> `flop`, ADR-0055).
+    pub(crate) fn user_orientation(&self) -> Orientation {
+        Orientation::from_user_transform(self.rotation, self.flip, self.flop)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1461,13 +1496,14 @@ pub struct StageTimings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecoderWork {
-    /// The upright source crop in original display coordinates. This is
-    /// the whole original image for a half-resolution JPEG decode.
+    /// The source crop in post-transform display coordinates (after source
+    /// auto-orientation and any explicit rotation, flip, or flop). This is
+    /// the whole post-transform image for a half-resolution JPEG decode.
     pub crop: Crop,
-    /// The upright rectangle the executor requested from the source. Today
-    /// the filters clamp to the crop and the executor sends one request.
-    /// The rectangle equals `crop` at full resolution and uses half-size
-    /// coordinates when the JPEG decoder produces a smaller image.
+    /// The post-transform display rectangle the executor requested from the
+    /// source. Today the filters clamp to the crop and the executor sends one
+    /// request. The rectangle equals `crop` at full resolution and uses
+    /// half-size coordinates when the JPEG decoder produces a smaller image.
     pub requested: Crop,
     /// The rectangle whose samples the codec adapter delivers, in the codec's
     /// own frame: stored order when the engine reorients (JPEG, WebP, AVIF;
@@ -1572,8 +1608,11 @@ pub struct ProcessingReport {
     /// Budgeted linear overlay pixel buffers are reported separately in
     /// [`Self::overlay_buffer_bytes`].
     pub engine_full_frame_intermediates: u32,
-    /// Engine-managed bytes materialized to reorient the input; zero for
-    /// upright input.
+    /// Engine-managed bytes materialized to apply the fused source orientation
+    /// and explicit geometry transform (ADR-0019, ADR-0055). Zero when the
+    /// fused transform is identity (including when source orientation and an
+    /// explicit transform cancel each other) or when a streaming decoder
+    /// applies a horizontal mirror in one row buffer.
     pub orientation_buffer_bytes: usize,
     /// Known pixel-frame bytes materialized by the selected encoder. libavif
     /// reports its active RGB(A) conversion strip and YUV(A) planes. Known bytes are charged to the managed budget.
@@ -2095,7 +2134,8 @@ fn jpeg_half_geometry(
     source: &crate::codecs::jpeg::JpegSource<'_>,
     options: &TransformOptions,
 ) -> Result<Option<HalfScaleGeometry>, Error> {
-    let upright = source.orientation().display_size(source.info().size)?;
+    let effective_orientation = source.orientation().compose(options.user_orientation());
+    let upright = effective_orientation.display_size(source.info().size)?;
     let frame = Rect::new(0, 0, upright.width, upright.height)?;
     // Let the usual full-resolution path report an invalid geometry. The
     // opt-in must not change its precedence relative to color or input limits.
@@ -3279,6 +3319,9 @@ pub(crate) struct SourceStackOptions<'a> {
     /// Full-resolution pixel count when decode-side half-scaling already
     /// shrank the decoded dimensions.
     pub(crate) pixel_count_override: Option<u64>,
+    /// Explicit user-requested orthogonal transform fused after source
+    /// EXIF/AVIF auto-orientation in `D4` (ADR-0055).
+    pub(crate) user_orientation: Orientation,
     pub(crate) profile_policy: InputProfilePolicy,
     pub(crate) hdr_policy: HdrPolicy,
     pub(crate) metadata_policy: MetadataPolicy,
@@ -3558,11 +3601,19 @@ pub(crate) fn prepare_source_stack<'a>(
     } else {
         source
     };
-    // Present an upright image to the graph; crops are display coordinates.
-    let source: Box<dyn DecodeSource + 'a> = if source.orientation().is_identity() {
+    // Fuse source EXIF/AVIF orientation with explicit user transform in D4 so
+    // `OrientedSource` performs at most one materialization pass (zero when
+    // they cancel to identity, ADR-0055). Wrap the reoriented source with
+    // `options.control` as well so cancellation/deadline aborts mid-gather
+    // even after all stored rows have been decoded.
+    let effective_orientation = source.orientation().compose(options.user_orientation);
+    let source: Box<dyn DecodeSource + 'a> = if effective_orientation.is_identity() {
         source
     } else {
-        Box::new(OrientedSource::new(source)?.with_threads(options.decode_threads))
+        options.control.wrap_source(Box::new(
+            OrientedSource::new_with_orientation(source, effective_orientation)?
+                .with_threads(options.decode_threads),
+        ))
     };
     let dimensions = source.info().size;
     let pixels = options
@@ -3831,9 +3882,10 @@ fn run(
             options.avif_decoder,
         )?;
         control.check()?;
-        let display_size = avif_source
+        let effective_orientation = avif_source
             .orientation()
-            .display_size(avif_source.info().size)?;
+            .compose(options.user_orientation());
+        let display_size = effective_orientation.display_size(avif_source.info().size)?;
         let display_pixels = u64::from(display_size.width) * u64::from(display_size.height);
         crate::geometry::check_pixel_limit(display_pixels, options.max_input_pixels)?;
         // Preserve standard color-error precedence (ADR-0015, ADR-0016, ADR-0042).
@@ -3960,7 +4012,7 @@ fn run(
             } else {
                 match crate::native_yuv::plan_native_yuv(
                     avif_source.native_yuv_info(),
-                    avif_source.orientation().is_identity(),
+                    effective_orientation.is_identity(),
                     has_icc,
                     color_signal,
                     avif_options,
@@ -4052,6 +4104,7 @@ fn run(
             pixel_count_override: half_scale.as_ref().map(|scale| {
                 u64::from(scale.original_crop.width) * u64::from(scale.original_crop.height)
             }),
+            user_orientation: options.user_orientation(),
             profile_policy: options.profile_policy,
             hdr_policy: options.hdr_policy,
             metadata_policy: options.metadata_policy,

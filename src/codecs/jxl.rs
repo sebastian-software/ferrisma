@@ -191,6 +191,20 @@ impl DecodeSource for JxlSource<'_> {
         &self.info
     }
 
+    fn metadata_orientation(&self) -> crate::orientation::Orientation {
+        crate::orientation::Orientation::from_exif(self.image.codestream_orientation)
+            .unwrap_or(crate::orientation::Orientation::IDENTITY)
+    }
+
+    fn metadata_stored_size(&self) -> Size {
+        // `self.info.size` is upright (post-codestream-orientation); applying
+        // `display_size` (which swaps width/height iff transposing) recovers
+        // the original stored pixel dimensions.
+        self.metadata_orientation()
+            .display_size(self.info.size)
+            .unwrap_or(self.info.size)
+    }
+
     fn discarded(&self) -> DiscardedSet {
         self.discarded
     }
