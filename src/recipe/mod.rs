@@ -487,12 +487,10 @@ impl Quality {
     /// Any matching override in `overrides` replaces the table entry
     /// (ADR-0045 decision 7).
     ///
-    /// For AVIF, WebP, and JPEG XL, the numeric table is derived from the
-    /// committed 2026-12-08 SSIMULACRA 2 calibration run
-    /// (`docs/benchmarks/quality-calibration-2026-12-08.md`) and is fixed and
-    /// deterministic across platforms. The JPEG quality mapping is provisional
-    /// (deterministic, not yet measured in the SSIMULACRA 2 calibration run;
-    /// see ADR-0053).
+    /// The numeric tables are derived from the committed SSIMULACRA 2
+    /// calibration runs (`docs/benchmarks/quality-calibration-2026-12-08.md`
+    /// for AVIF, WebP, and JPEG XL; `docs/benchmarks/quality-calibration-jpeg-2026-12-22.md`
+    /// for JPEG) and are fixed and deterministic across platforms.
     /// # Errors
     /// Returns [`ProcessingErrorKind::InvalidOptions`] when [`Quality::Lossless`]
     /// targets [`OutputFormat::Jpeg`] without an explicit
@@ -539,29 +537,25 @@ impl Quality {
         Ok(match self {
             Self::Low => JpegOptions::default()
                 .with_quality(match density {
-                    0 | 1 => 72,
-                    2 => 62,
-                    _ => 56,
+                    0 | 1 => 43,
+                    2 => 18,
+                    _ => 13,
                 })
                 .with_chroma(ChromaSubsampling::Yuv420),
             Self::Medium => JpegOptions::default()
                 .with_quality(match density {
-                    0 | 1 => 82,
-                    2 => 75,
-                    _ => 70,
+                    0 | 1 => 71,
+                    2 => 33,
+                    _ => 24,
                 })
                 .with_chroma(ChromaSubsampling::Yuv420),
             Self::High => JpegOptions::default()
                 .with_quality(match density {
-                    0 | 1 => 90,
-                    2 => 84,
-                    _ => 78,
+                    0 | 1 => 87,
+                    2 => 52,
+                    _ => 34,
                 })
-                .with_chroma(if density <= 1 {
-                    ChromaSubsampling::Yuv444
-                } else {
-                    ChromaSubsampling::Yuv420
-                }),
+                .with_chroma(ChromaSubsampling::Yuv444),
             Self::Lossless => {
                 return Err(ProcessingError::new(
                     ProcessingErrorKind::InvalidOptions,

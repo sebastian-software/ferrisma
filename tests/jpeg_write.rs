@@ -441,6 +441,29 @@ fn recipe_supports_jpeg_output_overrides_canonical_hash_and_refuses_lossless() {
         .resolve_settings(OutputFormat::Jpeg, 1, &EncoderOverrides::default())
         .unwrap_err();
     assert_eq!(direct_err.kind(), ProcessingErrorKind::InvalidOptions);
+
+    // Pin calibrated SSIMULACRA 2 JPEG table (docs/benchmarks/quality-calibration-jpeg-2026-12-22.md).
+    let expected = [
+        (Quality::Low, 1, 43, ChromaSubsampling::Yuv420),
+        (Quality::Low, 2, 18, ChromaSubsampling::Yuv420),
+        (Quality::Low, 3, 13, ChromaSubsampling::Yuv420),
+        (Quality::Medium, 1, 71, ChromaSubsampling::Yuv420),
+        (Quality::Medium, 2, 33, ChromaSubsampling::Yuv420),
+        (Quality::Medium, 3, 24, ChromaSubsampling::Yuv420),
+        (Quality::High, 1, 87, ChromaSubsampling::Yuv444),
+        (Quality::High, 2, 52, ChromaSubsampling::Yuv444),
+        (Quality::High, 3, 34, ChromaSubsampling::Yuv444),
+    ];
+    for (quality, density, expected_q, expected_chroma) in expected {
+        let OutputSettings::Jpeg(opts) = quality
+            .resolve_settings(OutputFormat::Jpeg, density, &EncoderOverrides::default())
+            .unwrap()
+        else {
+            panic!("expected OutputSettings::Jpeg");
+        };
+        assert_eq!(opts.quality(), expected_q);
+        assert_eq!(opts.chroma(), expected_chroma);
+    }
 }
 
 fn make_srgb_rgb_png(w: u32, h: u32) -> Vec<u8> {

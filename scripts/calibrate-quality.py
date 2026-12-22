@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import datetime
 import json
 import math
 import os
+import platform
 import shutil
 import statistics
 import struct
@@ -47,10 +49,14 @@ AVIF_420_SWEEP = [18, 28, 36, 44, 52, 60, 68, 76, 84, 92]
 AVIF_444_SWEEP = [24, 34, 44, 52, 60, 68, 76, 84, 92]
 WEBP_SWEEP = [20, 32, 44, 56, 68, 76, 82, 88, 93, 98]
 JXL_SWEEP = [2.9, 2.5, 2.1, 1.7, 1.35, 1.0, 0.75, 0.5, 0.3, 0.15]
+JPEG_420_SWEEP = [20, 32, 44, 56, 66, 74, 80, 86, 90, 94, 97]
+JPEG_444_SWEEP = [24, 36, 48, 60, 70, 78, 84, 88, 92, 95, 98]
 
 DENSITY_AVIF_SWEEP = [14, 22, 30, 38, 46, 54, 62, 72, 82]
 DENSITY_WEBP_SWEEP = [12, 22, 34, 46, 58, 70, 80, 90]
 DENSITY_JXL_SWEEP = [2.9, 2.5, 2.1, 1.7, 1.35, 1.0, 0.7, 0.45]
+DENSITY_JPEG_420_SWEEP = [6, 10, 15, 22, 30, 40, 50, 62, 74, 84, 92, 97]
+DENSITY_JPEG_444_SWEEP = [6, 10, 16, 24, 34, 46, 58, 70, 82, 90, 96]
 
 
 # ---------------------------------------------------------------------------
@@ -402,8 +408,8 @@ def webp_to_png(webp_path: Path, png_path: Path) -> None:
 def decode_candidate_to_scorable(
     encoded_path: Path, fmt: str, width: int, height: int, scratch_dir: Path, tag: str
 ) -> Path:
-    """Return a path that `ferrisma-quality-match` can decode natively (.avif or .png)."""
-    if fmt == "avif":
+    """Return a path that `ferrisma-quality-match` can decode natively (.avif, .jpg, or .png)."""
+    if fmt in ("avif", "jpeg"):
         return encoded_path
     if fmt == "webp":
         png_path = scratch_dir / f"{tag}.png"
@@ -607,7 +613,9 @@ def interpolate_bytes_for_target(
     return None
 
 
-def run_1x_calibration(corpus: list[dict[str, Any]], work_dir: Path, workers: int) -> list[dict[str, Any]]:
+def run_1x_calibration(
+    corpus: list[dict[str, Any]], work_dir: Path, workers: int, jpeg_only: bool = False
+) -> list[dict[str, Any]]:
     scratch = work_dir / "sweep1x"
     scratch.mkdir(parents=True, exist_ok=True)
     tasks: list[dict[str, Any]] = []
@@ -616,73 +624,108 @@ def run_1x_calibration(corpus: list[dict[str, Any]], work_dir: Path, workers: in
         cid = item["id"]
         cls = item["class"]
         w, h = item["width"], item["height"]
-        for q in AVIF_420_SWEEP:
-            tag = f"{cid}_avif420_q{q}"
+        if not jpeg_only:
+            for q in AVIF_420_SWEEP:
+                tag = f"{cid}_avif420_q{q}"
+                tasks.append({
+                    "image": cid,
+                    "class": cls,
+                    "encoder": "avif_420",
+                    "format": "avif",
+                    "knob": float(q),
+                    "width": w,
+                    "height": h,
+                    "input_webp": item["input_webp"],
+                    "ref": item["ref"],
+                    "out_path": scratch / f"{tag}.avif",
+                    "scratch_dir": scratch,
+                    "tag": tag,
+                    "flags": [f"--avif-quality={q}", "--avif-speed=6", "--avif-chroma=420"],
+                })
+            for q in AVIF_444_SWEEP:
+                tag = f"{cid}_avif444_q{q}"
+                tasks.append({
+                    "image": cid,
+                    "class": cls,
+                    "encoder": "avif_444",
+                    "format": "avif",
+                    "knob": float(q),
+                    "width": w,
+                    "height": h,
+                    "input_webp": item["input_webp"],
+                    "ref": item["ref"],
+                    "out_path": scratch / f"{tag}.avif",
+                    "scratch_dir": scratch,
+                    "tag": tag,
+                    "flags": [f"--avif-quality={q}", "--avif-speed=6", "--avif-chroma=444"],
+                })
+            for q in WEBP_SWEEP:
+                tag = f"{cid}_webp_q{q}"
+                tasks.append({
+                    "image": cid,
+                    "class": cls,
+                    "encoder": "webp",
+                    "format": "webp",
+                    "knob": float(q),
+                    "width": w,
+                    "height": h,
+                    "input_webp": item["input_webp"],
+                    "ref": item["ref"],
+                    "out_path": scratch / f"{tag}.webp",
+                    "scratch_dir": scratch,
+                    "tag": tag,
+                    "flags": [f"--webp-quality={q}", "--webp-method=4"],
+                })
+            for d in JXL_SWEEP:
+                tag = f"{cid}_jxl_d{d:.2f}"
+                tasks.append({
+                    "image": cid,
+                    "class": cls,
+                    "encoder": "jxl",
+                    "format": "jxl",
+                    "knob": float(d),
+                    "width": w,
+                    "height": h,
+                    "input_webp": item["input_webp"],
+                    "ref": item["ref"],
+                    "out_path": scratch / f"{tag}.jxl",
+                    "scratch_dir": scratch,
+                    "tag": tag,
+                    "flags": [f"--jxl-distance={d:.2f}"],
+                })
+        for q in JPEG_420_SWEEP:
+            tag = f"{cid}_jpeg420_q{q}"
             tasks.append({
                 "image": cid,
                 "class": cls,
-                "encoder": "avif_420",
-                "format": "avif",
+                "encoder": "jpeg_420",
+                "format": "jpeg",
                 "knob": float(q),
                 "width": w,
                 "height": h,
                 "input_webp": item["input_webp"],
                 "ref": item["ref"],
-                "out_path": scratch / f"{tag}.avif",
+                "out_path": scratch / f"{tag}.jpg",
                 "scratch_dir": scratch,
                 "tag": tag,
-                "flags": [f"--avif-quality={q}", "--avif-speed=6", "--avif-chroma=420"],
+                "flags": [f"--jpeg-quality={q}", "--jpeg-chroma=420"],
             })
-        for q in AVIF_444_SWEEP:
-            tag = f"{cid}_avif444_q{q}"
+        for q in JPEG_444_SWEEP:
+            tag = f"{cid}_jpeg444_q{q}"
             tasks.append({
                 "image": cid,
                 "class": cls,
-                "encoder": "avif_444",
-                "format": "avif",
+                "encoder": "jpeg_444",
+                "format": "jpeg",
                 "knob": float(q),
                 "width": w,
                 "height": h,
                 "input_webp": item["input_webp"],
                 "ref": item["ref"],
-                "out_path": scratch / f"{tag}.avif",
+                "out_path": scratch / f"{tag}.jpg",
                 "scratch_dir": scratch,
                 "tag": tag,
-                "flags": [f"--avif-quality={q}", "--avif-speed=6", "--avif-chroma=444"],
-            })
-        for q in WEBP_SWEEP:
-            tag = f"{cid}_webp_q{q}"
-            tasks.append({
-                "image": cid,
-                "class": cls,
-                "encoder": "webp",
-                "format": "webp",
-                "knob": float(q),
-                "width": w,
-                "height": h,
-                "input_webp": item["input_webp"],
-                "ref": item["ref"],
-                "out_path": scratch / f"{tag}.webp",
-                "scratch_dir": scratch,
-                "tag": tag,
-                "flags": [f"--webp-quality={q}", "--webp-method=4"],
-            })
-        for d in JXL_SWEEP:
-            tag = f"{cid}_jxl_d{d:.2f}"
-            tasks.append({
-                "image": cid,
-                "class": cls,
-                "encoder": "jxl",
-                "format": "jxl",
-                "knob": float(d),
-                "width": w,
-                "height": h,
-                "input_webp": item["input_webp"],
-                "ref": item["ref"],
-                "out_path": scratch / f"{tag}.jxl",
-                "scratch_dir": scratch,
-                "tag": tag,
-                "flags": [f"--jxl-distance={d:.2f}"],
+                "flags": [f"--jpeg-quality={q}", "--jpeg-chroma=444"],
             })
 
     print(f"Running 1x calibration: {len(tasks)} encodes across {len(corpus)} corpus images ({workers} workers)...")
@@ -693,7 +736,9 @@ def run_1x_calibration(corpus: list[dict[str, Any]], work_dir: Path, workers: in
     return results
 
 
-def run_density_calibration(corpus: list[dict[str, Any]], work_dir: Path, workers: int) -> list[dict[str, Any]]:
+def run_density_calibration(
+    corpus: list[dict[str, Any]], work_dir: Path, workers: int, jpeg_only: bool = False
+) -> list[dict[str, Any]]:
     """Measure 1x (256x170), 2x (512x340), and 3x (768x510) downscaled to 1x displayed size."""
     scratch = work_dir / "density"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -713,13 +758,71 @@ def run_density_calibration(corpus: list[dict[str, Any]], work_dir: Path, worker
         for density in (1, 2, 3):
             dw, dh = base_w * density, base_h * density
             downscale = None if density == 1 else (base_w, base_h)
-            for q in DENSITY_AVIF_SWEEP:
-                tag = f"{cid}_{density}x_avif_q{q}"
+            if not jpeg_only:
+                for q in DENSITY_AVIF_SWEEP:
+                    tag = f"{cid}_{density}x_avif_q{q}"
+                    tasks.append({
+                        "image": cid,
+                        "class": cls,
+                        "encoder": "avif_420",
+                        "format": "avif",
+                        "knob": float(q),
+                        "density": density,
+                        "width": dw,
+                        "height": dh,
+                        "downscale_to": downscale,
+                        "input_webp": item["input_webp"],
+                        "ref": ref_1x,
+                        "out_path": scratch / f"{tag}.avif",
+                        "scratch_dir": scratch,
+                        "tag": tag,
+                        "flags": [f"--avif-quality={q}", "--avif-speed=6", "--avif-chroma=420"],
+                    })
+                for q in DENSITY_WEBP_SWEEP:
+                    tag = f"{cid}_{density}x_webp_q{q}"
+                    tasks.append({
+                        "image": cid,
+                        "class": cls,
+                        "encoder": "webp",
+                        "format": "webp",
+                        "knob": float(q),
+                        "density": density,
+                        "width": dw,
+                        "height": dh,
+                        "downscale_to": downscale,
+                        "input_webp": item["input_webp"],
+                        "ref": ref_1x,
+                        "out_path": scratch / f"{tag}.webp",
+                        "scratch_dir": scratch,
+                        "tag": tag,
+                        "flags": [f"--webp-quality={q}", "--webp-method=4"],
+                    })
+                for d in DENSITY_JXL_SWEEP:
+                    tag = f"{cid}_{density}x_jxl_d{d:.2f}"
+                    tasks.append({
+                        "image": cid,
+                        "class": cls,
+                        "encoder": "jxl",
+                        "format": "jxl",
+                        "knob": float(d),
+                        "density": density,
+                        "width": dw,
+                        "height": dh,
+                        "downscale_to": downscale,
+                        "input_webp": item["input_webp"],
+                        "ref": ref_1x,
+                        "out_path": scratch / f"{tag}.jxl",
+                        "scratch_dir": scratch,
+                        "tag": tag,
+                        "flags": [f"--jxl-distance={d:.2f}"],
+                    })
+            for q in DENSITY_JPEG_420_SWEEP:
+                tag = f"{cid}_{density}x_jpeg420_q{q}"
                 tasks.append({
                     "image": cid,
                     "class": cls,
-                    "encoder": "avif_420",
-                    "format": "avif",
+                    "encoder": "jpeg_420",
+                    "format": "jpeg",
                     "knob": float(q),
                     "density": density,
                     "width": dw,
@@ -727,18 +830,18 @@ def run_density_calibration(corpus: list[dict[str, Any]], work_dir: Path, worker
                     "downscale_to": downscale,
                     "input_webp": item["input_webp"],
                     "ref": ref_1x,
-                    "out_path": scratch / f"{tag}.avif",
+                    "out_path": scratch / f"{tag}.jpg",
                     "scratch_dir": scratch,
                     "tag": tag,
-                    "flags": [f"--avif-quality={q}", "--avif-speed=6", "--avif-chroma=420"],
+                    "flags": [f"--jpeg-quality={q}", "--jpeg-chroma=420"],
                 })
-            for q in DENSITY_WEBP_SWEEP:
-                tag = f"{cid}_{density}x_webp_q{q}"
+            for q in DENSITY_JPEG_444_SWEEP:
+                tag = f"{cid}_{density}x_jpeg444_q{q}"
                 tasks.append({
                     "image": cid,
                     "class": cls,
-                    "encoder": "webp",
-                    "format": "webp",
+                    "encoder": "jpeg_444",
+                    "format": "jpeg",
                     "knob": float(q),
                     "density": density,
                     "width": dw,
@@ -746,29 +849,10 @@ def run_density_calibration(corpus: list[dict[str, Any]], work_dir: Path, worker
                     "downscale_to": downscale,
                     "input_webp": item["input_webp"],
                     "ref": ref_1x,
-                    "out_path": scratch / f"{tag}.webp",
+                    "out_path": scratch / f"{tag}.jpg",
                     "scratch_dir": scratch,
                     "tag": tag,
-                    "flags": [f"--webp-quality={q}", "--webp-method=4"],
-                })
-            for d in DENSITY_JXL_SWEEP:
-                tag = f"{cid}_{density}x_jxl_d{d:.2f}"
-                tasks.append({
-                    "image": cid,
-                    "class": cls,
-                    "encoder": "jxl",
-                    "format": "jxl",
-                    "knob": float(d),
-                    "density": density,
-                    "width": dw,
-                    "height": dh,
-                    "downscale_to": downscale,
-                    "input_webp": item["input_webp"],
-                    "ref": ref_1x,
-                    "out_path": scratch / f"{tag}.jxl",
-                    "scratch_dir": scratch,
-                    "tag": tag,
-                    "flags": [f"--jxl-distance={d:.2f}"],
+                    "flags": [f"--jpeg-quality={q}", "--jpeg-chroma=444"],
                 })
 
     print(f"Running 1x/2x/3x density calibration: {len(tasks)} encodes ({workers} workers)...")
@@ -779,13 +863,21 @@ def run_density_calibration(corpus: list[dict[str, Any]], work_dir: Path, worker
     return results
 
 
-def summarize_1x(results: list[dict[str, Any]], corpus: list[dict[str, Any]]) -> dict[str, Any]:
-    encoders = [
-        ("avif_420", False),
-        ("avif_444", False),
-        ("webp", False),
-        ("jxl", True),
-    ]
+def summarize_1x(
+    results: list[dict[str, Any]], corpus: list[dict[str, Any]], jpeg_only: bool = False
+) -> dict[str, Any]:
+    encoders = (
+        [("jpeg_420", False), ("jpeg_444", False)]
+        if jpeg_only
+        else [
+            ("avif_420", False),
+            ("avif_444", False),
+            ("webp", False),
+            ("jxl", True),
+            ("jpeg_420", False),
+            ("jpeg_444", False),
+        ]
+    )
     summary: dict[str, Any] = {}
     for enc, lower_is_better in encoders:
         enc_rows = [r for r in results if r["encoder"] == enc]
@@ -815,8 +907,12 @@ def summarize_1x(results: list[dict[str, Any]], corpus: list[dict[str, Any]]) ->
     return summary
 
 
-def summarize_density(results: list[dict[str, Any]]) -> dict[str, Any]:
-    encoders = [("avif_420", False), ("webp", False), ("jxl", True)]
+def summarize_density(results: list[dict[str, Any]], jpeg_only: bool = False) -> dict[str, Any]:
+    encoders = (
+        [("jpeg_420", False), ("jpeg_444", False)]
+        if jpeg_only
+        else [("avif_420", False), ("webp", False), ("jxl", True), ("jpeg_420", False), ("jpeg_444", False)]
+    )
     images = sorted({r["image"] for r in results})
     out: dict[str, Any] = {}
     for enc, lower_is_better in encoders:
@@ -872,6 +968,41 @@ def summarize_density(results: list[dict[str, Any]]) -> dict[str, Any]:
             enc_data[band_name] = densities_summary
         out[enc] = enc_data
     return out
+
+
+def derive_jpeg_table(summary_1x: dict[str, Any], density_summary: dict[str, Any]) -> dict[str, Any]:
+    """Derive deterministic JPEG Quality table values from SSIMULACRA 2 measurements."""
+    def jpeg_q(band: str, enc: str, fallback: int) -> int:
+        v = summary_1x[enc][band]["median_knob"]
+        return int(round(v)) if v is not None else fallback
+
+    def dens_jpeg(band: str, enc: str, density: str, fallback: int) -> int:
+        v = density_summary[enc][band][density]["median_knob"]
+        return int(round(v)) if v is not None else fallback
+
+    low_1x = jpeg_q("low", "jpeg_420", 72)
+    med_1x = jpeg_q("medium", "jpeg_420", 82)
+    high_1x = jpeg_q("high", "jpeg_444", 90)
+    return {
+        "low": {
+            "1x": low_1x,
+            "2x": min(low_1x, dens_jpeg("low", "jpeg_420", "2x", max(20, low_1x - 16))),
+            "3x": min(low_1x, dens_jpeg("low", "jpeg_420", "3x", max(16, low_1x - 24))),
+            "chroma": "420",
+        },
+        "medium": {
+            "1x": med_1x,
+            "2x": min(med_1x, dens_jpeg("medium", "jpeg_420", "2x", max(30, med_1x - 16))),
+            "3x": min(med_1x, dens_jpeg("medium", "jpeg_420", "3x", max(24, med_1x - 24))),
+            "chroma": "420",
+        },
+        "high": {
+            "1x": high_1x,
+            "2x": min(high_1x, dens_jpeg("high", "jpeg_444", "2x", max(40, high_1x - 24))),
+            "3x": min(high_1x, dens_jpeg("high", "jpeg_444", "3x", max(30, high_1x - 42))),
+            "chroma": "444",
+        },
+    }
 
 
 def derive_recommended_table(summary_1x: dict[str, Any], density_summary: dict[str, Any]) -> dict[str, Any]:
@@ -976,6 +1107,7 @@ def derive_recommended_table(summary_1x: dict[str, Any], density_summary: dict[s
             },
             "lossless": {"effort": 2},
         },
+        "jpeg": derive_jpeg_table(summary_1x, density_summary),
     }
 
 
@@ -1259,12 +1391,118 @@ def write_markdown_report(
     report_path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def write_jpeg_markdown_report(
+    report_path: Path,
+    date_str: str,
+    commit_sha: str,
+    rustc_version: str,
+    corpus: list[dict[str, Any]],
+    summary_1x: dict[str, Any],
+    density_summary: dict[str, Any],
+    jpeg_table: dict[str, Any],
+    encode_count: int,
+) -> None:
+    host = f"{platform.system()} {platform.machine()}"
+    lines = [
+        f"# SSIMULACRA 2 JPEG Quality Calibration ({date_str})",
+        "",
+        "Measured with `scripts/calibrate-quality.py --jpeg-only` using Ferrisma's release `ferrisma-jpeg-enc` encoder (`ferrisma --features cli`, Baseline `SOF0`, 2-pass optimal Huffman) and the independent `scripts/bench/quality-match` (`zune-jpeg` decoder + `ssimulacra2 0.5.1`) harness, per [ADR-0045](../adr/0045-recipe-api.md) Decisions 5 and 6 and [ADR-0053](../adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md).",
+        "",
+        "## Provenance",
+        "",
+        f"- **Base commit:** `{commit_sha}`",
+        f"- **Toolchain:** `{rustc_version}`, release builds of `ferrisma --features cli` and `scripts/bench/quality-match`, scoring with `ssimulacra2 0.5.1`.",
+        f"- **Host:** `{host}` (deterministic encoder byte sizes and SSIMULACRA 2 scores; no wall-clock timings claimed).",
+        f"- **Raw data:** [`quality-calibration-jpeg-{date_str}.json`](quality-calibration-jpeg-{date_str}.json) ({encode_count} encodes across 9 corpus images in 5 classes, identical corpus and density protocol to [`quality-calibration-2026-12-08.md`](quality-calibration-2026-12-08.md)).",
+        "- **Reproduction:**",
+        "  ```sh",
+        "  cargo build --release -p ferrisma --features cli --bin ferrisma",
+        "  cargo build --release --manifest-path scripts/bench/quality-match/Cargo.toml",
+        "  python3 scripts/calibrate-quality.py --jpeg-only",
+        "  ```",
+        "",
+        "## Corpus (9 images, 5 classes, 768×512)",
+        "",
+        "| ID | Class | Description | Source |",
+        "| --- | --- | --- | --- |",
+    ]
+    for item in corpus:
+        lines.append(f"| `{item['id']}` | `{item['class']}` | {item['label']} | `{item['source']}` |")
+
+    lines += [
+        "",
+        "## 1× Calibration Summary (median IJG quality to reach SSIMULACRA 2 target)",
+        "",
+        "| Band (Target SSIMULACRA 2) | JPEG 4:2:0 (`q`, Baseline) | JPEG 4:4:4 (`q`, Baseline) |",
+        "| --- | --- | --- |",
+    ]
+    for band, target in TARGET_BANDS.items():
+        def fmt_cell(enc: str) -> str:
+            b = summary_1x[enc][band]
+            return f"**{b['median_knob']}** (spread {b['min_knob']}–{b['max_knob']})"
+
+        lines.append(f"| `{band}` ({target:.0f}) | {fmt_cell('jpeg_420')} | {fmt_cell('jpeg_444')} |")
+
+    lines += [
+        "",
+        "## Per-class median IJG quality at Low (60), Medium (75), and High (85)",
+        "",
+        "| Class | JPEG 4:2:0 (60 / 75 / 85) | JPEG 4:4:4 (60 / 75 / 85) |",
+        "| --- | --- | --- |",
+    ]
+    for cls in ("photo", "skin", "graphics", "text", "gradients"):
+        def triple(enc: str) -> str:
+            m60 = summary_1x[enc]["low"]["by_class_median"].get(cls, "-")
+            m75 = summary_1x[enc]["medium"]["by_class_median"].get(cls, "-")
+            m85 = summary_1x[enc]["high"]["by_class_median"].get(cls, "-")
+            return f"{m60} / {m75} / {m85}"
+
+        lines.append(f"| `{cls}` | {triple('jpeg_420')} | {triple('jpeg_444')} |")
+
+    lines += [
+        "",
+        "## Density Calibration: Quality as Displayed (1× = 256×170, 2× = 512×340, 3× = 768×510)",
+        "",
+        "Candidates at 2× and 3× are decoded and downscaled back to the 1× displayed size with linear-light Lanczos3 before scoring SSIMULACRA 2 against the 1× reference.",
+        "",
+        "| Encoder | Band (Target S2) | 1× knob (median B) | 2× knob (median B, vs 1×, savings vs naive 2×) | 3× knob (median B, vs 1×, savings vs naive 3×) |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for enc in ("jpeg_420", "jpeg_444"):
+        for band, tgt in (("low", 60), ("medium", 75), ("high", 85)):
+            d = density_summary[enc][band]
+            c1 = f"{d['1x']['median_knob']} ({d['1x']['median_bytes']} B)"
+            r2 = d["2x"].get("vs_1x_ratio", "-")
+            s2 = d["2x"].get("savings_vs_naive_pct", "-")
+            r3 = d["3x"].get("vs_1x_ratio", "-")
+            s3 = d["3x"].get("savings_vs_naive_pct", "-")
+            c2 = f"{d['2x']['median_knob']} ({d['2x']['median_bytes']} B, {r2}×, -{s2}%)"
+            c3 = f"{d['3x']['median_knob']} ({d['3x']['median_bytes']} B, {r3}×, -{s3}%)"
+            lines.append(f"| `{enc}` | `{band}` ({tgt}) | {c1} | {c2} | {c3} |")
+
+    lines += [
+        "",
+        "## Calibrated Recipe `Quality` Table (JPEG)",
+        "",
+        "```json",
+        json.dumps({"jpeg": jpeg_table}, indent=2),
+        "```",
+        "",
+    ]
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--export-homepage",
         action="store_true",
         help="Also export visual sample images and TypeScript data to homepage/",
+    )
+    parser.add_argument(
+        "--jpeg-only",
+        action="store_true",
+        help="Run only the JPEG (4:2:0 and 4:4:4) calibration and write a dated JPEG report",
     )
     parser.add_argument(
         "--workers",
@@ -1287,15 +1525,54 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ferrisma-cal-") as tmp:
         work_dir = Path(tmp)
         corpus = build_corpus(work_dir)
-        results_1x = run_1x_calibration(corpus, work_dir, args.workers)
-        results_density = run_density_calibration(corpus, work_dir, args.workers)
+        results_1x = run_1x_calibration(corpus, work_dir, args.workers, jpeg_only=args.jpeg_only)
+        results_density = run_density_calibration(corpus, work_dir, args.workers, jpeg_only=args.jpeg_only)
 
-        summary_1x = summarize_1x(results_1x, corpus)
-        density_summary = summarize_density(results_density)
-        table = derive_recommended_table(summary_1x, density_summary)
+        summary_1x = summarize_1x(results_1x, corpus, jpeg_only=args.jpeg_only)
+        density_summary = summarize_density(results_density, jpeg_only=args.jpeg_only)
 
         bench_dir = ROOT / "docs" / "benchmarks"
         bench_dir.mkdir(parents=True, exist_ok=True)
+
+        if args.jpeg_only:
+            date_str = datetime.date.today().isoformat()
+            commit_sha = run(["git", "-C", str(ROOT), "rev-parse", "--short=8", "HEAD"]).strip()
+            rustc_version = run(["rustc", "--version"]).strip()
+            jpeg_table = derive_jpeg_table(summary_1x, density_summary)
+            json_path = bench_dir / f"quality-calibration-jpeg-{date_str}.json"
+            md_path = bench_dir / f"quality-calibration-jpeg-{date_str}.md"
+            payload = {
+                "schema": 1,
+                "date": date_str,
+                "base_commit": commit_sha,
+                "rustc": rustc_version,
+                "metric": "ssimulacra2 0.5.1",
+                "corpus": [
+                    {k: v for k, v in item.items() if k not in ("png", "input_webp", "ref")}
+                    for item in corpus
+                ],
+                "summary_1x": summary_1x,
+                "density_summary": density_summary,
+                "recommended_table": {"jpeg": jpeg_table},
+                "measurements_1x": results_1x,
+                "measurements_density": results_density,
+            }
+            json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            write_jpeg_markdown_report(
+                md_path,
+                date_str,
+                commit_sha,
+                rustc_version,
+                corpus,
+                summary_1x,
+                density_summary,
+                jpeg_table,
+                len(results_1x) + len(results_density),
+            )
+            print(f"Wrote {json_path} and {md_path}")
+            return 0
+
+        table = derive_recommended_table(summary_1x, density_summary)
         json_path = bench_dir / "quality-calibration-2026-12-08.json"
         md_path = bench_dir / "quality-calibration-2026-12-08.md"
 
