@@ -38,6 +38,7 @@ pub use crate::discarded::{Discarded, DiscardedSet};
 pub use crate::encoder_backend::{
     EncodeError, EncodeErrorKind, EncodeRequest, EncodedImage, EncoderBackend, RowEncoder,
 };
+pub use crate::extend::{ExtendBackground, ExtendOptions};
 pub use crate::hdr::{
     HdrContentLightLevel, HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
     HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ToneMapOperator,
@@ -1130,6 +1131,7 @@ pub struct TransformOptions {
     filter: ResizeFilter,
     sharpen: Option<SharpenOptions>,
     composites: Vec<CompositeLayer>,
+    extend: Option<ExtendOptions>,
     precision: WorkingPrecision,
     kernel_level_ceiling: Option<KernelLevel>,
     transform_threads: Threads,
@@ -1175,6 +1177,7 @@ impl TransformOptions {
             filter: ResizeFilter::Lanczos3,
             sharpen: None,
             composites: Vec::new(),
+            extend: None,
             precision: WorkingPrecision::F32,
             kernel_level_ceiling: None,
             transform_threads: Threads::Automatic,
@@ -1260,6 +1263,14 @@ impl TransformOptions {
         self.composites = layers.into_iter().collect();
         self
     }
+    setting!(
+        /// Optional streaming canvas padding (`top`, `right`, `bottom`, `left`
+        /// pixels) applied after crop, resize, and post-downscale sharpening,
+        /// immediately before output encoding (ADR-0056); `None` (the default)
+        /// disables padding. Zero padding on all four sides is treated as a
+        /// zero-overhead no-op.
+        extend, with_extend: Option<ExtendOptions>
+    );
     setting!(
         /// Working precision of the resample chain; default `F32`.
         precision, with_precision: WorkingPrecision
@@ -1677,6 +1688,9 @@ pub struct ProcessingReport {
     /// Engine-managed linear overlay pixel buffer bytes retained for this
     /// image's composite layers (ADR-0057); `0` when compositing is disabled.
     pub overlay_buffer_bytes: usize,
+    /// Non-zero canvas padding settings that ran for this image, or `None`
+    /// when padding was disabled or all four sides were zero (ADR-0056).
+    pub extend: Option<ExtendOptions>,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -2977,6 +2991,7 @@ pub(crate) struct ProcessingReportParams {
     pub(crate) composite_layers: usize,
     pub(crate) overlay_decoder_requests: u32,
     pub(crate) overlay_buffer_bytes: usize,
+    pub(crate) extend: Option<ExtendOptions>,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -3020,6 +3035,7 @@ pub(crate) fn build_processing_report(params: ProcessingReportParams) -> Process
         composite_layers: params.composite_layers,
         overlay_decoder_requests: params.overlay_decoder_requests,
         overlay_buffer_bytes: params.overlay_buffer_bytes,
+        extend: params.extend,
         discarded: params.discarded,
         timings: params.timings,
     }
@@ -3056,6 +3072,7 @@ pub(crate) struct LinearProcessingReportParams<'a> {
     pub(crate) composite_layers: usize,
     pub(crate) overlay_decoder_requests: u32,
     pub(crate) overlay_buffer_bytes: usize,
+    pub(crate) extend: Option<ExtendOptions>,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -3134,6 +3151,7 @@ pub(crate) fn build_linear_processing_report(
         composite_layers: params.composite_layers,
         overlay_decoder_requests: params.overlay_decoder_requests,
         overlay_buffer_bytes: params.overlay_buffer_bytes,
+        extend: params.extend,
         discarded: params.discarded,
         timings: params.timings,
     })
@@ -3571,6 +3589,58 @@ pub(crate) fn finalize_target_discarded(
     (base_discarded, preserved)
 }
 
+/// Enforce built-in encoder dimension ceilings before pixel decoding so
+/// invalid target or extended dimensions fail closed across both standalone
+/// [`transcode`] and [`crate::recipe::Recipe`] execution.
+pub(crate) fn validate_builtin_output_dimensions(
+    format: OutputFormat,
+    target_size: Size,
+) -> Result<(), ProcessingError> {
+    match format {
+        OutputFormat::WebP => {
+            if target_size.width > 16_383 || target_size.height > 16_383 {
+                return Err(Error::InvalidEncodeOptions.into());
+            }
+        }
+        OutputFormat::Jpeg => {
+            if target_size.width > u32::from(u16::MAX) || target_size.height > u32::from(u16::MAX) {
+                return Err(Error::InvalidEncodeOptions.into());
+            }
+        }
+        OutputFormat::Png => {
+            if target_size.width > i32::MAX as u32 || target_size.height > i32::MAX as u32 {
+                return Err(Error::InvalidEncodeOptions.into());
+            }
+            usize::try_from(target_size.width)
+                .map_err(|_| Error::GeometryOverflow)?
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(1))
+                .ok_or(Error::GeometryOverflow)?;
+        }
+        OutputFormat::JpegXl => {
+            const MAX_JXL_LEVEL5_DIM: u32 = 1 << 18;
+            const MAX_JXL_LEVEL5_PIXELS: u64 = 1 << 28;
+            let pixels = u64::from(target_size.width) * u64::from(target_size.height);
+            if target_size.width > MAX_JXL_LEVEL5_DIM
+                || target_size.height > MAX_JXL_LEVEL5_DIM
+                || pixels > MAX_JXL_LEVEL5_PIXELS
+            {
+                return Err(Error::UnsupportedEncoderProfile(
+                    "output exceeds the JPEG XL level 5 dimension or pixel limit",
+                )
+                .into());
+            }
+        }
+        OutputFormat::Avif => {
+            const MAX_AV1_DIM: u32 = 65_536;
+            if target_size.width > MAX_AV1_DIM || target_size.height > MAX_AV1_DIM {
+                return Err(Error::InvalidEncodeOptions.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // The stages stay visible in a small facade.
 fn run(
     encoded: &[u8],
@@ -3643,11 +3713,29 @@ fn run(
     if backend.is_none() && output_format == OutputFormat::Jpeg {
         JpegSink::validate(options)?;
     }
+    let active_extend = options.extend.filter(|ext| !ext.is_zero());
+    if let Some(ext) = active_extend {
+        ext.validate_padding_sums()?;
+        ext.validate_output_alpha(output_format, has_external_backend)?;
+    }
     match &options.geometry {
         OutputGeometry::Exact { width, height } => {
-            Size::new(*width, *height)?;
+            let exact = Size::new(*width, *height)?;
+            if let Some(ext) = active_extend {
+                ext.extended_size(exact)?;
+            }
         }
-        OutputGeometry::Resize(resize) => crate::resize_geometry::validate(resize)?,
+        OutputGeometry::Resize(resize) => {
+            crate::resize_geometry::validate(resize)?;
+            if let Some(ext) = active_extend
+                && matches!(resize.fit(), ResizeFit::Fill | ResizeFit::Cover)
+                && !resize.without_enlargement()
+                && let (Some(width), Some(height)) = (resize.width(), resize.height())
+            {
+                let fixed = Size::new(width, height)?;
+                ext.extended_size(fixed)?;
+            }
+        }
     }
     if options.max_input_bytes == 0 || options.max_input_pixels == 0 {
         return Err(ProcessingError::new(
@@ -3809,12 +3897,15 @@ fn run(
             )
         })?;
         if let Some(color_signal) = native_color_signal {
-            if options.sharpen.is_some() {
+            if options.sharpen.is_some() || active_extend.is_some() {
                 if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                    let msg = if options.sharpen.is_some() {
+                        "native YUV cannot execute post-downscale linear-light sharpening; use LinearRgb or GammaDomainOrFallback"
+                    } else {
+                        "native YUV cannot execute canvas extend padding; use LinearRgb or GammaDomainOrFallback"
+                    };
                     return Err(crate::native_yuv::strict_ineligible_error(
-                        &crate::native_yuv::NativeYuvIneligible::Precondition(
-                            "native YUV cannot execute post-downscale linear-light sharpening; use LinearRgb or GammaDomainOrFallback",
-                        ),
+                        &crate::native_yuv::NativeYuvIneligible::Precondition(msg),
                     ));
                 }
                 Some(Box::new(avif_source))
@@ -3948,6 +4039,22 @@ fn run(
         Some(scale) => (crop, scale.target),
         None => resolve_target(crop, &options.geometry)?,
     };
+    let output_size = match active_extend {
+        Some(ext) => ext.extended_size(target_size)?,
+        None => target_size,
+    };
+    if !has_external_backend {
+        let builtin_enabled = match output_format {
+            OutputFormat::Avif => cfg!(feature = "avif-write"),
+            OutputFormat::WebP => cfg!(feature = "webp-write"),
+            OutputFormat::Png => cfg!(feature = "png-write"),
+            OutputFormat::Jpeg => cfg!(feature = "jpeg-write"),
+            OutputFormat::JpegXl => cfg!(feature = "jpeg-xl-write"),
+        };
+        if builtin_enabled {
+            validate_builtin_output_dimensions(output_format, output_size)?;
+        }
+    }
 
     let mut graph = Graph::new();
     let input = graph.decoded_source(
@@ -3961,6 +4068,7 @@ fn run(
     let finished = graph.add_srgb8(resized)?;
 
     let transparent = actual.info().layout == crate::decoder::ChannelLayout::Rgba;
+    let output_transparent = transparent || active_extend.is_some_and(ExtendOptions::adds_alpha);
     // The depth rule (ADR-0021 amendment, ADR-0043 decided application of
     // 2026-11-15), one for every output: the input's depth, capped at what
     // the output admits; a reduction is the pipeline's to report.
@@ -3974,6 +4082,9 @@ fn run(
         backend,
         hdr.is_preserving(),
     )?;
+    if let Some(ext) = active_extend {
+        ext.validate_hdr_preserve(hdr.is_preserving())?;
+    }
     let (hdr_output, discard_hdr_metadata) = hdr.resolve_target_output(output_format);
     let output_transfer = hdr_output.map_or(
         crate::hdr::OutputTransfer::Srgb,
@@ -4020,11 +4131,17 @@ fn run(
         false
     };
     let supports_metadata = backend.is_none_or(EncoderBackend::supports_metadata);
+    // Reserve the budgeted `ExtendStream` row BEFORE initializing the output
+    // sink so tight managed budgets fail closed prior to any encoder-internal
+    // scanline allocation (such as `ferrisma-png`'s working scanlines).
+    let mut extend_stream = active_extend
+        .map(|ext| crate::extend::ExtendStream::new(target_size, ext, output_depth, &budget))
+        .transpose()?;
     let mut output_sink = open_output_sink(OutputSinkRequest {
         options,
-        target_size,
+        target_size: output_size,
         output_depth,
-        transparent,
+        transparent: output_transparent,
         encoder_threads,
         concurrent_row_producer,
         hdr_output,
@@ -4102,11 +4219,21 @@ fn run(
             options.sharpen,
             composite_f32,
             |y, row| {
-                control.check()?;
-                let row_started = Instant::now();
-                let result = output_sink.write_row(y, row);
-                sink_time += row_started.elapsed();
-                result
+                if let Some(ext) = extend_stream.as_mut() {
+                    ext.push_row(y, row, |out_y, out_row| {
+                        control.check()?;
+                        let row_started = Instant::now();
+                        let result = output_sink.write_row(out_y, out_row);
+                        sink_time += row_started.elapsed();
+                        result
+                    })
+                } else {
+                    control.check()?;
+                    let row_started = Instant::now();
+                    let result = output_sink.write_row(y, row);
+                    sink_time += row_started.elapsed();
+                    result
+                }
             },
         ),
         WorkingPrecision::F64Reference => execute_quality_with_transfer(
@@ -4121,16 +4248,39 @@ fn run(
             options.sharpen,
             composite_f64.as_ref(),
             |y, row| {
-                control.check()?;
-                let row_started = Instant::now();
-                let result = output_sink.write_row(y, row);
-                sink_time += row_started.elapsed();
-                result
+                if let Some(ext) = extend_stream.as_mut() {
+                    ext.push_row(y, row, |out_y, out_row| {
+                        control.check()?;
+                        let row_started = Instant::now();
+                        let result = output_sink.write_row(out_y, out_row);
+                        sink_time += row_started.elapsed();
+                        result
+                    })
+                } else {
+                    control.check()?;
+                    let row_started = Instant::now();
+                    let result = output_sink.write_row(y, row);
+                    sink_time += row_started.elapsed();
+                    result
+                }
             },
         ),
     };
     drop(composite_f64);
     let processed = processed.map_err(|error| output_sink.explain(error))?;
+    let mut extend_finish_time = Duration::ZERO;
+    if let Some(ext) = extend_stream {
+        let ext_started = Instant::now();
+        ext.finish(|out_y, out_row| {
+            control.check()?;
+            let row_started = Instant::now();
+            let result = output_sink.write_row(out_y, out_row);
+            sink_time += row_started.elapsed();
+            result
+        })
+        .map_err(|error| output_sink.explain(error))?;
+        extend_finish_time = ext_started.elapsed();
+    }
     control.check()?;
     let (kernel_level, kernel_level_reason) =
         if effective_precision == WorkingPrecision::F32 && !processed.used_kernels {
@@ -4143,8 +4293,8 @@ fn run(
         FinishSinkParams {
             output: &options.output,
             encoder_backend,
-            target_size,
-            transparent,
+            target_size: output_size,
+            transparent: output_transparent,
             output_depth,
             encoder_threads,
             max_output_bytes: options.max_output_bytes,
@@ -4152,7 +4302,7 @@ fn run(
         },
     )?;
     let (transform, encode) = attribute_stage_timings(
-        processed.transform_time,
+        processed.transform_time + extend_finish_time,
         sink_time,
         completed.encode_elapsed,
     );
@@ -4206,6 +4356,7 @@ fn run(
         composite_layers: options.composites.len(),
         overlay_decoder_requests,
         overlay_buffer_bytes,
+        extend: active_extend,
         discarded,
         timings: StageTimings {
             open,
@@ -4218,8 +4369,8 @@ fn run(
     Ok(Output {
         format: output_format,
         bytes: completed.image.bytes,
-        width: target_size.width,
-        height: target_size.height,
+        width: output_size.width,
+        height: output_size.height,
         report,
     })
 }

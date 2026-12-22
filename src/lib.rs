@@ -79,6 +79,7 @@ mod error;
     )
 )]
 mod execute;
+mod extend;
 mod fast_execute;
 mod geometry;
 mod graph;
