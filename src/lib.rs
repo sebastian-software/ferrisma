@@ -81,6 +81,7 @@ mod error;
 mod execute;
 mod extend;
 mod fast_execute;
+mod flatten;
 mod geometry;
 mod graph;
 mod gray;

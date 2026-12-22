@@ -484,10 +484,8 @@ pub(crate) fn run_recipe_batch(
                                         &active.groups,
                                         &active.planned,
                                         active.transparent,
-                                        active.transparent && cached.has_non_opaque_alpha(),
                                         active.recipe,
-                                        cached.supports_identity_bypass(),
-                                        cached.buffer_bytes(),
+                                        &cached,
                                         active.budget.available(),
                                         workers,
                                     ) {
@@ -1413,6 +1411,9 @@ struct PlannedTarget {
     overlay_max_depth: u8,
     overlay_decoder_requests: u32,
     overlay_buffer_bytes: usize,
+    flatten: Option<crate::flatten::FlattenOptions>,
+    output_transparent: bool,
+    output_grayscale: bool,
 }
 
 fn effective_layers_for_variant(recipe: &Recipe, variant_index: usize) -> Vec<CompositeLayer> {
@@ -1454,6 +1455,7 @@ fn variant_composite_group_ids(recipe: &Recipe) -> Vec<usize> {
 fn decode_recipe_overlays(
     recipe: &Recipe,
     planned: &[PlannedTarget],
+    has_extended_linear: bool,
     budget: &MemoryBudget,
     control: ProcessingControl<'_>,
     #[cfg(feature = "icc")] icc_cache: Option<&crate::cms::IccTableCache>,
@@ -1477,6 +1479,8 @@ fn decode_recipe_overlays(
             recipe.filter,
             recipe.sharpen,
             true,
+            target.flatten,
+            has_extended_linear,
         );
         let need_f32 = eff == WorkingPrecision::F32;
         let need_f64 = eff == WorkingPrecision::F64Reference;
@@ -1525,6 +1529,7 @@ fn decode_recipe_overlays(
 fn populate_planned_overlay_metadata(
     recipe: &Recipe,
     planned: &mut [PlannedTarget],
+    has_extended_linear: bool,
     overlays: Option<&DecodedOverlayCache>,
 ) -> Result<(), ProcessingError> {
     let Some(cache) = overlays else {
@@ -1553,6 +1558,8 @@ fn populate_planned_overlay_metadata(
                 recipe.filter,
                 recipe.sharpen,
                 true,
+                target.flatten,
+                has_extended_linear,
             );
             let (reqs, bytes) =
                 cache.target_overlay_stats(&variant_layers[target.variant_index], eff)?;
@@ -1634,6 +1641,7 @@ fn decode_recipe_batch_item<'a>(
     let dec_backend = decoder_backend(input_format, recipe.avif_decoder);
     let PreparedSource {
         source: mut actual,
+        source_is_gray,
         color_signal,
         base_discarded,
         hidden_color,
@@ -1669,6 +1677,15 @@ fn decode_recipe_batch_item<'a>(
     let mut union_rect: Option<Rect> = None;
 
     for (variant_index, variant) in recipe.variants.iter().enumerate() {
+        let requested_flatten = variant.effective_flatten(recipe.flatten);
+        if hdr.is_preserving() && requested_flatten.is_some() {
+            return Err(ProcessingError::refused(
+                ProcessingErrorKind::UnsupportedColor,
+                Some(crate::pipeline::RefusalReason::HdrTransfer),
+                "alpha flattening with an sRGB background cannot be combined with HdrPolicy::Preserve on an HDR input; use HdrPolicy::ToneMapToSdr to flatten into SDR",
+            ));
+        }
+        let effective_flatten = if transparent { requested_flatten } else { None };
         let (crop, focus_used) = resolve_variant_crop(variant.crop, size, metadata_focus)?;
         let effective_extend = recipe.effective_extend(variant);
         union_rect = Some(match union_rect {
@@ -1679,6 +1696,13 @@ fn decode_recipe_batch_item<'a>(
         let widths = variant.layout.expand()?;
         let composite_layers = recipe.composites.len() + variant.composites.len();
         let composite_group_id = variant_comp_ids[variant_index];
+        let output_transparent = (transparent && effective_flatten.is_none())
+            || effective_extend.is_some_and(crate::extend::ExtendOptions::adds_alpha);
+        let output_grayscale = source_is_gray
+            && effective_flatten.is_some_and(crate::flatten::FlattenOptions::is_achromatic)
+            && !output_transparent
+            && composite_layers == 0
+            && effective_extend.is_none_or(|ext| ext.background().preserves_grayscale());
         for (width, density) in widths {
             let resize_opts = ResizeOptions::default()
                 .with_width(width)
@@ -1741,6 +1765,9 @@ fn decode_recipe_batch_item<'a>(
                     overlay_max_depth: 0,
                     overlay_decoder_requests: 0,
                     overlay_buffer_bytes: 0,
+                    flatten: effective_flatten,
+                    output_transparent,
+                    output_grayscale,
                 };
                 let min_target_bytes =
                     target_sink_reservation_split(&planned_target, transparent, false, false)?.1;
@@ -1764,15 +1791,22 @@ fn decode_recipe_batch_item<'a>(
     })?;
     control.check()?;
 
+    let has_extended_linear = crate::sharpen::source_may_have_extended_linear(actual.info());
     let overlays = decode_recipe_overlays(
         recipe,
         &planned,
+        has_extended_linear,
         &budget,
         control,
         #[cfg(feature = "icc")]
         icc_cache,
     )?;
-    populate_planned_overlay_metadata(recipe, &mut planned, overlays.as_deref())?;
+    populate_planned_overlay_metadata(
+        recipe,
+        &mut planned,
+        has_extended_linear,
+        overlays.as_deref(),
+    )?;
     control.check()?;
 
     let union_pixels = u64::from(union_rect.width).saturating_mul(u64::from(union_rect.height));
@@ -1867,6 +1901,8 @@ fn decode_recipe_batch_item<'a>(
             recipe.filter,
             recipe.sharpen,
             target.composite_layers > 0,
+            target.flatten,
+            has_extended_linear,
         ) == WorkingPrecision::F64Reference
     }) {
         WorkingPrecision::F64Reference
@@ -1956,7 +1992,7 @@ fn decode_recipe_batch_item<'a>(
         })));
     }
 
-    let groups = build_geometry_groups(&planned, &cached, recipe.precision, recipe.sharpen);
+    let groups = build_geometry_groups(&planned, &cached, recipe);
     let slots = planned.iter().map(|_| Mutex::new(None)).collect();
     let active = Arc::new(ActiveRecipe {
         recipe,
@@ -2087,6 +2123,7 @@ fn run_recipe_inner(
     let dec_backend = decoder_backend(input_format, recipe.avif_decoder);
     let PreparedSource {
         source: mut actual,
+        source_is_gray,
         color_signal,
         base_discarded,
         hidden_color,
@@ -2124,6 +2161,15 @@ fn run_recipe_inner(
     let mut union_rect: Option<Rect> = None;
 
     for (variant_index, variant) in recipe.variants.iter().enumerate() {
+        let requested_flatten = variant.effective_flatten(recipe.flatten);
+        if hdr.is_preserving() && requested_flatten.is_some() {
+            return Err(ProcessingError::refused(
+                ProcessingErrorKind::UnsupportedColor,
+                Some(crate::pipeline::RefusalReason::HdrTransfer),
+                "alpha flattening with an sRGB background cannot be combined with HdrPolicy::Preserve on an HDR input; use HdrPolicy::ToneMapToSdr to flatten into SDR",
+            ));
+        }
+        let effective_flatten = if transparent { requested_flatten } else { None };
         let (crop, focus_used) = resolve_variant_crop(variant.crop, size, metadata_focus)?;
         let effective_extend = recipe.effective_extend(variant);
         union_rect = Some(match union_rect {
@@ -2134,6 +2180,13 @@ fn run_recipe_inner(
         let widths = variant.layout.expand()?;
         let composite_layers = recipe.composites.len() + variant.composites.len();
         let composite_group_id = variant_comp_ids[variant_index];
+        let output_transparent = (transparent && effective_flatten.is_none())
+            || effective_extend.is_some_and(crate::extend::ExtendOptions::adds_alpha);
+        let output_grayscale = source_is_gray
+            && effective_flatten.is_some_and(crate::flatten::FlattenOptions::is_achromatic)
+            && !output_transparent
+            && composite_layers == 0
+            && effective_extend.is_none_or(|ext| ext.background().preserves_grayscale());
         for (width, density) in widths {
             let resize_opts = ResizeOptions::default()
                 .with_width(width)
@@ -2196,6 +2249,9 @@ fn run_recipe_inner(
                     overlay_max_depth: 0,
                     overlay_decoder_requests: 0,
                     overlay_buffer_bytes: 0,
+                    flatten: effective_flatten,
+                    output_transparent,
+                    output_grayscale,
                 };
                 let min_target_bytes =
                     target_sink_reservation_split(&planned_target, transparent, false, false)?.1;
@@ -2220,15 +2276,22 @@ fn run_recipe_inner(
     control.check()?;
 
     // Decode every unique overlay once before executing targets (ADR-0057).
+    let has_extended_linear = crate::sharpen::source_may_have_extended_linear(actual.info());
     let mut overlays = decode_recipe_overlays(
         recipe,
         &planned,
+        has_extended_linear,
         &budget,
         control,
         #[cfg(feature = "icc")]
         icc_cache,
     )?;
-    populate_planned_overlay_metadata(recipe, &mut planned, overlays.as_deref())?;
+    populate_planned_overlay_metadata(
+        recipe,
+        &mut planned,
+        has_extended_linear,
+        overlays.as_deref(),
+    )?;
     control.check()?;
 
     // Prepare deferred ICC lookup tables once for the union region.
@@ -2322,6 +2385,8 @@ fn run_recipe_inner(
                 recipe.filter,
                 recipe.sharpen,
                 target.composite_layers > 0,
+                target.flatten,
+                has_extended_linear,
             ) == WorkingPrecision::F64Reference
         }) {
             WorkingPrecision::F64Reference
@@ -2598,6 +2663,7 @@ struct GeometryKey {
     target_w: u32,
     target_h: u32,
     composite_group_id: usize,
+    flatten: Option<crate::flatten::FlattenOptions>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2617,6 +2683,7 @@ enum GroupMode {
 struct GeometryGroup {
     crop: Rect,
     target_size: Size,
+    flatten: Option<crate::flatten::FlattenOptions>,
     mode: GroupMode,
     target_indices: Vec<usize>,
 }
@@ -2669,14 +2736,47 @@ fn group_schedule_weight(
     (peak_bytes, max_ext_pixels, group.output_pixels())
 }
 
+fn group_targets_stay_f32(
+    planned: &[PlannedTarget],
+    indices: &[usize],
+    crop: Rect,
+    target_size: Size,
+    recipe: &Recipe,
+    flatten: Option<crate::flatten::FlattenOptions>,
+    has_extended_linear: bool,
+) -> bool {
+    recipe.precision == WorkingPrecision::F32
+        && indices.iter().all(|&idx| {
+            crate::sharpen::effective_working_precision(
+                recipe.precision,
+                planned[idx].output_depth,
+                Size {
+                    width: crop.width,
+                    height: crop.height,
+                },
+                target_size,
+                recipe.filter,
+                recipe.sharpen,
+                planned[idx].composite_layers > 0,
+                flatten,
+                has_extended_linear,
+            ) == WorkingPrecision::F32
+        })
+}
+
+#[allow(clippy::too_many_lines)]
 fn build_geometry_groups(
     planned: &[PlannedTarget],
     cached: &CachedRegion,
-    precision: WorkingPrecision,
-    sharpen: Option<crate::sharpen::SharpenOptions>,
+    recipe: &Recipe,
 ) -> Vec<GeometryGroup> {
     let mut bucket_index: BTreeMap<GeometryKey, usize> = BTreeMap::new();
-    let mut raw_buckets: Vec<(Rect, Size, Vec<usize>)> = Vec::new();
+    let mut raw_buckets: Vec<(
+        Rect,
+        Size,
+        Option<crate::flatten::FlattenOptions>,
+        Vec<usize>,
+    )> = Vec::new();
     for (idx, target) in planned.iter().enumerate() {
         let key = GeometryKey {
             crop_x: target.crop.x,
@@ -2686,13 +2786,14 @@ fn build_geometry_groups(
             target_w: target.target_size.width,
             target_h: target.target_size.height,
             composite_group_id: target.composite_group_id,
+            flatten: target.flatten,
         };
         if let Some(&pos) = bucket_index.get(&key) {
-            raw_buckets[pos].2.push(idx);
+            raw_buckets[pos].3.push(idx);
         } else {
             let pos = raw_buckets.len();
             bucket_index.insert(key, pos);
-            raw_buckets.push((target.crop, target.target_size, vec![idx]));
+            raw_buckets.push((target.crop, target.target_size, target.flatten, vec![idx]));
         }
     }
 
@@ -2700,11 +2801,12 @@ fn build_geometry_groups(
         && cached.info.semantics().color == ColorEncoding::Cicp([1, 13, 0, 1]);
 
     let mut groups = Vec::with_capacity(raw_buckets.len());
-    for (crop, target_size, indices) in raw_buckets {
+    for (crop, target_size, flatten, indices) in raw_buckets {
         if indices.len() <= 1 {
             groups.push(GeometryGroup {
                 crop,
                 target_size,
+                flatten,
                 mode: GroupMode::Direct,
                 target_indices: indices,
             });
@@ -2718,6 +2820,7 @@ fn build_geometry_groups(
             groups.push(GeometryGroup {
                 crop,
                 target_size,
+                flatten,
                 mode: GroupMode::SharedQuantized { depth: first_depth },
                 target_indices: indices,
             });
@@ -2726,16 +2829,23 @@ fn build_geometry_groups(
         let has_composites = planned[indices[0]].composite_layers > 0;
         let is_identity = plain_srgb_no_deferred
             && !has_composites
+            && flatten.is_none()
             && crop.width == target_size.width
             && crop.height == target_size.height;
-        if precision == WorkingPrecision::F32
-            && !is_identity
-            && sharpen.is_none()
-            && !has_composites
-        {
+        let all_f32 = group_targets_stay_f32(
+            planned,
+            &indices,
+            crop,
+            target_size,
+            recipe,
+            flatten,
+            cached.may_have_extended_linear(),
+        );
+        if all_f32 && !is_identity && recipe.sharpen.is_none() && !has_composites {
             groups.push(GeometryGroup {
                 crop,
                 target_size,
+                flatten,
                 mode: GroupMode::SharedLinearF32,
                 target_indices: indices,
             });
@@ -2758,6 +2868,7 @@ fn build_geometry_groups(
                 groups.push(GeometryGroup {
                     crop,
                     target_size,
+                    flatten,
                     mode,
                     target_indices: depth_indices,
                 });
@@ -2927,8 +3038,8 @@ fn target_sink_reservation_split(
     let adds_alpha = target
         .extend
         .is_some_and(crate::extend::ExtendOptions::adds_alpha);
-    let target_transparent = transparent || adds_alpha;
-    let target_actual_alpha = actual_alpha || adds_alpha;
+    let target_transparent = (transparent && target.flatten.is_none()) || adds_alpha;
+    let target_actual_alpha = (actual_alpha && target.flatten.is_none()) || adds_alpha;
     let width = usize::try_from(target.output_size.width).map_err(|_| Error::GeometryOverflow)?;
     let height = usize::try_from(target.output_size.height).map_err(|_| Error::GeometryOverflow)?;
     let inner_width =
@@ -3132,6 +3243,7 @@ fn group_resize_reservation_bytes(
     planned: &[PlannedTarget],
     recipe: &Recipe,
     supports_identity_bypass: bool,
+    has_extended_linear: bool,
 ) -> Result<usize, Error> {
     let crop_size = Size {
         width: group.crop.width,
@@ -3161,6 +3273,8 @@ fn group_resize_reservation_bytes(
         recipe.filter,
         recipe.sharpen,
         first_target.composite_layers > 0,
+        group.flatten,
+        has_extended_linear,
     );
     let out_w = usize::try_from(out_size.width).map_err(|_| Error::GeometryOverflow)?;
     let sample_bytes = if group_depth > EIGHT {
@@ -3177,6 +3291,7 @@ fn group_resize_reservation_bytes(
         && crop_size == out_size
         && recipe.sharpen.is_none()
         && first_target.composite_layers == 0
+        && group.flatten.is_none()
         && effective_precision == WorkingPrecision::F32
         && output_transfer == crate::hdr::OutputTransfer::Srgb
     {
@@ -3319,13 +3434,15 @@ fn effective_dag_workers(
     groups: &[GeometryGroup],
     planned: &[PlannedTarget],
     transparent: bool,
-    actual_alpha: bool,
     recipe: &Recipe,
-    supports_identity_bypass: bool,
-    cached_bytes: usize,
+    cached: &CachedRegion,
     available_bytes: usize,
     requested_workers: usize,
 ) -> Result<usize, Error> {
+    let actual_alpha = transparent && cached.has_non_opaque_alpha();
+    let supports_identity_bypass = cached.supports_identity_bypass();
+    let has_extended_linear = cached.may_have_extended_linear();
+    let cached_bytes = cached.buffer_bytes();
     if requested_workers <= 1 || groups.is_empty() {
         return Ok(requested_workers);
     }
@@ -3335,8 +3452,13 @@ fn effective_dag_workers(
             return Ok(1);
         }
         let shared = shared_frame_bytes(group)?;
-        let resize_bytes =
-            group_resize_reservation_bytes(group, planned, recipe, supports_identity_bypass)?;
+        let resize_bytes = group_resize_reservation_bytes(
+            group,
+            planned,
+            recipe,
+            supports_identity_bypass,
+            has_extended_linear,
+        )?;
         // For a single group, `CachedRegion` is dropped immediately after the
         // shared intermediate is materialized, so concurrent consumer sinks
         // compete only against `available_bytes + cached_bytes - shared`.
@@ -3374,6 +3496,7 @@ fn effective_dag_workers(
             planned,
             recipe,
             supports_identity_bypass,
+            has_extended_linear,
         )?);
         let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
         for &idx in &group.target_indices {
@@ -3441,6 +3564,7 @@ fn materialize_shared_frame(
     let finished = graph.add_srgb8(resized)?;
     let request_rect = Rect::new(0, 0, group.target_size.width, group.target_size.height)?;
 
+    let group_transparent = transparent && group.flatten.is_none();
     match group.mode {
         GroupMode::Direct => Ok(MaterializeOutcome::FallbackDirect),
         GroupMode::SharedQuantized { depth } => {
@@ -3459,7 +3583,7 @@ fn materialize_shared_frame(
             let min_required_encode_bytes = shared_encode_peak_bytes(
                 group,
                 planned,
-                transparent,
+                group_transparent,
                 EmittedAlpha::Opaque,
                 bytes,
                 max_concurrent_consumers,
@@ -3500,6 +3624,8 @@ fn materialize_shared_frame(
                 recipe.filter,
                 recipe.sharpen,
                 first_target.composite_layers > 0,
+                group.flatten,
+                cached.may_have_extended_linear(),
             );
             let (kernels, kernel_level, kernel_level_reason) =
                 resolve_kernels_and_level(recipe, effective_precision)?;
@@ -3554,6 +3680,7 @@ fn materialize_shared_frame(
                     output_transfer,
                     recipe.sharpen,
                     composite_f32.clone(),
+                    group.flatten,
                     |y, row| {
                         control.check()?;
                         let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
@@ -3561,7 +3688,7 @@ fn materialize_shared_frame(
                         let end = start + row_samples;
                         match (&mut shared_buf.pixels, row) {
                             (SharedPixels::U8(buf), OutputRow::U8(src)) => {
-                                if transparent
+                                if group_transparent
                                     && !*emitted_alpha
                                     && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
                                 {
@@ -3570,7 +3697,7 @@ fn materialize_shared_frame(
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             (SharedPixels::U16(buf), OutputRow::U16(src)) => {
-                                if transparent
+                                if group_transparent
                                     && !*emitted_alpha
                                     && src
                                         .as_chunks::<4>()
@@ -3612,6 +3739,7 @@ fn materialize_shared_frame(
                     output_transfer,
                     recipe.sharpen,
                     composite_f64.as_ref(),
+                    group.flatten,
                     |y, row| {
                         control.check()?;
                         let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
@@ -3619,7 +3747,7 @@ fn materialize_shared_frame(
                         let end = start + row_samples;
                         match (&mut shared_buf.pixels, row) {
                             (SharedPixels::U8(buf), OutputRow::U8(src)) => {
-                                if transparent
+                                if group_transparent
                                     && !emitted_has_alpha
                                     && src.as_chunks::<4>().0.iter().any(|px| px[3] != 255)
                                 {
@@ -3628,7 +3756,7 @@ fn materialize_shared_frame(
                                 buf.as_mut_slice()[start..end].copy_from_slice(src);
                             }
                             (SharedPixels::U16(buf), OutputRow::U16(src)) => {
-                                if transparent
+                                if group_transparent
                                     && !emitted_has_alpha
                                     && src
                                         .as_chunks::<4>()
@@ -3663,7 +3791,7 @@ fn materialize_shared_frame(
                 let required_actual = shared_encode_peak_bytes(
                     group,
                     planned,
-                    transparent,
+                    group_transparent,
                     emitted_alpha,
                     bytes,
                     max_concurrent_consumers,
@@ -3711,7 +3839,7 @@ fn materialize_shared_frame(
             let min_required_encode_bytes = shared_encode_peak_bytes(
                 group,
                 planned,
-                transparent,
+                group_transparent,
                 EmittedAlpha::Opaque,
                 bytes,
                 max_concurrent_consumers,
@@ -3755,12 +3883,13 @@ fn materialize_shared_frame(
                 &kernels,
                 recipe.sharpen,
                 composite_f32,
+                group.flatten,
                 |y, acc| {
                     control.check()?;
                     let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
                     let start = row_idx * row_samples;
                     let end = start + row_samples;
-                    if transparent {
+                    if group_transparent {
                         for px in acc.as_chunks::<4>().0 {
                             let a = px[3];
                             if !a.is_finite() {
@@ -3771,7 +3900,11 @@ fn materialize_shared_frame(
                         }
                     }
                     if let SharedPixels::LinearF32(buf) = &mut shared_buf.pixels {
-                        buf.as_mut_slice()[start..end].copy_from_slice(acc);
+                        let dst = &mut buf.as_mut_slice()[start..end];
+                        dst.copy_from_slice(acc);
+                        if let Some(flatten) = group.flatten {
+                            crate::flatten::flatten_linear_row_f32_in_place(dst, flatten)?;
+                        }
                     }
                     Ok(())
                 },
@@ -3784,7 +3917,7 @@ fn materialize_shared_frame(
                 }
                 Err(err) => return Err(err.into()),
             };
-            let emitted_alpha = if !transparent {
+            let emitted_alpha = if !group_transparent {
                 EmittedAlpha::Opaque
             } else if non_finite_alpha {
                 EmittedAlpha::NonOpaque
@@ -3795,7 +3928,7 @@ fn materialize_shared_frame(
                 let required_actual = shared_encode_peak_bytes(
                     group,
                     planned,
-                    transparent,
+                    group_transparent,
                     emitted_alpha,
                     bytes,
                     max_concurrent_consumers,
@@ -3853,10 +3986,8 @@ fn encode_from_shared(
     control.check()?;
 
     let encoder_threads = 1_usize;
-    let target_transparent = transparent
-        || target
-            .extend
-            .is_some_and(crate::extend::ExtendOptions::adds_alpha);
+    let inner_transparent = transparent && target.flatten.is_none();
+    let target_transparent = target.output_transparent;
     let transform_options = TransformOptions::new(OutputGeometry::Exact {
         width: target.output_size.width,
         height: target.output_size.height,
@@ -3864,8 +3995,9 @@ fn encode_from_shared(
     .with_output(target.output_settings.clone())
     .with_filter(recipe.filter)
     .with_sharpen(recipe.sharpen)
+    .with_flatten(target.flatten)
     .with_extend(target.extend)
-    .with_precision(recipe.precision)
+    .with_precision(frame.meta.working_precision)
     .with_kernel_level_ceiling(recipe.kernel_level_ceiling)
     .with_encoder_threads(Threads::ONE)
     .with_max_output_bytes(recipe.limits.max_output_bytes())
@@ -3895,6 +4027,7 @@ fn encode_from_shared(
         target_size: target.output_size,
         output_depth: target.output_depth,
         transparent: target_transparent,
+        grayscale: target.output_grayscale,
         encoder_threads,
         concurrent_row_producer: false,
         hdr_output: target.hdr_output,
@@ -3984,7 +4117,7 @@ fn encode_from_shared(
                 let start = row_idx * row_samples;
                 let q_started = Instant::now();
                 quantize_linear_row(
-                    transparent,
+                    inner_transparent,
                     &slice[start..start + row_samples],
                     &mut out_row,
                     target.output_depth,
@@ -4097,6 +4230,7 @@ fn encode_from_shared(
         metadata_policy: recipe.metadata_policy,
         preserved_metadata,
         sharpen: recipe.sharpen,
+        flatten: target.flatten,
         composite_layers: target.composite_layers,
         overlay_decoder_requests: target.overlay_decoder_requests,
         overlay_buffer_bytes: target.overlay_buffer_bytes,
@@ -4175,17 +4309,15 @@ fn execute_cached_targets(
     workers: usize,
     engine_threads: usize,
 ) -> Result<(Vec<TargetOutput>, Arc<SharedIntermediateTracker>), ProcessingError> {
-    let groups = build_geometry_groups(planned, &cached, recipe.precision, recipe.sharpen);
-    let tracker = Arc::new(SharedIntermediateTracker::new());
+    let groups = build_geometry_groups(planned, &cached, recipe);
     let actual_alpha = transparent && cached.has_non_opaque_alpha();
+    let tracker = Arc::new(SharedIntermediateTracker::new());
     let workers = effective_dag_workers(
         &groups,
         planned,
         transparent,
-        actual_alpha,
         recipe,
-        cached.supports_identity_bypass(),
-        cached.buffer_bytes(),
+        &cached,
         budget.available(),
         workers,
     )?;
@@ -4779,7 +4911,7 @@ fn execute_single_target(
     target: &PlannedTarget,
     source: &mut dyn DecodeSource,
     size: Size,
-    transparent: bool,
+    _transparent: bool,
     input_depth: u8,
     recipe: &Recipe,
     overlays: Option<Arc<DecodedOverlayCache>>,
@@ -4827,15 +4959,14 @@ fn execute_single_target(
         recipe.filter,
         recipe.sharpen,
         target.composite_layers > 0,
+        target.flatten,
+        crate::sharpen::source_may_have_extended_linear(source.info()),
     );
     let transform_threads = match effective_precision {
         WorkingPrecision::F64Reference => 1,
         WorkingPrecision::F32 => transform_threads,
     };
-    let target_transparent = transparent
-        || target
-            .extend
-            .is_some_and(crate::extend::ExtendOptions::adds_alpha);
+    let target_transparent = target.output_transparent;
     let transform_options = TransformOptions::new(OutputGeometry::Exact {
         width: target.output_size.width,
         height: target.output_size.height,
@@ -4843,6 +4974,7 @@ fn execute_single_target(
     .with_output(target.output_settings.clone())
     .with_filter(recipe.filter)
     .with_sharpen(recipe.sharpen)
+    .with_flatten(target.flatten)
     .with_extend(target.extend)
     .with_precision(effective_precision)
     .with_kernel_level_ceiling(recipe.kernel_level_ceiling)
@@ -4874,6 +5006,7 @@ fn execute_single_target(
             has_deferred_conversion,
             recipe.sharpen.is_some(),
             target.composite_layers > 0,
+            target.flatten.is_some(),
             effective_precision == WorkingPrecision::F32,
             source.has_transposing_orientation(),
             transform_threads,
@@ -4897,6 +5030,7 @@ fn execute_single_target(
         target_size: target.output_size,
         output_depth: target.output_depth,
         transparent: target_transparent,
+        grayscale: target.output_grayscale,
         encoder_threads,
         concurrent_row_producer,
         hdr_output: target.hdr_output,
@@ -4963,6 +5097,7 @@ fn execute_single_target(
             output_transfer,
             recipe.sharpen,
             composite_f32,
+            target.flatten,
             |y, row| {
                 if let Some(ext) = extend_stream.as_mut() {
                     ext.push_row(y, row, |out_y, out_row| {
@@ -4992,6 +5127,7 @@ fn execute_single_target(
             output_transfer,
             recipe.sharpen,
             composite_f64.as_ref(),
+            target.flatten,
             |y, row| {
                 if let Some(ext) = extend_stream.as_mut() {
                     ext.push_row(y, row, |out_y, out_row| {
@@ -5096,6 +5232,7 @@ fn execute_single_target(
         metadata_policy: recipe.metadata_policy,
         preserved_metadata,
         sharpen: recipe.sharpen,
+        flatten: target.flatten,
         composite_layers: target.composite_layers,
         overlay_decoder_requests: target.overlay_decoder_requests,
         overlay_buffer_bytes: target.overlay_buffer_bytes,
@@ -5154,6 +5291,10 @@ impl CachedRegion {
     fn supports_identity_bypass(&self) -> bool {
         self.deferred.is_none()
             && self.info.semantics().color == crate::color::ColorEncoding::Cicp([1, 13, 0, 1])
+    }
+
+    fn may_have_extended_linear(&self) -> bool {
+        crate::sharpen::source_may_have_extended_linear(&self.info)
     }
 
     fn has_non_opaque_alpha(&self) -> bool {

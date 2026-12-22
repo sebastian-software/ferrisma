@@ -12,6 +12,7 @@ use crate::color::{AlphaMode, ColorEncoding};
 use crate::composite::CompositePlanF64;
 use crate::decoder::{ChannelLayout, DecodeReport, DecodeSource, DecodedRow, SampleType};
 use crate::error::Error;
+use crate::flatten::{FlattenOptions, composite_premultiplied_f64};
 use crate::geometry::Rect;
 use crate::graph::{Graph, NodeId, NodeKind, ResizeDomain};
 use crate::memory::{ExternalReservation, ManagedBuffer, MemoryBudget, try_filled_vec, try_vec};
@@ -283,9 +284,22 @@ fn final_rgba(
     opaque: bool,
     max: u16,
     output_transfer: crate::hdr::OutputTransfer,
+    flatten_bg: Option<[f64; 3]>,
 ) -> Result<[u16; 4], Error> {
     if acc.iter().any(|sample| !sample.is_finite()) {
         return Err(Error::NonFinitePixelSample);
+    }
+    if !opaque && let Some(bg) = flatten_bg {
+        if output_transfer != crate::hdr::OutputTransfer::Srgb {
+            return Err(Error::HdrTransfer);
+        }
+        let rgb = composite_premultiplied_f64(acc, bg)?;
+        return Ok([
+            encode_linear_srgb(rgb[0], max)?,
+            encode_linear_srgb(rgb[1], max)?,
+            encode_linear_srgb(rgb[2], max)?,
+            max,
+        ]);
     }
     let alpha = if opaque { 1.0 } else { acc[3].clamp(0.0, 1.0) };
     let mut rgba = [0_u16; 4];
@@ -397,12 +411,13 @@ pub(crate) fn execute_quality(
         crate::hdr::OutputTransfer::Srgb,
         None,
         None,
+        None,
         sink,
     )
 }
 
 #[allow(clippy::too_many_lines)] // Separate planning and sink lifetime are explicit here.
-#[allow(clippy::too_many_arguments)] // The graph binding, budget, depth, transfer, sharpen, composite and sink.
+#[allow(clippy::too_many_arguments)] // The graph binding, budget, depth, transfer, sharpen, composite, flatten and sink.
 pub(crate) fn execute_quality_with_transfer(
     graph: &Graph,
     target: NodeId,
@@ -414,11 +429,16 @@ pub(crate) fn execute_quality_with_transfer(
     output_transfer: crate::hdr::OutputTransfer,
     sharpen: Option<SharpenOptions>,
     composite: Option<&CompositePlanF64>,
+    flatten: Option<FlattenOptions>,
     mut sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=MAX_DEPTH).contains(&depth) {
         return Err(Error::InvalidEncodeOptions);
     }
+    if flatten.is_some() && output_transfer != crate::hdr::OutputTransfer::Srgb {
+        return Err(Error::HdrTransfer);
+    }
+    let flatten_bg = flatten.map(FlattenOptions::linear_rgb_f64);
     let max = max_code(depth);
     let info = source.info().clone();
     let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
@@ -585,7 +605,7 @@ pub(crate) fn execute_quality_with_transfer(
                             sharp_row
                         };
                         for (col, acc) in row_to_quantize.as_chunks::<4>().0.iter().enumerate() {
-                            let pixel = final_rgba(*acc, opaque, max, output_transfer)?;
+                            let pixel = final_rgba(*acc, opaque, max, output_transfer, flatten_bg)?;
                             match &mut output {
                                 OutputBuffer::U8(bytes) => {
                                     for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
@@ -631,7 +651,7 @@ pub(crate) fn execute_quality_with_transfer(
                     }
                     comp.blend_row(out_y, opaque, row_buf)?;
                     for (col, acc) in row_buf.as_chunks::<4>().0.iter().enumerate() {
-                        let pixel = final_rgba(*acc, opaque, max, output_transfer)?;
+                        let pixel = final_rgba(*acc, opaque, max, output_transfer, flatten_bg)?;
                         match &mut output {
                             OutputBuffer::U8(bytes) => {
                                 for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
@@ -660,7 +680,7 @@ pub(crate) fn execute_quality_with_transfer(
                                 *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
                             }
                         }
-                        let pixel = final_rgba(acc, opaque, max, output_transfer)?;
+                        let pixel = final_rgba(acc, opaque, max, output_transfer, flatten_bg)?;
                         match &mut output {
                             OutputBuffer::U8(bytes) => {
                                 for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]

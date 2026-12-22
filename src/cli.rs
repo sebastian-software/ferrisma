@@ -12,14 +12,14 @@ use std::str::FromStr;
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, CompositeGravity,
     CompositeLayer, CompositeSource, Crop, DecodeScaling, EncoderBackend, ExecutionPath,
-    ExtendBackground, ExtendOptions, HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
-    HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat, InputProfilePolicy,
-    JpegOptions, JpegScanMode, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
-    KernelLevelReason, MetadataPolicy, NativeYuvPolicy, Output, OutputFormat, OutputGeometry,
-    OutputSettings, PngCompression, PngFilter, PngOptions, PreservedMetadata, ProcessingError,
-    ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, SharpenOptions,
-    Threads, ToneMapOperator, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision,
-    transcode, transcode_with,
+    ExtendBackground, ExtendOptions, FlattenOptions, HdrOutputReport, HdrPolicy, HdrPrimaries,
+    HdrToneMapOptions, HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat,
+    InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlLossless, JpegXlLossy, JpegXlOptions,
+    KernelLevel, KernelLevelReason, MetadataPolicy, NativeYuvPolicy, Output, OutputFormat,
+    OutputGeometry, OutputSettings, PngCompression, PngFilter, PngOptions, PreservedMetadata,
+    ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions,
+    SharpenOptions, Threads, ToneMapOperator, TransformOptions, WebpLossless, WebpOptions,
+    WorkingPrecision, transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -401,6 +401,11 @@ fn apply_option(
                     1.0,
                 )?))
             })?
+        }
+        option if option.starts_with("--flatten=") => {
+            let raw = &option["--flatten=".len()..];
+            let flatten = FlattenOptions::parse_cli_color(raw)?;
+            options.with_flatten(Some(flatten))
         }
         option if option.starts_with("--composite=") => {
             let path = &option["--composite=".len()..];
@@ -828,7 +833,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jpg|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jpeg-quality=85 (1-100) --jpeg-chroma=420|422|444 --jpeg-baseline|--jpeg-progressive] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--composite=<path> --composite-gravity=top-left|top|top-right|left|center|right|bottom-left|bottom|bottom-right --composite-offset=X,Y --composite-opacity=1.0 (0.0..=1.0)] [--extend=<all|top,right,bottom,left> --extend-background=<#rgb|#rgba|#rrggbb|#rrggbbaa|black|white|transparent|edge>] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG/JPEG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --jpeg-progressive and --jpeg-baseline; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jpg|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jpeg-quality=85 (1-100) --jpeg-chroma=420|422|444 --jpeg-baseline|--jpeg-progressive] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--flatten=#RGB|RGB|#RRGGBB|RRGGBB|white|black] [--composite=<path> --composite-gravity=top-left|top|top-right|left|center|right|bottom-left|bottom|bottom-right --composite-offset=X,Y --composite-opacity=1.0 (0.0..=1.0)] [--extend=<all|top,right,bottom,left> --extend-background=<#rgb|#rgba|#rrggbb|#rrggbbaa|black|white|transparent|edge>] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG/JPEG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --jpeg-progressive and --jpeg-baseline; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -1147,7 +1152,7 @@ fn report_line(output: &Output) -> String {
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
          encoder={} decoder={} color_signal={} input_depth={} depth={} \
          decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} \
-         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} sharpen={} composites={} extend={} discarded={}",
+         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} sharpen={} flatten={} composites={} extend={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -1181,6 +1186,7 @@ fn report_line(output: &Output) -> String {
         metadata_policy_name(report.metadata_policy),
         metadata_preserved_value(report.preserved_metadata),
         sharpen_value(report.sharpen),
+        flatten_value(report.flatten),
         report.composite_layers,
         extend_value(report.extend),
         discarded_value(report.discarded),
@@ -1210,6 +1216,14 @@ fn sharpen_value(sharpen: Option<SharpenOptions>) -> String {
     match sharpen {
         None => "none".to_owned(),
         Some(opts) => format!("{}:{}:{}", opts.sigma(), opts.amount(), opts.threshold()),
+    }
+}
+
+/// The `flatten=` value: `none` when disabled or opaque no-op, or `#rrggbb`.
+fn flatten_value(flatten: Option<FlattenOptions>) -> String {
+    match flatten {
+        None => "none".to_owned(),
+        Some(opts) => opts.to_string(),
     }
 }
 
@@ -1795,7 +1809,7 @@ mod tests {
                  encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
                  execution_path=linear-rgb native_yuv_policy=disabled avoided_rgb_bytes=0 \
                  hdr_policy=refuse hdr_tone_mapping=none hdr_output=none \
-                 metadata_policy=drop metadata_preserved=none sharpen=none composites=0 extend=none \
+                 metadata_policy=drop metadata_preserved=none sharpen=none flatten=none composites=0 extend=none \
                  discarded=none"
             )),
             "{line}"

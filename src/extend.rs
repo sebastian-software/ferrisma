@@ -184,6 +184,15 @@ impl ExtendBackground {
         matches!(self, Self::Solid { a, .. } if a < u8::MAX)
     }
 
+    /// True when this background keeps an opaque grayscale image strictly
+    /// achromatic (`Edge` replication, or an opaque solid fill with `r == g == b`).
+    pub(crate) const fn preserves_grayscale(self) -> bool {
+        match self {
+            Self::Edge => true,
+            Self::Solid { r, g, b, a } => a == u8::MAX && r == g && g == b,
+        }
+    }
+
     /// True when this background is a constant sRGB8 solid color.
     pub(crate) const fn is_solid(self) -> bool {
         matches!(self, Self::Solid { .. })

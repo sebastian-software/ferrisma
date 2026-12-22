@@ -39,6 +39,7 @@ pub use crate::encoder_backend::{
     EncodeError, EncodeErrorKind, EncodeRequest, EncodedImage, EncoderBackend, RowEncoder,
 };
 pub use crate::extend::{ExtendBackground, ExtendOptions};
+pub use crate::flatten::FlattenOptions;
 pub use crate::hdr::{
     HdrContentLightLevel, HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
     HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ToneMapOperator,
@@ -1132,6 +1133,7 @@ pub struct TransformOptions {
     sharpen: Option<SharpenOptions>,
     composites: Vec<CompositeLayer>,
     extend: Option<ExtendOptions>,
+    flatten: Option<FlattenOptions>,
     precision: WorkingPrecision,
     kernel_level_ceiling: Option<KernelLevel>,
     transform_threads: Threads,
@@ -1178,6 +1180,7 @@ impl TransformOptions {
             sharpen: None,
             composites: Vec::new(),
             extend: None,
+            flatten: None,
             precision: WorkingPrecision::F32,
             kernel_level_ceiling: None,
             transform_threads: Threads::Automatic,
@@ -1270,6 +1273,13 @@ impl TransformOptions {
         /// disables padding. Zero padding on all four sides is treated as a
         /// zero-overhead no-op.
         extend, with_extend: Option<ExtendOptions>
+    );
+    setting!(
+        /// Optional linear-light alpha flattening onto an explicit opaque sRGB
+        /// background color, applied after resizing and post-downscale
+        /// sharpening and before output quantization (ADR-0054); `None` (the
+        /// default) preserves alpha channels.
+        flatten, with_flatten: Option<FlattenOptions>
     );
     setting!(
         /// Working precision of the resample chain; default `F32`.
@@ -1679,6 +1689,10 @@ pub struct ProcessingReport {
     /// Post-downscale unsharp-mask sharpening settings that ran for this
     /// image, or `None` when sharpening was disabled (ADR-0051).
     pub sharpen: Option<SharpenOptions>,
+    /// Background color applied by alpha flattening when the input carried an
+    /// alpha channel, or `None` when flattening was disabled or the input was
+    /// already opaque (no-op; ADR-0054).
+    pub flatten: Option<FlattenOptions>,
     /// Number of composite overlay layers configured for this image (ADR-0057);
     /// `0` when compositing is disabled.
     pub composite_layers: usize,
@@ -2728,6 +2742,8 @@ pub(crate) struct OutputSinkRequest<'a, 'b> {
     pub(crate) target_size: Size,
     pub(crate) output_depth: u8,
     pub(crate) transparent: bool,
+    #[cfg_attr(not(feature = "png-write"), allow(dead_code))]
+    pub(crate) grayscale: bool,
     pub(crate) encoder_threads: usize,
     pub(crate) concurrent_row_producer: bool,
     pub(crate) hdr_output: Option<crate::hdr::HdrOutputSignal>,
@@ -2796,6 +2812,7 @@ pub(crate) fn open_output_sink<'b>(
                         request.options,
                         request.output_depth,
                         request.transparent,
+                        request.grayscale,
                         request.hdr_output,
                         request.metadata.map(std::sync::Arc::as_ref),
                     )?)))
@@ -2988,6 +3005,7 @@ pub(crate) struct ProcessingReportParams {
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) sharpen: Option<SharpenOptions>,
+    pub(crate) flatten: Option<FlattenOptions>,
     pub(crate) composite_layers: usize,
     pub(crate) overlay_decoder_requests: u32,
     pub(crate) overlay_buffer_bytes: usize,
@@ -3032,6 +3050,7 @@ pub(crate) fn build_processing_report(params: ProcessingReportParams) -> Process
         metadata_policy: params.metadata_policy,
         preserved_metadata: params.preserved_metadata,
         sharpen: params.sharpen,
+        flatten: params.flatten,
         composite_layers: params.composite_layers,
         overlay_decoder_requests: params.overlay_decoder_requests,
         overlay_buffer_bytes: params.overlay_buffer_bytes,
@@ -3069,6 +3088,7 @@ pub(crate) struct LinearProcessingReportParams<'a> {
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) sharpen: Option<SharpenOptions>,
+    pub(crate) flatten: Option<FlattenOptions>,
     pub(crate) composite_layers: usize,
     pub(crate) overlay_decoder_requests: u32,
     pub(crate) overlay_buffer_bytes: usize,
@@ -3148,6 +3168,7 @@ pub(crate) fn build_linear_processing_report(
         metadata_policy: params.metadata_policy,
         preserved_metadata: params.preserved_metadata,
         sharpen: params.sharpen,
+        flatten: params.flatten,
         composite_layers: params.composite_layers,
         overlay_decoder_requests: params.overlay_decoder_requests,
         overlay_buffer_bytes: params.overlay_buffer_bytes,
@@ -3311,6 +3332,7 @@ impl HdrSourceContext {
 /// pixel limit, HDR, ICC/CICP color policy, and gray-to-RGB expansion).
 pub(crate) struct PreparedSource<'a> {
     pub(crate) source: Box<dyn DecodeSource + 'a>,
+    pub(crate) source_is_gray: bool,
     pub(crate) color_signal: ColorSignal,
     pub(crate) base_discarded: DiscardedSet,
     pub(crate) hidden_color: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -3347,6 +3369,11 @@ fn apply_color_and_hdr_stack<'a>(
     hdr_metadata: crate::hdr::SourceHdrMetadata,
     sanitized_metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
 ) -> Result<PreparedSource<'a>, ProcessingError> {
+    #[cfg_attr(not(feature = "icc"), allow(unused_mut))]
+    let mut source_is_gray = matches!(
+        source.info().layout,
+        crate::decoder::ChannelLayout::Gray | crate::decoder::ChannelLayout::GrayAlpha
+    );
     let mut color_signal = ColorSignal::Cicp;
     // Explicitly opt-in HDR (BT.2100 PQ/HLG) handling (ADR-0047):
     // - `HdrPolicy::ToneMapToSdr`: tone-map into linear-light sRGB `[1, 8, 0, 1]`
@@ -3404,10 +3431,10 @@ fn apply_color_and_hdr_stack<'a>(
                 // color-error precedence intact, while deferring lookup-table
                 // setup and budget admission until after all request, crop,
                 // depth, and encoder validations succeed.
-                Box::new(crate::cms::IccSrgbSource::new_deferred(
-                    source,
-                    options.icc_cache,
-                )?)
+                let icc_source =
+                    crate::cms::IccSrgbSource::new_deferred(source, options.icc_cache)?;
+                source_is_gray = icc_source.is_neutral_gray();
+                Box::new(icc_source)
             }
             #[cfg(not(feature = "icc"))]
             {
@@ -3440,10 +3467,13 @@ fn apply_color_and_hdr_stack<'a>(
     }
     // Gray reaches the graph as RGB: the one expansion of every format
     // (ADR-0043 D2), after color handling (a gray ICC profile was already
-    // converted to RGB by the rendered-ICC stage).
+    // converted to RGB by the rendered-ICC stage). `source_is_gray` retains
+    // grayscale provenance through neutral D65 HDR tone mapping and neutral
+    // TRC gray ICC profiles while clearing for chromatic or LUT ICC transforms.
     let source = crate::gray::GrayToRgb::wrap(actual);
     Ok(PreparedSource {
         source,
+        source_is_gray,
         color_signal,
         base_discarded,
         hidden_color,
@@ -3918,6 +3948,15 @@ fn run(
                     ));
                 }
                 Some(Box::new(avif_source))
+            } else if options.flatten.is_some() && avif_source.native_yuv_info().has_alpha {
+                if options.native_yuv_policy == NativeYuvPolicy::GammaDomainStrict {
+                    return Err(crate::native_yuv::strict_ineligible_error(
+                        &crate::native_yuv::NativeYuvIneligible::Precondition(
+                            "native YUV cannot execute linear-light alpha flattening; use LinearRgb or GammaDomainOrFallback",
+                        ),
+                    ));
+                }
+                Some(Box::new(avif_source))
             } else {
                 match crate::native_yuv::plan_native_yuv(
                     avif_source.native_yuv_info(),
@@ -3997,6 +4036,7 @@ fn run(
     let budget = MemoryBudget::new(options.max_managed_bytes);
     let PreparedSource {
         source: mut actual,
+        source_is_gray,
         color_signal,
         base_discarded,
         hidden_color,
@@ -4067,8 +4107,31 @@ fn run(
     let resized = graph.resize_working(linear, target_size, options.filter)?;
     let finished = graph.add_srgb8(resized)?;
 
-    let transparent = actual.info().layout == crate::decoder::ChannelLayout::Rgba;
+    if hdr.is_preserving() && options.flatten.is_some() {
+        return Err(ProcessingError::refused(
+            ProcessingErrorKind::UnsupportedColor,
+            Some(RefusalReason::HdrTransfer),
+            "alpha flattening with an sRGB background cannot be combined with HdrPolicy::Preserve on an HDR input; use HdrPolicy::ToneMapToSdr to flatten into SDR",
+        ));
+    }
+
+    let input_has_alpha = actual.info().layout == crate::decoder::ChannelLayout::Rgba;
+    let effective_flatten = if input_has_alpha {
+        options.flatten
+    } else {
+        None
+    };
+    let transparent = input_has_alpha && effective_flatten.is_none();
     let output_transparent = transparent || active_extend.is_some_and(ExtendOptions::adds_alpha);
+    // Emit 1-channel PNG Grayscale only when achromatically flattening a
+    // GrayAlpha input with no overlays and no chromatic or translucent extend;
+    // default (`flatten: None`) and opaque inputs retain main's exact
+    // Truecolor output layout unchanged (ADR-0054).
+    let output_grayscale = source_is_gray
+        && effective_flatten.is_some_and(FlattenOptions::is_achromatic)
+        && !output_transparent
+        && options.composites.is_empty()
+        && active_extend.is_none_or(|ext| ext.background().preserves_grayscale());
     // The depth rule (ADR-0021 amendment, ADR-0043 decided application of
     // 2026-11-15), one for every output: the input's depth, capped at what
     // the output admits; a reduction is the pipeline's to report.
@@ -4090,6 +4153,7 @@ fn run(
         crate::hdr::OutputTransfer::Srgb,
         crate::hdr::HdrOutputSignal::output_transfer,
     );
+    let has_extended_linear = crate::sharpen::source_may_have_extended_linear(actual.info());
     let effective_precision = crate::sharpen::effective_working_precision(
         options.precision,
         output_depth,
@@ -4101,6 +4165,8 @@ fn run(
         options.filter,
         options.sharpen,
         !options.composites.is_empty(),
+        effective_flatten,
+        has_extended_linear,
     );
     let transform_threads = match effective_precision {
         WorkingPrecision::F64Reference => 1,
@@ -4123,6 +4189,7 @@ fn run(
             has_deferred_conversion,
             options.sharpen.is_some(),
             !options.composites.is_empty(),
+            effective_flatten.is_some(),
             effective_precision == WorkingPrecision::F32,
             actual.has_transposing_orientation(),
             transform_threads,
@@ -4142,6 +4209,7 @@ fn run(
         target_size: output_size,
         output_depth,
         transparent: output_transparent,
+        grayscale: output_grayscale,
         encoder_threads,
         concurrent_row_producer,
         hdr_output,
@@ -4218,6 +4286,7 @@ fn run(
             output_transfer,
             options.sharpen,
             composite_f32,
+            effective_flatten,
             |y, row| {
                 if let Some(ext) = extend_stream.as_mut() {
                     ext.push_row(y, row, |out_y, out_row| {
@@ -4247,6 +4316,7 @@ fn run(
             output_transfer,
             options.sharpen,
             composite_f64.as_ref(),
+            effective_flatten,
             |y, row| {
                 if let Some(ext) = extend_stream.as_mut() {
                     ext.push_row(y, row, |out_y, out_row| {
@@ -4353,6 +4423,7 @@ fn run(
         metadata_policy: options.metadata_policy,
         preserved_metadata,
         sharpen: options.sharpen,
+        flatten: effective_flatten,
         composite_layers: options.composites.len(),
         overlay_decoder_requests,
         overlay_buffer_bytes,

@@ -59,6 +59,7 @@ pub(crate) struct PngSink {
     intake: FrameIntake,
     encoder: StreamingEncoder,
     may_have_alpha: bool,
+    grayscale: bool,
     depth: u8,
 }
 
@@ -94,6 +95,7 @@ impl PngSink {
         options: &TransformOptions,
         depth: u8,
         may_have_alpha: bool,
+        grayscale: bool,
         hdr_output: Option<HdrOutputSignal>,
         metadata: Option<&crate::metadata::SanitizedMetadata>,
     ) -> Result<Self, Error> {
@@ -105,8 +107,11 @@ impl PngSink {
         }
         let compression = to_codec_compression(png.compression())?;
         let filter = to_codec_filter(png.filter());
+        let grayscale = grayscale && !may_have_alpha && hdr_output.is_none();
         let color_type = if may_have_alpha {
             ColorType::TruecolorAlpha
+        } else if grayscale {
+            ColorType::Grayscale
         } else {
             ColorType::Truecolor
         };
@@ -148,6 +153,7 @@ impl PngSink {
             intake,
             encoder,
             may_have_alpha,
+            grayscale,
             depth,
         })
     }
@@ -158,6 +164,10 @@ impl PngSink {
                 self.intake.check_next_row(y, bytes.len())?;
                 if self.may_have_alpha {
                     self.encoder.write_row_u8(bytes).map_err(map_encode_error)?;
+                } else if self.grayscale {
+                    self.encoder
+                        .write_row_gray_from_rgba_u8(bytes)
+                        .map_err(map_encode_error)?;
                 } else {
                     self.encoder
                         .write_row_rgb_from_rgba_u8(bytes)
@@ -171,6 +181,10 @@ impl PngSink {
                 if self.may_have_alpha {
                     self.encoder
                         .write_row_u16(samples)
+                        .map_err(map_encode_error)?;
+                } else if self.grayscale {
+                    self.encoder
+                        .write_row_gray_from_rgba_u16(samples)
                         .map_err(map_encode_error)?;
                 } else {
                     self.encoder

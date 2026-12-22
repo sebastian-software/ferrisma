@@ -12,10 +12,10 @@ use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CompositeLayer, CompositeSource,
-    ExtendBackground, ExtendOptions, HdrPolicy, HlgReferenceMode, ImageFormat, InputProfilePolicy,
-    JpegOptions, JpegScanMode, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat,
-    PngCompression, PngFilter, PngOptions, ResizeFilter, ToneMapOperator, WebpOptions,
-    WorkingPrecision,
+    ExtendBackground, ExtendOptions, FlattenOptions, HdrPolicy, HlgReferenceMode, ImageFormat,
+    InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlOptions, KernelLevel, MetadataPolicy,
+    OutputFormat, PngCompression, PngFilter, PngOptions, ResizeFilter, ToneMapOperator,
+    WebpOptions, WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -99,8 +99,13 @@ impl fmt::Debug for RecipeHash {
 /// Produce the canonical JSON representation of `recipe`, preserving target
 /// list order and multiplicity while normalizing object key order, aspect-ratio
 /// GCDs, and `-0.0`.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn canonical_json(recipe: &Recipe) -> String {
-    let variants: Vec<String> = recipe.variants.iter().map(canonical_variant).collect();
+    let variants: Vec<String> = recipe
+        .variants
+        .iter()
+        .map(|variant| canonical_variant(variant, recipe.flatten))
+        .collect();
 
     let mut out = String::with_capacity(256);
     out.push('{');
@@ -200,7 +205,7 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
     out
 }
 
-fn canonical_variant(variant: &Variant) -> String {
+fn canonical_variant(variant: &Variant, recipe_flatten: Option<FlattenOptions>) -> String {
     let mut out = String::with_capacity(128);
     out.push('{');
     if !variant.composites.is_empty() {
@@ -214,6 +219,10 @@ fn canonical_variant(variant: &Variant) -> String {
     if let Some(extend) = variant.extend {
         out.push_str(",\"extend\":");
         write_extend_options(&mut out, extend);
+    }
+
+    if let Some(flatten) = variant.effective_flatten(recipe_flatten) {
+        let _ = write!(out, ",\"flatten\":\"{flatten}\"");
     }
 
     // Preserve caller format order and multiplicity to match target execution.

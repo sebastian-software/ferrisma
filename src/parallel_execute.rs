@@ -561,6 +561,7 @@ fn vertical_batch<const C: usize>(
                 bytes,
                 plan.depth,
                 plan.output_transfer,
+                plan.flatten,
                 tables,
                 kernels,
             )?;
@@ -1117,6 +1118,7 @@ impl<'p, 'q, 'k> Driver<'p, 'q, 'k> {
                                     output,
                                     plan.depth,
                                     plan.output_transfer,
+                                    plan.flatten,
                                     tables,
                                     kernels,
                                 )?;

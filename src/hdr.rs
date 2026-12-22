@@ -4008,8 +4008,14 @@ mod tests {
         ] {
             let d = best_of(3, || {
                 for _ in 0..OUT_H {
-                    quantize_row_deep::<3>(black_box(&out_acc_row), &mut out_u16, depth, &kernels)
-                        .unwrap();
+                    quantize_row_deep::<3>(
+                        black_box(&out_acc_row),
+                        &mut out_u16,
+                        depth,
+                        None,
+                        &kernels,
+                    )
+                    .unwrap();
                     black_box(&out_u16);
                 }
             });
@@ -4017,7 +4023,7 @@ mod tests {
         }
         let d_srgb8 = best_of(3, || {
             for _ in 0..OUT_H {
-                quantize_row::<3>(black_box(&out_acc_row), &mut out_u8, tables).unwrap();
+                quantize_row::<3>(black_box(&out_acc_row), &mut out_u8, None, tables).unwrap();
                 black_box(&out_u8);
             }
         });
@@ -4287,6 +4293,7 @@ mod tests {
                         threads,
                         depth,
                         transfer_out,
+                        None,
                         None,
                         None,
                         |_, row: OutputRow<'_>| {
