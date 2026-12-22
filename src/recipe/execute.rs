@@ -522,11 +522,19 @@ pub(crate) fn run_recipe_batch(
                                     } else {
                                         let mut order: Vec<usize> =
                                             (0..active.groups.len()).collect();
+                                        let actual_alpha =
+                                            active.transparent && cached.has_non_opaque_alpha();
                                         order.sort_by_key(|&idx| {
+                                            let (peak, ext_px, inner_px) = group_schedule_weight(
+                                                &active.groups[idx],
+                                                &active.planned,
+                                                active.transparent,
+                                                actual_alpha,
+                                            );
                                             (
-                                                std::cmp::Reverse(
-                                                    active.groups[idx].output_pixels(),
-                                                ),
+                                                std::cmp::Reverse(peak),
+                                                std::cmp::Reverse(ext_px),
+                                                std::cmp::Reverse(inner_px),
                                                 idx,
                                             )
                                         });
@@ -657,8 +665,8 @@ pub(crate) fn run_recipe_batch(
                                                 let target = &active.planned[target_idx];
                                                 let priority = (
                                                     format_priority_weight(target.format),
-                                                    u64::from(target.target_size.width)
-                                                        * u64::from(target.target_size.height),
+                                                    u64::from(target.output_size.width)
+                                                        * u64::from(target.output_size.height),
                                                 );
                                                 state.encode_queue.push(
                                                     BatchWork::EncodeFromShared {
@@ -1013,7 +1021,19 @@ pub(crate) fn run_recipe_batch(
                                 deadline: active.recipe.deadline(),
                             };
                             let mut order: Vec<usize> = (0..active.groups.len()).collect();
-                            order.sort_by_key(|&idx| (active.groups[idx].output_pixels(), idx));
+                            let actual_alpha =
+                                active.transparent && cached.has_non_opaque_alpha();
+                            order.sort_by_key(|&idx| {
+                                (
+                                    group_schedule_weight(
+                                        &active.groups[idx],
+                                        &active.planned,
+                                        active.transparent,
+                                        actual_alpha,
+                                    ),
+                                    idx,
+                                )
+                            });
                             let mut cached_opt = Some(cached);
                             let release_cached = |cached_slot: &mut Option<Arc<CachedRegion>>| {
                                 if cached_slot.take().is_some()
@@ -1375,7 +1395,12 @@ struct PlannedTarget {
     variant_index: usize,
     crop: Rect,
     focus_used: ResolvedFocus,
+    /// Post-resize, pre-extend inner dimensions.
     target_size: Size,
+    /// Post-extend output dimensions (equals `target_size` when `extend` is `None`).
+    output_size: Size,
+    /// Active non-zero canvas padding for this target.
+    extend: Option<crate::extend::ExtendOptions>,
     density: u8,
     format: OutputFormat,
     output_settings: OutputSettings,
@@ -1645,6 +1670,7 @@ fn decode_recipe_batch_item<'a>(
 
     for (variant_index, variant) in recipe.variants.iter().enumerate() {
         let (crop, focus_used) = resolve_variant_crop(variant.crop, size, metadata_focus)?;
+        let effective_extend = recipe.effective_extend(variant);
         union_rect = Some(match union_rect {
             None => crop,
             Some(existing) => rect_union(existing, crop)?,
@@ -1658,7 +1684,11 @@ fn decode_recipe_batch_item<'a>(
                 .with_width(width)
                 .with_without_enlargement(variant.without_enlargement);
             let (resolved_crop, target_size) = crate::resize_geometry::resolve(crop, &resize_opts)?;
-            let target_pixels = u64::from(target_size.width) * u64::from(target_size.height);
+            let output_size = match effective_extend {
+                Some(ext) => ext.extended_size(target_size)?,
+                None => target_size,
+            };
+            let target_pixels = u64::from(output_size.width) * u64::from(output_size.height);
             let effective_quality = variant.quality_for(width);
 
             for &format in &variant.formats {
@@ -1677,20 +1707,28 @@ fn decode_recipe_batch_item<'a>(
                     density,
                     &recipe.encoder_overrides,
                 )?;
+                if let Some(ext) = effective_extend {
+                    ext.validate_output_alpha(format, false)?;
+                }
                 let output_depth = validate_target_encoder(
                     format,
                     &output_settings,
-                    target_size,
+                    output_size,
                     input_depth,
                     recipe.limits.max_output_bytes(),
                     hdr.is_preserving(),
                 )?;
+                if let Some(ext) = effective_extend {
+                    ext.validate_hdr_preserve(hdr.is_preserving())?;
+                }
                 let (hdr_output, discard_hdr_metadata) = hdr.resolve_target_output(format);
-                planned.push(PlannedTarget {
+                let planned_target = PlannedTarget {
                     variant_index,
                     crop: resolved_crop,
                     focus_used,
                     target_size,
+                    output_size,
+                    extend: effective_extend,
                     density,
                     format,
                     output_settings,
@@ -1703,7 +1741,17 @@ fn decode_recipe_batch_item<'a>(
                     overlay_max_depth: 0,
                     overlay_decoder_requests: 0,
                     overlay_buffer_bytes: 0,
-                });
+                };
+                let min_target_bytes =
+                    target_sink_reservation_split(&planned_target, transparent, false, false)?.1;
+                if min_target_bytes > recipe.limits.max_managed_bytes() {
+                    return Err(Error::BudgetExceeded {
+                        requested: min_target_bytes,
+                        available: recipe.limits.max_managed_bytes(),
+                    }
+                    .into());
+                }
+                planned.push(planned_target);
             }
         }
     }
@@ -2077,6 +2125,7 @@ fn run_recipe_inner(
 
     for (variant_index, variant) in recipe.variants.iter().enumerate() {
         let (crop, focus_used) = resolve_variant_crop(variant.crop, size, metadata_focus)?;
+        let effective_extend = recipe.effective_extend(variant);
         union_rect = Some(match union_rect {
             None => crop,
             Some(existing) => rect_union(existing, crop)?,
@@ -2090,7 +2139,11 @@ fn run_recipe_inner(
                 .with_width(width)
                 .with_without_enlargement(variant.without_enlargement);
             let (resolved_crop, target_size) = crate::resize_geometry::resolve(crop, &resize_opts)?;
-            let target_pixels = u64::from(target_size.width) * u64::from(target_size.height);
+            let output_size = match effective_extend {
+                Some(ext) => ext.extended_size(target_size)?,
+                None => target_size,
+            };
+            let target_pixels = u64::from(output_size.width) * u64::from(output_size.height);
             let effective_quality = variant.quality_for(width);
 
             for &format in &variant.formats {
@@ -2109,20 +2162,28 @@ fn run_recipe_inner(
                     density,
                     &recipe.encoder_overrides,
                 )?;
+                if let Some(ext) = effective_extend {
+                    ext.validate_output_alpha(format, false)?;
+                }
                 let output_depth = validate_target_encoder(
                     format,
                     &output_settings,
-                    target_size,
+                    output_size,
                     input_depth,
                     recipe.limits.max_output_bytes(),
                     hdr.is_preserving(),
                 )?;
+                if let Some(ext) = effective_extend {
+                    ext.validate_hdr_preserve(hdr.is_preserving())?;
+                }
                 let (hdr_output, discard_hdr_metadata) = hdr.resolve_target_output(format);
-                planned.push(PlannedTarget {
+                let planned_target = PlannedTarget {
                     variant_index,
                     crop: resolved_crop,
                     focus_used,
                     target_size,
+                    output_size,
+                    extend: effective_extend,
                     density,
                     format,
                     output_settings,
@@ -2135,7 +2196,17 @@ fn run_recipe_inner(
                     overlay_max_depth: 0,
                     overlay_decoder_requests: 0,
                     overlay_buffer_bytes: 0,
-                });
+                };
+                let min_target_bytes =
+                    target_sink_reservation_split(&planned_target, transparent, false, false)?.1;
+                if min_target_bytes > recipe.limits.max_managed_bytes() {
+                    return Err(Error::BudgetExceeded {
+                        requested: min_target_bytes,
+                        available: recipe.limits.max_managed_bytes(),
+                    }
+                    .into());
+                }
+                planned.push(planned_target);
             }
         }
     }
@@ -2455,6 +2526,7 @@ fn validate_target_encoder(
     hdr_preserve: bool,
 ) -> Result<u8, ProcessingError> {
     check_output_feature_enabled(format)?;
+    crate::pipeline::validate_builtin_output_dimensions(format, target_size)?;
     #[cfg(feature = "jpeg-xl-write")]
     if format == OutputFormat::JpegXl {
         let tmp = TransformOptions::new(OutputGeometry::Exact {
@@ -2478,7 +2550,7 @@ fn validate_target_encoder(
         crate::jpeg_sink::JpegSink::validate_options(jpeg)?;
     }
     #[cfg(not(feature = "jpeg-xl-write"))]
-    let _ = (target_size, max_output_bytes);
+    let _ = max_output_bytes;
 
     #[cfg(feature = "avif-write")]
     let own_avif = (format == OutputFormat::Avif).then(crate::pipeline::LibavifBackend::new);
@@ -2490,14 +2562,31 @@ fn validate_target_encoder(
     let backend: Option<&dyn EncoderBackend> = None;
 
     let admitted = admitted_output_depths(backend, format);
-    resolve_output_depth_for_hdr(
+    let output_depth = resolve_output_depth_for_hdr(
         output_settings.requested_depth(),
         input_depth,
         admitted,
         format,
         backend,
         hdr_preserve,
-    )
+    )?;
+    #[cfg(feature = "avif-write")]
+    if let Some(backend) = backend {
+        let req = crate::encoder_backend::EncodeRequest {
+            output: output_settings.clone(),
+            width: target_size.width,
+            height: target_size.height,
+            has_alpha: false,
+            depth: output_depth,
+            threads: 1,
+            max_output_bytes,
+            concurrent_row_producer: false,
+            hdr_output: None,
+            metadata: None,
+        };
+        backend.required_frame_bytes(&req)?;
+    }
+    Ok(output_depth)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2536,6 +2625,48 @@ impl GeometryGroup {
     fn output_pixels(&self) -> u64 {
         u64::from(self.target_size.width) * u64::from(self.target_size.height)
     }
+}
+
+/// Compute `(peak_managed_bytes, max_extended_pixels, inner_pixels)` for
+/// ordering geometry groups across both tight-budget sequential schedules
+/// (ascending: smallest memory footprint first so `CachedRegion` is released
+/// before the heaviest extended sink opens) and parallel LPT schedules
+/// (descending by extended output size and sink footprint).
+fn group_schedule_weight(
+    group: &GeometryGroup,
+    planned: &[PlannedTarget],
+    transparent: bool,
+    actual_alpha: bool,
+) -> (usize, u64, u64) {
+    let max_ext_pixels = group
+        .target_indices
+        .iter()
+        .map(|&idx| {
+            let out = planned[idx].output_size;
+            u64::from(out.width).saturating_mul(u64::from(out.height))
+        })
+        .max()
+        .unwrap_or_else(|| group.output_pixels());
+    let peak_bytes = match group.mode {
+        GroupMode::Direct => group
+            .target_indices
+            .first()
+            .and_then(|&idx| {
+                target_sink_reservation_bytes(&planned[idx], transparent, actual_alpha, false).ok()
+            })
+            .unwrap_or(usize::MAX),
+        GroupMode::SharedQuantized { .. } | GroupMode::SharedLinearF32 => {
+            let shared = shared_frame_bytes(group).unwrap_or(usize::MAX);
+            let alpha = if actual_alpha {
+                EmittedAlpha::NonOpaque
+            } else {
+                EmittedAlpha::Opaque
+            };
+            shared_encode_peak_bytes(group, planned, transparent, alpha, shared, 1)
+                .unwrap_or(usize::MAX)
+        }
+    };
+    (peak_bytes, max_ext_pixels, group.output_pixels())
 }
 
 fn build_geometry_groups(
@@ -2793,8 +2924,15 @@ fn target_sink_reservation_split(
     actual_alpha: bool,
     is_linear_shared: bool,
 ) -> Result<(usize, usize), Error> {
-    let width = usize::try_from(target.target_size.width).map_err(|_| Error::GeometryOverflow)?;
-    let height = usize::try_from(target.target_size.height).map_err(|_| Error::GeometryOverflow)?;
+    let adds_alpha = target
+        .extend
+        .is_some_and(crate::extend::ExtendOptions::adds_alpha);
+    let target_transparent = transparent || adds_alpha;
+    let target_actual_alpha = actual_alpha || adds_alpha;
+    let width = usize::try_from(target.output_size.width).map_err(|_| Error::GeometryOverflow)?;
+    let height = usize::try_from(target.output_size.height).map_err(|_| Error::GeometryOverflow)?;
+    let inner_width =
+        usize::try_from(target.target_size.width).map_err(|_| Error::GeometryOverflow)?;
     let pixels = width.checked_mul(height).ok_or(Error::GeometryOverflow)?;
     let sample_bytes = if target.output_depth > EIGHT {
         std::mem::size_of::<u16>()
@@ -2802,24 +2940,27 @@ fn target_sink_reservation_split(
         1
     };
     let linear_row_bytes = if is_linear_shared {
-        width
+        inner_width
             .checked_mul(4)
             .and_then(|s| s.checked_mul(sample_bytes))
             .ok_or(Error::GeometryOverflow)?
     } else {
         0
     };
+    let extend_row_bytes = target.extend.map_or(Ok(0), |ext| {
+        ext.stream_buffer_bytes(target.target_size.width, target.output_depth)
+    })?;
     let (intake_bytes, finish_extra_bytes) = match &target.output_settings {
         OutputSettings::Jpeg(jpeg) => {
             let (_, total) = crate::codecs::memory::jpeg_sink_reservation_bytes(
-                target.target_size,
+                target.output_size,
                 jpeg.chroma(),
             )?;
             (total, 0)
         }
         #[cfg(feature = "jpeg-xl-write")]
         OutputSettings::JpegXl(jxl) => {
-            let stored_channels = if transparent { 4 } else { 3 };
+            let stored_channels = if target_transparent { 4 } else { 3 };
             let sink_frame_bytes = pixels
                 .checked_mul(stored_channels)
                 .and_then(|samples| samples.checked_mul(sample_bytes))
@@ -2829,7 +2970,7 @@ fn target_sink_reservation_split(
                     crate::jxl_sink::lossless_codec_reservation_bytes_for_frame(
                         width,
                         height,
-                        actual_alpha,
+                        target_actual_alpha,
                         target.output_depth,
                         sink_frame_bytes,
                     )?
@@ -2838,7 +2979,7 @@ fn target_sink_reservation_split(
                     crate::jxl_sink::lossy_codec_reservation_bytes_for_frame(
                         width,
                         height,
-                        actual_alpha,
+                        target_actual_alpha,
                         target.output_depth,
                         sink_frame_bytes,
                     )?
@@ -2851,9 +2992,9 @@ fn target_sink_reservation_split(
             let backend = crate::pipeline::LibavifBackend::new();
             let req = crate::encoder_backend::EncodeRequest {
                 output: target.output_settings.clone(),
-                width: target.target_size.width,
-                height: target.target_size.height,
-                has_alpha: transparent,
+                width: target.output_size.width,
+                height: target.output_size.height,
+                has_alpha: target_transparent,
                 depth: target.output_depth,
                 threads: 1,
                 max_output_bytes: usize::MAX,
@@ -2873,7 +3014,7 @@ fn target_sink_reservation_split(
         }
         OutputSettings::Png(_) => (0, 0),
         OutputSettings::WebP(crate::pipeline::WebpOptions::Lossy(_)) => {
-            let stored_channels = if transparent { 4 } else { 3 };
+            let stored_channels = if target_transparent { 4 } else { 3 };
             let frame_bytes = pixels
                 .checked_mul(stored_channels)
                 .ok_or(Error::GeometryOverflow)?;
@@ -2885,7 +3026,7 @@ fn target_sink_reservation_split(
                 .ok_or(Error::GeometryOverflow)?;
             let extra = pixels
                 .checked_add(chroma)
-                .and_then(|n| n.checked_add(if actual_alpha { pixels } else { 0 }))
+                .and_then(|n| n.checked_add(if target_actual_alpha { pixels } else { 0 }))
                 .ok_or(Error::GeometryOverflow)?;
             (frame_bytes, extra)
         }
@@ -2899,10 +3040,11 @@ fn target_sink_reservation_split(
     };
     let intake = intake_bytes
         .checked_add(linear_row_bytes)
+        .and_then(|b| b.checked_add(extend_row_bytes))
         .ok_or(Error::GeometryOverflow)?;
-    // `encode_from_shared` releases the linear quantization row (`out_row`)
-    // before `finish_output_sink`, so `linear_row_bytes` and `finish_extra_bytes`
-    // are never live simultaneously.
+    // `encode_from_shared` releases both the linear quantization row (`out_row`)
+    // and the `ExtendStream` work row before `finish_output_sink`, so they are
+    // never live simultaneously with `finish_extra_bytes`.
     let finish_peak = intake_bytes
         .checked_add(finish_extra_bytes)
         .ok_or(Error::GeometryOverflow)?;
@@ -3711,13 +3853,18 @@ fn encode_from_shared(
     control.check()?;
 
     let encoder_threads = 1_usize;
+    let target_transparent = transparent
+        || target
+            .extend
+            .is_some_and(crate::extend::ExtendOptions::adds_alpha);
     let transform_options = TransformOptions::new(OutputGeometry::Exact {
-        width: target.target_size.width,
-        height: target.target_size.height,
+        width: target.output_size.width,
+        height: target.output_size.height,
     })
     .with_output(target.output_settings.clone())
     .with_filter(recipe.filter)
     .with_sharpen(recipe.sharpen)
+    .with_extend(target.extend)
     .with_precision(recipe.precision)
     .with_kernel_level_ceiling(recipe.kernel_level_ceiling)
     .with_encoder_threads(Threads::ONE)
@@ -3734,11 +3881,20 @@ fn encode_from_shared(
     let backend: Option<&dyn EncoderBackend> = None;
 
     let supports_metadata = backend.is_none_or(EncoderBackend::supports_metadata);
+    // Reserve the budgeted `ExtendStream` row BEFORE opening the output sink so
+    // tight managed budgets fail closed prior to any encoder-internal scanline
+    // allocation (such as `ferrisma-png`'s working scanlines).
+    let mut extend_stream = target
+        .extend
+        .map(|ext| {
+            crate::extend::ExtendStream::new(target.target_size, ext, target.output_depth, budget)
+        })
+        .transpose()?;
     let mut output_sink = open_output_sink(OutputSinkRequest {
         options: &transform_options,
-        target_size: target.target_size,
+        target_size: target.output_size,
         output_depth: target.output_depth,
-        transparent,
+        transparent: target_transparent,
         encoder_threads,
         concurrent_row_producer: false,
         hdr_output: target.hdr_output,
@@ -3762,11 +3918,27 @@ fn encode_from_shared(
                 control.check()?;
                 let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
                 let start = row_idx * row_samples;
-                let row_started = Instant::now();
-                output_sink
-                    .write_row(y, OutputRow::U8(&slice[start..start + row_samples]))
+                let row = OutputRow::U8(&slice[start..start + row_samples]);
+                if let Some(ext) = extend_stream.as_mut() {
+                    let sink_before = sink_time;
+                    let ext_started = Instant::now();
+                    ext.push_row(y, row, |out_y, out_row| {
+                        control.check()?;
+                        let row_started = Instant::now();
+                        let res = output_sink.write_row(out_y, out_row);
+                        sink_time += row_started.elapsed();
+                        res
+                    })
                     .map_err(|error| output_sink.explain(error))?;
-                sink_time += row_started.elapsed();
+                    let sink_delta = sink_time.saturating_sub(sink_before);
+                    quantize_time += ext_started.elapsed().saturating_sub(sink_delta);
+                } else {
+                    let row_started = Instant::now();
+                    output_sink
+                        .write_row(y, row)
+                        .map_err(|error| output_sink.explain(error))?;
+                    sink_time += row_started.elapsed();
+                }
             }
         }
         SharedPixels::U16(buf) => {
@@ -3775,11 +3947,27 @@ fn encode_from_shared(
                 control.check()?;
                 let row_idx = usize::try_from(y).map_err(|_| Error::GeometryOverflow)?;
                 let start = row_idx * row_samples;
-                let row_started = Instant::now();
-                output_sink
-                    .write_row(y, OutputRow::U16(&slice[start..start + row_samples]))
+                let row = OutputRow::U16(&slice[start..start + row_samples]);
+                if let Some(ext) = extend_stream.as_mut() {
+                    let sink_before = sink_time;
+                    let ext_started = Instant::now();
+                    ext.push_row(y, row, |out_y, out_row| {
+                        control.check()?;
+                        let row_started = Instant::now();
+                        let res = output_sink.write_row(out_y, out_row);
+                        sink_time += row_started.elapsed();
+                        res
+                    })
                     .map_err(|error| output_sink.explain(error))?;
-                sink_time += row_started.elapsed();
+                    let sink_delta = sink_time.saturating_sub(sink_before);
+                    quantize_time += ext_started.elapsed().saturating_sub(sink_delta);
+                } else {
+                    let row_started = Instant::now();
+                    output_sink
+                        .write_row(y, row)
+                        .map_err(|error| output_sink.explain(error))?;
+                    sink_time += row_started.elapsed();
+                }
             }
         }
         SharedPixels::LinearF32(buf) => {
@@ -3804,13 +3992,42 @@ fn encode_from_shared(
                     &kernels,
                 )?;
                 quantize_time += q_started.elapsed();
-                let row_started = Instant::now();
-                output_sink
-                    .write_row(y, out_row.row())
+                if let Some(ext) = extend_stream.as_mut() {
+                    let sink_before = sink_time;
+                    let ext_started = Instant::now();
+                    ext.push_row(y, out_row.row(), |out_y, padded_row| {
+                        control.check()?;
+                        let row_started = Instant::now();
+                        let res = output_sink.write_row(out_y, padded_row);
+                        sink_time += row_started.elapsed();
+                        res
+                    })
                     .map_err(|error| output_sink.explain(error))?;
-                sink_time += row_started.elapsed();
+                    let sink_delta = sink_time.saturating_sub(sink_before);
+                    quantize_time += ext_started.elapsed().saturating_sub(sink_delta);
+                } else {
+                    let row_started = Instant::now();
+                    output_sink
+                        .write_row(y, out_row.row())
+                        .map_err(|error| output_sink.explain(error))?;
+                    sink_time += row_started.elapsed();
+                }
             }
         }
+    }
+    if let Some(ext) = extend_stream {
+        let sink_before = sink_time;
+        let ext_started = Instant::now();
+        ext.finish(|out_y, out_row| {
+            control.check()?;
+            let row_started = Instant::now();
+            let res = output_sink.write_row(out_y, out_row);
+            sink_time += row_started.elapsed();
+            res
+        })
+        .map_err(|error| output_sink.explain(error))?;
+        let sink_delta = sink_time.saturating_sub(sink_before);
+        quantize_time += ext_started.elapsed().saturating_sub(sink_delta);
     }
 
     let meta = frame.meta.clone();
@@ -3824,8 +4041,8 @@ fn encode_from_shared(
         FinishSinkParams {
             output: &target.output_settings,
             encoder_backend: enc_backend,
-            target_size: target.target_size,
-            transparent,
+            target_size: target.output_size,
+            transparent: target_transparent,
             output_depth: target.output_depth,
             encoder_threads,
             max_output_bytes: recipe.limits.max_output_bytes(),
@@ -3883,6 +4100,7 @@ fn encode_from_shared(
         composite_layers: target.composite_layers,
         overlay_decoder_requests: target.overlay_decoder_requests,
         overlay_buffer_bytes: target.overlay_buffer_bytes,
+        extend: target.extend,
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -3896,8 +4114,8 @@ fn encode_from_shared(
     Ok(TargetOutput {
         variant_index: target.variant_index,
         format: target.format,
-        width: target.target_size.width,
-        height: target.target_size.height,
+        width: target.output_size.width,
+        height: target.output_size.height,
         density: target.density,
         crop: public_rect(target.crop),
         focus_used: target.focus_used,
@@ -3973,11 +4191,16 @@ fn execute_cached_targets(
     )?;
 
     if workers <= 1 {
-        // Order groups smallest-first so the largest target group resizes last,
-        // releasing `CachedRegion` immediately before the largest encoder frame
-        // reservations run.
+        // Order groups smallest-memory-first so the heaviest extended target
+        // group resizes last, releasing `CachedRegion` immediately before the
+        // largest encoder frame reservations run.
         let mut order: Vec<usize> = (0..groups.len()).collect();
-        order.sort_by_key(|&idx| (groups[idx].output_pixels(), idx));
+        order.sort_by_key(|&idx| {
+            (
+                group_schedule_weight(&groups[idx], planned, transparent, actual_alpha),
+                idx,
+            )
+        });
 
         let mut cached_opt = Some(Arc::new(cached));
         let mut slots: Vec<Option<TargetOutput>> = (0..planned.len()).map(|_| None).collect();
@@ -4155,7 +4378,16 @@ fn execute_cached_targets(
     // high-resolution encodes start earliest, and push `EncodeFromShared` tasks
     // to the front so materialized intermediates drain and release promptly.
     let mut order: Vec<usize> = (0..groups.len()).collect();
-    order.sort_by_key(|&idx| (std::cmp::Reverse(groups[idx].output_pixels()), idx));
+    order.sort_by_key(|&idx| {
+        let (peak, ext_px, inner_px) =
+            group_schedule_weight(&groups[idx], planned, transparent, actual_alpha);
+        (
+            std::cmp::Reverse(peak),
+            std::cmp::Reverse(ext_px),
+            std::cmp::Reverse(inner_px),
+            idx,
+        )
+    });
 
     let cached = Arc::new(cached);
     let mut initial_queue = VecDeque::with_capacity(groups.len());
@@ -4600,13 +4832,18 @@ fn execute_single_target(
         WorkingPrecision::F64Reference => 1,
         WorkingPrecision::F32 => transform_threads,
     };
+    let target_transparent = transparent
+        || target
+            .extend
+            .is_some_and(crate::extend::ExtendOptions::adds_alpha);
     let transform_options = TransformOptions::new(OutputGeometry::Exact {
-        width: target.target_size.width,
-        height: target.target_size.height,
+        width: target.output_size.width,
+        height: target.output_size.height,
     })
     .with_output(target.output_settings.clone())
     .with_filter(recipe.filter)
     .with_sharpen(recipe.sharpen)
+    .with_extend(target.extend)
     .with_precision(effective_precision)
     .with_kernel_level_ceiling(recipe.kernel_level_ceiling)
     .with_encoder_threads(Threads::ONE)
@@ -4646,11 +4883,20 @@ fn execute_single_target(
     };
 
     let supports_metadata = backend.is_none_or(EncoderBackend::supports_metadata);
+    // Reserve the budgeted `ExtendStream` row BEFORE opening the output sink so
+    // tight managed budgets fail closed prior to any encoder-internal scanline
+    // allocation (such as `ferrisma-png`'s working scanlines).
+    let mut extend_stream = target
+        .extend
+        .map(|ext| {
+            crate::extend::ExtendStream::new(target.target_size, ext, target.output_depth, budget)
+        })
+        .transpose()?;
     let mut output_sink = open_output_sink(OutputSinkRequest {
         options: &transform_options,
-        target_size: target.target_size,
+        target_size: target.output_size,
         output_depth: target.output_depth,
-        transparent,
+        transparent: target_transparent,
         encoder_threads,
         concurrent_row_producer,
         hdr_output: target.hdr_output,
@@ -4718,11 +4964,21 @@ fn execute_single_target(
             recipe.sharpen,
             composite_f32,
             |y, row| {
-                control.check()?;
-                let row_started = Instant::now();
-                let result = output_sink.write_row(y, row);
-                sink_time += row_started.elapsed();
-                result
+                if let Some(ext) = extend_stream.as_mut() {
+                    ext.push_row(y, row, |out_y, out_row| {
+                        control.check()?;
+                        let row_started = Instant::now();
+                        let result = output_sink.write_row(out_y, out_row);
+                        sink_time += row_started.elapsed();
+                        result
+                    })
+                } else {
+                    control.check()?;
+                    let row_started = Instant::now();
+                    let result = output_sink.write_row(y, row);
+                    sink_time += row_started.elapsed();
+                    result
+                }
             },
         ),
         WorkingPrecision::F64Reference => execute_quality_with_transfer(
@@ -4737,16 +4993,39 @@ fn execute_single_target(
             recipe.sharpen,
             composite_f64.as_ref(),
             |y, row| {
-                control.check()?;
-                let row_started = Instant::now();
-                let result = output_sink.write_row(y, row);
-                sink_time += row_started.elapsed();
-                result
+                if let Some(ext) = extend_stream.as_mut() {
+                    ext.push_row(y, row, |out_y, out_row| {
+                        control.check()?;
+                        let row_started = Instant::now();
+                        let result = output_sink.write_row(out_y, out_row);
+                        sink_time += row_started.elapsed();
+                        result
+                    })
+                } else {
+                    control.check()?;
+                    let row_started = Instant::now();
+                    let result = output_sink.write_row(y, row);
+                    sink_time += row_started.elapsed();
+                    result
+                }
             },
         ),
     };
     drop(composite_f64);
     let processed = processed.map_err(|error| output_sink.explain(error))?;
+    let mut extend_finish_time = Duration::ZERO;
+    if let Some(ext) = extend_stream {
+        let ext_started = Instant::now();
+        ext.finish(|out_y, out_row| {
+            control.check()?;
+            let row_started = Instant::now();
+            let result = output_sink.write_row(out_y, out_row);
+            sink_time += row_started.elapsed();
+            result
+        })
+        .map_err(|error| output_sink.explain(error))?;
+        extend_finish_time = ext_started.elapsed();
+    }
     control.check()?;
 
     let (kernel_level, kernel_level_reason) =
@@ -4761,8 +5040,8 @@ fn execute_single_target(
         FinishSinkParams {
             output: &target.output_settings,
             encoder_backend: enc_backend,
-            target_size: target.target_size,
-            transparent,
+            target_size: target.output_size,
+            transparent: target_transparent,
             output_depth: target.output_depth,
             encoder_threads,
             max_output_bytes: recipe.limits.max_output_bytes(),
@@ -4771,7 +5050,7 @@ fn execute_single_target(
     )?;
 
     let (transform, encode) = attribute_stage_timings(
-        processed.transform_time,
+        processed.transform_time + extend_finish_time,
         sink_time,
         completed.encode_elapsed,
     );
@@ -4820,6 +5099,7 @@ fn execute_single_target(
         composite_layers: target.composite_layers,
         overlay_decoder_requests: target.overlay_decoder_requests,
         overlay_buffer_bytes: target.overlay_buffer_bytes,
+        extend: target.extend,
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -4833,8 +5113,8 @@ fn execute_single_target(
     Ok(TargetOutput {
         variant_index: target.variant_index,
         format: target.format,
-        width: target.target_size.width,
-        height: target.target_size.height,
+        width: target.output_size.width,
+        height: target.output_size.height,
         density: target.density,
         crop: public_rect(target.crop),
         focus_used: target.focus_used,

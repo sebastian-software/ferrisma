@@ -12,13 +12,14 @@ use std::str::FromStr;
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CodecMemoryEstimate, CompositeGravity,
     CompositeLayer, CompositeSource, Crop, DecodeScaling, EncoderBackend, ExecutionPath,
-    HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions, HdrToneMappingReport, HdrTransfer,
-    HlgReferenceMode, ImageFormat, InputProfilePolicy, JpegOptions, JpegScanMode, JpegXlLossless,
-    JpegXlLossy, JpegXlOptions, KernelLevel, KernelLevelReason, MetadataPolicy, NativeYuvPolicy,
-    Output, OutputFormat, OutputGeometry, OutputSettings, PngCompression, PngFilter, PngOptions,
-    PreservedMetadata, ProcessingError, ProcessingErrorKind, RefusalReason, ResizeFilter,
-    ResizeFit, ResizeOptions, SharpenOptions, Threads, ToneMapOperator, TransformOptions,
-    WebpLossless, WebpOptions, WorkingPrecision, transcode, transcode_with,
+    ExtendBackground, ExtendOptions, HdrOutputReport, HdrPolicy, HdrPrimaries, HdrToneMapOptions,
+    HdrToneMappingReport, HdrTransfer, HlgReferenceMode, ImageFormat, InputProfilePolicy,
+    JpegOptions, JpegScanMode, JpegXlLossless, JpegXlLossy, JpegXlOptions, KernelLevel,
+    KernelLevelReason, MetadataPolicy, NativeYuvPolicy, Output, OutputFormat, OutputGeometry,
+    OutputSettings, PngCompression, PngFilter, PngOptions, PreservedMetadata, ProcessingError,
+    ProcessingErrorKind, RefusalReason, ResizeFilter, ResizeFit, ResizeOptions, SharpenOptions,
+    Threads, ToneMapOperator, TransformOptions, WebpLossless, WebpOptions, WorkingPrecision,
+    transcode, transcode_with,
 };
 
 pub(crate) mod destination;
@@ -123,6 +124,36 @@ fn parse_crop(value: &str) -> Result<Crop, Box<dyn Error>> {
         return Err("crop must be x,y,width,height".into());
     };
     Ok(Crop::new(x, y, width, height))
+}
+
+fn parse_extend(value: &str) -> Result<(u32, u32, u32, u32), Box<dyn Error>> {
+    let parts: Vec<u32> = value
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|error| format!("invalid value in --extend={value}: {error}"))?;
+    match parts[..] {
+        [all] => Ok((all, all, all, all)),
+        [top, right, bottom, left] => Ok((top, right, bottom, left)),
+        _ => Err("--extend must be <all> or <top,right,bottom,left>".into()),
+    }
+}
+
+fn parse_extend_background(value: &str) -> Result<ExtendBackground, Box<dyn Error>> {
+    match value {
+        "edge" => Ok(ExtendBackground::Edge),
+        "transparent" => Ok(ExtendBackground::transparent()),
+        "black" => Ok(ExtendBackground::black()),
+        "white" => Ok(ExtendBackground::white()),
+        s if s.starts_with('#') => {
+            ExtendBackground::from_hex(s).map_err(|error| error.to_string().into())
+        }
+        _ => Err(format!(
+            "invalid value in --extend-background={value}: expected #rgb, #rgba, #rrggbb, \
+             #rrggbbaa, black, white, transparent, or edge"
+        )
+        .into()),
+    }
 }
 
 /// Change the AVIF settings, or name the output the flag needs.
@@ -276,6 +307,17 @@ fn parse_composite_offset(value: &str) -> Result<(i32, i32), Box<dyn Error>> {
     Ok((x, y))
 }
 
+/// Change the canvas extend options; [`validate_extend_flags`] enforces that
+/// `--extend-background=` is paired with `--extend=`.
+fn extend_setting(
+    options: TransformOptions,
+    change: impl FnOnce(ExtendOptions) -> Result<ExtendOptions, Box<dyn Error>>,
+) -> Result<TransformOptions, Box<dyn Error>> {
+    let current = options.extend().unwrap_or_default();
+    let updated = change(current)?;
+    Ok(options.with_extend(Some(updated)))
+}
+
 /// Apply one `--flag` or `--flag=value` to the options.
 #[allow(clippy::too_many_lines)] // One flat match keeps every flag visible.
 fn apply_option(
@@ -382,6 +424,20 @@ fn apply_option(
             let opacity =
                 parse_sharpen_f64_in_range(option, "--composite-opacity=", 0.0, true, 1.0)?;
             composite_setting(options, |layer| Ok(layer.with_opacity(opacity)))?
+        }
+        option if option.starts_with("--extend=") => {
+            let (top, right, bottom, left) = parse_extend(&option["--extend=".len()..])?;
+            extend_setting(options, |extend| {
+                Ok(extend
+                    .with_top(top)
+                    .with_right(right)
+                    .with_bottom(bottom)
+                    .with_left(left))
+            })?
+        }
+        option if option.starts_with("--extend-background=") => {
+            let background = parse_extend_background(&option["--extend-background=".len()..])?;
+            extend_setting(options, |extend| Ok(extend.with_background(background)))?
         }
         "--fit=inside" => apply_fit(options, ResizeFit::Inside),
         "--fit=cover" => apply_fit(options, ResizeFit::Cover),
@@ -695,6 +751,21 @@ fn validate_composite_flags(options: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Refuse `--extend-background=` when `--extend=` was not passed (ADR-0042).
+fn validate_extend_flags(options: &[String]) -> Result<(), Box<dyn Error>> {
+    let has_background = options
+        .iter()
+        .any(|opt| flag_name(opt) == "--extend-background");
+    if !has_background {
+        return Ok(());
+    }
+    let has_extend = options.iter().any(|opt| flag_name(opt) == "--extend");
+    if !has_extend {
+        return Err("--extend-background requires --extend".into());
+    }
+    Ok(())
+}
+
 /// Parse a CLI sharpening decimal in `f64` and validate bounds before
 /// narrowing to `f32`, so out-of-range decimals that would round back into
 /// bounds in `f32` (such as `5.00000001` or `10.0000001`) or underflow to
@@ -757,7 +828,7 @@ fn usage_text(args: &[String]) -> String {
         .and_then(|name| name.to_str())
         .unwrap_or("ferrisma");
     format!(
-        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jpg|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jpeg-quality=85 (1-100) --jpeg-chroma=420|422|444 --jpeg-baseline|--jpeg-progressive] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--composite=<path> --composite-gravity=top-left|top|top-right|left|center|right|bottom-left|bottom|bottom-right --composite-offset=X,Y --composite-opacity=1.0 (0.0..=1.0)] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG/JPEG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --jpeg-progressive and --jpeg-baseline; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
+        "usage: {program} --version|-V\n       {program} --help|-h\n       {program} input.jpg|input.webp|input.png|input.jxl|input.avif output.avif|output.webp|output.png|output.jpg|output.jxl WIDTH HEIGHT [--avif-quality=60 --avif-alpha-quality=60 (libavif 0-100) --avif-speed=6 (AOM cpu-used 0-10) --avif-depth=8|10|12 (default: the input's) --avif-chroma=444|422|420] [--webp-quality=75 (libwebp 1-100) --webp-method=4 (libwebp 0-6)|--webp-lossless --webp-level=4 (libwebp 0-9)] [--png-compression=fastest|fast|balanced|best|0..9 --png-filter=adaptive|none|sub|up|average|paeth --png-depth=8|16 (default: follow input, promoting 9-16 to 16)] [--jpeg-quality=85 (1-100) --jpeg-chroma=420|422|444 --jpeg-baseline|--jpeg-progressive] [--jxl-distance=1.0 (0.05 to below 3.0)|--jxl-lossless] [--jxl-depth=8..16 (default: the input's)] [--assume-srgb|--use-rendered-icc] [--hdr=refuse|preserve|tonemap --hdr-operator=bt2408|reinhard|hable --hdr-reference-white=203 --hdr-peak-nits=1000 --hdr-hlg-mode=display|scene] [--metadata=drop|rights|safe] [--jpeg-shrink-on-load (half-resolution decode for eligible JPEG thumbnails)] [--native-yuv=disabled|strict|fallback (opt-in gamma-domain AVIF-to-AVIF native YUV path)] [--avif-decoder=dav1d|libaom (AVIF input; default dav1d)] [--filter=area|lanczos3] [--sharpen --sharpen-sigma=1.0 (0.3..=10.0) --sharpen-amount=0.5 ((0.0, 5.0]) --sharpen-threshold=0.0 (0.0..=1.0)] [--composite=<path> --composite-gravity=top-left|top|top-right|left|center|right|bottom-left|bottom|bottom-right --composite-offset=X,Y --composite-opacity=1.0 (0.0..=1.0)] [--extend=<all|top,right,bottom,left> --extend-background=<#rgb|#rgba|#rrggbb|#rrggbbaa|black|white|transparent|edge>] [--fit=inside|cover|fill] [--reference] [--kernel-level=scalar|neon|avx2|avx512] [--encoder-threads=1 (0 = all cores; WebP: above 1 turns on libwebp's thread level, at most 2 threads; PNG/JPEG: 1 thread; JPEG XL: parallel lossy tile analysis; lossless uses 1 thread)] [--transform-threads=0] [--max-output-mb=256] [--budget-mb=2048] [--max-input-mb=64] [--max-input-mpx=100] [--crop=x,y,w,h]\n       Each flag may be given once. Mutually exclusive: --assume-srgb and --use-rendered-icc; --jxl-lossless and --jxl-distance; --jpeg-progressive and --jpeg-baseline; --webp-lossless or --webp-level and --webp-quality or --webp-method. Defaults are the original tools' (avifenc, cwebp, cjxl).\n       Exit status: 0 success, 1 processing error, 2 usage error."
     )
 }
 
@@ -942,6 +1013,7 @@ pub fn run(
     validate_hdr_flags(&args[5..]).map_err(usage)?;
     validate_sharpen_flags(&args[5..]).map_err(usage)?;
     validate_composite_flags(&args[5..]).map_err(usage)?;
+    validate_extend_flags(&args[5..]).map_err(usage)?;
     let mut given: Vec<&str> = Vec::new();
     for option in args.iter().skip(5) {
         options = apply_option(options, option).map_err(usage)?;
@@ -956,6 +1028,29 @@ pub fn run(
     let format = parse_format(input_path)?;
     if let Some(sharpen) = options.sharpen() {
         sharpen.validate()?;
+    }
+    if let Some(extend) = options.extend().filter(|ext| !ext.is_zero()) {
+        extend
+            .validate_padding_sums()
+            .map_err(ProcessingError::from)?;
+        match options.geometry() {
+            OutputGeometry::Exact { width, height } => {
+                let exact =
+                    crate::geometry::Size::new(*width, *height).map_err(ProcessingError::from)?;
+                extend.extended_size(exact).map_err(ProcessingError::from)?;
+            }
+            OutputGeometry::Resize(resize)
+                if matches!(resize.fit(), ResizeFit::Fill | ResizeFit::Cover)
+                    && !resize.without_enlargement() =>
+            {
+                if let (Some(width), Some(height)) = (resize.width(), resize.height()) {
+                    let fixed =
+                        crate::geometry::Size::new(width, height).map_err(ProcessingError::from)?;
+                    extend.extended_size(fixed).map_err(ProcessingError::from)?;
+                }
+            }
+            OutputGeometry::Resize(_) => {}
+        }
     }
     if options.max_input_bytes() == 0 {
         return Err(Box::new(ProcessingError::new(
@@ -1052,7 +1147,7 @@ fn report_line(output: &Output) -> String {
          decoder_requests={} decoder_full_frames={} precision={} encoder_threads={} kernel_level={} transform_threads={} \
          encoder={} decoder={} color_signal={} input_depth={} depth={} \
          decoder_internal_bytes={} decoder_internal_basis={} encoder_internal_bytes={} encoder_internal_basis={} \
-         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} sharpen={} composites={} discarded={}",
+         execution_path={} native_yuv_policy={} avoided_rgb_bytes={} hdr_policy={} hdr_tone_mapping={} hdr_output={} metadata_policy={} metadata_preserved={} sharpen={} composites={} extend={} discarded={}",
         timings.open.as_micros(),
         timings.decode.as_micros(),
         timings.transform.as_micros(),
@@ -1087,6 +1182,7 @@ fn report_line(output: &Output) -> String {
         metadata_preserved_value(report.preserved_metadata),
         sharpen_value(report.sharpen),
         report.composite_layers,
+        extend_value(report.extend),
         discarded_value(report.discarded),
     )
 }
@@ -1114,6 +1210,29 @@ fn sharpen_value(sharpen: Option<SharpenOptions>) -> String {
     match sharpen {
         None => "none".to_owned(),
         Some(opts) => format!("{}:{}:{}", opts.sigma(), opts.amount(), opts.threshold()),
+    }
+}
+
+/// The `extend=` value: `none` when disabled, or `top,right,bottom,left:bg`.
+fn extend_value(extend: Option<ExtendOptions>) -> String {
+    match extend {
+        None => "none".to_owned(),
+        Some(opts) => {
+            let bg = match opts.background() {
+                ExtendBackground::Edge => "edge".to_owned(),
+                ExtendBackground::Solid { r, g, b, a } => {
+                    let [r, g, b, a] = crate::extend::solid_pixel_u8(r, g, b, a);
+                    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+                }
+            };
+            format!(
+                "{},{},{},{}:{bg}",
+                opts.top(),
+                opts.right(),
+                opts.bottom(),
+                opts.left()
+            )
+        }
     }
 }
 
@@ -1676,7 +1795,7 @@ mod tests {
                  encoder_internal_bytes={enc_bytes} encoder_internal_basis=webp-lossy-vp8-encode \
                  execution_path=linear-rgb native_yuv_policy=disabled avoided_rgb_bytes=0 \
                  hdr_policy=refuse hdr_tone_mapping=none hdr_output=none \
-                 metadata_policy=drop metadata_preserved=none sharpen=none composites=0 \
+                 metadata_policy=drop metadata_preserved=none sharpen=none composites=0 extend=none \
                  discarded=none"
             )),
             "{line}"
@@ -2605,6 +2724,115 @@ mod tests {
             ][..],
         ] {
             let mut args: Vec<String> = ["ferrisma", "missing.jpg", "out.webp", "8", "8"]
+                .map(String::from)
+                .to_vec();
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+            let error = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*error), 2, "{flags:?}: {error}");
+            assert!(
+                error.to_string().contains("may only be given once"),
+                "{flags:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn extend_flags_parse_validate_and_reject_invalid_or_repeated_values() {
+        use crate::pipeline::{ExtendBackground, ExtendOptions};
+
+        // Single `<all>` shorthand.
+        let uniform = apply_option(options(OutputFormat::Png), "--extend=16").unwrap();
+        assert_eq!(uniform.extend(), Some(ExtendOptions::uniform(16)));
+
+        // Four-value `<top,right,bottom,left>` + hex / named / edge backgrounds in any order.
+        let custom = apply_option(options(OutputFormat::Png), "--extend-background=#f80").unwrap();
+        let custom = apply_option(custom, "--extend=1,2,3,4").unwrap();
+        assert_eq!(
+            custom.extend(),
+            Some(
+                ExtendOptions::new(1, 2, 3, 4)
+                    .with_background(ExtendBackground::rgb(0xff, 0x88, 0x00))
+            )
+        );
+
+        let edge = apply_option(options(OutputFormat::Png), "--extend=5").unwrap();
+        let edge = apply_option(edge, "--extend-background=edge").unwrap();
+        assert_eq!(
+            edge.extend(),
+            Some(ExtendOptions::uniform(5).with_background(ExtendBackground::Edge))
+        );
+
+        let transparent = apply_option(options(OutputFormat::Png), "--extend=5").unwrap();
+        let transparent = apply_option(transparent, "--extend-background=transparent").unwrap();
+        assert_eq!(
+            transparent.extend(),
+            Some(ExtendOptions::uniform(5).with_background(ExtendBackground::transparent()))
+        );
+
+        assert_eq!(super::extend_value(None), "none");
+        assert_eq!(
+            super::extend_value(Some(
+                ExtendOptions::new(1, 2, 3, 4).with_background(ExtendBackground::Edge)
+            )),
+            "1,2,3,4:edge"
+        );
+        assert_eq!(
+            super::extend_value(Some(
+                ExtendOptions::new(1, 2, 3, 4).with_background(ExtendBackground::rgba(1, 2, 3, 4))
+            )),
+            "1,2,3,4:#01020304"
+        );
+
+        // `--extend-background=` alone without `--extend=` is refused before reading input.
+        let solo_bg: Vec<String> = [
+            "ferrisma",
+            "missing.png",
+            "out.png",
+            "8",
+            "8",
+            "--extend-background=white",
+        ]
+        .map(String::from)
+        .to_vec();
+        let error = super::run(&solo_bg, None).unwrap_err();
+        assert_eq!(super::exit_status(&*error), 2, "{error}");
+        assert!(error.to_string().contains("--extend-background"), "{error}");
+
+        // Malformed `--extend=` / `--extend-background=` / overflow fail before reading input (exit 2).
+        for flags in [
+            &["--extend="][..],
+            &["--extend=1,2"][..],
+            &["--extend=1,2,3"][..],
+            &["--extend=1,2,3,4,5"][..],
+            &["--extend=-1"][..],
+            &["--extend=abc"][..],
+            &["--extend=4294967295,0,1,0"][..],
+            &["--extend=4294967290,0,0,0"][..],
+            &["--fit=fill", "--extend=4294967290,0,0,0"][..],
+            &["--fit=cover", "--extend=4294967290,0,0,0"][..],
+            &["--extend=4", "--extend-background=red"][..],
+            &["--extend=4", "--extend-background=ffffff"][..],
+            &["--extend=4", "--extend-background=#12345"][..],
+            &["--extend=4", "--extend-background=#ggg"][..],
+        ] {
+            let mut args: Vec<String> = ["ferrisma", "missing.png", "out.png", "8", "8"]
+                .map(String::from)
+                .to_vec();
+            args.extend(flags.iter().map(|flag| (*flag).to_owned()));
+            let error = super::run(&args, None).unwrap_err();
+            assert_eq!(super::exit_status(&*error), 2, "{flags:?}: {error}");
+        }
+
+        // Repeated flags are rejected before reading input.
+        for flags in [
+            &["--extend=4", "--extend=8"][..],
+            &[
+                "--extend=4",
+                "--extend-background=black",
+                "--extend-background=white",
+            ][..],
+        ] {
+            let mut args: Vec<String> = ["ferrisma", "missing.png", "out.png", "8", "8"]
                 .map(String::from)
                 .to_vec();
             args.extend(flags.iter().map(|flag| (*flag).to_owned()));

@@ -12,9 +12,10 @@ use std::fmt::{self, Write as _};
 
 use crate::pipeline::{
     AvifDecoder, AvifOptions, BitDepth, ChromaSubsampling, CompositeLayer, CompositeSource,
-    HdrPolicy, HlgReferenceMode, ImageFormat, InputProfilePolicy, JpegOptions, JpegScanMode,
-    JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression, PngFilter,
-    PngOptions, ResizeFilter, ToneMapOperator, WebpOptions, WorkingPrecision,
+    ExtendBackground, ExtendOptions, HdrPolicy, HlgReferenceMode, ImageFormat, InputProfilePolicy,
+    JpegOptions, JpegScanMode, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat,
+    PngCompression, PngFilter, PngOptions, ResizeFilter, ToneMapOperator, WebpOptions,
+    WorkingPrecision,
 };
 
 use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
@@ -152,6 +153,10 @@ pub(crate) fn canonical_json(recipe: &Recipe) -> String {
         write_webp_options(&mut out, webp);
     }
     out.push('}');
+    if let Some(extend) = recipe.extend {
+        out.push_str(",\"extend\":");
+        write_extend_options(&mut out, extend);
+    }
     let _ = write!(out, ",\"filter\":\"{}\"", filter_name(recipe.filter));
     out.push_str(",\"hdr_policy\":");
     write_hdr_policy(&mut out, recipe.hdr_policy);
@@ -205,6 +210,11 @@ fn canonical_variant(variant: &Variant) -> String {
     }
     out.push_str("\"crop\":");
     write_crop(&mut out, variant);
+
+    if let Some(extend) = variant.extend {
+        out.push_str(",\"extend\":");
+        write_extend_options(&mut out, extend);
+    }
 
     // Preserve caller format order and multiplicity to match target execution.
     out.push_str(",\"formats\":[");
@@ -356,6 +366,28 @@ fn write_focus(out: &mut String, focus: Focus) {
             );
         }
     }
+}
+
+fn write_extend_options(out: &mut String, opts: ExtendOptions) {
+    out.push_str("{\"background\":");
+    match opts.background() {
+        ExtendBackground::Edge => out.push_str("\"edge\""),
+        ExtendBackground::Solid { r, g, b, a } => {
+            let [r, g, b, a] = crate::extend::solid_pixel_u8(r, g, b, a);
+            let _ = write!(
+                out,
+                "{{\"a\":{a},\"b\":{b},\"g\":{g},\"kind\":\"solid\",\"r\":{r}}}"
+            );
+        }
+    }
+    let _ = write!(
+        out,
+        ",\"bottom\":{},\"left\":{},\"right\":{},\"top\":{}}}",
+        opts.bottom(),
+        opts.left(),
+        opts.right(),
+        opts.top(),
+    );
 }
 
 fn write_avif_options(out: &mut String, opts: &AvifOptions) {

@@ -462,6 +462,27 @@ impl StreamingEncoder {
             sink.write_chunk(*b"iTXt", &itxt)?;
         }
 
+        let filtered_len = raw_row_bytes
+            .checked_add(1)
+            .ok_or(Error::InvalidOptions("PNG scanline length overflow"))?;
+        let needs_scratch = config.filter == PngFilter::Adaptive;
+        let try_alloc_zeroed = |len: usize| -> Result<Vec<u8>, Error> {
+            let mut buf = Vec::new();
+            if buf.try_reserve_exact(len).is_err() {
+                return Err(Error::Allocation);
+            }
+            buf.resize(len, 0);
+            Ok(buf)
+        };
+        let prev_row = try_alloc_zeroed(raw_row_bytes)?;
+        let cur_row = try_alloc_zeroed(raw_row_bytes)?;
+        let filtered_row = try_alloc_zeroed(filtered_len)?;
+        let filter_scratch = if needs_scratch {
+            try_alloc_zeroed(filtered_len)?
+        } else {
+            Vec::new()
+        };
+
         let backend = match config.compression {
             PngCompression::Fastest => {
                 let comp = fdeflate::Compressor::new(sink).map_err(|_| Error::OutputLimit {
@@ -481,12 +502,11 @@ impl StreamingEncoder {
                 CompressorBackend::Zlib {
                     compress: Box::new(Compress::new(Compression::new(level), true)),
                     sink,
-                    scratch: vec![0_u8; IDAT_CHUNK_SIZE],
+                    scratch: try_alloc_zeroed(IDAT_CHUNK_SIZE)?,
                 }
             }
         };
 
-        let needs_scratch = config.filter == PngFilter::Adaptive;
         Ok(Self {
             width,
             height: config.height,
@@ -496,14 +516,10 @@ impl StreamingEncoder {
             bpp,
             filter: config.filter,
             max_output_bytes: config.max_output_bytes,
-            prev_row: vec![0_u8; raw_row_bytes],
-            cur_row: vec![0_u8; raw_row_bytes],
-            filtered_row: vec![0_u8; raw_row_bytes + 1],
-            filter_scratch: if needs_scratch {
-                vec![0_u8; raw_row_bytes + 1]
-            } else {
-                Vec::new()
-            },
+            prev_row,
+            cur_row,
+            filtered_row,
+            filter_scratch,
             backend: Some(backend),
         })
     }

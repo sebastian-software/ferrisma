@@ -39,10 +39,10 @@ use std::time::{Duration, Instant};
 use crate::geometry::{Rect, Size};
 use crate::pipeline::{
     AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, CompositeLayer, DecoderWork,
-    HdrPolicy, ImageFormat, InputProfilePolicy, JpegOptions, JpegXlLossless, JpegXlLossy,
-    JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression, PngOptions,
-    ProcessingError, ProcessingErrorKind, ProcessingReport, ResizeFilter, SharpenOptions,
-    TransformOptions, WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
+    ExtendOptions, HdrPolicy, ImageFormat, InputProfilePolicy, JpegOptions, JpegXlLossless,
+    JpegXlLossy, JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression,
+    PngOptions, ProcessingError, ProcessingErrorKind, ProcessingReport, ResizeFilter,
+    SharpenOptions, TransformOptions, WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
 };
 
 pub use crate::pipeline::OutputFormat as Format;
@@ -749,6 +749,7 @@ pub struct Variant {
     pub(crate) quality_overrides: BTreeMap<u32, Quality>,
     pub(crate) without_enlargement: bool,
     pub(crate) composites: Vec<CompositeLayer>,
+    pub(crate) extend: Option<ExtendOptions>,
 }
 
 impl Variant {
@@ -763,6 +764,7 @@ impl Variant {
             quality_overrides: BTreeMap::new(),
             without_enlargement: false,
             composites: Vec::new(),
+            extend: None,
         }
     }
 
@@ -876,6 +878,22 @@ impl Variant {
     #[must_use]
     pub fn with_composites(mut self, layers: impl IntoIterator<Item = CompositeLayer>) -> Self {
         self.composites = layers.into_iter().collect();
+        self
+    }
+
+    /// Optional per-variant canvas padding override (ADR-0056); `None`
+    /// inherits the recipe-wide [`Recipe::extend`].
+    #[must_use]
+    pub fn extend(&self) -> Option<ExtendOptions> {
+        self.extend
+    }
+
+    /// Override canvas padding for this variant (`None` inherits
+    /// [`Recipe::extend`]; `Some(ExtendOptions::uniform(0))` disables padding
+    /// for this variant even when a recipe-wide default is set).
+    #[must_use]
+    pub fn with_extend(mut self, extend: Option<ExtendOptions>) -> Self {
+        self.extend = extend;
         self
     }
 }
@@ -1002,6 +1020,7 @@ pub struct Recipe {
     pub(crate) filter: ResizeFilter,
     pub(crate) sharpen: Option<SharpenOptions>,
     pub(crate) composites: Vec<CompositeLayer>,
+    pub(crate) extend: Option<ExtendOptions>,
     pub(crate) precision: WorkingPrecision,
     pub(crate) avif_decoder: AvifDecoder,
     pub(crate) kernel_level_ceiling: Option<KernelLevel>,
@@ -1030,6 +1049,7 @@ impl Recipe {
             filter: ResizeFilter::Lanczos3,
             sharpen: None,
             composites: Vec::new(),
+            extend: None,
             precision: WorkingPrecision::F32,
             avif_decoder: AvifDecoder::Dav1d,
             kernel_level_ceiling: None,
@@ -1135,6 +1155,15 @@ impl Recipe {
         self
     }
 
+    /// Override canvas padding on the current variant (`None` inherits
+    /// [`Self::extend`]; `Some(ExtendOptions::uniform(0))` disables padding
+    /// for this variant even when a recipe-wide default is set).
+    #[must_use]
+    pub fn variant_extend(mut self, extend: Option<ExtendOptions>) -> Self {
+        self.current_variant_mut().extend = extend;
+        self
+    }
+
     /// Variants declared in this recipe.
     #[must_use]
     pub fn variants(&self) -> &[Variant] {
@@ -1233,6 +1262,27 @@ impl Recipe {
     pub fn with_composites(mut self, layers: impl IntoIterator<Item = CompositeLayer>) -> Self {
         self.composites = layers.into_iter().collect();
         self
+    }
+
+    /// Optional recipe-wide canvas padding applied after crop, resize,
+    /// sharpening, and compositing, before encoding (ADR-0056); default `None`
+    /// (disabled). Individual variants may override this via
+    /// [`Variant::with_extend`] or [`Recipe::variant_extend`].
+    #[must_use]
+    pub fn extend(&self) -> Option<ExtendOptions> {
+        self.extend
+    }
+
+    /// Set [`Self::extend`].
+    #[must_use]
+    pub fn with_extend(mut self, extend: Option<ExtendOptions>) -> Self {
+        self.extend = extend;
+        self
+    }
+
+    /// Resolve effective non-zero canvas padding for `variant`.
+    pub(crate) fn effective_extend(&self, variant: &Variant) -> Option<ExtendOptions> {
+        variant.extend.or(self.extend).filter(|ext| !ext.is_zero())
     }
 
     /// Working precision; default [`WorkingPrecision::F32`].
@@ -1411,12 +1461,16 @@ impl Recipe {
     /// Returns [`ProcessingErrorKind::InvalidOptions`] for invalid geometry,
     /// focus, or limits, or [`ProcessingErrorKind::ResourceExhausted`] when
     /// target count exceeds [`RecipeLimits::max_targets`].
+    #[allow(clippy::too_many_lines)]
     pub fn validate(&self) -> Result<(), ProcessingError> {
         self.hdr_policy.validate()?;
         if let Some(sharpen) = self.sharpen {
             sharpen.validate()?;
         }
         crate::composite::validate_layers(&self.composites)?;
+        if let Some(extend) = self.extend {
+            extend.validate_padding_sums()?;
+        }
         if self.limits.max_targets == 0
             || self.limits.max_output_pixels == 0
             || self.limits.max_input_bytes == 0
@@ -1439,7 +1493,12 @@ impl Recipe {
         let mut emitted = EmittedFormats::default();
         let mut total_targets = 0_usize;
         for variant in &self.variants {
-            let count = validate_variant(variant, &self.encoder_overrides, &mut emitted)?;
+            let count = validate_variant(
+                variant,
+                self.effective_extend(variant),
+                &self.encoder_overrides,
+                &mut emitted,
+            )?;
             total_targets = total_targets.checked_add(count).ok_or_else(|| {
                 ProcessingError::new(
                     ProcessingErrorKind::ResourceExhausted,
@@ -1465,11 +1524,15 @@ impl Recipe {
 
 fn validate_variant(
     variant: &Variant,
+    effective_extend: Option<ExtendOptions>,
     encoder_overrides: &EncoderOverrides,
     emitted: &mut EmittedFormats,
 ) -> Result<usize, ProcessingError> {
     validate_crop(variant.crop)?;
     crate::composite::validate_layers(&variant.composites)?;
+    if let Some(extend) = variant.extend {
+        extend.validate_padding_sums()?;
+    }
     let widths = variant.layout.expand()?;
     if variant.formats.is_empty() {
         return Err(ProcessingError::new(
@@ -1497,6 +1560,9 @@ fn validate_variant(
             OutputFormat::Png => emitted.png = true,
             OutputFormat::Jpeg => {
                 emitted.jpeg = true;
+                if let Some(extend) = effective_extend {
+                    extend.validate_output_alpha(OutputFormat::Jpeg, false)?;
+                }
                 if encoder_overrides.jpeg.is_none() {
                     for &(target_width, _) in &widths {
                         let eff = variant
