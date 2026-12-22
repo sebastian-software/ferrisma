@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-21
-- **Last reviewed:** 2026-12-21
+- **Last reviewed:** 2026-12-22
 - **Supersedes:** None (records a scoped exception to [ADR-0025](0025-codec-selection-reference-conformance-and-image-scope.md) Rule 1 and amends [ADR-0018](0018-optional-codec-and-cms-dependencies.md) JPEG input-only posture for opt-in legacy compatibility output)
 - **Related:** [ADR-0010](0010-dual-licensing.md), [ADR-0015](0015-typed-output-color-signals.md), [ADR-0016](0016-working-color-space-and-transform-boundaries.md), [ADR-0018](0018-optional-codec-and-cms-dependencies.md), [ADR-0020](0020-kernel-crate-and-isa-dispatch.md), [ADR-0021](0021-working-precision-policy.md), [ADR-0025](0025-codec-selection-reference-conformance-and-image-scope.md), [ADR-0040](0040-stable-public-contract-and-compatibility-policy.md), [ADR-0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md), [ADR-0042](0042-no-silent-loss-refuse-or-report.md), [ADR-0043](0043-formats-behave-alike.md), [ADR-0044](0044-no-assembly-acceleration-through-rust-intrinsics.md), [ADR-0045](0045-recipe-api.md), [ADR-0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md), [ADR-0050](0050-png-codec-and-input-output.md), [ADR-0052](0052-selective-metadata-preservation.md), [Issue #667](https://github.com/sebastian-software/ferrisma/issues/667)
 
@@ -80,6 +80,7 @@ Implement a clean-room, Ferrisma-owned pure-Rust ITU-T.81 / JFIF 1.01 still JPEG
   - `baseline-420-q85`: **17.09 ms** (58,002 B)
   - `progressive-420-q85`: **60.31 ms** (64,615 B)
   - `baseline-444-q85`: **29.58 ms** (84,162 B)
+- SSIMULACRA 2 `Recipe` quality calibration (`python3 scripts/calibrate-quality.py --jpeg-only`, [record](../benchmarks/quality-calibration-jpeg-2026-12-22.md), 612 encodes across the 9-image 5-class corpus and 1×/2×/3× densities): calibrated `Low` (`43 / 18 / 13`, `4:2:0`), `Medium` (`71 / 33 / 24`, `4:2:0`), and `High` (`87 / 52 / 34`, `4:4:4`), cutting high-DPI JPEG bytes by **33–57%** at equal displayed SSIMULACRA 2.
 
 ## Review when
 
@@ -90,3 +91,4 @@ Implement a clean-room, Ferrisma-owned pure-Rust ITU-T.81 / JFIF 1.01 still JPEG
 ## Amendment log
 
 - 2026-12-21 — Accepted initial decision for Ferrisma-owned `crates/ferrisma-jpeg-enc` and opt-in `jpeg-write` engine integration (Issue #667).
+- 2026-12-22 — Completed SSIMULACRA 2 calibration for `Recipe` JPEG `Quality` tiers and densities ([record](../benchmarks/quality-calibration-jpeg-2026-12-22.md)), replacing the provisional JPEG table in `src/recipe/mod.rs`.
