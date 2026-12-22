@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::color::{AlphaMode, ColorEncoding};
+use crate::composite::CompositePlanF64;
 use crate::decoder::{ChannelLayout, DecodeReport, DecodeSource, DecodedRow, SampleType};
 use crate::error::Error;
 use crate::geometry::Rect;
@@ -395,12 +396,13 @@ pub(crate) fn execute_quality(
         depth,
         crate::hdr::OutputTransfer::Srgb,
         None,
+        None,
         sink,
     )
 }
 
 #[allow(clippy::too_many_lines)] // Separate planning and sink lifetime are explicit here.
-#[allow(clippy::too_many_arguments)] // The graph binding, budget, depth, transfer, sharpen and sink.
+#[allow(clippy::too_many_arguments)] // The graph binding, budget, depth, transfer, sharpen, composite and sink.
 pub(crate) fn execute_quality_with_transfer(
     graph: &Graph,
     target: NodeId,
@@ -411,6 +413,7 @@ pub(crate) fn execute_quality_with_transfer(
     depth: u8,
     output_transfer: crate::hdr::OutputTransfer,
     sharpen: Option<SharpenOptions>,
+    composite: Option<&CompositePlanF64>,
     mut sink: impl FnMut(u32, OutputRow<'_>) -> Result<(), Error>,
 ) -> Result<QualityReport, Error> {
     if !(EIGHT..=MAX_DEPTH).contains(&depth) {
@@ -490,6 +493,11 @@ pub(crate) fn execute_quality_with_transfer(
     } else {
         None
     };
+    let mut composite_row = if composite.is_some() {
+        Some(budget.allocate_typed::<f64>(width_components)?)
+    } else {
+        None
+    };
     let downstream_headroom =
         peak_quality_cache_bytes(&needed, &lines, &future_min_source, width_components)?;
     let mut cache: VecDeque<CachedRow> = VecDeque::new();
@@ -564,7 +572,19 @@ pub(crate) fn execute_quality_with_transfer(
                     output_rows,
                     resized_row.as_slice(),
                     |out_y, sharp_row| {
-                        for (col, acc) in sharp_row.as_chunks::<4>().0.iter().enumerate() {
+                        let row_to_quantize = if let Some(comp) = composite
+                            && comp.row_has_overlap(out_y)
+                        {
+                            let Some(buf) = &mut composite_row else {
+                                return Err(Error::PlanInvariant);
+                            };
+                            buf.as_mut_slice().copy_from_slice(sharp_row);
+                            comp.blend_row(out_y, opaque, buf.as_mut_slice())?;
+                            buf.as_slice()
+                        } else {
+                            sharp_row
+                        };
+                        for (col, acc) in row_to_quantize.as_chunks::<4>().0.iter().enumerate() {
                             let pixel = final_rgba(*acc, opaque, max, output_transfer)?;
                             match &mut output {
                                 OutputBuffer::U8(bytes) => {
@@ -586,35 +606,78 @@ pub(crate) fn execute_quality_with_transfer(
                     },
                 )?;
             } else {
-                for col in 0..output_width {
-                    let mut acc = [0.0_f64; 4];
-                    for tap in taps_y {
-                        let data = cache
-                            .iter()
-                            .find(|row| row.y == tap.index)
-                            .ok_or(Error::PlanInvariant)?;
-                        for (channel, value) in acc.iter_mut().enumerate() {
-                            *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
-                        }
-                    }
-                    let pixel =
-                        final_rgba(acc, info.layout == ChannelLayout::Rgb, max, output_transfer)?;
-                    match &mut output {
-                        OutputBuffer::U8(bytes) => {
-                            for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
-                                .iter_mut()
-                                .zip(pixel)
-                            {
-                                *out = u8::try_from(code).map_err(|_| Error::IncompleteOutput)?;
+                let out_y = requested.y
+                    + u32::try_from(output_rows).map_err(|_| Error::GeometryOverflow)?;
+                let opaque = info.layout == ChannelLayout::Rgb;
+                if let Some(comp) = composite
+                    && comp.row_has_overlap(out_y)
+                {
+                    let Some(buf) = &mut composite_row else {
+                        return Err(Error::PlanInvariant);
+                    };
+                    let row_buf = buf.as_mut_slice();
+                    for col in 0..output_width {
+                        let mut acc = [0.0_f64; 4];
+                        for tap in taps_y {
+                            let data = cache
+                                .iter()
+                                .find(|row| row.y == tap.index)
+                                .ok_or(Error::PlanInvariant)?;
+                            for (channel, value) in acc.iter_mut().enumerate() {
+                                *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
                             }
                         }
-                        OutputBuffer::U16(samples) => {
-                            samples.as_mut_slice()[col * 4..col * 4 + 4].copy_from_slice(&pixel);
+                        row_buf[col * 4..col * 4 + 4].copy_from_slice(&acc);
+                    }
+                    comp.blend_row(out_y, opaque, row_buf)?;
+                    for (col, acc) in row_buf.as_chunks::<4>().0.iter().enumerate() {
+                        let pixel = final_rgba(*acc, opaque, max, output_transfer)?;
+                        match &mut output {
+                            OutputBuffer::U8(bytes) => {
+                                for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
+                                    .iter_mut()
+                                    .zip(pixel)
+                                {
+                                    *out =
+                                        u8::try_from(code).map_err(|_| Error::IncompleteOutput)?;
+                                }
+                            }
+                            OutputBuffer::U16(samples) => {
+                                samples.as_mut_slice()[col * 4..col * 4 + 4]
+                                    .copy_from_slice(&pixel);
+                            }
+                        }
+                    }
+                } else {
+                    for col in 0..output_width {
+                        let mut acc = [0.0_f64; 4];
+                        for tap in taps_y {
+                            let data = cache
+                                .iter()
+                                .find(|row| row.y == tap.index)
+                                .ok_or(Error::PlanInvariant)?;
+                            for (channel, value) in acc.iter_mut().enumerate() {
+                                *value += data.samples.as_slice()[col * 4 + channel] * tap.weight;
+                            }
+                        }
+                        let pixel = final_rgba(acc, opaque, max, output_transfer)?;
+                        match &mut output {
+                            OutputBuffer::U8(bytes) => {
+                                for (out, code) in bytes.as_mut_slice()[col * 4..col * 4 + 4]
+                                    .iter_mut()
+                                    .zip(pixel)
+                                {
+                                    *out =
+                                        u8::try_from(code).map_err(|_| Error::IncompleteOutput)?;
+                                }
+                            }
+                            OutputBuffer::U16(samples) => {
+                                samples.as_mut_slice()[col * 4..col * 4 + 4]
+                                    .copy_from_slice(&pixel);
+                            }
                         }
                     }
                 }
-                let out_y = requested.y
-                    + u32::try_from(output_rows).map_err(|_| Error::GeometryOverflow)?;
                 sink(out_y, output.row())?;
             }
             output_rows += 1;

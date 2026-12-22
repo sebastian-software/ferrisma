@@ -27,11 +27,11 @@ use crate::pipeline::{ProcessingError, ProcessingErrorKind, ResizeFilter, Workin
 const MAX_F32_SHARPEN_RESAMPLE_TAPS: u64 = 128;
 
 /// Effective working precision for a transform target: when opt-in sharpening
-/// is active, deep (`> 8`-bit) outputs and extreme-ratio downscales whose
-/// combined resampling tap count exceeds [`MAX_F32_SHARPEN_RESAMPLE_TAPS`]
-/// promote to [`WorkingPrecision::F64Reference`] so pre-sharpening `f32`
-/// resampling accumulation is never amplified by `amount` beyond ADR-0021's
-/// 1-code bound (ADR-0051).
+/// or image compositing is active, deep (`> 8`-bit) outputs and extreme-ratio
+/// downscales whose combined resampling tap count exceeds
+/// [`MAX_F32_SHARPEN_RESAMPLE_TAPS`] promote to [`WorkingPrecision::F64Reference`]
+/// so pre-stage `f32` resampling accumulation never exceeds ADR-0021's 1-code
+/// bound (ADR-0051, ADR-0057).
 #[inline]
 pub(crate) const fn effective_working_precision(
     requested: WorkingPrecision,
@@ -40,6 +40,7 @@ pub(crate) const fn effective_working_precision(
     target_size: Size,
     filter: ResizeFilter,
     sharpen: Option<SharpenOptions>,
+    has_composites: bool,
 ) -> WorkingPrecision {
     const fn axis_taps(src: u32, dst: u32, filter: ResizeFilter) -> u64 {
         let s = src as u64;
@@ -61,7 +62,7 @@ pub(crate) const fn effective_working_precision(
         };
         if raw < s { raw } else { s }
     }
-    if sharpen.is_none() {
+    if sharpen.is_none() && !has_composites {
         return requested;
     }
     if output_depth > 8 {
@@ -888,6 +889,7 @@ mod tests {
                 },
                 ResizeFilter::Lanczos3,
                 sharpen,
+                false,
             ),
             WorkingPrecision::F64Reference
         );
@@ -906,6 +908,62 @@ mod tests {
                 },
                 ResizeFilter::Lanczos3,
                 sharpen,
+                false,
+            ),
+            WorkingPrecision::F32
+        );
+        // Composited 16-bit and long-tap Area downscales promote identically.
+        assert_eq!(
+            effective_working_precision(
+                WorkingPrecision::F32,
+                16,
+                Size {
+                    width: 16,
+                    height: 16,
+                },
+                Size {
+                    width: 16,
+                    height: 16,
+                },
+                ResizeFilter::Lanczos3,
+                None,
+                true,
+            ),
+            WorkingPrecision::F64Reference
+        );
+        assert_eq!(
+            effective_working_precision(
+                WorkingPrecision::F32,
+                8,
+                Size {
+                    width: 50_000,
+                    height: 1,
+                },
+                Size {
+                    width: 1,
+                    height: 1,
+                },
+                ResizeFilter::Area,
+                None,
+                true,
+            ),
+            WorkingPrecision::F64Reference
+        );
+        assert_eq!(
+            effective_working_precision(
+                WorkingPrecision::F32,
+                8,
+                Size {
+                    width: 1200,
+                    height: 800,
+                },
+                Size {
+                    width: 600,
+                    height: 400,
+                },
+                ResizeFilter::Lanczos3,
+                None,
+                true,
             ),
             WorkingPrecision::F32
         );

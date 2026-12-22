@@ -38,11 +38,11 @@ use std::time::{Duration, Instant};
 
 use crate::geometry::{Rect, Size};
 use crate::pipeline::{
-    AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, DecoderWork, HdrPolicy,
-    ImageFormat, InputProfilePolicy, JpegOptions, JpegXlLossless, JpegXlLossy, JpegXlOptions,
-    KernelLevel, MetadataPolicy, OutputFormat, PngCompression, PngOptions, ProcessingError,
-    ProcessingErrorKind, ProcessingReport, ResizeFilter, SharpenOptions, TransformOptions,
-    WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
+    AvifDecoder, AvifOptions, CancellationToken, ChromaSubsampling, CompositeLayer, DecoderWork,
+    HdrPolicy, ImageFormat, InputProfilePolicy, JpegOptions, JpegXlLossless, JpegXlLossy,
+    JpegXlOptions, KernelLevel, MetadataPolicy, OutputFormat, PngCompression, PngOptions,
+    ProcessingError, ProcessingErrorKind, ProcessingReport, ResizeFilter, SharpenOptions,
+    TransformOptions, WebpLossless, WebpLossy, WebpOptions, WorkingPrecision,
 };
 
 pub use crate::pipeline::OutputFormat as Format;
@@ -748,6 +748,7 @@ pub struct Variant {
     pub(crate) quality: Quality,
     pub(crate) quality_overrides: BTreeMap<u32, Quality>,
     pub(crate) without_enlargement: bool,
+    pub(crate) composites: Vec<CompositeLayer>,
 }
 
 impl Variant {
@@ -761,6 +762,7 @@ impl Variant {
             quality: Quality::High,
             quality_overrides: BTreeMap::new(),
             without_enlargement: false,
+            composites: Vec::new(),
         }
     }
 
@@ -849,6 +851,31 @@ impl Variant {
     #[must_use]
     pub fn with_without_enlargement(mut self, without_enlargement: bool) -> Self {
         self.without_enlargement = without_enlargement;
+        self
+    }
+
+    /// Variant-specific composite overlay layers applied after any recipe-wide
+    /// layers on every target of this variant (ADR-0057).
+    ///
+    /// Gravity anchors and signed pixel offsets are evaluated against each
+    /// target's own output canvas `(width, height)`.
+    #[must_use]
+    pub fn composites(&self) -> &[CompositeLayer] {
+        &self.composites
+    }
+
+    /// Append a variant-specific [`CompositeLayer`] applied on top of any
+    /// recipe-wide layers and earlier variant layers (ADR-0057).
+    #[must_use]
+    pub fn with_composite(mut self, layer: CompositeLayer) -> Self {
+        self.composites.push(layer);
+        self
+    }
+
+    /// Replace this variant's composite layers with `layers` (ADR-0057).
+    #[must_use]
+    pub fn with_composites(mut self, layers: impl IntoIterator<Item = CompositeLayer>) -> Self {
+        self.composites = layers.into_iter().collect();
         self
     }
 }
@@ -974,6 +1001,7 @@ pub struct Recipe {
     pub(crate) metadata_policy: MetadataPolicy,
     pub(crate) filter: ResizeFilter,
     pub(crate) sharpen: Option<SharpenOptions>,
+    pub(crate) composites: Vec<CompositeLayer>,
     pub(crate) precision: WorkingPrecision,
     pub(crate) avif_decoder: AvifDecoder,
     pub(crate) kernel_level_ceiling: Option<KernelLevel>,
@@ -1001,6 +1029,7 @@ impl Recipe {
             metadata_policy: MetadataPolicy::DropAll,
             filter: ResizeFilter::Lanczos3,
             sharpen: None,
+            composites: Vec::new(),
             precision: WorkingPrecision::F32,
             avif_decoder: AvifDecoder::Dav1d,
             kernel_level_ceiling: None,
@@ -1088,6 +1117,24 @@ impl Recipe {
         self
     }
 
+    /// Append a [`CompositeLayer`] to the current variant (applied after any
+    /// recipe-wide composites on each target of this variant; ADR-0057).
+    ///
+    /// Gravity and pixel offsets are evaluated per target canvas
+    /// `(target_width, target_height)`.
+    #[must_use]
+    pub fn variant_composite(mut self, layer: CompositeLayer) -> Self {
+        self.current_variant_mut().composites.push(layer);
+        self
+    }
+
+    /// Replace the current variant's composite layers with `layers` (ADR-0057).
+    #[must_use]
+    pub fn variant_composites(mut self, layers: impl IntoIterator<Item = CompositeLayer>) -> Self {
+        self.current_variant_mut().composites = layers.into_iter().collect();
+        self
+    }
+
     /// Variants declared in this recipe.
     #[must_use]
     pub fn variants(&self) -> &[Variant] {
@@ -1159,6 +1206,32 @@ impl Recipe {
     #[must_use]
     pub fn with_sharpen(mut self, sharpen: Option<SharpenOptions>) -> Self {
         self.sharpen = sharpen;
+        self
+    }
+
+    /// Recipe-wide composite overlay layers applied in declared order to every
+    /// target across all variants (before any per-variant layers; ADR-0057).
+    ///
+    /// Gravity anchors and signed pixel offsets are evaluated against each
+    /// target's own output canvas `(target_width, target_height)`. Overlays
+    /// reused across multiple targets are decoded once per [`Engine::run`](crate::pipeline::Engine::run).
+    #[must_use]
+    pub fn composites(&self) -> &[CompositeLayer] {
+        &self.composites
+    }
+
+    /// Append a recipe-wide [`CompositeLayer`] applied to every target across
+    /// all variants (ADR-0057).
+    #[must_use]
+    pub fn with_composite(mut self, layer: CompositeLayer) -> Self {
+        self.composites.push(layer);
+        self
+    }
+
+    /// Replace the recipe-wide composite layers with `layers` (ADR-0057).
+    #[must_use]
+    pub fn with_composites(mut self, layers: impl IntoIterator<Item = CompositeLayer>) -> Self {
+        self.composites = layers.into_iter().collect();
         self
     }
 
@@ -1317,8 +1390,13 @@ impl Recipe {
     /// Stable cross-platform SHA-256 hash of [`Self::canonical_json`].
     ///
     /// Covers only the recipe specification—not input image bytes, engine
-    /// version, or quality-table revisions. Caches storing encoded bytes
-    /// should pair this hash with the input digest and Ferrisma version.
+    /// version, or quality-table revisions. For
+    /// [`CompositeSource::Path`](crate::pipeline::CompositeSource::Path),
+    /// canonical JSON records only the overlay path (not its file contents),
+    /// whereas [`CompositeSource::Bytes`](crate::pipeline::CompositeSource::Bytes)
+    /// embeds the overlay's SHA-256 content digest directly. Caches storing
+    /// encoded bytes should pair this hash with the input digest, any
+    /// file-backed overlay content digests, and the Ferrisma version.
     #[must_use]
     pub fn hash(&self) -> RecipeHash {
         let json = self.canonical_json();
@@ -1338,6 +1416,7 @@ impl Recipe {
         if let Some(sharpen) = self.sharpen {
             sharpen.validate()?;
         }
+        crate::composite::validate_layers(&self.composites)?;
         if self.limits.max_targets == 0
             || self.limits.max_output_pixels == 0
             || self.limits.max_input_bytes == 0
@@ -1360,62 +1439,7 @@ impl Recipe {
         let mut emitted = EmittedFormats::default();
         let mut total_targets = 0_usize;
         for variant in &self.variants {
-            validate_crop(variant.crop)?;
-            let widths = variant.layout.expand()?;
-            if variant.formats.is_empty() {
-                return Err(ProcessingError::new(
-                    ProcessingErrorKind::InvalidOptions,
-                    "recipe variant must specify at least one output format",
-                ));
-            }
-            for &override_width in variant.quality_overrides.keys() {
-                if !widths
-                    .iter()
-                    .any(|&(target_width, _)| target_width == override_width)
-                {
-                    return Err(ProcessingError::new(
-                        ProcessingErrorKind::InvalidOptions,
-                        format!(
-                            "quality_for width {override_width} does not match any expanded target pixel width in this variant"
-                        ),
-                    ));
-                }
-            }
-            for &format in &variant.formats {
-                match format {
-                    OutputFormat::Avif => emitted.avif = true,
-                    OutputFormat::WebP => emitted.webp = true,
-                    OutputFormat::Png => emitted.png = true,
-                    OutputFormat::Jpeg => {
-                        emitted.jpeg = true;
-                        if self.encoder_overrides.jpeg.is_none() {
-                            for &(target_width, _) in &widths {
-                                let eff = variant
-                                    .quality_overrides
-                                    .get(&target_width)
-                                    .copied()
-                                    .unwrap_or(variant.quality);
-                                if eff == Quality::Lossless {
-                                    return Err(ProcessingError::new(
-                                        ProcessingErrorKind::InvalidOptions,
-                                        "Quality::Lossless is not supported for OutputFormat::Jpeg; use PNG, WebP, JPEG XL, or AVIF for lossless output",
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    OutputFormat::JpegXl => emitted.jpeg_xl = true,
-                }
-            }
-            let count = widths
-                .len()
-                .checked_mul(variant.formats.len())
-                .ok_or_else(|| {
-                    ProcessingError::new(
-                        ProcessingErrorKind::ResourceExhausted,
-                        "recipe target count overflow",
-                    )
-                })?;
+            let count = validate_variant(variant, &self.encoder_overrides, &mut emitted)?;
             total_targets = total_targets.checked_add(count).ok_or_else(|| {
                 ProcessingError::new(
                     ProcessingErrorKind::ResourceExhausted,
@@ -1437,6 +1461,70 @@ impl Recipe {
         validate_encoder_overrides(&self.encoder_overrides, emitted)?;
         Ok(())
     }
+}
+
+fn validate_variant(
+    variant: &Variant,
+    encoder_overrides: &EncoderOverrides,
+    emitted: &mut EmittedFormats,
+) -> Result<usize, ProcessingError> {
+    validate_crop(variant.crop)?;
+    crate::composite::validate_layers(&variant.composites)?;
+    let widths = variant.layout.expand()?;
+    if variant.formats.is_empty() {
+        return Err(ProcessingError::new(
+            ProcessingErrorKind::InvalidOptions,
+            "recipe variant must specify at least one output format",
+        ));
+    }
+    for &override_width in variant.quality_overrides.keys() {
+        if !widths
+            .iter()
+            .any(|&(target_width, _)| target_width == override_width)
+        {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InvalidOptions,
+                format!(
+                    "quality_for width {override_width} does not match any expanded target pixel width in this variant"
+                ),
+            ));
+        }
+    }
+    for &format in &variant.formats {
+        match format {
+            OutputFormat::Avif => emitted.avif = true,
+            OutputFormat::WebP => emitted.webp = true,
+            OutputFormat::Png => emitted.png = true,
+            OutputFormat::Jpeg => {
+                emitted.jpeg = true;
+                if encoder_overrides.jpeg.is_none() {
+                    for &(target_width, _) in &widths {
+                        let eff = variant
+                            .quality_overrides
+                            .get(&target_width)
+                            .copied()
+                            .unwrap_or(variant.quality);
+                        if eff == Quality::Lossless {
+                            return Err(ProcessingError::new(
+                                ProcessingErrorKind::InvalidOptions,
+                                "Quality::Lossless is not supported for OutputFormat::Jpeg; use PNG, WebP, JPEG XL, or AVIF for lossless output",
+                            ));
+                        }
+                    }
+                }
+            }
+            OutputFormat::JpegXl => emitted.jpeg_xl = true,
+        }
+    }
+    widths
+        .len()
+        .checked_mul(variant.formats.len())
+        .ok_or_else(|| {
+            ProcessingError::new(
+                ProcessingErrorKind::ResourceExhausted,
+                "recipe target count overflow",
+            )
+        })
 }
 
 /// One encoded output produced by [`Engine::run`](crate::pipeline::Engine::run).
@@ -1506,6 +1594,14 @@ pub struct RecipeReport {
     /// Peak engine-managed bytes simultaneously held in materialized resized
     /// intermediate frames (`0` when no shared intermediate was materialized).
     pub shared_intermediate_peak_bytes: usize,
+    /// Number of distinct composite overlay decode requests performed across
+    /// the recipe (`0` when no composite layers are configured; proves each
+    /// unique overlay decodes once per [`Engine::run`](crate::pipeline::Engine::run)).
+    pub overlay_decoder_requests: u32,
+    /// Total engine-managed linear overlay pixel buffer bytes retained in the
+    /// recipe's deduplicated overlay cache (`0` when no composites are
+    /// configured).
+    pub overlay_buffer_bytes: usize,
     /// Unenforced estimate of codec-internal working memory allocated inside
     /// the single decode outside [`Self::peak_managed_bytes`] (ADR-0004,
     /// issue #48).

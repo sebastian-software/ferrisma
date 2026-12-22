@@ -4288,6 +4288,7 @@ mod tests {
                         depth,
                         transfer_out,
                         None,
+                        None,
                         |_, row: OutputRow<'_>| {
                             match row {
                                 OutputRow::U8(s) => {

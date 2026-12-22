@@ -58,6 +58,7 @@ mod cms;
 mod codecs;
 mod color;
 mod color_contract;
+mod composite;
 #[cfg_attr(
     not(test),
     allow(
