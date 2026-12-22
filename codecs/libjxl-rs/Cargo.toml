@@ -1,6 +1,6 @@
 [package]
 name = "ferrisma-libjxl"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.94"
 license = "BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception)"
@@ -39,7 +39,7 @@ abi-internals = []
 [dependencies]
 # First-party leaf crate providing checked unaligned SIMD load/store helpers
 # and a cached raw CPU feature snapshot (root ADR-0020 amendment, #552).
-ferrisma-simd = { path = "../../crates/ferrisma-simd", version = "0.3.0" }
+ferrisma-simd = { path = "../../crates/ferrisma-simd", version = "0.4.0" }
 
 [dev-dependencies]
 # Unpublished workspace-internal test helpers for Cargo-built integration tests

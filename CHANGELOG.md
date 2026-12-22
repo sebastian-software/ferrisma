@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.4.0](https://github.com/sebastian-software/ferrisma/compare/ferrisma-v0.3.0...ferrisma-v0.4.0) (2026-12-22)
+
+
+### Features
+
+* **bench,node:** add Ferrisma vs. Sharp batch benchmark suite and experimental Node.js N-API binding ([#663](https://github.com/sebastian-software/ferrisma/issues/663)) ([ea371d9](https://github.com/sebastian-software/ferrisma/commit/ea371d9fe0ba0900cb84799343e4fc08aa3c1526))
+* **jpeg:** add opt-in jpeg-write output via Ferrisma-owned ferrisma-jpeg-enc ([#679](https://github.com/sebastian-software/ferrisma/issues/679)) ([3caef9d](https://github.com/sebastian-software/ferrisma/commit/3caef9d2d6ef0b21d3fe7a4dae05447468e002a5))
+* **kernels:** enable AVX-512 by default on x86-64 and record [#245](https://github.com/sebastian-software/ferrisma/issues/245) SIMD evaluation ([#677](https://github.com/sebastian-software/ferrisma/issues/677)) ([adca61a](https://github.com/sebastian-software/ferrisma/commit/adca61ac02aa58be8080110081701eef40fa162c))
+* **metadata:** add opt-in selective metadata preservation (EXIF / XMP / IPTC) ([#676](https://github.com/sebastian-software/ferrisma/issues/676)) ([2c9cf23](https://github.com/sebastian-software/ferrisma/commit/2c9cf2347cdb878f8f4445584fe6106eb3f97eee))
+* **pipeline:** add flip, flop, and 90-degree rotate transforms (ADR-0055) ([#684](https://github.com/sebastian-software/ferrisma/issues/684)) ([d57b567](https://github.com/sebastian-software/ferrisma/commit/d57b567e41b2eed25b903ee98df64b59a23d975d))
+* **pipeline:** add opt-in alpha flattening (ADR-0054) ([#683](https://github.com/sebastian-software/ferrisma/issues/683)) ([e4ac949](https://github.com/sebastian-software/ferrisma/commit/e4ac949daa335d9f534c6016e40b37ecd26cba74))
+* **pipeline:** add opt-in canvas extend padding (ADR-0056) ([#682](https://github.com/sebastian-software/ferrisma/issues/682)) ([ff06732](https://github.com/sebastian-software/ferrisma/commit/ff067326b4ce1cb900543033a7f2e2804473f0d8))
+* **pipeline:** add opt-in image compositing (ADR-0057) ([#681](https://github.com/sebastian-software/ferrisma/issues/681)) ([cfa0a7b](https://github.com/sebastian-software/ferrisma/commit/cfa0a7b3223dc4533e2ffc14e4038dbf37648437))
+* **pipeline:** add opt-in post-downscale sharpening (unsharp mask) ([#675](https://github.com/sebastian-software/ferrisma/issues/675)) ([899309c](https://github.com/sebastian-software/ferrisma/commit/899309c00b9c4d5e97f778e8fa889b2f37a1acbe))
+* **png:** add Ferrisma-owned ferrisma-png crate and png-read/png-write support ([#672](https://github.com/sebastian-software/ferrisma/issues/672)) ([89bf6ff](https://github.com/sebastian-software/ferrisma/commit/89bf6ffdefbf4c44156e57d5aaf267ab63226579))
+* **recipe,bench:** add Engine::run_batch multi-recipe scheduler and WebP quality matching ([#671](https://github.com/sebastian-software/ferrisma/issues/671)) ([59ba55e](https://github.com/sebastian-software/ferrisma/commit/59ba55e53032feaab2a3fd40b0b47311ba004b85))
+* **recipe:** calibrate JPEG Quality tiers and densities with SSIMULACRA 2 ([#680](https://github.com/sebastian-software/ferrisma/issues/680)) ([b03dc8d](https://github.com/sebastian-software/ferrisma/commit/b03dc8de82a79b20d3f1b9af72c747aa5f5bae55))
+
+
+### Bug Fixes
+
+* **ci:** harden ITU T.83 fetch with retries and single cache-priming job ([#678](https://github.com/sebastian-software/ferrisma/issues/678)) ([72bf456](https://github.com/sebastian-software/ferrisma/commit/72bf45665c90b1dbcda4737930d9025e7e7b29e2))
+
+
+### Performance Improvements
+
+* **pipeline:** streamline lossy WebP intake/framing and add LPT batch scheduling ([#668](https://github.com/sebastian-software/ferrisma/issues/668)) ([2cd6be8](https://github.com/sebastian-software/ferrisma/commit/2cd6be8af2977aa1d9e527b459856d457a86960d))
+
 ## [0.3.0](https://github.com/sebastian-software/ferrisma/compare/ferrisma-v0.2.0...ferrisma-v0.3.0) (2026-12-20)
 
 
