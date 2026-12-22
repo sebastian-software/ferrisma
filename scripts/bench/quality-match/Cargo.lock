@@ -236,14 +236,14 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-libjxl"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrisma-simd",
 ]
 
 [[package]]
 name = "ferrisma-libwebp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrisma-sharpyuv",
  "ferrisma-simd",
@@ -263,11 +263,11 @@ dependencies = [
 
 [[package]]
 name = "ferrisma-sharpyuv"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ferrisma-simd"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "find-msvc-tools"
