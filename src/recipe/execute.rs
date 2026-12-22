@@ -159,6 +159,11 @@ impl ActiveRecipe<'_> {
             })?;
             outputs.push(item);
         }
+        let overlay_decoder_requests = self
+            .overlays
+            .as_ref()
+            .map_or(0, |c| c.overlay_decoder_requests());
+        let overlay_buffer_bytes = self.overlays.as_ref().map_or(0, |c| c.total_buffer_bytes());
         drop(self.overlays);
         let stats = DagStats {
             source_buffer_bytes: self.source_buffer_bytes,
@@ -184,6 +189,8 @@ impl ActiveRecipe<'_> {
             shared_intermediates_materialized: stats.shared_intermediates_materialized,
             shared_intermediate_reuses: stats.shared_intermediate_reuses,
             shared_intermediate_peak_bytes: stats.shared_intermediate_peak_bytes,
+            overlay_decoder_requests,
+            overlay_buffer_bytes,
             decoder_internal_memory: self.decoder_internal_memory,
             recipe_hash: self.recipe_hash,
             total_duration: self.started.elapsed(),
@@ -821,7 +828,7 @@ pub(crate) fn run_recipe_batch(
                                     active.transparent,
                                     active.input_depth,
                                     active.recipe,
-                                    active.overlays.as_deref(),
+                                    active.overlays.clone(),
                                     &active.budget,
                                     &control,
                                     active.color_signal,
@@ -919,7 +926,7 @@ pub(crate) fn run_recipe_batch(
                                         active.transparent,
                                         active.input_depth,
                                         active.recipe,
-                                        active.overlays.as_deref(),
+                                        active.overlays.clone(),
                                         &active.budget,
                                         &control,
                                         active.color_signal,
@@ -1038,7 +1045,7 @@ pub(crate) fn run_recipe_batch(
                                                 active.transparent,
                                                 active.input_depth,
                                                 active.recipe,
-                                                active.overlays.as_deref(),
+                                                active.overlays.clone(),
                                                 &active.budget,
                                                 &control,
                                                 active.color_signal,
@@ -1170,7 +1177,7 @@ pub(crate) fn run_recipe_batch(
                                                             active.transparent,
                                                             active.input_depth,
                                                             active.recipe,
-                                                            active.overlays.as_deref(),
+                                                            active.overlays.clone(),
                                                             &active.budget,
                                                             &control,
                                                             active.color_signal,
@@ -1379,6 +1386,8 @@ struct PlannedTarget {
     composite_layers: usize,
     overlay_discarded: DiscardedSet,
     overlay_max_depth: u8,
+    overlay_decoder_requests: u32,
+    overlay_buffer_bytes: usize,
 }
 
 fn effective_layers_for_variant(recipe: &Recipe, variant_index: usize) -> Vec<CompositeLayer> {
@@ -1427,8 +1436,7 @@ fn decode_recipe_overlays(
     if !recipe_has_any_composites(recipe) {
         return Ok(None);
     }
-    let mut need_f32 = false;
-    let mut need_f64 = false;
+    let mut source_precisions: Vec<(&crate::pipeline::CompositeSource, bool, bool)> = Vec::new();
     for target in planned {
         if target.composite_layers == 0 {
             continue;
@@ -1443,28 +1451,36 @@ fn decode_recipe_overlays(
             target.target_size,
             recipe.filter,
             recipe.sharpen,
+            true,
         );
-        match eff {
-            WorkingPrecision::F32 => need_f32 = true,
-            WorkingPrecision::F64Reference => need_f64 = true,
+        let need_f32 = eff == WorkingPrecision::F32;
+        let need_f64 = eff == WorkingPrecision::F64Reference;
+        for layer in recipe
+            .composites
+            .iter()
+            .chain(recipe.variants[target.variant_index].composites.iter())
+        {
+            let src = layer.source();
+            if let Some((_, f32_flag, f64_flag)) = source_precisions
+                .iter_mut()
+                .find(|(existing, _, _)| *existing == src)
+            {
+                *f32_flag |= need_f32;
+                *f64_flag |= need_f64;
+            } else {
+                source_precisions.push((src, need_f32, need_f64));
+            }
         }
     }
-    if !need_f32 && !need_f64 {
+    if source_precisions.is_empty() {
         return Ok(None);
     }
     let kernels = match recipe.kernel_level_ceiling {
         Some(ceiling) => ferrisma_kernels::Kernels::with_ceiling(ceiling.to_kernels()),
         None => ferrisma_kernels::Kernels::best(),
     };
-    let sources = recipe
-        .composites
-        .iter()
-        .chain(recipe.variants.iter().flat_map(|v| v.composites.iter()))
-        .map(CompositeLayer::source);
-    let cache = DecodedOverlayCache::decode_unique(
-        sources,
-        need_f32,
-        need_f64,
+    let cache = DecodedOverlayCache::decode_unique_with_precisions(
+        source_precisions,
         OverlayDecodeContext {
             max_input_bytes: recipe.limits.max_input_bytes(),
             max_input_pixels: recipe.limits.max_input_pixels(),
@@ -1489,15 +1505,35 @@ fn populate_planned_overlay_metadata(
     let Some(cache) = overlays else {
         return Ok(());
     };
+    let mut variant_layers: Vec<Vec<CompositeLayer>> = Vec::with_capacity(recipe.variants.len());
     let mut variant_meta: Vec<(DiscardedSet, u8)> = Vec::with_capacity(recipe.variants.len());
     for variant_index in 0..recipe.variants.len() {
         let layers = effective_layers_for_variant(recipe, variant_index);
         variant_meta.push(cache.metadata_for_layers(&layers)?);
+        variant_layers.push(layers);
     }
     for target in planned {
         let (discarded, max_depth) = variant_meta[target.variant_index];
         target.overlay_discarded = discarded;
         target.overlay_max_depth = max_depth;
+        if target.composite_layers > 0 {
+            let eff = crate::sharpen::effective_working_precision(
+                recipe.precision,
+                target.output_depth,
+                Size {
+                    width: target.crop.width,
+                    height: target.crop.height,
+                },
+                target.target_size,
+                recipe.filter,
+                recipe.sharpen,
+                true,
+            );
+            let (reqs, bytes) =
+                cache.target_overlay_stats(&variant_layers[target.variant_index], eff)?;
+            target.overlay_decoder_requests = reqs;
+            target.overlay_buffer_bytes = bytes;
+        }
     }
     Ok(())
 }
@@ -1665,6 +1701,8 @@ fn decode_recipe_batch_item<'a>(
                     composite_layers,
                     overlay_discarded: DiscardedSet::default(),
                     overlay_max_depth: 0,
+                    overlay_decoder_requests: 0,
+                    overlay_buffer_bytes: 0,
                 });
             }
         }
@@ -1697,6 +1735,10 @@ fn decode_recipe_batch_item<'a>(
 
     if planned.len() == 1 {
         let target = &planned[0];
+        let overlay_decoder_requests = overlays
+            .as_ref()
+            .map_or(0, |c| c.overlay_decoder_requests());
+        let overlay_buffer_bytes = overlays.as_ref().map_or(0, |c| c.total_buffer_bytes());
         let output = execute_single_target(
             target,
             &mut *actual,
@@ -1704,7 +1746,7 @@ fn decode_recipe_batch_item<'a>(
             transparent,
             input_depth,
             recipe,
-            overlays.as_deref(),
+            overlays,
             &budget,
             &control,
             color_signal,
@@ -1720,7 +1762,6 @@ fn decode_recipe_batch_item<'a>(
             None,
         )?;
         let decoder_work = output.report.decoder_work.clone();
-        drop(overlays);
         drop(actual);
         debug_assert_eq!(budget.snapshot().live, 0);
         let peak_managed_bytes = budget.snapshot().peak;
@@ -1736,6 +1777,8 @@ fn decode_recipe_batch_item<'a>(
                 shared_intermediates_materialized: 0,
                 shared_intermediate_reuses: 0,
                 shared_intermediate_peak_bytes: 0,
+                overlay_decoder_requests,
+                overlay_buffer_bytes,
                 decoder_internal_memory,
                 recipe_hash,
                 total_duration: started.elapsed(),
@@ -1775,6 +1818,7 @@ fn decode_recipe_batch_item<'a>(
             target.target_size,
             recipe.filter,
             recipe.sharpen,
+            target.composite_layers > 0,
         ) == WorkingPrecision::F64Reference
     }) {
         WorkingPrecision::F64Reference
@@ -1812,7 +1856,7 @@ fn decode_recipe_batch_item<'a>(
             transparent,
             input_depth,
             recipe,
-            overlays.as_deref(),
+            overlays.as_ref(),
             &budget,
             &control,
             color_signal,
@@ -1828,6 +1872,10 @@ fn decode_recipe_batch_item<'a>(
             1,
             1,
         )?;
+        let overlay_decoder_requests = overlays
+            .as_ref()
+            .map_or(0, |c| c.overlay_decoder_requests());
+        let overlay_buffer_bytes = overlays.as_ref().map_or(0, |c| c.total_buffer_bytes());
         drop(overlays);
         let stats = DagStats {
             source_buffer_bytes,
@@ -1851,6 +1899,8 @@ fn decode_recipe_batch_item<'a>(
                 shared_intermediates_materialized: stats.shared_intermediates_materialized,
                 shared_intermediate_reuses: stats.shared_intermediate_reuses,
                 shared_intermediate_peak_bytes: stats.shared_intermediate_peak_bytes,
+                overlay_decoder_requests,
+                overlay_buffer_bytes,
                 decoder_internal_memory,
                 recipe_hash,
                 total_duration: started.elapsed(),
@@ -2083,6 +2133,8 @@ fn run_recipe_inner(
                     composite_layers,
                     overlay_discarded: DiscardedSet::default(),
                     overlay_max_depth: 0,
+                    overlay_decoder_requests: 0,
+                    overlay_buffer_bytes: 0,
                 });
             }
         }
@@ -2097,7 +2149,7 @@ fn run_recipe_inner(
     control.check()?;
 
     // Decode every unique overlay once before executing targets (ADR-0057).
-    let overlays = decode_recipe_overlays(
+    let mut overlays = decode_recipe_overlays(
         recipe,
         &planned,
         &budget,
@@ -2123,6 +2175,11 @@ fn run_recipe_inner(
     //      `(crop, target_size)` geometry to materialize and reuse resized
     //      intermediates once per geometry, and drop each buffer as soon as
     //      its last consumer finishes reading it.
+    let overlay_decoder_requests = overlays
+        .as_ref()
+        .map_or(0, |c| c.overlay_decoder_requests());
+    let overlay_buffer_bytes = overlays.as_ref().map_or(0, |c| c.total_buffer_bytes());
+
     let (mut outputs, decoder_work, dag_stats) = if planned.len() == 1 {
         let target = &planned[0];
         let output = execute_single_target(
@@ -2132,7 +2189,7 @@ fn run_recipe_inner(
             transparent,
             input_depth,
             recipe,
-            overlays.as_deref(),
+            overlays.take(),
             &budget,
             &control,
             color_signal,
@@ -2193,6 +2250,7 @@ fn run_recipe_inner(
                 target.target_size,
                 recipe.filter,
                 recipe.sharpen,
+                target.composite_layers > 0,
             ) == WorkingPrecision::F64Reference
         }) {
             WorkingPrecision::F64Reference
@@ -2232,7 +2290,7 @@ fn run_recipe_inner(
             transparent,
             input_depth,
             recipe,
-            overlays.as_deref(),
+            overlays.as_ref(),
             &budget,
             &control,
             color_signal,
@@ -2315,6 +2373,8 @@ fn run_recipe_inner(
         shared_intermediates_materialized: dag_stats.shared_intermediates_materialized,
         shared_intermediate_reuses: dag_stats.shared_intermediate_reuses,
         shared_intermediate_peak_bytes: dag_stats.shared_intermediate_peak_bytes,
+        overlay_decoder_requests,
+        overlay_buffer_bytes,
         decoder_internal_memory,
         recipe_hash,
         total_duration: started.elapsed(),
@@ -2537,7 +2597,11 @@ fn build_geometry_groups(
             && !has_composites
             && crop.width == target_size.width
             && crop.height == target_size.height;
-        if precision == WorkingPrecision::F32 && !is_identity && sharpen.is_none() {
+        if precision == WorkingPrecision::F32
+            && !is_identity
+            && sharpen.is_none()
+            && !has_composites
+        {
             groups.push(GeometryGroup {
                 crop,
                 target_size,
@@ -2954,6 +3018,7 @@ fn group_resize_reservation_bytes(
         out_size,
         recipe.filter,
         recipe.sharpen,
+        first_target.composite_layers > 0,
     );
     let out_w = usize::try_from(out_size.width).map_err(|_| Error::GeometryOverflow)?;
     let sample_bytes = if group_depth > EIGHT {
@@ -2969,6 +3034,7 @@ fn group_resize_reservation_bytes(
         && !matches!(group.mode, GroupMode::SharedLinearF32)
         && crop_size == out_size
         && recipe.sharpen.is_none()
+        && first_target.composite_layers == 0
         && effective_precision == WorkingPrecision::F32
         && output_transfer == crate::hdr::OutputTransfer::Srgb
     {
@@ -3027,6 +3093,16 @@ fn group_resize_reservation_bytes(
     } else {
         0
     };
+    let composite_scratch_bytes = if first_target.composite_layers > 0
+        && (recipe.sharpen.is_some() || effective_precision == WorkingPrecision::F64Reference)
+    {
+        out_w
+            .checked_mul(4)
+            .and_then(|s| s.checked_mul(elem_bytes))
+            .ok_or(Error::GeometryOverflow)?
+    } else {
+        0
+    };
     let conversion_bytes = if supports_identity_bypass {
         0
     } else {
@@ -3041,6 +3117,7 @@ fn group_resize_reservation_bytes(
         .and_then(|b| b.checked_add(ring_and_acc_bytes))
         .and_then(|b| b.checked_add(out_row_bytes))
         .and_then(|b| b.checked_add(sharpen_bytes))
+        .and_then(|b| b.checked_add(composite_scratch_bytes))
         .and_then(|b| b.checked_add(conversion_bytes))
         .ok_or(Error::GeometryOverflow)
 }
@@ -3269,6 +3346,7 @@ fn materialize_shared_frame(
                 crate::hdr::OutputTransfer::Srgb,
                 crate::hdr::HdrOutputSignal::output_transfer,
             );
+            let first_target = &planned[group.target_indices[0]];
             let effective_precision = crate::sharpen::effective_working_precision(
                 recipe.precision,
                 depth,
@@ -3279,10 +3357,10 @@ fn materialize_shared_frame(
                 group.target_size,
                 recipe.filter,
                 recipe.sharpen,
+                first_target.composite_layers > 0,
             );
             let (kernels, kernel_level, kernel_level_reason) =
                 resolve_kernels_and_level(recipe, effective_precision)?;
-            let first_target = &planned[group.target_indices[0]];
             let effective_layers = if first_target.composite_layers > 0 {
                 effective_layers_for_variant(recipe, first_target.variant_index)
             } else {
@@ -3803,6 +3881,8 @@ fn encode_from_shared(
         preserved_metadata,
         sharpen: recipe.sharpen,
         composite_layers: target.composite_layers,
+        overlay_decoder_requests: target.overlay_decoder_requests,
+        overlay_buffer_bytes: target.overlay_buffer_bytes,
         discarded,
         timings: StageTimings {
             open: open_duration,
@@ -3861,7 +3941,7 @@ fn execute_cached_targets(
     transparent: bool,
     input_depth: u8,
     recipe: &Recipe,
-    overlays: Option<&DecodedOverlayCache>,
+    overlays: Option<&Arc<DecodedOverlayCache>>,
     budget: &MemoryBudget,
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
@@ -3921,7 +4001,7 @@ fn execute_cached_targets(
                         transparent,
                         input_depth,
                         recipe,
-                        overlays,
+                        overlays.cloned(),
                         budget,
                         control,
                         color_signal,
@@ -3960,7 +4040,7 @@ fn execute_cached_targets(
                             size,
                             transparent,
                             recipe,
-                            overlays,
+                            overlays.map(Arc::as_ref),
                             budget,
                             control,
                             &tracker,
@@ -4032,7 +4112,7 @@ fn execute_cached_targets(
                                     transparent,
                                     input_depth,
                                     recipe,
-                                    overlays,
+                                    overlays.cloned(),
                                     budget,
                                     control,
                                     color_signal,
@@ -4191,7 +4271,7 @@ fn execute_cached_targets(
                                     size,
                                     transparent,
                                     recipe,
-                                    overlays,
+                                    overlays.map(Arc::as_ref),
                                     budget,
                                     control,
                                     tracker,
@@ -4331,7 +4411,7 @@ fn execute_cached_targets(
                                     transparent,
                                     input_depth,
                                     recipe,
-                                    overlays,
+                                    overlays.cloned(),
                                     budget,
                                     control,
                                     color_signal,
@@ -4381,7 +4461,7 @@ fn execute_cached_targets(
                                         transparent,
                                         input_depth,
                                         recipe,
-                                        overlays,
+                                        overlays.cloned(),
                                         budget,
                                         control,
                                         color_signal,
@@ -4470,7 +4550,7 @@ fn execute_single_target(
     transparent: bool,
     input_depth: u8,
     recipe: &Recipe,
-    overlays: Option<&DecodedOverlayCache>,
+    overlays: Option<Arc<DecodedOverlayCache>>,
     budget: &MemoryBudget,
     control: &ProcessingControl<'_>,
     color_signal: ColorSignal,
@@ -4514,6 +4594,7 @@ fn execute_single_target(
         target.target_size,
         recipe.filter,
         recipe.sharpen,
+        target.composite_layers > 0,
     );
     let transform_threads = match effective_precision {
         WorkingPrecision::F64Reference => 1,
@@ -4595,6 +4676,7 @@ fn execute_single_target(
     let composite_f32 =
         if !effective_layers.is_empty() && effective_precision == WorkingPrecision::F32 {
             overlays
+                .as_deref()
                 .ok_or_else(|| {
                     ProcessingError::new(
                         ProcessingErrorKind::Internal,
@@ -4608,6 +4690,7 @@ fn execute_single_target(
     let composite_f64 =
         if !effective_layers.is_empty() && effective_precision == WorkingPrecision::F64Reference {
             overlays
+                .as_deref()
                 .ok_or_else(|| {
                     ProcessingError::new(
                         ProcessingErrorKind::Internal,
@@ -4618,6 +4701,7 @@ fn execute_single_target(
         } else {
             None
         };
+    drop(overlays);
     let mut sink_time = Duration::ZERO;
     let processed = match effective_precision {
         WorkingPrecision::F32 => execute_fast_with_transfer(
@@ -4734,6 +4818,8 @@ fn execute_single_target(
         preserved_metadata,
         sharpen: recipe.sharpen,
         composite_layers: target.composite_layers,
+        overlay_decoder_requests: target.overlay_decoder_requests,
+        overlay_buffer_bytes: target.overlay_buffer_bytes,
         discarded,
         timings: StageTimings {
             open: open_duration,

@@ -1537,11 +1537,19 @@ pub enum ColorSignal {
 pub struct ProcessingReport {
     /// How the source region was obtained.
     pub input_access: SourceAccess,
-    /// Number of region requests sent to the decoder.
+    /// Number of region requests sent to the primary input decoder.
+    ///
+    /// Distinct composite overlay decodes are reported separately in
+    /// [`Self::overlay_decoder_requests`].
     pub decoder_requests: u32,
-    /// Known full decoded frames materialized by the decoder adapter.
+    /// Known full decoded frames materialized by the primary input decoder
+    /// adapter.
     pub decoder_full_frame_buffers: u32,
-    /// Full-frame intermediates materialized by the engine.
+    /// Full-frame intermediates materialized by the engine for the primary
+    /// image.
+    ///
+    /// Budgeted linear overlay pixel buffers are reported separately in
+    /// [`Self::overlay_buffer_bytes`].
     pub engine_full_frame_intermediates: u32,
     /// Engine-managed bytes materialized to reorient the input; zero for
     /// upright input.
@@ -1663,6 +1671,12 @@ pub struct ProcessingReport {
     /// Number of composite overlay layers configured for this image (ADR-0057);
     /// `0` when compositing is disabled.
     pub composite_layers: usize,
+    /// Number of distinct composite overlay decode requests needed for this
+    /// image (ADR-0057); `0` when compositing is disabled.
+    pub overlay_decoder_requests: u32,
+    /// Engine-managed linear overlay pixel buffer bytes retained for this
+    /// image's composite layers (ADR-0057); `0` when compositing is disabled.
+    pub overlay_buffer_bytes: usize,
     /// The classes of input information this transcode left out of a
     /// correct picture (ADR-0042 D2); empty when nothing was left out.
     /// Experimental; see [`Discarded`].
@@ -2961,6 +2975,8 @@ pub(crate) struct ProcessingReportParams {
     pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) sharpen: Option<SharpenOptions>,
     pub(crate) composite_layers: usize,
+    pub(crate) overlay_decoder_requests: u32,
+    pub(crate) overlay_buffer_bytes: usize,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -3002,6 +3018,8 @@ pub(crate) fn build_processing_report(params: ProcessingReportParams) -> Process
         preserved_metadata: params.preserved_metadata,
         sharpen: params.sharpen,
         composite_layers: params.composite_layers,
+        overlay_decoder_requests: params.overlay_decoder_requests,
+        overlay_buffer_bytes: params.overlay_buffer_bytes,
         discarded: params.discarded,
         timings: params.timings,
     }
@@ -3036,6 +3054,8 @@ pub(crate) struct LinearProcessingReportParams<'a> {
     pub(crate) preserved_metadata: PreservedMetadata,
     pub(crate) sharpen: Option<SharpenOptions>,
     pub(crate) composite_layers: usize,
+    pub(crate) overlay_decoder_requests: u32,
+    pub(crate) overlay_buffer_bytes: usize,
     pub(crate) discarded: DiscardedSet,
     pub(crate) timings: StageTimings,
 }
@@ -3112,6 +3132,8 @@ pub(crate) fn build_linear_processing_report(
         preserved_metadata: params.preserved_metadata,
         sharpen: params.sharpen,
         composite_layers: params.composite_layers,
+        overlay_decoder_requests: params.overlay_decoder_requests,
+        overlay_buffer_bytes: params.overlay_buffer_bytes,
         discarded: params.discarded,
         timings: params.timings,
     })
@@ -3967,6 +3989,7 @@ fn run(
         target_size,
         options.filter,
         options.sharpen,
+        !options.composites.is_empty(),
     );
     let transform_threads = match effective_precision {
         WorkingPrecision::F64Reference => 1,
@@ -4040,24 +4063,29 @@ fn run(
             "the kernels selected a level or reason this release does not name",
         ));
     };
-    let (composite_f32, composite_f64, overlay_discarded, overlay_max_depth) =
-        crate::composite::prepare_single_target_composite(
-            &options.composites,
-            target_size,
-            effective_precision,
-            crate::composite::OverlayDecodeContext {
-                max_input_bytes: options.max_input_bytes,
-                max_input_pixels: options.max_input_pixels,
-                profile_policy: options.profile_policy,
-                hdr_policy: options.hdr_policy,
-                avif_decoder: options.avif_decoder,
-                kernels: &kernels,
-                budget: &budget,
-                control,
-                #[cfg(feature = "icc")]
-                icc_cache,
-            },
-        )?;
+    let prepared_composite = crate::composite::prepare_single_target_composite(
+        &options.composites,
+        target_size,
+        effective_precision,
+        crate::composite::OverlayDecodeContext {
+            max_input_bytes: options.max_input_bytes,
+            max_input_pixels: options.max_input_pixels,
+            profile_policy: options.profile_policy,
+            hdr_policy: options.hdr_policy,
+            avif_decoder: options.avif_decoder,
+            kernels: &kernels,
+            budget: &budget,
+            control,
+            #[cfg(feature = "icc")]
+            icc_cache,
+        },
+    )?;
+    let overlay_discarded = prepared_composite.discarded;
+    let overlay_max_depth = prepared_composite.max_depth;
+    let overlay_decoder_requests = prepared_composite.overlay_decoder_requests;
+    let overlay_buffer_bytes = prepared_composite.overlay_buffer_bytes;
+    let composite_f32 = prepared_composite.plan_f32;
+    let composite_f64 = prepared_composite.plan_f64;
     let mut sink_time = Duration::ZERO;
     let processed = match effective_precision {
         WorkingPrecision::F32 => execute_fast_with_transfer(
@@ -4176,6 +4204,8 @@ fn run(
         preserved_metadata,
         sharpen: options.sharpen,
         composite_layers: options.composites.len(),
+        overlay_decoder_requests,
+        overlay_buffer_bytes,
         discarded,
         timings: StageTimings {
             open,

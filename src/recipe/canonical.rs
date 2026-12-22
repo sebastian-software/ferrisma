@@ -627,14 +627,47 @@ fn write_composites(out: &mut String, layers: &[CompositeLayer]) {
                 if let Some(fmt) = format {
                     let _ = write!(out, "\"format\":\"{}\",", image_format_name(*fmt));
                 }
-                out.push_str("\"kind\":\"path\",\"path\":");
-                write_json_escaped_str(out, &path.to_string_lossy());
+                if let Some(utf8) = path.to_str() {
+                    out.push_str("\"kind\":\"path\",\"path\":");
+                    write_json_escaped_str(out, utf8);
+                } else {
+                    write_non_utf8_path(out, path);
+                }
                 out.push('}');
             }
         }
         out.push('}');
     }
     out.push(']');
+}
+
+#[cfg(unix)]
+fn write_non_utf8_path(out: &mut String, path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    out.push_str("\"kind\":\"path\",\"path_bytes_hex\":\"");
+    for &byte in path.as_os_str().as_bytes() {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out.push('"');
+}
+
+#[cfg(windows)]
+fn write_non_utf8_path(out: &mut String, path: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    out.push_str("\"kind\":\"path\",\"path_utf16_hex\":\"");
+    for unit in path.as_os_str().encode_wide() {
+        let _ = write!(out, "{unit:04x}");
+    }
+    out.push('"');
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_non_utf8_path(out: &mut String, path: &std::path::Path) {
+    out.push_str("\"kind\":\"path\",\"path_encoded_hex\":\"");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out.push('"');
 }
 
 // ---------------------------------------------------------------------------
@@ -810,6 +843,49 @@ mod tests {
             RecipeHash::sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
                 .to_string(),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_overlay_paths_keep_distinct_canonical_json_and_hashes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        use crate::pipeline::{CompositeLayer, CompositeSource, OutputFormat};
+        use crate::recipe::{Crop, Recipe};
+
+        let p1 = OsStr::from_bytes(b"mark-\x80.png");
+        let p2 = OsStr::from_bytes(b"mark-\x81.png");
+        let p_replacement = "mark-\u{FFFD}.png";
+
+        let make = |src: CompositeSource| {
+            Recipe::new()
+                .variant(Crop::full())
+                .widths([64])
+                .formats([OutputFormat::Png])
+                .with_composite(CompositeLayer::new(src))
+        };
+
+        let r1 = make(CompositeSource::path(p1));
+        let r2 = make(CompositeSource::path(p2));
+        let r3 = make(CompositeSource::path(p_replacement));
+
+        assert_ne!(r1.canonical_json(), r2.canonical_json());
+        assert_ne!(r1.hash(), r2.hash());
+        assert_ne!(r1.hash(), r3.hash());
+        assert_ne!(r2.hash(), r3.hash());
+        assert!(
+            r1.canonical_json()
+                .contains("\"path_bytes_hex\":\"6d61726b2d802e706e67\"")
+        );
+        assert!(
+            r2.canonical_json()
+                .contains("\"path_bytes_hex\":\"6d61726b2d812e706e67\"")
+        );
+        assert!(
+            r3.canonical_json()
+                .contains("\"path\":\"mark-\u{FFFD}.png\"")
         );
     }
 }

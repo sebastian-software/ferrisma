@@ -1390,8 +1390,13 @@ impl Recipe {
     /// Stable cross-platform SHA-256 hash of [`Self::canonical_json`].
     ///
     /// Covers only the recipe specification—not input image bytes, engine
-    /// version, or quality-table revisions. Caches storing encoded bytes
-    /// should pair this hash with the input digest and Ferrisma version.
+    /// version, or quality-table revisions. For
+    /// [`CompositeSource::Path`](crate::pipeline::CompositeSource::Path),
+    /// canonical JSON records only the overlay path (not its file contents),
+    /// whereas [`CompositeSource::Bytes`](crate::pipeline::CompositeSource::Bytes)
+    /// embeds the overlay's SHA-256 content digest directly. Caches storing
+    /// encoded bytes should pair this hash with the input digest, any
+    /// file-backed overlay content digests, and the Ferrisma version.
     #[must_use]
     pub fn hash(&self) -> RecipeHash {
         let json = self.canonical_json();
@@ -1589,6 +1594,14 @@ pub struct RecipeReport {
     /// Peak engine-managed bytes simultaneously held in materialized resized
     /// intermediate frames (`0` when no shared intermediate was materialized).
     pub shared_intermediate_peak_bytes: usize,
+    /// Number of distinct composite overlay decode requests performed across
+    /// the recipe (`0` when no composite layers are configured; proves each
+    /// unique overlay decodes once per [`Engine::run`](crate::pipeline::Engine::run)).
+    pub overlay_decoder_requests: u32,
+    /// Total engine-managed linear overlay pixel buffer bytes retained in the
+    /// recipe's deduplicated overlay cache (`0` when no composites are
+    /// configured).
+    pub overlay_buffer_bytes: usize,
     /// Unenforced estimate of codec-internal working memory allocated inside
     /// the single decode outside [`Self::peak_managed_bytes`] (ADR-0004,
     /// issue #48).

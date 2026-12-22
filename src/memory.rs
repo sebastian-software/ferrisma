@@ -158,7 +158,6 @@ impl MemoryBudget {
     /// Create an empty budgeted buffer (0 bytes reserved) that can grow
     /// incrementally via [`ManagedBuffer::try_extend_budgeted`] while charging
     /// every byte to this [`MemoryBudget`] before allocating.
-    #[cfg(any(test, feature = "png-read", feature = "jpeg-xl-read"))]
     pub(crate) fn allocate_empty<T>(&self) -> ManagedBuffer<T> {
         ManagedBuffer {
             data: Vec::new(),
@@ -256,7 +255,6 @@ impl Drop for Reservation {
 }
 
 impl Reservation {
-    #[cfg(any(test, feature = "png-read", feature = "jpeg-xl-read"))]
     fn merge(&mut self, mut other: Self) {
         self.bytes = self.bytes.saturating_add(other.bytes);
         other.bytes = 0;
@@ -351,7 +349,6 @@ impl<T> ManagedBuffer<T> {
     /// it, charging the exact capacity delta to `MemoryBudget` before any heap
     /// reallocation so decompressed streams never bypass budget accounting or
     /// allocate a duplicate copy.
-    #[cfg(any(test, feature = "png-read", feature = "jpeg-xl-read"))]
     pub(crate) fn try_extend_budgeted(
         &mut self,
         budget: &MemoryBudget,

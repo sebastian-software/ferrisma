@@ -718,6 +718,8 @@ pub(crate) fn execute_native_yuv(
         preserved_metadata,
         sharpen: None,
         composite_layers: 0,
+        overlay_decoder_requests: 0,
+        overlay_buffer_bytes: 0,
         discarded,
         timings: StageTimings {
             open,

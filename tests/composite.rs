@@ -1,6 +1,6 @@
 //! Integration tests for opt-in linear-light image compositing (ADR-0057).
 
-#[cfg(all(feature = "png-read", feature = "png-write"))]
+#[cfg(feature = "png-read")]
 use ferrisma::pipeline::CompositeGravity;
 use ferrisma::pipeline::{
     CompositeBlendMode, CompositeLayer, CompositeSource, Engine, ImageFormat, OutputFormat,
@@ -120,7 +120,7 @@ fn build_srgb_png(width: u32, height: u32, color_type: u8, pixels: &[u8]) -> Vec
     build_srgb_png_ex(width, height, 8, color_type, pixels, &[])
 }
 
-#[cfg(feature = "png-read")]
+#[cfg(all(feature = "png-read", feature = "png-write"))]
 fn build_srgb_png_16(width: u32, height: u32, color_type: u8, samples: &[u16]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(samples.len() * 2);
     for &s in samples {
@@ -130,7 +130,7 @@ fn build_srgb_png_16(width: u32, height: u32, color_type: u8, samples: &[u16]) -
 }
 
 /// Build minimal little-endian TIFF EXIF with a single Orientation tag (`0x0112`).
-#[cfg(feature = "png-read")]
+#[cfg(all(feature = "png-read", feature = "png-write"))]
 fn exif_with_orientation(orientation: u16) -> Vec<u8> {
     let mut buf = Vec::new();
     buf.extend_from_slice(b"II"); // little-endian
@@ -575,7 +575,7 @@ fn multiple_layers_order_and_post_sharpen_stage_ordering() {
 #[cfg(all(feature = "png-read", feature = "jpeg-write", feature = "jpeg-read"))]
 #[test]
 fn opaque_base_with_translucent_png_watermark_writes_jpeg_cleanly() {
-    use ferrisma::pipeline::{InputProfilePolicy, JpegOptions};
+    use ferrisma::pipeline::JpegOptions;
 
     let base = build_srgb_png(32, 32, 2, &[20, 40, 80].repeat(32 * 32));
     let watermark = build_srgb_png(16, 16, 6, &[255, 255, 255, 128].repeat(16 * 16));
@@ -609,18 +609,25 @@ fn opaque_base_with_translucent_png_watermark_writes_jpeg_cleanly() {
     assert!(!meta.has_alpha);
     assert_eq!((meta.width, meta.height), (32, 32));
 
-    // Also verify the JPEG can be decoded back through Ferrisma.
-    let _ = transcode(
-        &out.bytes,
-        ImageFormat::Jpeg,
-        &TransformOptions::new(OutputGeometry::Exact {
-            width: 32,
-            height: 32,
-        })
-        .with_output(OutputSettings::default_for(OutputFormat::WebP))
-        .with_profile_policy(InputProfilePolicy::UseRenderedIcc),
-    )
-    .unwrap();
+    // When `icc` is enabled, also verify decoding the embedded-sRGB-ICC JPEG back through Ferrisma.
+    #[cfg(feature = "icc")]
+    {
+        use ferrisma::pipeline::InputProfilePolicy;
+
+        let roundtrip = transcode(
+            &out.bytes,
+            ImageFormat::Jpeg,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 32,
+                height: 32,
+            })
+            .with_output(OutputSettings::Jpeg(JpegOptions::default()))
+            .with_profile_policy(InputProfilePolicy::UseRenderedIcc),
+        )
+        .unwrap();
+        assert_eq!(roundtrip.format, OutputFormat::Jpeg);
+        assert_eq!((roundtrip.width, roundtrip.height), (32, 32));
+    }
 }
 
 /// Transparent base + overlay preserves combined alpha across PNG, WebP, AVIF,
@@ -1548,4 +1555,488 @@ fn disabled_overlay_codec_feature_fails_closed() {
     )
     .unwrap_err();
     assert_eq!(err.kind(), ProcessingErrorKind::FeatureDisabled);
+}
+
+/// Regression tests for ADR-0021 precision bounds under compositing:
+/// 1. 5x1 Lanczos3 -> 4x1 where resampled alpha crosses zero (-4.4e-9 in `F32`
+///    vs +5.0e-10 in `F64Reference`) with 50% opaque black overlay.
+/// 2. 50,000x1 opaque white Area -> 1x1 with 50% opaque black overlay (scalar
+///    and default kernels).
+///
+/// Both must agree within `<= 1` code between `F32` and `F64Reference` at both
+/// 8-bit and 16-bit across both `transcode` and `Recipe`.
+#[cfg(all(feature = "png-read", feature = "png-write"))]
+#[test]
+#[allow(clippy::too_many_lines)]
+fn lanczos3_zero_crossing_alpha_and_long_tap_area_meet_adr_0021_bound() {
+    use ferrisma::pipeline::{BitDepth, KernelLevel, PngOptions, ResizeFilter, WorkingPrecision};
+    use ferrisma::recipe::EncoderOverrides;
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let black_overlay = build_srgb_png(4, 1, 6, &[0, 0, 0, 255].repeat(4));
+    let layer = CompositeLayer::new(CompositeSource::bytes(black_overlay, ImageFormat::Png))
+        .with_opacity(0.5);
+
+    // 1. 5x1 Lanczos3 -> 4x1 counterexample (8-bit and 16-bit, transcode + Recipe)
+    let base_5x1 = build_srgb_png(
+        5,
+        1,
+        6,
+        &[
+            0, 0, 0, 1, // px 0
+            255, 0, 0, 63, // px 1
+            0, 0, 0, 174, // px 2
+            0, 0, 0, 44, // px 3
+            0, 0, 0, 0, // px 4
+        ],
+    );
+    for depth in [8_u8, 16_u8] {
+        let png_opts = PngOptions::default().with_depth(BitDepth::Exact(depth));
+        let run_tx = |precision| {
+            transcode(
+                &base_5x1,
+                ImageFormat::Png,
+                &TransformOptions::new(OutputGeometry::Exact {
+                    width: 4,
+                    height: 1,
+                })
+                .with_filter(ResizeFilter::Lanczos3)
+                .with_output(OutputSettings::Png(png_opts.clone()))
+                .with_precision(precision)
+                .with_composite(layer.clone()),
+            )
+            .unwrap()
+            .bytes
+        };
+        let run_recipe = |precision| {
+            let recipe = Recipe::new()
+                .variant(RecipeCrop::full())
+                .widths([4])
+                .formats([OutputFormat::Png])
+                .with_filter(ResizeFilter::Lanczos3)
+                .with_precision(precision)
+                .with_encoder_overrides(EncoderOverrides::default().with_png(png_opts.clone()))
+                .with_composite(layer.clone());
+            engine
+                .run(Source::bytes(&base_5x1, ImageFormat::Png), &recipe)
+                .unwrap()
+                .targets
+                .pop()
+                .unwrap()
+                .bytes
+        };
+        let tx32 = run_tx(WorkingPrecision::F32);
+        let tx64 = run_tx(WorkingPrecision::F64Reference);
+        let rec32 = run_recipe(WorkingPrecision::F32);
+        let rec64 = run_recipe(WorkingPrecision::F64Reference);
+        assert_eq!(tx32, rec32, "Lanczos3 {depth}b F32 recipe/transcode parity");
+        assert_eq!(tx64, rec64, "Lanczos3 {depth}b F64 recipe/transcode parity");
+        if depth == 8 {
+            let (_, _, p32) = decode_png_rgba8(&tx32);
+            let (_, _, p64) = decode_png_rgba8(&tx64);
+            for (a, b) in p32.as_chunks::<4>().0.iter().zip(p64.as_chunks::<4>().0) {
+                for c in 0..4 {
+                    assert!(
+                        a[c].abs_diff(b[c]) <= 1,
+                        "Lanczos3 8b ch{c}: f32={a:?} vs f64={b:?}"
+                    );
+                }
+            }
+        } else {
+            let (_, _, p32) = decode_png_rgba16(&tx32);
+            let (_, _, p64) = decode_png_rgba16(&tx64);
+            for (a, b) in p32.as_chunks::<4>().0.iter().zip(p64.as_chunks::<4>().0) {
+                for c in 0..4 {
+                    assert!(
+                        a[c].abs_diff(b[c]) <= 1,
+                        "Lanczos3 16b ch{c}: f32={a:?} vs f64={b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. 50,000x1 opaque white -> 1x1 Area + 50% black overlay (8-bit and 16-bit, scalar & default)
+    let base_50k = build_srgb_png(50_000, 1, 2, &vec![255_u8; 50_000 * 3]);
+    let black_1x1 = build_srgb_png(1, 1, 6, &[0, 0, 0, 255]);
+    let layer_1x1 =
+        CompositeLayer::new(CompositeSource::bytes(black_1x1, ImageFormat::Png)).with_opacity(0.5);
+    for depth in [8_u8, 16_u8] {
+        let png_opts = PngOptions::default().with_depth(BitDepth::Exact(depth));
+        let tx32_scalar = transcode(
+            &base_50k,
+            ImageFormat::Png,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 1,
+                height: 1,
+            })
+            .with_filter(ResizeFilter::Area)
+            .with_kernel_level_ceiling(Some(KernelLevel::Scalar))
+            .with_output(OutputSettings::Png(png_opts.clone()))
+            .with_precision(WorkingPrecision::F32)
+            .with_composite(layer_1x1.clone()),
+        )
+        .unwrap()
+        .bytes;
+        let tx64 = transcode(
+            &base_50k,
+            ImageFormat::Png,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 1,
+                height: 1,
+            })
+            .with_filter(ResizeFilter::Area)
+            .with_output(OutputSettings::Png(png_opts.clone()))
+            .with_precision(WorkingPrecision::F64Reference)
+            .with_composite(layer_1x1.clone()),
+        )
+        .unwrap()
+        .bytes;
+        let rec32 = {
+            let recipe = Recipe::new()
+                .variant(RecipeCrop::full())
+                .widths([1])
+                .formats([OutputFormat::Png])
+                .with_filter(ResizeFilter::Area)
+                .with_kernel_level_ceiling(Some(KernelLevel::Scalar))
+                .with_precision(WorkingPrecision::F32)
+                .with_encoder_overrides(EncoderOverrides::default().with_png(png_opts))
+                .with_composite(layer_1x1.clone());
+            engine
+                .run(Source::bytes(&base_50k, ImageFormat::Png), &recipe)
+                .unwrap()
+                .targets
+                .pop()
+                .unwrap()
+                .bytes
+        };
+        assert_eq!(tx32_scalar, tx64, "50k Area {depth}b F32 vs F64 parity");
+        assert_eq!(tx32_scalar, rec32, "50k Area {depth}b recipe parity");
+    }
+}
+
+/// File-backed overlays stream into `MemoryBudget` in bounded chunks and check
+/// cancellation, while caller-owned `CompositeSource::Bytes` borrows without
+/// reserving the compressed buffer.
+#[cfg(all(feature = "png-read", feature = "png-write"))]
+#[test]
+fn file_backed_overlay_charges_compressed_bytes_to_budget_and_checks_cancellation() {
+    use ferrisma::pipeline::{CancellationToken, PngOptions};
+
+    let base = build_srgb_png(8, 8, 2, &[10_u8; 8 * 8 * 3]);
+    // Small 4x4 PNG carrying a 180 KiB benign text chunk so compressed size
+    // (~180 KiB) dominates decoded linear RGBA size (4 * 4 * 16 = 256 B).
+    let mut text_payload = b"Comment\0".to_vec();
+    text_payload.extend(std::iter::repeat_n(b'A', 180 * 1024));
+    let padded_overlay = build_srgb_png_ex(
+        4,
+        4,
+        8,
+        2,
+        &[200_u8; 4 * 4 * 3],
+        &[(*b"tEXt", text_payload)],
+    );
+    assert!(padded_overlay.len() > 180 * 1024);
+
+    let dir = std::env::temp_dir().join(format!(
+        "ferrisma-composite-budget-file-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let overlay_path = dir.join("padded.png");
+    std::fs::write(&overlay_path, &padded_overlay).unwrap();
+
+    // 128 KiB budget fits the decoded 8x8 base + 4x4 overlay, but CANNOT fit
+    // buffering the 180 KiB compressed file from disk.
+    let file_err = transcode(
+        &base,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(PngOptions::default()))
+        .with_max_managed_bytes(128 * 1024)
+        .with_composite(CompositeLayer::new(CompositeSource::path(&overlay_path))),
+    )
+    .unwrap_err();
+    assert_eq!(file_err.kind(), ProcessingErrorKind::ResourceExhausted);
+
+    // Caller-owned `Bytes` borrows allocation-free and succeeds under the same 128 KiB budget.
+    let bytes_ok = transcode(
+        &base,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(PngOptions::default()))
+        .with_max_managed_bytes(128 * 1024)
+        .with_composite(CompositeLayer::new(CompositeSource::bytes(
+            padded_overlay.clone(),
+            ImageFormat::Png,
+        ))),
+    )
+    .unwrap();
+    assert_eq!(bytes_ok.report.overlay_decoder_requests, 1);
+    assert_eq!(bytes_ok.report.overlay_buffer_bytes, 4 * 4 * 16);
+
+    // Pre-cancelled token fails closed with Cancelled on both Path and Bytes overlays.
+    let token = CancellationToken::new();
+    token.cancel();
+    for src in [
+        CompositeSource::path(&overlay_path),
+        CompositeSource::bytes(padded_overlay, ImageFormat::Png),
+    ] {
+        let err = transcode(
+            &base,
+            ImageFormat::Png,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 8,
+                height: 8,
+            })
+            .with_output(OutputSettings::Png(PngOptions::default()))
+            .with_cancellation_token(Some(token.clone()))
+            .with_composite(CompositeLayer::new(src)),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Cancelled);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two same-size variants with different overlays cannot use the identity
+/// bypass; worker admission scales down cleanly under a tight budget permitting
+/// only one active resize across both `Engine::run` and `Engine::run_batch`.
+#[cfg(all(feature = "png-read", feature = "png-write"))]
+#[test]
+fn recipe_same_size_different_overlays_tight_budget_run_and_run_batch() {
+    use ferrisma::pipeline::PngOptions;
+    use ferrisma::recipe::{RecipeBatchItem, RecipeLimits};
+    use std::num::NonZeroUsize;
+
+    let base = build_srgb_png(128, 128, 2, &[60, 80, 100].repeat(128 * 128));
+    let mark_a = build_srgb_png(16, 16, 6, &[255, 0, 0, 160].repeat(16 * 16));
+    let mark_b = build_srgb_png(16, 16, 6, &[0, 255, 0, 160].repeat(16 * 16));
+    let layer_a = CompositeLayer::new(CompositeSource::bytes(mark_a, ImageFormat::Png))
+        .with_gravity(CompositeGravity::TopLeft);
+    let layer_b = CompositeLayer::new(CompositeSource::bytes(mark_b, ImageFormat::Png))
+        .with_gravity(CompositeGravity::BottomRight);
+
+    let make_recipe = |budget_bytes: usize| {
+        Recipe::new()
+            .variant(RecipeCrop::full())
+            .widths([128])
+            .formats([OutputFormat::Png])
+            .variant_composite(layer_a.clone())
+            .variant(RecipeCrop::full())
+            .widths([128])
+            .formats([OutputFormat::Png])
+            .variant_composite(layer_b.clone())
+            .with_limits(RecipeLimits::default().with_max_managed_bytes(budget_bytes))
+    };
+
+    // Measure single-threaded sequential peak, then pin budget tightly enough
+    // that 1 active resize succeeds while 2 concurrent resizes would overflow.
+    let seq_engine = Engine::new(Threads::ONE).unwrap();
+    let probe = seq_engine
+        .run(
+            Source::bytes(&base, ImageFormat::Png),
+            &make_recipe(16 * 1024 * 1024),
+        )
+        .unwrap();
+    let tight_budget = probe.report.peak_managed_bytes + 4096;
+    let tight_recipe = make_recipe(tight_budget);
+
+    let par_engine = Engine::new(Threads::Count(NonZeroUsize::new(4).unwrap())).unwrap();
+    let run_out = par_engine
+        .run(Source::bytes(&base, ImageFormat::Png), &tight_recipe)
+        .unwrap();
+    assert_eq!(run_out.targets.len(), 2);
+    assert_eq!(run_out.report.overlay_decoder_requests, 2);
+    assert_eq!(run_out.report.overlay_buffer_bytes, 2 * 16 * 16 * 16);
+
+    // Same tight budget through `Engine::run_batch` with two items.
+    let batch = par_engine.run_batch(&[
+        RecipeBatchItem::new(Source::bytes(&base, ImageFormat::Png), &tight_recipe),
+        RecipeBatchItem::new(Source::bytes(&base, ImageFormat::Png), &tight_recipe),
+    ]);
+    assert_eq!(batch.len(), 2);
+    for item in &batch {
+        let out = item.as_ref().unwrap();
+        assert_eq!(out.targets.len(), 2);
+        assert_eq!(out.targets[0].bytes, run_out.targets[0].bytes);
+        assert_eq!(out.targets[1].bytes, run_out.targets[1].bytes);
+    }
+
+    // Verify byte-parity with standalone `transcode`.
+    for (idx, layer) in [layer_a, layer_b].into_iter().enumerate() {
+        let tx = transcode(
+            &base,
+            ImageFormat::Png,
+            &TransformOptions::new(OutputGeometry::Exact {
+                width: 128,
+                height: 128,
+            })
+            .with_output(OutputSettings::Png(PngOptions::default()))
+            .with_composite(layer),
+        )
+        .unwrap();
+        assert_eq!(run_out.targets[idx].bytes, tx.bytes);
+    }
+}
+
+/// Mixed-precision recipes allocate ONLY the required precision (`F32` or
+/// `F64Reference`) per distinct overlay source instead of allocating both
+/// representations for every overlay.
+#[cfg(all(feature = "png-read", feature = "png-write", feature = "webp-write"))]
+#[test]
+fn mixed_precision_recipe_allocates_only_required_overlay_precision_per_source() {
+    // 16-bit base: WebP target stays 8-bit (`F32`), PNG target stays 16-bit (promotes to `F64Reference`).
+    let base16 = build_srgb_png_16(16, 16, 2, &[10_000_u16; 16 * 16 * 3]);
+    let overlay_f32_only = build_srgb_png(32, 32, 6, &[255, 0, 0, 128].repeat(32 * 32));
+    let overlay_f64_only = build_srgb_png(32, 32, 6, &[0, 255, 0, 128].repeat(32 * 32));
+    let overlay_shared = build_srgb_png(16, 16, 6, &[0, 0, 255, 128].repeat(16 * 16));
+
+    let recipe = Recipe::new()
+        .with_composite(CompositeLayer::new(CompositeSource::bytes(
+            overlay_shared,
+            ImageFormat::Png,
+        )))
+        .variant(RecipeCrop::full())
+        .widths([16])
+        .formats([OutputFormat::WebP])
+        .variant_composite(CompositeLayer::new(CompositeSource::bytes(
+            overlay_f32_only,
+            ImageFormat::Png,
+        )))
+        .variant(RecipeCrop::full())
+        .widths([16])
+        .formats([OutputFormat::Png])
+        .variant_composite(CompositeLayer::new(CompositeSource::bytes(
+            overlay_f64_only,
+            ImageFormat::Png,
+        )));
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let out = engine
+        .run(Source::bytes(&base16, ImageFormat::Png), &recipe)
+        .unwrap();
+
+    // Shared 16x16 needs both F32 + F64: 256 * (16 + 32) = 12,288 B
+    // WebP-only 32x32 needs ONLY F32: 1024 * 16 = 16,384 B
+    // PNG-only 32x32 needs ONLY F64: 1024 * 32 = 32,768 B
+    let expected_total = 16 * 16 * (16 + 32) + 32 * 32 * 16 + 32 * 32 * 32;
+    assert_eq!(out.report.overlay_decoder_requests, 3);
+    assert_eq!(out.report.overlay_buffer_bytes, expected_total);
+    assert_eq!(out.targets[0].report.overlay_decoder_requests, 2);
+    assert_eq!(
+        out.targets[0].report.overlay_buffer_bytes,
+        16 * 16 * 16 + 32 * 32 * 16
+    );
+    assert_eq!(out.targets[1].report.overlay_decoder_requests, 2);
+    assert_eq!(
+        out.targets[1].report.overlay_buffer_bytes,
+        16 * 16 * 32 + 32 * 32 * 32
+    );
+}
+
+/// Overlay `Discarded::HiddenColor`, overlay `Discarded::PrecisionReduced`,
+/// overlay `max_input_pixels` refusal, and deduplicated overlay accounting.
+#[cfg(all(feature = "png-read", feature = "png-write"))]
+#[test]
+fn overlay_hidden_color_precision_reduced_and_pixel_limit_reporting() {
+    use ferrisma::pipeline::{BitDepth, Discarded, PngOptions};
+
+    let base8 = build_srgb_png(8, 8, 2, &[40_u8; 8 * 8 * 3]);
+
+    // 1. Overlay with hidden RGB behind alpha == 0 reports Discarded::HiddenColor
+    let hidden_overlay = build_srgb_png(4, 4, 6, &[200, 100, 50, 0].repeat(16));
+    let out_hidden = transcode(
+        &base8,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(PngOptions::default()))
+        .with_composite(CompositeLayer::new(CompositeSource::bytes(
+            hidden_overlay.clone(),
+            ImageFormat::Png,
+        )))
+        // Duplicate identical source placed twice -> 2 composite layers, 1 decode!
+        .with_composite(
+            CompositeLayer::new(CompositeSource::bytes(hidden_overlay, ImageFormat::Png))
+                .with_gravity(CompositeGravity::BottomRight),
+        ),
+    )
+    .unwrap();
+    assert!(out_hidden.report.discarded.contains(Discarded::HiddenColor));
+    assert_eq!(out_hidden.report.composite_layers, 2);
+    assert_eq!(out_hidden.report.overlay_decoder_requests, 1);
+    assert_eq!(out_hidden.report.overlay_buffer_bytes, 4 * 4 * 16);
+
+    // 2. 16-bit overlay onto 8-bit base writing 8-bit PNG reports PrecisionReduced,
+    //    while explicit 16-bit PNG output does NOT report PrecisionReduced.
+    let overlay16 = build_srgb_png_16(4, 4, 6, &[40_000, 20_000, 10_000, 32_768].repeat(16));
+    let out_8 = transcode(
+        &base8,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(
+            PngOptions::default().with_depth(BitDepth::Exact(8)),
+        ))
+        .with_composite(CompositeLayer::new(CompositeSource::bytes(
+            overlay16.clone(),
+            ImageFormat::Png,
+        ))),
+    )
+    .unwrap();
+    assert!(out_8.report.discarded.contains(Discarded::PrecisionReduced));
+
+    let out_16 = transcode(
+        &base8,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(
+            PngOptions::default().with_depth(BitDepth::Exact(16)),
+        ))
+        .with_composite(CompositeLayer::new(CompositeSource::bytes(
+            overlay16,
+            ImageFormat::Png,
+        ))),
+    )
+    .unwrap();
+    assert!(
+        !out_16
+            .report
+            .discarded
+            .contains(Discarded::PrecisionReduced)
+    );
+
+    // 3. Overlay exceeding max_input_pixels fails closed with InputLimitExceeded.
+    let big_overlay = build_srgb_png(32, 32, 2, &[255_u8; 32 * 32 * 3]);
+    let limit_err = transcode(
+        &base8,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(PngOptions::default()))
+        .with_max_input_pixels(256)
+        .with_composite(CompositeLayer::new(CompositeSource::bytes(
+            big_overlay,
+            ImageFormat::Png,
+        ))),
+    )
+    .unwrap_err();
+    assert_eq!(limit_err.kind(), ProcessingErrorKind::InputLimitExceeded);
 }

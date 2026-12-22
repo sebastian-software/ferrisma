@@ -382,6 +382,13 @@ pub(crate) struct DecodedOverlayF32 {
     pixels: ManagedBuffer<f32>,
 }
 
+impl DecodedOverlayF32 {
+    #[must_use]
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        std::mem::size_of_val(self.pixels.as_slice())
+    }
+}
+
 /// Double-precision counterpart of [`DecodedOverlayF32`] for
 /// [`WorkingPrecision::F64Reference`].
 pub(crate) struct DecodedOverlayF64 {
@@ -390,8 +397,15 @@ pub(crate) struct DecodedOverlayF64 {
     pixels: ManagedBuffer<f64>,
 }
 
+impl DecodedOverlayF64 {
+    #[must_use]
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        std::mem::size_of_val(self.pixels.as_slice())
+    }
+}
+
 /// Cached decoded overlay holding `f32` and/or `f64` linear pixels depending
-/// on which working precisions the caller's targets require.
+/// on which working precisions the targets referencing this source require.
 pub(crate) struct DecodedOverlayEntry {
     pub(crate) source: CompositeSource,
     pub(crate) f32_overlay: Option<Arc<DecodedOverlayF32>>,
@@ -408,25 +422,90 @@ pub(crate) struct DecodedOverlayCache {
 }
 
 impl DecodedOverlayCache {
-    /// Decode every distinct overlay referenced by `sources` once under `ctx`,
-    /// populating `f32` and/or `f64` premultiplied linear pixel buffers as
-    /// requested by `(need_f32, need_f64)`.
-    pub(crate) fn decode_unique<'a>(
-        sources: impl IntoIterator<Item = &'a CompositeSource>,
-        need_f32: bool,
-        need_f64: bool,
+    /// Decode every distinct overlay referenced by `source_precisions` once
+    /// under `ctx`, allocating ONLY the `f32` and/or `f64` premultiplied
+    /// linear buffer(s) required by targets that use that specific source.
+    pub(crate) fn decode_unique_with_precisions<'a>(
+        source_precisions: impl IntoIterator<Item = (&'a CompositeSource, bool, bool)>,
         ctx: OverlayDecodeContext<'_>,
     ) -> Result<Self, ProcessingError> {
-        let mut entries: Vec<DecodedOverlayEntry> = Vec::new();
-        for source in sources {
-            if entries.iter().any(|e| &e.source == source) {
+        let mut unique: Vec<(&'a CompositeSource, bool, bool)> = Vec::new();
+        for (source, need_f32, need_f64) in source_precisions {
+            if !need_f32 && !need_f64 {
                 continue;
             }
+            if let Some((_, f32_flag, f64_flag)) = unique
+                .iter_mut()
+                .find(|(existing, _, _)| *existing == source)
+            {
+                *f32_flag |= need_f32;
+                *f64_flag |= need_f64;
+            } else {
+                unique.push((source, need_f32, need_f64));
+            }
+        }
+        let mut entries = Vec::with_capacity(unique.len());
+        for (source, need_f32, need_f64) in unique {
             ctx.control.check()?;
             let entry = decode_overlay_entry(source, need_f32, need_f64, ctx)?;
             entries.push(entry);
         }
         Ok(Self { entries })
+    }
+
+    /// Number of distinct overlay decode requests performed to populate this
+    /// cache.
+    #[must_use]
+    pub(crate) fn overlay_decoder_requests(&self) -> u32 {
+        u32::try_from(self.entries.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Total engine-managed linear pixel buffer bytes currently held in this
+    /// cache across all decoded overlays and precisions.
+    #[must_use]
+    pub(crate) fn total_buffer_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .f32_overlay
+                    .as_ref()
+                    .map_or(0, |o| o.buffer_bytes())
+                    .saturating_add(entry.f64_overlay.as_ref().map_or(0, |o| o.buffer_bytes()))
+            })
+            .fold(0_usize, usize::saturating_add)
+    }
+
+    /// Per-target overlay decode count (distinct sources in `layers`) and
+    /// linear pixel buffer bytes for `precision`.
+    pub(crate) fn target_overlay_stats(
+        &self,
+        layers: &[CompositeLayer],
+        precision: WorkingPrecision,
+    ) -> Result<(u32, usize), ProcessingError> {
+        let mut seen: Vec<&CompositeSource> = Vec::with_capacity(layers.len());
+        let mut bytes = 0_usize;
+        for layer in layers {
+            let src = layer.source();
+            if seen.contains(&src) {
+                continue;
+            }
+            seen.push(src);
+            let entry = self.find(src).ok_or_else(|| {
+                ProcessingError::new(
+                    ProcessingErrorKind::Internal,
+                    "composite overlay missing from decoded cache",
+                )
+            })?;
+            let layer_bytes = match precision {
+                WorkingPrecision::F32 => entry.f32_overlay.as_ref().map_or(0, |o| o.buffer_bytes()),
+                WorkingPrecision::F64Reference => {
+                    entry.f64_overlay.as_ref().map_or(0, |o| o.buffer_bytes())
+                }
+            };
+            bytes = bytes.saturating_add(layer_bytes);
+        }
+        Ok((u32::try_from(seen.len()).unwrap_or(u32::MAX), bytes))
     }
 
     fn find(&self, source: &CompositeSource) -> Option<&DecodedOverlayEntry> {
@@ -730,7 +809,7 @@ fn blend_source_over_alpha_f32(
         let g_s = src[1] * opacity;
         let b_s = src[2] * opacity;
         let a_d = dst[3].clamp(0.0, 1.0);
-        if a_s >= 1.0 || a_d <= 0.0 {
+        if a_s >= 1.0 {
             *dst = [r_s, g_s, b_s, a_s];
         } else {
             let inv = 1.0 - a_s;
@@ -851,7 +930,7 @@ fn blend_source_over_alpha_f64(
         let g_s = src[1] * opacity;
         let b_s = src[2] * opacity;
         let a_d = dst[3].clamp(0.0, 1.0);
-        if a_s >= 1.0 || a_d <= 0.0 {
+        if a_s >= 1.0 {
             *dst = [r_s, g_s, b_s, a_s];
         } else {
             let inv = 1.0 - a_s;
@@ -879,22 +958,29 @@ pub(crate) fn refuse_hdr_preserve_composite(reason_target: &str) -> ProcessingEr
 
 enum LoadedOverlayBytes<'a> {
     Borrowed(&'a [u8]),
-    Owned(Vec<u8>),
+    Owned(ManagedBuffer<u8>),
 }
 
 impl LoadedOverlayBytes<'_> {
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Borrowed(bytes) => bytes,
-            Self::Owned(bytes) => bytes,
+            Self::Owned(bytes) => bytes.as_slice(),
         }
     }
 }
 
-fn load_overlay_source(
-    source: &CompositeSource,
+/// Chunk size used when streaming file-backed overlays into a
+/// [`MemoryBudget`]-charged buffer with cancellation checks between reads.
+const OVERLAY_READ_CHUNK_BYTES: usize = 16 * 1024;
+
+fn load_overlay_source<'a>(
+    source: &'a CompositeSource,
     max_input_bytes: usize,
-) -> Result<(LoadedOverlayBytes<'_>, ImageFormat), ProcessingError> {
+    budget: &MemoryBudget,
+    control: ProcessingControl<'_>,
+) -> Result<(LoadedOverlayBytes<'a>, ImageFormat), ProcessingError> {
+    control.check()?;
     match source {
         CompositeSource::Bytes { data, format } => {
             if data.len() > max_input_bytes {
@@ -910,34 +996,47 @@ fn load_overlay_source(
                 Some(fmt) => *fmt,
                 None => crate::recipe::infer_input_format(path)?,
             };
-            let file = File::open(path).map_err(|error| {
+            let mut file = File::open(path).map_err(|error| {
                 ProcessingError::io(
                     format!("cannot read composite overlay {}: {error}", path.display()),
                     error,
                 )
             })?;
-            let mut reader = file;
-            let mut data = Vec::new();
-            reader
-                .by_ref()
-                .take(max_input_bytes as u64)
-                .read_to_end(&mut data)
-                .map_err(|error| {
-                    ProcessingError::io(
-                        format!("cannot read composite overlay {}: {error}", path.display()),
-                        error,
-                    )
-                })?;
-            let mut sentinel = [0_u8; 1];
-            match reader.read_exact(&mut sentinel) {
-                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
-                Err(error) => {
-                    return Err(ProcessingError::io(
-                        format!("cannot read composite overlay {}: {error}", path.display()),
-                        error,
-                    ));
+            if let Ok(meta) = file.metadata()
+                && meta.len() > max_input_bytes as u64
+            {
+                return Err(ProcessingError::new(
+                    ProcessingErrorKind::InputLimitExceeded,
+                    format!(
+                        "compressed composite overlay exceeds the {max_input_bytes}-byte limit"
+                    ),
+                ));
+            }
+            let mut data = budget.allocate_empty::<u8>();
+            let mut chunk = [0_u8; OVERLAY_READ_CHUNK_BYTES];
+            loop {
+                control.check()?;
+                let remaining = max_input_bytes.saturating_sub(data.as_slice().len());
+                let max_read = chunk.len().min(remaining.saturating_add(1));
+                let read_len = loop {
+                    match file.read(&mut chunk[..max_read]) {
+                        Ok(n) => break n,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(error) => {
+                            return Err(ProcessingError::io(
+                                format!(
+                                    "cannot read composite overlay {}: {error}",
+                                    path.display()
+                                ),
+                                error,
+                            ));
+                        }
+                    }
+                };
+                if read_len == 0 {
+                    break;
                 }
-                Ok(()) => {
+                if data.as_slice().len().saturating_add(read_len) > max_input_bytes {
                     return Err(ProcessingError::new(
                         ProcessingErrorKind::InputLimitExceeded,
                         format!(
@@ -945,6 +1044,7 @@ fn load_overlay_source(
                         ),
                     ));
                 }
+                data.try_extend_budgeted(budget, &chunk[..read_len])?;
             }
             Ok((LoadedOverlayBytes::Owned(data), format))
         }
@@ -958,7 +1058,8 @@ fn decode_overlay_entry(
     need_f64: bool,
     ctx: OverlayDecodeContext<'_>,
 ) -> Result<DecodedOverlayEntry, ProcessingError> {
-    let (loaded, format) = load_overlay_source(source, ctx.max_input_bytes)?;
+    let (loaded, format) =
+        load_overlay_source(source, ctx.max_input_bytes, ctx.budget, ctx.control)?;
     let bytes = loaded.as_slice();
     ctx.control.check()?;
 
@@ -1076,6 +1177,7 @@ fn decode_overlay_entry(
         Ok(())
     })?;
     drop(actual);
+    drop(loaded);
 
     if expected_y != size.height || report.rows != u64::from(size.height) {
         return Err(Error::IncompleteDecoderOutput.into());
@@ -1134,35 +1236,45 @@ pub(crate) fn any_layer_is_avif(layers: &[CompositeLayer]) -> bool {
         .any(|layer| matches!(layer.source().resolved_format(), Ok(ImageFormat::Avif)))
 }
 
+/// Prepared compositing plan and reporting stats for a single target.
+pub(crate) struct SingleTargetComposite {
+    pub(crate) plan_f32: Option<Arc<CompositePlanF32>>,
+    pub(crate) plan_f64: Option<CompositePlanF64>,
+    pub(crate) discarded: DiscardedSet,
+    pub(crate) max_depth: u8,
+    pub(crate) overlay_decoder_requests: u32,
+    pub(crate) overlay_buffer_bytes: usize,
+}
+
 /// Convenience helper for `pipeline::transcode`: decode overlays for a single
 /// target precision and build its plan.
-#[allow(clippy::type_complexity)]
 pub(crate) fn prepare_single_target_composite(
     layers: &[CompositeLayer],
     canvas: Size,
     precision: WorkingPrecision,
     ctx: OverlayDecodeContext<'_>,
-) -> Result<
-    (
-        Option<Arc<CompositePlanF32>>,
-        Option<CompositePlanF64>,
-        DiscardedSet,
-        u8,
-    ),
-    ProcessingError,
-> {
+) -> Result<SingleTargetComposite, ProcessingError> {
     if layers.is_empty() {
-        return Ok((None, None, DiscardedSet::default(), 0));
+        return Ok(SingleTargetComposite {
+            plan_f32: None,
+            plan_f64: None,
+            discarded: DiscardedSet::default(),
+            max_depth: 0,
+            overlay_decoder_requests: 0,
+            overlay_buffer_bytes: 0,
+        });
     }
     let need_f32 = precision == WorkingPrecision::F32;
     let need_f64 = precision == WorkingPrecision::F64Reference;
-    let cache = DecodedOverlayCache::decode_unique(
-        layers.iter().map(CompositeLayer::source),
-        need_f32,
-        need_f64,
+    let cache = DecodedOverlayCache::decode_unique_with_precisions(
+        layers
+            .iter()
+            .map(|layer| (layer.source(), need_f32, need_f64)),
         ctx,
     )?;
     let (discarded, max_depth) = cache.metadata_for_layers(layers)?;
+    let overlay_decoder_requests = cache.overlay_decoder_requests();
+    let overlay_buffer_bytes = cache.total_buffer_bytes();
     let plan_f32 = if need_f32 {
         cache.plan_f32(canvas, layers)?
     } else {
@@ -1173,7 +1285,14 @@ pub(crate) fn prepare_single_target_composite(
     } else {
         None
     };
-    Ok((plan_f32, plan_f64, discarded, max_depth))
+    Ok(SingleTargetComposite {
+        plan_f32,
+        plan_f64,
+        discarded,
+        max_depth,
+        overlay_decoder_requests,
+        overlay_buffer_bytes,
+    })
 }
 
 #[cfg(test)]
@@ -1362,5 +1481,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn zero_crossing_lanczos_alpha_has_no_discontinuity_between_f32_and_f64() {
+        // Simulates Lanczos3 ringing where premultiplied red is positive while
+        // resampled alpha crosses zero (-4.4360e-9 in f32 vs +4.9895e-10 in f64).
+        let mut d32 = [[0.07_f32, 0.0, 0.0, -4.436_0e-9]];
+        let s32 = [[0.0_f32, 0.0, 0.0, 1.0]];
+        blend_source_over_alpha_f32(&mut d32, &s32, 0.5).unwrap();
+
+        let mut d64 = [[0.07_f64, 0.0, 0.0, 4.989_5e-10]];
+        let s64 = [[0.0_f64, 0.0, 0.0, 1.0]];
+        blend_source_over_alpha_f64(&mut d64, &s64, 0.5).unwrap();
+
+        let r32_8 = encode_linear_srgb8(f64::from(d32[0][0] / d32[0][3])).unwrap();
+        let r64_8 = encode_linear_srgb8(d64[0][0] / d64[0][3]).unwrap();
+        assert_eq!(r32_8, r64_8);
+
+        let r32_16 = encode_linear_srgb(f64::from(d32[0][0] / d32[0][3]), 65535).unwrap();
+        let r64_16 = encode_linear_srgb(d64[0][0] / d64[0][3], 65535).unwrap();
+        assert!(r32_16.abs_diff(r64_16) <= 1, "r32={r32_16} vs r64={r64_16}");
     }
 }
