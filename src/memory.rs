@@ -107,12 +107,6 @@ impl MemoryBudget {
     /// zero-filling it. Callers populate the buffer sequentially with
     /// `ManagedBuffer::extend_from_slice` or `ManagedBuffer::extend_exact`,
     /// which refuse growth beyond the reserved element count.
-    #[cfg(any(
-        test,
-        feature = "jpeg-read",
-        feature = "webp-write",
-        feature = "jpeg-xl-write"
-    ))]
     pub(crate) fn allocate_with_capacity<T>(
         &self,
         capacity: usize,
@@ -391,6 +385,25 @@ impl<T> ManagedBuffer<T> {
         }
         self.data.extend(slice.iter().copied().map(T::from));
         Ok(())
+    }
+
+    /// Shrink any unused capacity and release reclaimed bytes back to
+    /// [`MemoryBudget`].
+    pub(crate) fn shrink_to_fit_budgeted(&mut self) {
+        self.data.shrink_to_fit();
+        let actual_bytes = self
+            .data
+            .capacity()
+            .saturating_mul(std::mem::size_of::<T>());
+        if actual_bytes < self.reservation.bytes {
+            let release = self.reservation.bytes - actual_bytes;
+            self.reservation
+                .state
+                .live
+                .0
+                .fetch_sub(release, Ordering::AcqRel);
+            self.reservation.bytes = actual_bytes;
+        }
     }
 
     /// Remove the first `prefix_len` elements in place without reallocating.

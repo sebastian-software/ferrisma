@@ -7,7 +7,7 @@ use ferrisma::pipeline::{
     OutputGeometry, OutputSettings, ProcessingErrorKind, Threads, TransformOptions, transcode,
 };
 use ferrisma::recipe::{Crop as RecipeCrop, Recipe, Source};
-#[cfg(all(feature = "png-read", feature = "png-write"))]
+#[cfg(all(feature = "png-read", feature = "png-write", feature = "webp-write"))]
 use ferrisma::recipe::{Quality, Variant};
 
 mod support;
@@ -2039,4 +2039,97 @@ fn overlay_hidden_color_precision_reduced_and_pixel_limit_reporting() {
     )
     .unwrap_err();
     assert_eq!(limit_err.kind(), ProcessingErrorKind::InputLimitExceeded);
+}
+
+/// File-backed overlay just above a power-of-two size (`128 KiB + 1 byte`)
+/// pre-reserves its exact file length so tight budgets retain headroom for
+/// decoded overlay pixels; and trailing-slash paths (`mark.png` vs `mark.png/`)
+/// never deduplicate onto the valid file.
+#[cfg(all(feature = "png-read", feature = "png-write"))]
+#[test]
+fn file_backed_overlay_exact_length_budget_and_trailing_slash_no_dedup() {
+    use ferrisma::pipeline::PngOptions;
+
+    let base = build_srgb_png(8, 8, 2, &[20_u8; 8 * 8 * 3]);
+
+    // Build a valid 16x16 RGBA PNG whose exact compressed file length is
+    // 128 KiB + 1 byte (131,073 B): decoded linear RGBA is 16*16*16 = 4,096 B.
+    let base_overlay = build_srgb_png(16, 16, 6, &[255, 128, 0, 180].repeat(16 * 16));
+    let target_len = 128 * 1024 + 1;
+    // tEXt chunk overhead = 12 bytes (len + type + crc) + 8 bytes ("Comment\0").
+    let pad_len = target_len - base_overlay.len() - 20;
+    let mut text_payload = b"Comment\0".to_vec();
+    text_payload.extend(std::iter::repeat_n(b'P', pad_len));
+    let exact_overlay = build_srgb_png_ex(
+        16,
+        16,
+        8,
+        6,
+        &[255, 128, 0, 180].repeat(16 * 16),
+        &[(*b"tEXt", text_payload)],
+    );
+    assert_eq!(exact_overlay.len(), target_len);
+
+    let dir = std::env::temp_dir().join(format!(
+        "ferrisma-composite-exact-len-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mark_path = dir.join("mark.png");
+    std::fs::write(&mark_path, &exact_overlay).unwrap();
+
+    // Budget = 192 KiB: enough for exact 128 KiB + 1 B compressed file + PNG
+    // decode scratch + 4 KiB linear RGBA, whereas geometric 256 KiB doubling
+    // would grab all 192 KiB and starve decoding.
+    let ok = transcode(
+        &base,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(PngOptions::default()))
+        .with_max_managed_bytes(192 * 1024)
+        .with_composite(CompositeLayer::new(CompositeSource::path(&mark_path))),
+    )
+    .unwrap();
+    assert_eq!(ok.report.overlay_decoder_requests, 1);
+    assert_eq!(ok.report.overlay_buffer_bytes, 16 * 16 * 16);
+
+    // Trailing slash (`mark.png/`) must NOT deduplicate with valid `mark.png`
+    // in `transcode` or `Recipe` and must fail cleanly with `Io`.
+    let mut trailing_os = mark_path.as_os_str().to_os_string();
+    trailing_os.push(std::path::MAIN_SEPARATOR_STR);
+    let trailing_path = std::path::PathBuf::from(trailing_os);
+
+    let tx_err = transcode(
+        &base,
+        ImageFormat::Png,
+        &TransformOptions::new(OutputGeometry::Exact {
+            width: 8,
+            height: 8,
+        })
+        .with_output(OutputSettings::Png(PngOptions::default()))
+        .with_composite(CompositeLayer::new(CompositeSource::path(&mark_path)))
+        .with_composite(CompositeLayer::new(CompositeSource::path(&trailing_path))),
+    )
+    .unwrap_err();
+    assert_eq!(tx_err.kind(), ProcessingErrorKind::Io);
+
+    let engine = Engine::new(Threads::ONE).unwrap();
+    let recipe = Recipe::new()
+        .variant(RecipeCrop::full())
+        .widths([8])
+        .formats([OutputFormat::Png])
+        .variant_composite(CompositeLayer::new(CompositeSource::path(&mark_path)))
+        .variant(RecipeCrop::full())
+        .widths([8])
+        .formats([OutputFormat::Png])
+        .variant_composite(CompositeLayer::new(CompositeSource::path(&trailing_path)));
+    let rec_err = engine
+        .run(Source::bytes(&base, ImageFormat::Png), &recipe)
+        .unwrap_err();
+    assert_eq!(rec_err.kind(), ProcessingErrorKind::Io);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

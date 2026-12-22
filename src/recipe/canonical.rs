@@ -30,10 +30,14 @@ use super::{CropKind, Focus, Layout, Quality, Recipe, Variant};
 /// # Scope
 ///
 /// `RecipeHash` identifies the recipe parameters only; it does **not** include
-/// input image bytes, the Ferrisma crate version, or encoder/quality-table
-/// revisions. Caches storing encoded output bytes should key on
-/// `(input_digest, recipe_hash, ferrisma_version)` so quality recalibrations or
-/// codec upgrades invalidate stale entries.
+/// input image bytes, file-backed overlay contents
+/// ([`CompositeSource::Path`], which hashes only the overlay path—unlike
+/// [`CompositeSource::Bytes`], which embeds the overlay's SHA-256 content
+/// digest), the Ferrisma crate version, or encoder/quality-table revisions.
+/// Caches storing encoded output bytes should key on
+/// `(input_digest, overlay_content_digests, recipe_hash, ferrisma_version)` so
+/// overlay file edits, quality recalibrations, or codec upgrades invalidate
+/// stale entries.
 ///
 /// ```
 /// use ferrisma::pipeline::OutputFormat;

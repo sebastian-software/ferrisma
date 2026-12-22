@@ -132,7 +132,7 @@ impl CompositeBlendMode {
 ///
 /// Uses [`Arc<[u8]>`] for in-memory bytes so cloning [`TransformOptions`](crate::pipeline::TransformOptions)
 /// and [`Recipe`](crate::recipe::Recipe) is `O(1)` and `'static`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum CompositeSource {
     /// Owned compressed image bytes with an explicit [`ImageFormat`].
@@ -150,6 +150,52 @@ pub enum CompositeSource {
         /// Optional explicit format overriding extension detection.
         format: Option<ImageFormat>,
     },
+}
+
+impl PartialEq for CompositeSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Bytes {
+                    data: a_data,
+                    format: a_fmt,
+                },
+                Self::Bytes {
+                    data: b_data,
+                    format: b_fmt,
+                },
+            ) => a_fmt == b_fmt && a_data == b_data,
+            (
+                Self::Path {
+                    path: a_path,
+                    format: a_fmt,
+                },
+                Self::Path {
+                    path: b_path,
+                    format: b_fmt,
+                },
+            ) => a_fmt == b_fmt && a_path.as_os_str() == b_path.as_os_str(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for CompositeSource {}
+
+impl std::hash::Hash for CompositeSource {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Bytes { data, format } => {
+                std::mem::discriminant(format).hash(state);
+                data.hash(state);
+            }
+            Self::Path { path, format } => {
+                format.as_ref().map(std::mem::discriminant).hash(state);
+                path.as_os_str().hash(state);
+            }
+        }
+    }
 }
 
 impl CompositeSource {
@@ -974,6 +1020,50 @@ impl LoadedOverlayBytes<'_> {
 /// [`MemoryBudget`]-charged buffer with cancellation checks between reads.
 const OVERLAY_READ_CHUNK_BYTES: usize = 16 * 1024;
 
+fn read_overlay_bounded(
+    reader: &mut impl Read,
+    known_len: Option<usize>,
+    max_input_bytes: usize,
+    budget: &MemoryBudget,
+    control: ProcessingControl<'_>,
+    label: impl Fn() -> String,
+) -> Result<ManagedBuffer<u8>, ProcessingError> {
+    let mut data = match known_len {
+        Some(len) if len > 0 => budget.allocate_with_capacity::<u8>(len)?,
+        _ => budget.allocate_empty::<u8>(),
+    };
+    let mut chunk = [0_u8; OVERLAY_READ_CHUNK_BYTES];
+    loop {
+        control.check()?;
+        let remaining = max_input_bytes.saturating_sub(data.as_slice().len());
+        let max_read = chunk.len().min(remaining.saturating_add(1));
+        let read_len = loop {
+            match reader.read(&mut chunk[..max_read]) {
+                Ok(n) => break n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    return Err(ProcessingError::io(
+                        format!("cannot read composite overlay {}: {error}", label()),
+                        error,
+                    ));
+                }
+            }
+        };
+        if read_len == 0 {
+            break;
+        }
+        if data.as_slice().len().saturating_add(read_len) > max_input_bytes {
+            return Err(ProcessingError::new(
+                ProcessingErrorKind::InputLimitExceeded,
+                format!("compressed composite overlay exceeds the {max_input_bytes}-byte limit"),
+            ));
+        }
+        data.try_extend_budgeted(budget, &chunk[..read_len])?;
+    }
+    data.shrink_to_fit_budgeted();
+    Ok(data)
+}
+
 fn load_overlay_source<'a>(
     source: &'a CompositeSource,
     max_input_bytes: usize,
@@ -1002,50 +1092,29 @@ fn load_overlay_source<'a>(
                     error,
                 )
             })?;
-            if let Ok(meta) = file.metadata()
-                && meta.len() > max_input_bytes as u64
-            {
-                return Err(ProcessingError::new(
-                    ProcessingErrorKind::InputLimitExceeded,
-                    format!(
-                        "compressed composite overlay exceeds the {max_input_bytes}-byte limit"
-                    ),
-                ));
-            }
-            let mut data = budget.allocate_empty::<u8>();
-            let mut chunk = [0_u8; OVERLAY_READ_CHUNK_BYTES];
-            loop {
-                control.check()?;
-                let remaining = max_input_bytes.saturating_sub(data.as_slice().len());
-                let max_read = chunk.len().min(remaining.saturating_add(1));
-                let read_len = loop {
-                    match file.read(&mut chunk[..max_read]) {
-                        Ok(n) => break n,
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(error) => {
-                            return Err(ProcessingError::io(
-                                format!(
-                                    "cannot read composite overlay {}: {error}",
-                                    path.display()
-                                ),
-                                error,
-                            ));
-                        }
+            let known_len = match file.metadata() {
+                Ok(meta) => {
+                    let len = meta.len();
+                    if len > max_input_bytes as u64 {
+                        return Err(ProcessingError::new(
+                            ProcessingErrorKind::InputLimitExceeded,
+                            format!(
+                                "compressed composite overlay exceeds the {max_input_bytes}-byte limit"
+                            ),
+                        ));
                     }
-                };
-                if read_len == 0 {
-                    break;
+                    usize::try_from(len).ok()
                 }
-                if data.as_slice().len().saturating_add(read_len) > max_input_bytes {
-                    return Err(ProcessingError::new(
-                        ProcessingErrorKind::InputLimitExceeded,
-                        format!(
-                            "compressed composite overlay exceeds the {max_input_bytes}-byte limit"
-                        ),
-                    ));
-                }
-                data.try_extend_budgeted(budget, &chunk[..read_len])?;
-            }
+                Err(_) => None,
+            };
+            let data = read_overlay_bounded(
+                &mut file,
+                known_len,
+                max_input_bytes,
+                budget,
+                control,
+                || path.display().to_string(),
+            )?;
             Ok((LoadedOverlayBytes::Owned(data), format))
         }
     }
@@ -1502,5 +1571,112 @@ mod tests {
         let r32_16 = encode_linear_srgb(f64::from(d32[0][0] / d32[0][3]), 65535).unwrap();
         let r64_16 = encode_linear_srgb(d64[0][0] / d64[0][3], 65535).unwrap();
         assert!(r32_16.abs_diff(r64_16) <= 1, "r32={r32_16} vs r64={r64_16}");
+    }
+
+    #[test]
+    fn composite_source_path_compares_raw_os_str_preserving_trailing_slashes() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let hash_of = |src: &CompositeSource| {
+            let mut hasher = DefaultHasher::new();
+            src.hash(&mut hasher);
+            hasher.finish()
+        };
+
+        let plain = CompositeSource::path("mark.png");
+        let trailing = CompositeSource::path("mark.png/");
+        let same = CompositeSource::path("mark.png");
+
+        assert_eq!(plain, same);
+        assert_eq!(hash_of(&plain), hash_of(&same));
+        assert_ne!(plain, trailing);
+        assert_ne!(hash_of(&plain), hash_of(&trailing));
+    }
+
+    #[test]
+    fn chunked_overlay_reader_aborts_on_mid_stream_cancellation_and_releases_budget() {
+        use crate::cancellation::CancellationToken;
+
+        struct CancelAfterFirstChunk {
+            token: CancellationToken,
+            chunks_read: usize,
+            total_chunks: usize,
+        }
+
+        impl Read for CancelAfterFirstChunk {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.chunks_read >= self.total_chunks {
+                    return Ok(0);
+                }
+                self.chunks_read += 1;
+                buf.fill(0x5A);
+                if self.chunks_read == 1 {
+                    self.token.cancel();
+                }
+                Ok(buf.len())
+            }
+        }
+
+        let token = CancellationToken::new();
+        let mut reader = CancelAfterFirstChunk {
+            token: token.clone(),
+            chunks_read: 0,
+            total_chunks: 8,
+        };
+        let budget = MemoryBudget::new(1024 * 1024);
+        let control = ProcessingControl {
+            token: Some(&token),
+            deadline: None,
+        };
+        let err = read_overlay_bounded(
+            &mut reader,
+            Some(8 * OVERLAY_READ_CHUNK_BYTES),
+            1024 * 1024,
+            &budget,
+            control,
+            || "stream.png".to_owned(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ProcessingErrorKind::Cancelled);
+        assert_eq!(
+            reader.chunks_read, 1,
+            "cancellation must abort between chunks before reading chunk 2"
+        );
+        assert_eq!(
+            budget.snapshot().live,
+            0,
+            "partial buffer reservation must be released on cancellation"
+        );
+    }
+
+    #[test]
+    fn known_file_length_above_power_of_two_reserves_exact_bytes_without_geometric_spike() {
+        // 128 KiB + 1 byte file inside a 160 KiB budget: geometric doubling
+        // would try to claim all 160 KiB, whereas exact pre-reservation leaves
+        // ~32 KiB free for subsequent decode allocations.
+        let exact_len = 128 * 1024 + 1;
+        let payload = vec![0xAB_u8; exact_len];
+        let mut cursor = std::io::Cursor::new(payload);
+        let budget = MemoryBudget::new(160 * 1024);
+        let control = ProcessingControl {
+            token: None,
+            deadline: None,
+        };
+        let buf = read_overlay_bounded(
+            &mut cursor,
+            Some(exact_len),
+            1024 * 1024,
+            &budget,
+            control,
+            || "exact.png".to_owned(),
+        )
+        .unwrap();
+        assert_eq!(buf.as_slice().len(), exact_len);
+        assert_eq!(budget.snapshot().live, exact_len);
+        assert_eq!(budget.snapshot().peak, exact_len);
+        assert_eq!(budget.available(), 160 * 1024 - exact_len);
+        drop(buf);
+        assert_eq!(budget.snapshot().live, 0);
     }
 }
