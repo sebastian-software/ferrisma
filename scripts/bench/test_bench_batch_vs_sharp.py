@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import importlib.util
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 MODULE_PATH = Path(__file__).resolve().parent / "bench-batch-vs-sharp.py"
 SPEC = importlib.util.spec_from_file_location("bench_batch_vs_sharp", MODULE_PATH)
@@ -31,6 +33,26 @@ class BatchBenchTests(unittest.TestCase):
         \tMaximum resident set size (kbytes): 262144
         """
         self.assertEqual(MOD.parse_peak_rss_mib(sample, "Linux"), 256.0)
+
+    def test_prepare_builds_both_rust_harnesses_with_the_same_profile(self) -> None:
+        args = argparse.Namespace(
+            skip_build=False,
+            skip_corpus=True,
+            include_rust_diy=True,
+            ferrisma_features="cli",
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(MOD, "resolve_sharp_node_modules", return_value=Path(tmp)),
+            mock.patch.object(MOD.subprocess, "run") as run,
+        ):
+            args.out_dir = tmp
+            MOD.cmd_prepare(args)
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            env = call.kwargs["env"]
+            self.assertEqual(env["CARGO_PROFILE_RELEASE_LTO"], "fat")
+            self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "1")
 
     def test_verify_dimension_parity_ok(self) -> None:
         ref = [

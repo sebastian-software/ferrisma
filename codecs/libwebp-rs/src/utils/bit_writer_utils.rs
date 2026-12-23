@@ -62,6 +62,11 @@
 //!    return an `i32`, because the decoder uses the bit as a value.
 //! 3. **Errors.** The writers keep `error` as a `bool`. A refused allocation
 //!    sets it, and it stays set until `Init` or `WipeOut` clears it, as in C.
+//! 4. **Runs of bits.** `BitRun` is `VP8PutBit` for a sequence of bits. It
+//!    keeps the coder state in locals instead of storing three fields per bit,
+//!    selects the interval without a branch, and computes the values of the
+//!    `kNorm` and `kNewRange` tables from the leading zeros of the range.
+//!    `bit_run_matches_vp8_put_bit` compares it with `vp8_put_bit`.
 //!
 //! The fields of the writers are `pub` for the reason given in item 1 of
 //! `# Deviations from upstream` in `src/utils/bit_reader_utils.rs`.
@@ -312,6 +317,63 @@ pub fn vp8_put_bit(bw: &mut VP8BitWriter, bit: bool, prob: i32) -> bool {
         }
     }
     bit
+}
+
+/// The arithmetic-coder state of a [`VP8BitWriter`], held in locals for a run
+/// of bits (`# Deviations from upstream`, item 4).
+///
+/// Between [`BitRun::new`] and [`BitRun::finish`] the `range`, `value` and
+/// `nb_bits` fields of the writer are stale.
+pub(crate) struct BitRun<'a> {
+    bw: &'a mut VP8BitWriter,
+    range: u32,
+    value: i32,
+    nb_bits: i32,
+}
+
+impl<'a> BitRun<'a> {
+    pub(crate) fn new(bw: &'a mut VP8BitWriter) -> Self {
+        Self {
+            range: bw.range.cast_unsigned(),
+            value: bw.value,
+            nb_bits: bw.nb_bits,
+            bw,
+        }
+    }
+
+    /// `VP8PutBit`: writes `bit` with the probability `prob` of a zero.
+    #[inline]
+    pub(crate) fn put(&mut self, bit: bool, prob: u8) {
+        let split = (self.range * u32::from(prob)) >> 8;
+        // The bit is close to random, so select without a branch.
+        let mask = u32::from(bit).wrapping_neg();
+        self.value += ((split + 1) & mask).cast_signed();
+        let range = (split & !mask) | (self.range.wrapping_sub(split + 1) & mask);
+        // `range + 1` is in 1..=255. The shift that brings it back to 128 or
+        // more is `NORM[range]`, 0 from 127 on, and `NEW_RANGE[range]` is the
+        // shifted range.
+        let shift = (range + 1).leading_zeros() - 24;
+        self.range = ((range + 1) << shift) - 1;
+        self.value <<= shift;
+        self.nb_bits += shift.cast_signed();
+        if self.nb_bits > 0 {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        self.bw.value = self.value;
+        self.bw.nb_bits = self.nb_bits;
+        flush(self.bw);
+        self.value = self.bw.value;
+        self.nb_bits = self.bw.nb_bits;
+    }
+
+    pub(crate) fn finish(self) {
+        self.bw.range = self.range.cast_signed();
+        self.bw.value = self.value;
+        self.bw.nb_bits = self.nb_bits;
+    }
 }
 
 // upstream: src/utils/bit_writer_utils.c VP8PutBitUniform
@@ -663,5 +725,53 @@ pub fn vp8l_put_bits(bw: &mut VP8LBitWriter, bits: u32, n_bits: i32) {
         }
     } else {
         vp8l_put_bits_internal(bw, bits, n_bits);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bit_run_matches_the_normalization_tables() {
+        for range in 0..127_u32 {
+            let shift = (range + 1).leading_zeros() - 24;
+            let index = usize::try_from(range).unwrap();
+            assert_eq!(shift, u32::from(NORM[index]));
+            assert_eq!(((range + 1) << shift) - 1, u32::from(NEW_RANGE[index]));
+        }
+    }
+
+    #[test]
+    fn bit_run_matches_vp8_put_bit() {
+        let mut state = 0x2545_f491_u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let (mut one, mut run) = (VP8BitWriter::default(), VP8BitWriter::default());
+        assert!(vp8_bit_writer_init(&mut one, 0) && vp8_bit_writer_init(&mut run, 0));
+        for round in 0..200_u32 {
+            // Skewed rounds produce the long 0xff runs that delay the carry.
+            let skewed = round % 4 == 0;
+            let mut bits = BitRun::new(&mut run);
+            for _ in 0..next() % 400 {
+                let [prob, value, ..] = next().to_le_bytes();
+                let bit = skewed || value & 1 != 0;
+                vp8_put_bit(&mut one, bit, i32::from(prob));
+                bits.put(bit, prob);
+            }
+            bits.finish();
+            assert_eq!(
+                (one.range, one.value, one.run, one.nb_bits, one.pos),
+                (run.range, run.value, run.run, run.nb_bits, run.pos)
+            );
+        }
+        assert_eq!(
+            vp8_bit_writer_finish(&mut one),
+            vp8_bit_writer_finish(&mut run)
+        );
     }
 }

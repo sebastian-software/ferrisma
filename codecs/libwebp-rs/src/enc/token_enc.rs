@@ -44,7 +44,7 @@ use crate::dsp::cost::VP8_ENC_BANDS;
 use crate::enc::cost_enc::{VP8Residual, vp8_bit_cost, vp8_record_stats};
 use crate::enc::frame_enc::{VP8_CAT3, VP8_CAT4, VP8_CAT5, VP8_CAT6};
 use crate::enc::vp8i_enc::{VP8TBuffer, proba_t};
-use crate::utils::bit_writer_utils::{VP8BitWriter, vp8_put_bit};
+use crate::utils::bit_writer_utils::{BitRun, VP8BitWriter};
 use crate::utils::utils::webp_safe_malloc;
 
 // upstream: src/enc/token_enc.c MIN_PAGE_SIZE
@@ -344,21 +344,23 @@ pub fn vp8_emit_tokens(
 ) -> bool {
     debug_assert!(!b.error);
     let num_pages = b.pages.len();
+    let mut bits = BitRun::new(bw);
     for (index, tokens) in b.pages.iter().enumerate() {
         let last_page = index + 1 == num_pages;
         let n_end = if last_page { b.left } else { 0 };
-        let mut n = b.page_size;
-        while n > n_end {
-            n -= 1;
-            let token = tokens[n as usize];
+        // C counts `n` down from `page_size`; the tokens of a page are stored
+        // last to first.
+        for &token in tokens[n_end as usize..b.page_size as usize].iter().rev() {
             let bit = (token >> 15) & 1 != 0;
-            if u32::from(token) & FIXED_PROBA_BIT != 0 {
-                vp8_put_bit(bw, bit, i32::from(token & 0xff)); // constant proba
+            let prob = if u32::from(token) & FIXED_PROBA_BIT != 0 {
+                (token & 0xff) as u8 // constant proba
             } else {
-                vp8_put_bit(bw, bit, i32::from(probas[usize::from(token & 0x3fff)]));
-            }
+                probas[usize::from(token & 0x3fff)]
+            };
+            bits.put(bit, prob);
         }
     }
+    bits.finish();
     if final_pass {
         b.pages = Vec::new();
     }

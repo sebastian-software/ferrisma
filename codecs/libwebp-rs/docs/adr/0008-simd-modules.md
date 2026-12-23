@@ -330,3 +330,20 @@ Ferrisma's measurements ask for tuning beyond the mechanical port.
     evaluation (`fast_s_log2_u16_branchless`); AVX2 is within 4.4% of C on
     `dsp_bench`'s dense synthetic input while preserving the zero-chunk skip
     advantage on sparse real-world lossless histograms.
+- 2026-12-24 — Encoder tuning beyond the mechanical port, the last review
+  trigger above. The outputs stay identical; every change is a listed
+  deviation of its module:
+  - **`GetResidualCost` (NEON, SSE2):** the variants compute the 16 positions
+    in the cost table in vectors and add the entries
+    (`residual_cost_at`, `src/dsp/cost.rs`), instead of following a row
+    pointer that depends on the previous level.
+  - **`VP8PutBit` in `VP8EmitTokens`:** `BitRun`
+    (`src/utils/bit_writer_utils.rs`) holds the coder state in locals and
+    selects the interval without a branch.
+  - **`AccumulateRGB`:** slices and one lookup of the lazily built gamma tables
+    per row pair.
+  - **Alternative:** keep the mechanical form. It took 1.14 times as long as
+    C on Apple M1 Ultra; see the
+    [measurement](../../../../docs/benchmarks/webp-lossy-encoder-2026-12-24.md).
+  - **Re-evaluation trigger:** a libwebp update that changes one of the three
+    functions, or a hosted measurement in which the port is slower than C again.

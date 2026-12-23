@@ -41,6 +41,10 @@ The suite therefore supports two explicitly labeled Sharp tracks:
 1. **`parity` (primary comparison):** Sharp runs `.autoOrient()`, linear-light `.pipelineColourspace("scrgb")`, `kernel: sharp.kernel.lanczos3`, `fastShrinkOnLoad: false`, `.toColourspace("srgb")`, and two-step ICC conversion on ICC-tagged inputs (avoiding Sharp's `scrgb` + embedded-ICC bug without discarding the profile).
 2. **`defaults` (labeled context only):** Sharp's idiomatic out-of-the-box pipeline (gamma-space resize, `fastShrinkOnLoad: true`). Always reported in a separate labeled row/column and never equated with pixel-equivalent linear-light output.
 
+### Build settings of the native Rust harnesses
+
+`prepare` builds the Ferrisma harness and the Rust DIY harness with fat LTO and one codegen unit (`RELEASE_PROFILE_ENV` in the script), the same for both. The other candidates are released binaries whose publishers chose their own build settings. Records before 2026-12-24 used Cargo's default release profile for both harnesses. The Node.js binding keeps the profile it ships with (`bindings/node/Cargo.toml`, thin LTO and one codegen unit).
+
 ## 4. Metrics & Verification
 
 Every timed cell records:

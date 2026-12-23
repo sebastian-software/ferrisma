@@ -15,6 +15,12 @@
 //!
 //! Work package: WP10 (VP8 encoder core).
 
+#[cfg(all(
+    feature = "simd",
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) use table_positions::{COST_BAND_OFFSETS, COST_ROW, residual_cost_at};
+
 use crate::enc::cost_enc::{VP8Residual, vp8_bit_cost, vp8_level_cost};
 
 //------------------------------------------------------------------------------
@@ -243,6 +249,100 @@ pub fn set_residual_coeffs_c<'a>(coeffs: &'a [i16], res: &mut VP8Residual<'a>) {
         }
     }
     res.coeffs = coeffs;
+}
+
+//------------------------------------------------------------------------------
+// Shared by the SIMD variants of GetResidualCost. No C counterpart.
+
+#[cfg(all(
+    feature = "simd",
+    any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod table_positions {
+    use super::{VP8_ENC_BANDS, VP8_LEVEL_FIXED_COSTS};
+    use crate::dec::common_dec::{NUM_BANDS, NUM_CTX};
+    use crate::enc::cost_enc::{VP8Residual, vp8_bit_cost};
+    use crate::enc::vp8i_enc::MAX_VARIABLE_LEVEL;
+
+    /// The entries of one cost row, `level_cost[type][band][ctx]`.
+    #[expect(clippy::cast_possible_truncation, reason = "MAX_VARIABLE_LEVEL is 67")]
+    pub(crate) const COST_ROW: u16 = MAX_VARIABLE_LEVEL as u16 + 1;
+
+    /// The offset of the cost rows of coefficient position `n` in the flattened
+    /// `level_cost[type]`: `VP8EncBands[n]` bands of three contexts.
+    #[expect(clippy::cast_possible_truncation, reason = "NUM_CTX is 3")]
+    pub(crate) static COST_BAND_OFFSETS: [u16; 16] = {
+        let mut offsets = [0; 16];
+        let mut n = 0;
+        while n < 16 {
+            offsets[n] = VP8_ENC_BANDS[n] as u16 * NUM_CTX as u16 * COST_ROW;
+            n += 1;
+        }
+        offsets
+    };
+
+    /// The cost of `res` from precomputed table positions.
+    ///
+    /// C walks the coefficients with a pointer to the cost row that the previous
+    /// level selects. A row depends only on the position and on that one level, so
+    /// the variants compute all 16 table positions at once, and this function adds
+    /// the entries. `abs_levels[n]` is the magnitude of coefficient `n`, and
+    /// `positions[n]` is the sum of `COST_BAND_OFFSETS[n]`, of `COST_ROW` times
+    /// the context `min(abs_levels[n - 1], 2)`, and of the clamped level
+    /// `min(abs_levels[n], MAX_VARIABLE_LEVEL)`. The entry of the first coded
+    /// coefficient is not read: its context is `ctx0`.
+    ///
+    /// `res.last` is not negative.
+    #[inline]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "the positions and contexts are non-negative indexes"
+    )]
+    #[expect(clippy::cast_possible_truncation, reason = "a context is in 0..3")]
+    pub(crate) fn residual_cost_at(
+        ctx0: i32,
+        res: &VP8Residual<'_>,
+        positions: &mut [u16; 16],
+        abs_levels: &[u16; 16],
+    ) -> i32 {
+        const TABLE: usize = NUM_BANDS as usize * NUM_CTX as usize * COST_ROW as usize;
+        let table: &[u16; TABLE] = res
+            .costs
+            .level_cost
+            .as_flattened()
+            .as_flattened()
+            .try_into()
+            .expect("the costs of one coefficient type have a fixed size");
+        let first = res.first as usize;
+        let last = (res.last as usize).max(first);
+        positions[first] =
+            COST_BAND_OFFSETS[first] + COST_ROW * ctx0 as u16 + abs_levels[first].min(COST_ROW - 1);
+
+        // bit_cost(1, p0) is already incorporated in the tables, but only if ctx != 0
+        // (as required by the syntax). For ctx0 == 0, we need to add it here or it'll
+        // be missing from the sum.
+        let mut cost = if ctx0 == 0 {
+            vp8_bit_cost(true, res.prob[first][0][0])
+        } else {
+            0
+        };
+        // simplified VP8LevelCost()
+        for (&position, &level) in positions[first..=last]
+            .iter()
+            .zip(&abs_levels[first..=last])
+        {
+            cost += i32::from(VP8_LEVEL_FIXED_COSTS[usize::from(level)])
+                + i32::from(table[usize::from(position)]);
+        }
+        // Last coefficient is always non-zero
+        debug_assert!(abs_levels[last] != 0);
+        if last < 15 {
+            let b = VP8_ENC_BANDS[last + 1];
+            let ctx = abs_levels[last].min(2);
+            cost += vp8_bit_cost(false, res.prob[usize::from(b)][usize::from(ctx)][0]);
+        }
+        cost
+    }
 }
 
 //------------------------------------------------------------------------------

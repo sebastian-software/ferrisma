@@ -127,6 +127,10 @@ opt-level = 1
 opt-level = 1
 ```
 
+Release builds that value speed over compile time can add `lto = "fat"` and
+`codegen-units = 1` to `[profile.release]`. That made the measured batch
+scenarios [1% to 6% faster](docs/benchmarks/webp-lossy-encoder-2026-12-24.md#link-time-optimization).
+
 ## Try the experimental CLI
 
 From a checkout with Rust installed:
