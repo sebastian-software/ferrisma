@@ -270,6 +270,44 @@ class BatchBenchTests(unittest.TestCase):
         self.assertIn("79.45", md)
         self.assertIn("2.345", md)
 
+    def test_build_candidates_includes_optional_alternatives(self) -> None:
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(
+            io="memory",
+            threads=4,
+            webp_quality=80.0,
+            webp_method=4,
+            ferrisma_avif_quality=60,
+            ferrisma_avif_speed=6,
+            sharp_avif_quality=50,
+            sharp_avif_effort=4,
+            avif_chroma="420",
+            keep_outputs=False,
+            include_node=True,
+            include_napi_rs_image=True,
+            include_rust_diy=True,
+            include_magick_wasm=True,
+        )
+        cands = MOD.build_candidates_for_scenario(
+            "thumb-webp",
+            Path("/tmp/in"),
+            Path("/tmp/out"),
+            args,
+            Path("/tmp/batch_bench"),
+            {"NODE_PATH": "/tmp/nm"},
+            4,
+            ["parity", "defaults"],
+            80,
+        )
+        tools = [c["tool"] for c in cands]
+        self.assertIn("ferrisma", tools)
+        self.assertIn("ferrisma-node", tools)
+        self.assertIn("sharp", tools)
+        self.assertIn("napi-rs-image", tools)
+        self.assertIn("rust-diy", tools)
+        self.assertIn("magick-wasm", tools)
+
 
 if __name__ == "__main__":
     unittest.main()

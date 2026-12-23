@@ -1,0 +1,24 @@
+[package]
+name = "ferrisma-rust-diy-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Idiomatic DIY Rust image pipeline comparator (image + fast_image_resize + webp + ravif + moxcms + rayon) for Ferrisma batch benchmarks"
+
+# Standalone: not a member of the Ferrisma workspace, never shipped, and shares
+# no code with the `ferrisma` engine crate.
+[workspace]
+
+[dependencies]
+avif-decode = { version = "3.0", default-features = false }
+fast_image_resize = { version = "5.1", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "png"] }
+moxcms = "0.9"
+ravif = { version = "0.11", default-features = false, features = ["threading"] }
+rayon = "1.10"
+rgb = "0.8"
+webp = "0.3"
+
+[profile.release]
+debug = "line-tables-only"

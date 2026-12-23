@@ -31,6 +31,9 @@ BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parents[1]
 SHARP_SCRIPT = BENCH_DIR / "sharp-batch-suite.cjs"
 FERRISMA_NODE_SCRIPT = BENCH_DIR / "ferrisma-node-batch-suite.cjs"
+NAPI_RS_IMAGE_SCRIPT = BENCH_DIR / "napi-rs-image-batch-suite.cjs"
+MAGICK_WASM_SCRIPT = BENCH_DIR / "magick-wasm-batch-suite.cjs"
+RUST_DIY_MANIFEST = BENCH_DIR / "rust-diy-bench" / "Cargo.toml"
 DEFAULT_EXTERNAL_MANIFEST = BENCH_DIR / "corpus-batch-external.json"
 
 DOG_SRC = (
@@ -60,6 +63,15 @@ def resolve_target_dir() -> Path:
 
 def ferrisma_binary() -> Path:
     return resolve_target_dir() / "release" / "examples" / "batch_bench"
+
+
+def rust_diy_binary() -> Path:
+    exe = (
+        "ferrisma-rust-diy-bench.exe"
+        if platform.system() == "Windows"
+        else "ferrisma-rust-diy-bench"
+    )
+    return BENCH_DIR / "rust-diy-bench" / "target" / "release" / exe
 
 
 def default_corpus_cache_dir() -> Path:
@@ -508,6 +520,21 @@ def cmd_prepare(args: argparse.Namespace) -> None:
             check=True,
         )
         print(f"Built: {ferrisma_binary()}")
+        if getattr(args, "include_rust_diy", False):
+            print("Building Rust DIY comparator (image + fast_image_resize + webp + ravif)...")
+            subprocess.run(
+                [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "--locked",
+                    "--manifest-path",
+                    str(RUST_DIY_MANIFEST),
+                ],
+                cwd=REPO_ROOT,
+                check=True,
+            )
+            print(f"Built: {rust_diy_binary()}")
 
     if args.skip_corpus:
         print("Skipping starter corpus generation (--skip-corpus).")
@@ -538,17 +565,31 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 def format_summary_markdown(payload: dict) -> str:
     host = payload["host"]
     exec_mode = payload.get("execution_order", "grouped")
+    vers = payload["versions"]
+    alt_parts = []
+    if "napi_rs_image" in vers:
+        alt_parts.append(f"**@napi-rs/image:** `{vers['napi_rs_image']}`")
+    if "rust_diy" in vers:
+        alt_parts.append(f"**Rust DIY:** `{vers['rust_diy']}`")
+    if "magick_wasm" in vers:
+        alt_parts.append(f"**magick-wasm:** `{vers['magick_wasm']}`")
     lines = [
         "# Ferrisma vs. Sharp Batch Benchmark Summary",
         "",
         f"- **Timestamp (UTC):** `{payload['timestamp_utc']}`",
         f"- **Host:** `{host['platform']}` (`{host['machine']}`, `{host['cpu_count']}` logical CPUs)",
         f"- **Execution:** `{exec_mode}` | **I/O mode:** `{payload['io']}` | **Reps:** `{payload['reps']}` (+ `{payload['warmup']}` warmup)",
-        f"- **Ferrisma:** `{payload['versions'].get('ferrisma', 'unknown')}` | **Sharp:** `{payload['versions'].get('sharp', 'unknown')}` (libvips `{payload['versions'].get('libvips', 'unknown')}`, aom `{payload['versions'].get('aom', 'unknown')}`, webp `{payload['versions'].get('webp', 'unknown')}`)",
-        "",
-        "> Note: `sharp (defaults)` uses gamma-space resizing and JPEG `fastShrinkOnLoad` (not pixel-equivalent to linear-light Lanczos3) and is shown strictly as labeled context.",
-        "",
+        f"- **Ferrisma:** `{vers.get('ferrisma', 'unknown')}` | **Sharp:** `{vers.get('sharp', 'unknown')}` (libvips `{vers.get('libvips', 'unknown')}`, aom `{vers.get('aom', 'unknown')}`, webp `{vers.get('webp', 'unknown')}`)",
     ]
+    if alt_parts:
+        lines.append(f"- **Additional comparators:** {' | '.join(alt_parts)}")
+    lines.extend(
+        [
+            "",
+            "> Note: `sharp (defaults)` uses gamma-space resizing and JPEG `fastShrinkOnLoad` (not pixel-equivalent to linear-light Lanczos3) and is shown strictly as labeled context. `@napi-rs/image` (`gamma`) resizes in gamma-encoded sRGB without ICC conversion; `magick-wasm` (`linear`) runs ImageMagick 7 linear-RGB Lanczos without embedded-ICC transforms.",
+            "",
+        ]
+    )
 
     for scenario, block in payload["scenarios"].items():
         lines.append(f"## Scenario: `{scenario}`")
@@ -824,6 +865,102 @@ def build_candidates_for_scenario(
                 }
             )
 
+    if getattr(args, "include_napi_rs_image", False):
+        out_subdir = out_dir / "outputs" / scenario / "napi_rs_image"
+        cmd = [
+            "node",
+            str(NAPI_RS_IMAGE_SCRIPT),
+            "--scenario",
+            scenario,
+            "--input-dir",
+            str(input_dir),
+            "--io",
+            args.io,
+            "--parallel",
+            str(effective_threads),
+            "--webp-quality",
+            str(int(round(args.webp_quality))),
+            "--avif-quality",
+            str(args.ferrisma_avif_quality),
+            "--avif-speed",
+            str(args.ferrisma_avif_speed),
+            "--avif-chroma",
+            args.avif_chroma,
+        ]
+        if args.io == "disk" or args.keep_outputs:
+            cmd.extend(["--output-dir", str(out_subdir)])
+        candidates.append(
+            {
+                "id": "napi_rs_image",
+                "tool": "napi-rs-image",
+                "label": f"@napi-rs/image ({effective_threads}t)",
+                "base_cmd": cmd,
+                "env": s_env,
+            }
+        )
+
+    if getattr(args, "include_rust_diy", False):
+        diy_bin = rust_diy_binary()
+        out_subdir = out_dir / "outputs" / scenario / "rust_diy"
+        cmd = [
+            str(diy_bin),
+            "--scenario",
+            scenario,
+            "--input-dir",
+            str(input_dir),
+            "--io",
+            args.io,
+            "--threads",
+            str(effective_threads),
+            "--webp-quality",
+            str(args.webp_quality),
+            "--avif-quality",
+            str(float(args.ferrisma_avif_quality)),
+            "--avif-speed",
+            str(args.ferrisma_avif_speed),
+        ]
+        if args.io == "disk" or args.keep_outputs:
+            cmd.extend(["--output-dir", str(out_subdir)])
+        candidates.append(
+            {
+                "id": "rust_diy",
+                "tool": "rust-diy",
+                "label": f"rust-diy (image+fir {effective_threads}t)",
+                "base_cmd": cmd,
+                "env": None,
+            }
+        )
+
+    if getattr(args, "include_magick_wasm", False):
+        out_subdir = out_dir / "outputs" / scenario / "magick_wasm"
+        cmd = [
+            "node",
+            str(MAGICK_WASM_SCRIPT),
+            "--scenario",
+            scenario,
+            "--input-dir",
+            str(input_dir),
+            "--io",
+            args.io,
+            "--parallel",
+            str(effective_threads),
+            "--webp-quality",
+            str(int(round(args.webp_quality))),
+            "--avif-quality",
+            str(args.ferrisma_avif_quality),
+        ]
+        if args.io == "disk" or args.keep_outputs:
+            cmd.extend(["--output-dir", str(out_subdir)])
+        candidates.append(
+            {
+                "id": "magick_wasm",
+                "tool": "magick-wasm",
+                "label": f"magick-wasm (IM7 {effective_threads}w)",
+                "base_cmd": cmd,
+                "env": s_env,
+            }
+        )
+
     return candidates
 
 
@@ -1011,6 +1148,12 @@ def cmd_run(args: argparse.Namespace) -> None:
                 payload["versions"]["libvips"] = entry["versions"].get("vips", "unknown")
                 payload["versions"]["aom"] = entry["versions"].get("aom", "unknown")
                 payload["versions"]["webp"] = entry["versions"].get("webp", "unknown")
+            elif entry["tool"] == "napi-rs-image":
+                payload["versions"]["napi_rs_image"] = entry["version"]
+            elif entry["tool"] == "rust-diy":
+                payload["versions"]["rust_diy"] = entry["version"]
+            elif entry["tool"] == "magick-wasm":
+                payload["versions"]["magick_wasm"] = entry["version"]
             entry["dimension_mismatches"] = (
                 []
                 if entry is ferr_ref
@@ -1104,6 +1247,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip starter corpus generation (when using an external --input-dir / assets repo)",
     )
+    p_prep.add_argument(
+        "--include-rust-diy",
+        action="store_true",
+        help="Also build the standalone Rust DIY comparator (image + fast_image_resize + webp + ravif)",
+    )
 
     p_run = sub.add_parser(
         "run", help="Run batch benchmarks and write JSON + Markdown summary."
@@ -1144,6 +1292,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--include-node",
         action="store_true",
         help="Include Ferrisma Node.js (napi-rs) binding alongside native Rust and Sharp",
+    )
+    p_run.add_argument(
+        "--include-napi-rs-image",
+        action="store_true",
+        help="Include @napi-rs/image comparator",
+    )
+    p_run.add_argument(
+        "--include-rust-diy",
+        action="store_true",
+        help="Include standalone Rust DIY (image + fast_image_resize + webp + ravif) comparator",
+    )
+    p_run.add_argument(
+        "--include-magick-wasm",
+        action="store_true",
+        help="Include @imagemagick/magick-wasm (ImageMagick 7 multi-worker) comparator",
     )
     p_run.add_argument("--threads", type=int, default=0, help="Ferrisma threads (0 = auto)")
     p_run.add_argument("--reps", type=int, default=3, help="Timed repetitions (default: 3)")

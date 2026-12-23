@@ -1,8 +1,9 @@
 /*
- * Ferrisma vs. Sharp comparison: when to reach for each tool, interleaved
- * cross-platform batch benchmarks (Rust, Node N-API, and Sharp in both linear
- * parity and default gamma-space modes), fairness methodology, and an honest
- * feature and contract matrix.
+ * Ferrisma vs. Sharp & alternatives: when to reach for each tool, interleaved
+ * cross-platform batch benchmarks across 5 engines (Ferrisma Rust + Node N-API,
+ * Sharp/libvips in linear parity & default gamma modes, @napi-rs/image, a
+ * hand-rolled Rust DIY stack, and multi-worker ImageMagick 7 WASM), fairness
+ * methodology, and an honest 5-way feature and contract matrix.
  *
  * Every figure comes from a committed record under docs/benchmarks/.
  */
@@ -36,26 +37,32 @@ import { blob, path, RACE_RECORD, RELEASE, REPOSITORY } from "../ferrisma";
 
 export const handle = { layout: "bare" };
 export const meta: ArdoMetaFunction = () => [
-  { title: "Ferrisma vs. Sharp — Batch benchmarks & feature comparison" },
+  { title: "Ferrisma vs. Sharp & alternatives — Batch benchmarks & feature comparison" },
   {
     name: "description",
     content:
-      "When to choose Ferrisma or Sharp (libvips), interleaved batch and responsive fan-out benchmarks across Linux x86-64, Linux ARM64 and macOS ARM64, and an honest feature comparison.",
+      "Interleaved batch and responsive fan-out benchmarks comparing Ferrisma against Sharp (libvips), @napi-rs/image, a DIY Rust stack (image + fast_image_resize), and ImageMagick 7 across Linux x86-64, Linux ARM64, and macOS ARM64.",
   },
 ];
 
 const CONTENDERS: Contender[] = [
   { id: "ferrisma", label: `Ferrisma ${RELEASE}`, own: true },
-  { id: "sharp", label: `Sharp ${BATCH_SHARP.versions.sharp} (libvips)` },
+  { id: "sharp", label: `Sharp ${BATCH_SHARP.versions.sharp}` },
+  { id: "napi", label: `@napi-rs/image ${BATCH_SHARP.versions.napiRsImage ?? "1.16.1"}` },
+  { id: "rustdiy", label: "Rust DIY (image + fir)" },
+  { id: "magick", label: "ImageMagick 7 (WASM)" },
 ];
 
 const FEATURE_ROWS: ComparisonRow[] = [
   {
-    label: "Build & runtime dependencies",
-    detail: "What a CI runner or server container needs to build and run",
+    label: "Build & runtime toolchain",
+    detail: "What a CI runner or container needs to build and deploy",
     values: {
-      ferrisma: { mark: "yes", note: "Cargo alone; no C/C++ compiler, CMake, NASM, or system libvips" },
-      sharp: { mark: "partial", note: "Prebuilt libvips binaries on common targets; C/C++ build elsewhere" },
+      ferrisma: { mark: "yes", note: "Cargo alone; zero C/C++, CMake, NASM, or system libs" },
+      sharp: { mark: "partial", note: "Prebuilt libvips on common targets; C/C++ elsewhere" },
+      napi: { mark: "yes", note: "Prebuilt N-API binaries (C libwebp + rav1e baked in)" },
+      rustdiy: { mark: "partial", note: "Cargo + C compiler (libwebp-sys) + NASM (rav1e x86)" },
+      magick: { mark: "yes", note: "Portable WASM bundle; no host native libraries" },
     },
   },
   {
@@ -63,116 +70,104 @@ const FEATURE_ROWS: ComparisonRow[] = [
     detail: "First-class API maturity today",
     behind: true,
     values: {
-      ferrisma: { mark: "partial", note: "Rust library & CLI; experimental Node.js N-API binding" },
-      sharp: { mark: "yes", note: "De-facto Node.js standard with years of ecosystem integration" },
+      ferrisma: { mark: "partial", note: "Rust & CLI; experimental Node N-API binding" },
+      sharp: { mark: "yes", note: "De-facto Node.js standard" },
+      napi: { mark: "yes", note: "Node.js N-API + browser/WASI" },
+      rustdiy: { mark: "yes", note: "Standard Rust crate ecosystem (you own the glue)" },
+      magick: { mark: "yes", note: "Node.js + browser via WASM (ImageMagick 7)" },
     },
   },
   {
-    label: "Still web formats (read & write)",
-    detail: "JPEG, PNG, WebP, AVIF, and JPEG XL out of the box",
+    label: "Still web formats (R/W)",
+    detail: "JPEG, PNG, WebP, AVIF, and JPEG XL",
     values: {
-      ferrisma: {
-        mark: "yes",
-        note: "JPEG, PNG, WebP, 8/10/12-bit AVIF, and JPEG XL built into the workspace",
-      },
-      sharp: {
-        mark: "partial",
-        note: "JPEG, PNG, WebP, and 8-bit AVIF prebuilt; JPEG XL and 10-bit AVIF need custom libvips",
-      },
+      ferrisma: { mark: "yes", note: "JPEG, PNG, WebP, 8/10/12-bit AVIF, JPEG XL" },
+      sharp: { mark: "partial", note: "JPEG, PNG, WebP, 8-bit AVIF (JXL/10-bit custom)" },
+      napi: { mark: "partial", note: "JPEG, PNG, WebP, AVIF (rav1e); no JPEG XL" },
+      rustdiy: { mark: "partial", note: "Via 4–6 separate crates (no unified JXL/AVIF)" },
+      magick: { mark: "partial", note: "JPEG, PNG, WebP, AVIF (libheif/aom)" },
     },
   },
   {
-    label: "Additional formats & animation",
-    detail: "GIF, TIFF, HEIF, SVG, PDF, and multi-frame animation",
+    label: "Extra formats & animation",
+    detail: "GIF, TIFF, HEIF, SVG, PDF, multi-frame animation",
     behind: true,
     values: {
-      ferrisma: { mark: "no", note: "Still images only; animated inputs are explicitly refused" },
-      sharp: { mark: "yes", note: "GIF, TIFF, HEIF, SVG, PDF, and animated WebP/GIF" },
+      ferrisma: { mark: "no", note: "Still images only; animation explicitly refused" },
+      sharp: { mark: "yes", note: "GIF, TIFF, HEIF, SVG, PDF, animated WebP/GIF" },
+      napi: { mark: "partial", note: "SVG rasterize, TIFF, BMP, OS HEIC; no PDF" },
+      rustdiy: { mark: "partial", note: "GIF/TIFF/BMP via image crate; no SVG/PDF" },
+      magick: { mark: "yes", note: "Broadest legacy format and animation support" },
     },
   },
   {
     label: "Default resize color space",
-    detail: "How pixels are averaged during downscaling",
+    detail: "Linear light vs. gamma-encoded sRGB",
     values: {
-      ferrisma: { mark: "yes", note: "Linear light (f32 exact sRGB transfer) by default" },
-      sharp: {
-        mark: "partial",
-        note: 'Gamma-encoded sRGB by default; linear via pipelineColourspace("scrgb")',
-      },
+      ferrisma: { mark: "yes", note: "Linear light (f32 exact sRGB) by default" },
+      sharp: { mark: "partial", note: 'Gamma default; linear via pipelineColourspace("scrgb")' },
+      napi: { mark: "no", note: "Gamma-encoded sRGB only" },
+      rustdiy: { mark: "partial", note: "Gamma default; linear via manual sRGB LUT mapper" },
+      magick: { mark: "partial", note: "sRGB default; linear via ColorSpace.RGB" },
     },
   },
   {
-    label: "Color policy & HDR handling",
-    detail: "Untagged files, ICC profiles, CMYK, and BT.2100 PQ/HLG",
+    label: "Color policy & ICC / HDR",
+    detail: "Untagged files, ICC profiles, CMYK, BT.2100 PQ/HLG",
     values: {
       ferrisma: {
         mark: "yes",
-        note: "Fail-closed by default; opt-in ICC (moxcms), HDR preserve, and BT.2408 tone mapping",
+        note: "Fail-closed; opt-in ICC (moxcms), HDR preserve & BT.2408 tone map",
       },
-      sharp: {
-        mark: "partial",
-        note: "Permissive defaults; ICC via LittleCMS (scrgb + embedded ICC needs a two-step workaround)",
-      },
+      sharp: { mark: "partial", note: "Permissive; ICC via LittleCMS (scrgb needs 2-step)" },
+      napi: { mark: "no", note: "Drops ICC profiles; no HDR tone mapping" },
+      rustdiy: { mark: "partial", note: "Manual wiring via moxcms; easy to drop silently" },
+      magick: { mark: "partial", note: "Manual ICC profile loading; HDRI internal Q16" },
     },
   },
   {
-    label: "Multi-output responsive recipes",
-    detail: "Generating multiple crops, widths, and formats from one upload",
+    label: "Single-decode multi-output",
+    detail: "Responsive srcset fan-out from one photo",
     values: {
-      ferrisma: {
-        mark: "yes",
-        note: "Declarative Recipe API: one decode, shared resized intermediates, density-aware quality",
-      },
-      sharp: { mark: "partial", note: "Manual .clone() fan-out per output variant" },
+      ferrisma: { mark: "yes", note: "Recipe API: 1 decode + shared resized intermediates" },
+      sharp: { mark: "partial", note: "Manual .clone() fan-out" },
+      napi: { mark: "no", note: "Transformer consumes itself; re-decodes per output" },
+      rustdiy: { mark: "partial", note: "Hand-rolled intermediate reuse" },
+      magick: { mark: "partial", note: "Manual .clone() inside read callback" },
     },
   },
   {
-    label: "Perceptual quality scale",
-    detail: "One quality level across AVIF, WebP, JPEG XL, and JPEG",
+    label: "Calibrated perceptual quality",
+    detail: "One Quality enum aligned across formats and 1×/2×/3×",
     values: {
-      ferrisma: {
-        mark: "yes",
-        note: "Low / Medium / High / Lossless calibrated to SSIMULACRA 2 (1×, 2×, 3×)",
-      },
-      sharp: { mark: "no", note: "Separate format-specific numeric knobs" },
+      ferrisma: { mark: "yes", note: "Low / Medium / High / Lossless (SSIMULACRA 2)" },
+      sharp: { mark: "no", note: "Per-format numeric knobs" },
+      napi: { mark: "no", note: "Per-format numeric knobs" },
+      rustdiy: { mark: "no", note: "Unaligned crate scales (webp f32, ravif 1–100)" },
+      magick: { mark: "no", note: "Single ImageMagick quality knob" },
     },
   },
   {
-    label: "Geometry, compositing & filters",
-    detail: "Transformations beyond resize and format conversion",
-    behind: true,
+    label: "Structured report & budget",
+    detail: "Discarded metadata report and per-job memory budget",
     values: {
-      ferrisma: {
-        mark: "partial",
-        note: "Crop, focus/XMP metadata, rotate/flip/flop, extend, flatten, composite, unsharp mask",
-      },
-      sharp: {
-        mark: "yes",
-        note: "All of those plus blur, median, convolution, modulate/tint, SVG/text, tile pyramids",
-      },
-    },
-  },
-  {
-    label: "Conversion report & memory budget",
-    detail: "Observability and predictable per-job memory bounds",
-    values: {
-      ferrisma: {
-        mark: "yes",
-        note: "Structured ProcessingReport (discarded items, buffers, timings) + MemoryBudget",
-      },
-      sharp: {
-        mark: "partial",
-        note: "Metadata inspection and global libvips cache/concurrency controls",
-      },
+      ferrisma: { mark: "yes", note: "ProcessingReport + MemoryBudget" },
+      sharp: { mark: "partial", note: "Global libvips cache/concurrency controls" },
+      napi: { mark: "no", note: "No memory budget or discarded-item report" },
+      rustdiy: { mark: "no", note: "Manual tracking; ravif spikes RSS under fan-out" },
+      magick: { mark: "partial", note: "Resource limits; no discarded-item report" },
     },
   },
   {
     label: "API stability",
-    detail: "Semantic-versioning guarantees today",
+    detail: "Production maturity today",
     behind: true,
     values: {
-      ferrisma: { mark: "partial", note: `Pre-1.0 preview (${RELEASE}); public API can still evolve` },
-      sharp: { mark: "yes", note: "Mature 0.35.x production standard with broad deployment history" },
+      ferrisma: { mark: "partial", note: `Pre-1.0 preview (${RELEASE})` },
+      sharp: { mark: "yes", note: "Mature 0.35.x production standard" },
+      napi: { mark: "yes", note: "1.x releases with wide adoption" },
+      rustdiy: { mark: "partial", note: "Depends on 5+ independent crate release cycles" },
+      magick: { mark: "partial", note: "0.0.x npm wrapper over mature ImageMagick 7" },
     },
   },
 ];
@@ -180,14 +175,15 @@ const FEATURE_ROWS: ComparisonRow[] = [
 function chooseScale(rows: readonly BatchChartRow[]): { scale: number; ticks: number[] } {
   const max = Math.max(...rows.map((r) => r.ratio));
   if (max <= 2) return { scale: 2, ticks: [0, 0.5, 1, 1.5, 2] };
-  if (max <= 3.5) return { scale: 4, ticks: [0, 1, 2, 3, 4] };
+  if (max <= 4) return { scale: 4, ticks: [0, 1, 2, 3, 4] };
   if (max <= 6) return { scale: 6, ticks: [0, 1, 2, 4, 6] };
-  return { scale: 8, ticks: [0, 1, 2, 4, 6, 8] };
+  if (max <= 8) return { scale: 8, ticks: [0, 1, 2, 4, 6, 8] };
+  return { scale: 10, ticks: [0, 1, 2, 4, 6, 8, 10] };
 }
 
 function BatchExplorer() {
   const [scenarioId, setScenarioId] = useState<BatchScenarioId>("responsive-fanout");
-  const [platformId, setPlatformId] = useState<BatchPlatformId>("linux-arm64");
+  const [platformId, setPlatformId] = useState<BatchPlatformId>("linux-x64");
 
   const scenarioMeta = BATCH_SHARP.scenarios.find((s) => s.id === scenarioId)!;
   const platform = BATCH_SHARP.platforms.find((p) => p.id === platformId)!;
@@ -195,7 +191,8 @@ function BatchExplorer() {
   const { scale, ticks } = chooseScale(run.chartRows);
   const ferrismaRow = run.chartRows[0]!;
   const sharpParityRow = run.chartRows.find((r) => r.id === "sharp-parity")!;
-  const sharpDefaultsRow = run.chartRows.find((r) => r.id === "sharp-defaults")!;
+  const napiRow = run.chartRows.find((r) => r.id === "napi-rs-image");
+  const rustDiyRow = run.chartRows.find((r) => r.id === "rust-diy");
 
   const describeRow = (barRow: { id: string }, cut: boolean) => {
     const entry = run.chartRows.find((r) => r.id === barRow.id);
@@ -227,11 +224,15 @@ function BatchExplorer() {
           <>
             {scenarioMeta.description} Relative median wall time vs. Ferrisma Rust (
             {ferrismaRow.wallSeconds.toFixed(2)} s, {ferrismaRow.peakRssMiB.toFixed(0)} MiB RSS).
-            Sharp linear parity took {sharpParityRow.wallSeconds.toFixed(2)} s (
-            {sharpParityRow.ratio.toFixed(2)}×, {sharpParityRow.peakRssMiB.toFixed(0)} MiB RSS);
-            Sharp defaults took {sharpDefaultsRow.wallSeconds.toFixed(2)} s (
-            {sharpDefaultsRow.ratio.toFixed(2)}×, {sharpDefaultsRow.peakRssMiB.toFixed(0)} MiB RSS).
-            Lower is faster.
+            Sharp linear parity: {sharpParityRow.ratio.toFixed(2)}× (
+            {sharpParityRow.peakRssMiB.toFixed(0)} MiB RSS)
+            {rustDiyRow !== undefined
+              ? `; Rust DIY: ${rustDiyRow.ratio.toFixed(2)}× (${rustDiyRow.peakRssMiB.toFixed(0)} MiB RSS)`
+              : ""}
+            {napiRow !== undefined
+              ? `; @napi-rs/image (gamma): ${napiRow.ratio.toFixed(2)}× (${napiRow.peakRssMiB.toFixed(0)} MiB RSS)`
+              : ""}
+            . Lower is faster.
           </>
         }
         label={`Relative wall time for ${scenarioMeta.label} on ${platform.label}, lower is faster`}
@@ -269,7 +270,7 @@ function BatchExplorer() {
           <MonoMeasured
             on={BATCH_SHARP.measuredDate}
             machine={`${platform.runner} (${platform.arch}, ${platform.cpus} logical CPUs)`}
-            revision={`Ferrisma ${BATCH_SHARP.versions.ferrisma} (${BATCH_SHARP.commit}) vs. Sharp ${BATCH_SHARP.versions.sharp} (libvips ${BATCH_SHARP.versions.libvips})`}
+            revision={`Ferrisma ${BATCH_SHARP.versions.ferrisma} (${BATCH_SHARP.commit}), Sharp ${BATCH_SHARP.versions.sharp}, @napi-rs/image ${BATCH_SHARP.versions.napiRsImage ?? "1.16.1"}, Rust DIY ${BATCH_SHARP.versions.rustDiy ?? "image-0.25+fir-5.1"}, magick-wasm ${BATCH_SHARP.versions.magickWasm ?? "0.0.47"}`}
             more={[
               {
                 label: "Workload",
@@ -298,7 +299,7 @@ function BatchExplorer() {
           </MonoMeasured>
         }
         after={
-          <MonoTableView summary="Show every measured configuration for this scenario and platform">
+          <MonoTableView summary="Show every measured configuration (wall time, throughput, latency, output size, Peak RSS)">
             <div className="fx-table-wrap fx-flush">
               <table className="mono-table fx-speed">
                 <thead>
@@ -359,19 +360,20 @@ export default function VsSharp() {
       <section className="mono-opening fx-explainer-opening" aria-labelledby="fx-vs-title">
         <p className="mono-kicker">Ferrisma · Comparison</p>
         <h1 id="fx-vs-title">
-          Ferrisma and Sharp
+          Ferrisma vs. Sharp &amp; alternatives
           <span className="mono-second">
-            When to reach for each, and how they measure across batch workloads
+            Measured against Sharp (libvips), @napi-rs/image, a DIY Rust stack, and ImageMagick 7
           </span>
         </h1>
         <p className="mono-standfirst">
-          Sharp, powered by libvips, is the mature workhorse for image processing in Node.js.
-          Ferrisma takes a different bet: an all-Rust pipeline with owned codecs, strict color
-          contracts, linear-light resizing by default, and single-decode multi-output recipes.
+          Sharp (libvips) is the mature Node.js incumbent, <code>@napi-rs/image</code> is its most
+          popular Rust N-API challenger, hand-rolling <code>image</code> +{" "}
+          <code>fast_image_resize</code> is the usual Rust alternative, and ImageMagick 7 remains
+          the Swiss-Army knife. Here is where each one shines—and where Ferrisma pulls ahead.
         </p>
         <nav className="fx-contents" aria-label="On this page">
           <a href="#when">When to choose which</a>
-          <a href="#batch">Batch benchmarks</a>
+          <a href="#batch">5-engine benchmarks</a>
           <a href="#fairness">Fairness &amp; caveats</a>
           <a href="#features">Feature matrix</a>
           <a href="#single-photo">Single-photo AVIF race</a>
@@ -382,7 +384,7 @@ export default function VsSharp() {
 
       <MonoSection
         id="when"
-        title="When Ferrisma, and when Sharp."
+        title="When Ferrisma, and when an alternative."
         standfirst="Different toolchains and different defaults fit different jobs. Start with the trade-offs before looking at a single chart."
       >
         <div className="fx-ledger">
@@ -391,12 +393,14 @@ export default function VsSharp() {
             <ul>
               <li>
                 You build in Rust—or want a single self-contained binary with{" "}
-                <strong>zero C/C++ compilers, CMake, NASM, or system libvips</strong> dependencies.
+                <strong>zero C/C++ compilers, CMake, NASM, or system libvips</strong> dependencies
+                (even the Rust DIY stack needed a C compiler for <code>libwebp-sys</code> and NASM
+                for <code>rav1e</code> on x86-64).
               </li>
               <li>
-                Your pipeline fans each uploaded photograph out to multiple crops, responsive
-                widths, and formats (<code>Recipe</code> decodes once and reuses shared resized
-                intermediates).
+                Your pipeline fans each uploaded photo out to multiple crops, responsive widths, and
+                formats (<code>Recipe</code> decodes once and reuses shared resized intermediates at
+                a fraction of the memory).
               </li>
               <li>
                 You want <strong>linear-light resizing by default</strong>, fail-closed color
@@ -404,29 +408,32 @@ export default function VsSharp() {
                 naming everything left out.
               </li>
               <li>
-                Memory ceilings and AVIF or multi-output throughput matter on constrained workers
-                and containers.
+                Predictable, low peak memory matters—in the 5-engine batch runs below, Ferrisma
+                holds the lowest peak RSS in every scenario across all three platforms.
               </li>
             </ul>
           </div>
           <div>
-            <h3>Reach for Sharp (libvips) when…</h3>
+            <h3>Reach for Sharp or another engine when…</h3>
             <ul>
               <li>
                 You need formats beyond still JPEG, PNG, WebP, AVIF, and JPEG XL—including{" "}
-                <strong>GIF, TIFF, HEIF, SVG, PDF, or animated WebP/GIF</strong>.
+                <strong>GIF, TIFF, HEIF, SVG, PDF, or animated WebP/GIF</strong> (Sharp /
+                ImageMagick).
               </li>
               <li>
                 You need general image editing and filtering (blur, median, convolution kernels,
                 modulate/tint, SVG/text overlays, or Deep Zoom tile pyramids).
               </li>
               <li>
-                You want a battle-tested Node.js production library today. Ferrisma is pre-1.0, and
-                its Node.js N-API binding is experimental.
+                You want a battle-tested Node.js production library today: Sharp (<code>0.35.x</code>
+                ) and <code>@napi-rs/image</code> (<code>1.x</code>) are mature on npm, whereas
+                Ferrisma is pre-1.0 and its Node.js N-API binding is still experimental.
               </li>
               <li>
-                Gamma-encoded resizing with JPEG <code>fastShrinkOnLoad</code> is acceptable and
-                your main workload is single-output WebP or JPEG bulk resizing.
+                Gamma-encoded resizing without ICC conversion is acceptable and your primary load is
+                single-output WebP downscaling (<code>@napi-rs/image</code> and Sharp defaults trade
+                color accuracy for speed there).
               </li>
             </ul>
           </div>
@@ -437,8 +444,8 @@ export default function VsSharp() {
 
       <MonoSection
         id="batch"
-        title="Batch and responsive fan-out throughput."
-        standfirst="Four real-world workloads run interleaved on the same GitHub Actions runners across Linux x86-64, Linux ARM64, and macOS ARM64."
+        title="Five engines, four workloads, three platforms."
+        standfirst="Ferrisma (Rust & Node N-API), Sharp (linear parity & defaults), @napi-rs/image, a linear-light Rust DIY stack, and multi-worker ImageMagick 7 run interleaved inside the same CI job."
       >
         <MonoWide>
           <BatchExplorer />
@@ -446,27 +453,29 @@ export default function VsSharp() {
         <MonoPassage
           note={{
             side: "right",
-            term: "Interleaved runs",
+            term: "Memory under fan-out",
             children:
-              "GitHub runners vary across days, so every round alternates Ferrisma Rust, Ferrisma Node, and Sharp in forward and reverse order inside the same job.",
+              "On 4× 24–60 MP responsive fan-out, Ferrisma stays at ~450–470 MiB RSS across all three platforms, whereas Sharp parity peaks at 3.1–3.8 GiB and @napi-rs/image spikes to 9.9–10.2 GiB on Linux (and thrashes to 65.6 s on the smaller macOS VM).",
           }}
         >
           <p>
-            The gap depends strongly on the workload. On <strong>responsive fan-out</strong> (four
-            24–60 MP photographs expanded into 40 WebP and AVIF files), Ferrisma's{" "}
-            <code>Recipe</code> engine decodes each input once and reuses 20 resized intermediates
-            across formats—finishing several times sooner than Sharp at a fraction of the peak RSS.
-            On <strong>AVIF thumbnails</strong>, Ferrisma leads on both wall time and memory; note
-            however that each tool keeps its own AVIF encoder effort, and Sharp's{" "}
-            <code>effort=4</code> emits smaller AVIF files in that scenario.
+            On <strong>responsive fan-out</strong> (four 24–60 MP photographs expanded into 40 WebP
+            and AVIF outputs), Ferrisma's single-decode <code>Recipe</code> engine leads every
+            competitor on every platform by <strong>3.2× to 19.3×</strong> while using{" "}
+            <strong>3× to 22× less memory</strong>: 3.8×–4.3× ahead of the hand-rolled Rust DIY
+            stack (even though Rust DIY also decodes once and reuses intermediates), 4.2×–4.7× ahead
+            of Sharp linear parity, 3.2×–4.0× ahead of <code>@napi-rs/image</code> on Linux (19.3×
+            on macOS under memory pressure), and 8.8×–11.2× ahead of multi-worker ImageMagick 7.
           </p>
           <p>
-            On <strong>WebP thumbnails</strong>, Ferrisma leads Sharp's linear-light parity track on
-            all three platforms at roughly a fifth to an eighth of the peak RSS. On{" "}
-            <strong>1200 px bulk WebP resizing</strong>, linear-light parity wall times are close—and
-            Sharp's default gamma-space track runs faster on x86-64 and macOS by skipping linear
-            color conversion and enabling JPEG <code>fastShrinkOnLoad</code>. Across Linux runners,
-            Ferrisma's experimental Node.js N-API binding tracks native Rust closely.
+            On <strong>AVIF thumbnails</strong>, Ferrisma beats Sharp parity by 3.7×–4.9×, the Rust
+            DIY <code>ravif</code> stack by 5.6×–7.1×, and ImageMagick 7 by 3.8×–4.5×.{" "}
+            <code>@napi-rs/image</code> is the closest contender on single-output wall time (and
+            edges ahead on <strong>1200 px bulk WebP resizing</strong> at 0.79×–0.93× wall time by
+            skipping linear-light conversion and ICC transforms), while still requiring{" "}
+            <strong>8× to 11× more peak RSS</strong> than Ferrisma Rust (624–887 MiB vs. 56–85 MiB).
+            Across Linux runners, Ferrisma's experimental Node.js N-API binding tracks native Rust
+            virtually 1:1 (0.98×–1.00× wall time).
           </p>
         </MonoPassage>
       </MonoSection>
@@ -475,8 +484,8 @@ export default function VsSharp() {
 
       <MonoSection
         id="fairness"
-        title="Why we show two Sharp tracks—and what to watch for."
-        standfirst="Comparing a linear-light pipeline against a gamma-space default compares different pictures. Both tracks stay visible so nothing is hidden."
+        title="Fairness tracks and honest caveats."
+        standfirst="No engine is handicapped with a strawman setup, and every semantic difference is labeled directly next to the numbers."
       >
         <MonoTerms
           columns={2}
@@ -484,32 +493,43 @@ export default function VsSharp() {
           className="fx-terms"
           items={[
             {
-              term: "Sharp (linear parity)",
+              term: "Sharp (linear parity vs. defaults)",
               description:
-                'Configures Sharp with autoOrient(), pipelineColourspace("scrgb"), Lanczos3, fastShrinkOnLoad: false, and a two-step ICC conversion on ICC-tagged inputs to avoid Sharp\'s scrgb + embedded-ICC black-output bug without dropping profiles.',
+                'Parity enables autoOrient(), pipelineColourspace("scrgb"), Lanczos3, fastShrinkOnLoad: false, and two-step ICC conversion to avoid Sharp\'s scrgb + embedded-ICC black-output bug. Defaults shows Sharp out of the box (gamma resize + fastShrinkOnLoad; up to 36 SSIMULACRA 2 points lower on high-contrast detail in our M2 study).',
             },
             {
-              term: "Sharp (defaults)",
+              term: "@napi-rs/image (gamma)",
               description:
-                "Sharp's idiomatic out-of-the-box settings: gamma-encoded sRGB resize and JPEG fastShrinkOnLoad. Faster on WebP resizes, but high-contrast detail darkens (up to 36 SSIMULACRA 2 points lower on kodim03 in our M2 study).",
+                "Runs @napi-rs/image's fastest SIMD path (fastResize with Lanczos3, libwebp, and rav1e). It resizes in gamma-encoded sRGB without ICC conversion and has no .clone() or Recipe API, so fan-out runs one Transformer per output.",
             },
             {
-              term: "AVIF encoder effort & file size",
+              term: "Rust DIY (image + fast_image_resize)",
               description:
-                "The batch suite keeps each tool's default AVIF speed/effort (Ferrisma q=60/speed 6 vs. Sharp q=50/effort 4). Sharp produces smaller AVIF bytes in thumb-avif and responsive-fanout while spending more CPU time—every output size is listed in the table above.",
+                "A clean, idiomatic standalone Rust binary combining image 0.25, avif-decode 3.0, moxcms 0.9, fast_image_resize 5.5 (SIMD Lanczos3 with linear-light sRGB LUT mapper), webp 0.3, ravif 0.11, and rayon—with single decode and shared resized intermediates on fan-out. Note that it still requires a C compiler (libwebp-sys) and NASM (rav1e on x86-64).",
             },
             {
-              term: "Dimension parity verified",
+              term: "ImageMagick 7 (magick-wasm)",
               description:
-                "Every timed run checks that Ferrisma Rust, Ferrisma Node, and Sharp emit identical pixel dimensions for every single image and fan-out target, with zero failed items.",
+                "Runs the pinned official ImageMagick 7 WASM package across Node.js worker_threads (one worker per logical CPU), using linear-light ColorSpace.RGB Lanczos resizing and single-decode .clone() on fan-out. WASM overhead contributes to its slower wall times relative to native C/Rust.",
+            },
+            {
+              term: "AVIF encoders & output sizes",
+              description:
+                "Ferrisma and Sharp encode AVIF with libaom (Ferrisma q=60/speed 6 vs. Sharp q=50/effort 4); @napi-rs/image and Rust DIY use rav1e/ravif (q=60/speed 6); magick-wasm uses libheif/aom (q=60). Sharp's effort=4 produces smaller AVIF bytes at higher CPU cost—every total output size is shown in the tables.",
+            },
+            {
+              term: "100% dimension parity verified",
+              description:
+                "Every engine and every scenario on all three platforms passed automated pixel-dimension verification against Ferrisma (0 failures and 0 mismatches across 200 outputs per platform).",
             },
           ]}
         />
         <p className="fx-section-link">
           <a href={blob("docs/benchmarks/batch-sharp-suite.md")}>Batch suite methodology</a>
           <a href={blob(BATCH_SHARP.recordPath)}>
-            Full {BATCH_SHARP.measuredDate} batch record
+            Full {BATCH_SHARP.measuredDate} 5-engine record
           </a>
+          <a href={blob("scripts/bench/rust-diy-bench/src/main.rs")}>Rust DIY comparator source</a>
           <a href={blob("docs/benchmarks/M2-sharp-comparison.md")}>
             Gamma vs. scRGB study (M2)
           </a>
@@ -520,12 +540,12 @@ export default function VsSharp() {
 
       <MonoSection
         id="features"
-        title="Feature and contract comparison."
-        standfirst="Where Ferrisma is stricter or self-contained, and where Sharp covers far more ground."
+        title="Five-way feature and contract matrix."
+        standfirst="Where Ferrisma is stricter or self-contained, and where Sharp, @napi-rs/image, a DIY Rust stack, or ImageMagick cover more ground."
       >
         <MonoWide>
           <MonoComparisonTable
-            caption="Capabilities and defaults of Ferrisma and Sharp (libvips). Rows where Sharp currently covers more are marked neutrally."
+            caption="Capabilities, toolchain requirements, and defaults across Ferrisma and four alternatives. Rows where alternatives cover more are marked neutrally."
             subject="Area"
             contenders={CONTENDERS}
             rows={FEATURE_ROWS}
@@ -534,8 +554,10 @@ export default function VsSharp() {
         <MonoCaption>
           Ferrisma's supported inputs, refusals, and Cargo feature tiers are verified against real
           fixtures in the <a href={path("guide/supported-matrix")}>supported matrix</a>. Sharp
-          capabilities reflect Sharp {BATCH_SHARP.versions.sharp} with its standard prebuilt libvips{" "}
-          {BATCH_SHARP.versions.libvips} binaries.
+          capabilities reflect Sharp {BATCH_SHARP.versions.sharp} with prebuilt libvips{" "}
+          {BATCH_SHARP.versions.libvips}; <code>@napi-rs/image</code> reflects{" "}
+          {BATCH_SHARP.versions.napiRsImage ?? "1.16.1"}; ImageMagick reflects{" "}
+          <code>@imagemagick/magick-wasm</code> {BATCH_SHARP.versions.magickWasm ?? "0.0.47"}.
         </MonoCaption>
       </MonoSection>
 
@@ -579,7 +601,7 @@ export default function VsSharp() {
         links={
           <>
             <a href={path("how-it-is-built")}>How Ferrisma is built</a>
-            <a href={blob(BATCH_SHARP.recordPath)}>Batch benchmark record</a>
+            <a href={blob(BATCH_SHARP.recordPath)}>5-engine benchmark record</a>
             <a href={REPOSITORY}>GitHub repository</a>
           </>
         }
