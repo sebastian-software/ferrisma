@@ -5,7 +5,7 @@ import {
   MonoRaceChart,
   MonoSegmented,
 } from "ferramenta-family/monografie";
-import { RACE, RACE_RECORD, SPEED, SPEED_RECORD, SPEED_SUMMARY } from "../ferrisma";
+import { path, RACE, RACE_RECORD, SPEED, SPEED_RECORD, SPEED_SUMMARY } from "../ferrisma";
 
 type Dialog = "figures" | "method" | "originals";
 const HOW: Record<string, string> = {
@@ -174,6 +174,9 @@ export function Race() {
             {button("figures", "All figures")}
             {button("method", "How this was measured")}
             {button("originals", "Rust ports against C")}
+            <a className={monoGhostButton} href={path("vs-sharp")}>
+              Batch &amp; feature comparison
+            </a>
           </>
         }
         reportLink={<a href={RACE_RECORD.href}>Benchmark record&nbsp;→</a>}
