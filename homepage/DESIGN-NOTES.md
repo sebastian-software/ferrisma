@@ -18,8 +18,7 @@ checks, installation, and the light closing band with the codec authors.
 - The full-width landscape between the layers and the workbench is one of the
   recipe's files. It separates two heavy panels.
 - Every aside about a port links the record that proves it.
-- Site CSS holds only the specimens (`fx-`). One rule keeps the Copy button in the
-  shared install bar on one line; drop it when the package does.
+- Site CSS holds only the specimens (`fx-`).
 
 # The responsive photo edition
 

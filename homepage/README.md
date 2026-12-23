@@ -3,7 +3,7 @@
 The Ardo site takes its header, footer, search, documentation layout, and
 Ferrisma identity assets from the Ferramenta family's Monografie package, pinned
 in `package.json` to a commit of Ferramenta's `main` that carries the Foundry
-Edition (`fda269ea0d1c904b9a7c1914774b4a411ff2d5a3`). The root README frame keeps
+Edition (`ddf9da4e56e718fcb0f444c401c884c2b6c1d56d`). The root README frame keeps
 its own pin in `mdtheme.yaml`. The
 original render recipes and their provenance remain in [artwork/](artwork/README.md).
 

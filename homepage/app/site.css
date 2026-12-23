@@ -94,10 +94,6 @@
 .fx-table-wrap.fx-flush {
   margin: 0;
 }
-/* A long command wraps in the hero's install bar; its Copy button must not. */
-.mono-banner-pitch button {
-  flex: none;
-}
 .fx-provenance ul {
   margin: 14px 0;
   padding-left: 1.1rem;
