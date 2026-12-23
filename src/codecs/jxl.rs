@@ -15,7 +15,8 @@ use crate::geometry::{Rect, Size};
 use crate::memory::MemoryBudget;
 use ferrisma_jxl_decoder::{
     ColorSpace, EncodedColor, ImageInfo, Primaries, Region, Transfer, TransferFunction, WhitePoint,
-    decode_into_with_threads, decode_region_into_with_threads, inspect,
+    can_render_linear_srgb, decode_into_with_threads, decode_linear_srgb_region_into,
+    decode_region_into_with_threads, encode_srgb_row, inspect,
 };
 
 pub(crate) struct JxlSource<'a> {
@@ -30,6 +31,7 @@ pub(crate) struct JxlSource<'a> {
     has_extra_exif: bool,
     has_extra_xmp: bool,
     decode_threads: usize,
+    linear_srgb: bool,
 }
 
 impl<'a> JxlSource<'a> {
@@ -117,6 +119,7 @@ impl<'a> JxlSource<'a> {
             has_extra_exif: container.has_extra_exif,
             has_extra_xmp: container.has_extra_xmp,
             decode_threads: 1,
+            linear_srgb: false,
         })
     }
 }
@@ -382,6 +385,12 @@ impl DecodeSource for JxlSource<'_> {
         self.decode_threads = threads.max(1);
     }
 
+    fn emit_linear_srgb(&mut self) -> Result<Option<crate::decoder::EncodeSrgbRow>, Error> {
+        self.linear_srgb = can_render_linear_srgb(self.bytes, &self.image, self.max_pixels)
+            .map_err(map_decode_error)?;
+        Ok(self.linear_srgb.then_some(encode_srgb_row))
+    }
+
     fn read_region(
         &mut self,
         region: Rect,
@@ -406,7 +415,16 @@ impl DecodeSource for JxlSource<'_> {
             .region_sample_count(wanted)
             .map_err(map_decode_error)?;
         let mut retained = budget.allocate_typed::<f32>(samples)?;
-        if full_frame {
+        if self.linear_srgb {
+            decode_linear_srgb_region_into(
+                self.bytes,
+                &self.image,
+                wanted,
+                retained.as_mut_slice(),
+                self.max_pixels,
+                self.decode_threads,
+            )
+        } else if full_frame {
             decode_into_with_threads(
                 self.bytes,
                 &self.image,

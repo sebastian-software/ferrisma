@@ -23,6 +23,7 @@ use jxl::jxl::decode::{
     JxlDecoderStatus as Status, JxlFrameLimitError,
 };
 use jxl::jxl::memory_manager::JxlMemoryManager;
+use jxl::jxl::render_pipeline::stage_from_linear::srgb_from_linear_row;
 use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
 use jxl::threads::thread_parallel_runner::{LazyThreadParallelRunner, RunnerError};
 use std::alloc::{Layout, alloc, dealloc};
@@ -272,6 +273,10 @@ pub struct ImageInfo {
     /// renders into linear sRGB then), so this is the only evidence of the
     /// embedded profile.
     pub original_icc: bool,
+    /// The codestream codes its color in XYB (lossy `VarDCT` as `cjxl` writes
+    /// it), which the decoder renders through linear light, and not in the
+    /// original color encoding (`uses_original_profile`, lossless).
+    pub xyb_encoded: bool,
     /// Bits per color sample in the codestream header.
     pub bits_per_sample: u32,
     /// Bits per alpha sample; 0 without alpha.
@@ -419,6 +424,31 @@ impl ImageInfo {
             .and_then(|w| w.checked_mul(region.height as usize))
             .and_then(|n| n.checked_mul(self.channels as usize))
             .ok_or(Error::BufferSize)
+    }
+
+    /// Whether this image's color admits linear output
+    /// ([`can_render_linear_srgb`] also reads its frame headers): XYB color
+    /// with a plain sRGB enum DATA encoding (gray included), where linear
+    /// output only leaves out libjxl's last step, the sRGB transfer function.
+    ///
+    /// Images in their original encoding are excluded: their samples are the
+    /// sRGB codes themselves, and libjxl would need a color management system
+    /// to convert them. So is associated alpha, which libjxl divides out in
+    /// the output encoding, so that linear output would be another picture.
+    #[must_use]
+    pub fn renders_linear_srgb(&self) -> bool {
+        self.xyb_encoded
+            && !self.original_icc
+            && !self.alpha_premultiplied
+            && self.data_encoding.is_some_and(|encoding| {
+                encoding.white_point == WhitePoint::D65
+                    && encoding.transfer == TransferFunction::Srgb
+                    && match encoding.color_space {
+                        ColorSpace::Rgb => encoding.primaries == Primaries::Srgb,
+                        ColorSpace::Gray => true,
+                        ColorSpace::Xyb | ColorSpace::Unknown => false,
+                    }
+            })
     }
 
     fn format(&self) -> JxlPixelFormat {
@@ -762,6 +792,11 @@ fn decode_memory_caps(declared_pixels: u64, max_pixels: u64, threads: usize) -> 
     (in_use_cap, total_cap)
 }
 
+/// The events of [`inspect`] and of a decode.
+const DECODE_EVENTS: i32 =
+    (Status::BASIC_INFO.0 | Status::COLOR_ENCODING.0 | Status::FRAME.0 | Status::FULL_IMAGE.0)
+        as i32;
+
 /// Derive `(in_use_cap, total_cap)` for header-only `inspect` (basic info and
 /// DATA ICC up to 16 MiB, with no pixel frames decoded).
 fn inspect_memory_caps() -> (u64, u64) {
@@ -855,7 +890,28 @@ impl<'a> Decoder<'a> {
         // Keep the codestream's original orientation tag during header
         // inspection so `ImageInfo::codestream_orientation` records it;
         // `Decoder::info` still returns upright `width`/`height` for callers.
-        Self::new_bounded(input, 1, in_use_cap, total_cap, None, true)
+        Self::new_bounded(input, 1, in_use_cap, total_cap, None, DECODE_EVENTS, true)
+    }
+
+    /// Without a FULL_IMAGE subscription the decoder skips the sections of
+    /// hidden frames and stops at the visible frame's header. The caps are
+    /// those of a decode, so that reading the headers fails only where the
+    /// decode would.
+    fn new_for_frame_headers(
+        input: &'a [u8],
+        declared_pixels: u64,
+        max_pixels: u64,
+    ) -> Result<Self, Error> {
+        let (in_use_cap, total_cap) = decode_memory_caps(declared_pixels, max_pixels, 1);
+        Self::new_bounded(
+            input,
+            1,
+            in_use_cap,
+            total_cap,
+            Some(frame_limits(max_pixels)),
+            Status::FRAME.0 as i32,
+            false,
+        )
     }
 
     fn new_for_decode(
@@ -871,6 +927,7 @@ impl<'a> Decoder<'a> {
             in_use_cap,
             total_cap,
             Some(frame_limits(max_pixels)),
+            DECODE_EVENTS,
             false,
         )
     }
@@ -881,6 +938,7 @@ impl<'a> Decoder<'a> {
         in_use_cap: u64,
         total_cap: u64,
         limits: Option<JxlDecoderFrameLimits>,
+        events: i32,
         keep_orientation: bool,
     ) -> Result<Self, Error> {
         // Declared first so on any early `?` before `Decoder` is built,
@@ -929,10 +987,6 @@ impl<'a> Decoder<'a> {
         {
             return Err(decoder.decode_error());
         }
-        let events = (Status::BASIC_INFO.0
-            | Status::COLOR_ENCODING.0
-            | Status::FRAME.0
-            | Status::FULL_IMAGE.0) as i32;
         if api::jxl_decoder_subscribe_events(decoder.get(), events) != Status::SUCCESS {
             return Err(decoder.decode_error());
         }
@@ -1087,6 +1141,7 @@ impl<'a> Decoder<'a> {
             data_transfer: None,
             data_encoding: None,
             original_icc: false,
+            xyb_encoded: basic.uses_original_profile == 0,
             bits_per_sample: basic.bits_per_sample,
             alpha_bits: basic.alpha_bits,
             have_preview: basic.have_preview != 0,
@@ -1103,6 +1158,21 @@ impl<'a> Decoder<'a> {
         (api::jxl_decoder_get_color_as_encoded_profile(self.get(), target, Some(&mut encoding))
             == Status::SUCCESS)
             .then_some(encoding)
+    }
+
+    /// Ask for linear sRGB samples (`JxlDecoderSetPreferredColorProfile`), in
+    /// the DATA encoding's own color space (RGB or gray).
+    fn prefer_linear_srgb(&mut self) -> Result<(), Error> {
+        let mut encoding = self
+            .encoded(JxlColorProfileTarget::DATA)
+            .ok_or(Error::Decode)?;
+        encoding.transfer_function = RawTransfer::LINEAR;
+        if api::jxl_decoder_set_preferred_color_profile(self.get(), Some(&encoding))
+            != Status::SUCCESS
+        {
+            return Err(self.decode_error());
+        }
+        Ok(())
     }
 
     fn data_icc(&mut self) -> Result<Vec<u8>, Error> {
@@ -1193,6 +1263,127 @@ pub fn decode_into_with_threads(
     max_pixels: u64,
     threads: usize,
 ) -> Result<(), Error> {
+    decode_full_into(
+        input,
+        expected,
+        output,
+        max_pixels,
+        threads,
+        EmittedColor::Encoded,
+    )
+}
+
+/// The color encoding a decode emits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EmittedColor {
+    /// The DATA encoding that [`inspect`] reports.
+    Encoded,
+    /// Linear light with the DATA encoding's color space and primaries.
+    LinearSrgb,
+}
+
+/// Whether [`decode_linear_srgb_region_into`] can render `input`: an image
+/// that [`ImageInfo::renders_linear_srgb`] admits and none of whose frames is
+/// blended over other layers. libjxl blends in the original encoding, also
+/// for a hidden frame that a later one replaces, and refuses such a frame
+/// under any other output encoding.
+///
+/// Reads the headers only, up to the visible frame.
+///
+/// # Errors
+/// The error of a decode of `input` that fails at the same header: `false`
+/// always means an image whose headers were read.
+pub fn can_render_linear_srgb(
+    input: &[u8],
+    expected: &ImageInfo,
+    max_pixels: u64,
+) -> Result<bool, Error> {
+    if !expected.renders_linear_srgb() {
+        return Ok(false);
+    }
+    let declared_pixels = u64::from(expected.width) * u64::from(expected.height);
+    let mut decoder = Decoder::new_for_frame_headers(input, declared_pixels, max_pixels)?;
+    match decoder.next() {
+        Status::FRAME => Ok(!api::jxl_decoder_frames_need_blending(decoder.get_ref())),
+        Status::ERROR => Err(decoder.decode_error()),
+        _ => Err(Error::Decode),
+    }
+}
+
+/// Reconstruct `region` as linear sRGB samples, without the round trip
+/// through the sRGB transfer function that [`decode_region_into_with_threads`]
+/// followed by a caller working in linear light would make. Alpha is
+/// unchanged. [`encode_srgb_row`] turns the samples into the ones the other
+/// decode functions return.
+///
+/// # Errors
+/// As for [`decode_region_into_with_threads`]; [`Error::Unsupported`] for an
+/// image that [`can_render_linear_srgb`] does not admit.
+pub fn decode_linear_srgb_region_into(
+    input: &[u8],
+    expected: &ImageInfo,
+    region: Region,
+    output: &mut [f32],
+    max_pixels: u64,
+    threads: usize,
+) -> Result<(), Error> {
+    if !expected.renders_linear_srgb() {
+        return Err(Error::Unsupported);
+    }
+    let color = EmittedColor::LinearSrgb;
+    if region == Region::full(expected) {
+        return decode_full_into(input, expected, output, max_pixels, threads, color);
+    }
+    decode_region_into_inner(
+        input,
+        expected,
+        region,
+        output,
+        max_pixels,
+        threads,
+        color,
+        #[cfg(test)]
+        false,
+    )
+}
+
+/// Apply the step that [`decode_linear_srgb_region_into`] leaves out to
+/// interleaved samples of `channels` channels, in place: the result is bit
+/// for bit what [`decode_region_into_with_threads`] returns. An even channel
+/// count ends in alpha, which stays.
+///
+/// # Panics
+/// If `channels` is zero.
+pub fn encode_srgb_row(samples: &mut [f32], channels: usize) {
+    const CHUNK_PIXELS: usize = 64;
+    if !channels.is_multiple_of(2) {
+        srgb_from_linear_row(samples);
+        return;
+    }
+    let color = channels - 1;
+    let mut packed = [0.0f32; CHUNK_PIXELS];
+    for chunk in samples.chunks_mut(CHUNK_PIXELS * channels) {
+        for channel in 0..color {
+            let pixels = chunk.len() / channels;
+            for (packed, pixel) in packed.iter_mut().zip(chunk.chunks_exact(channels)) {
+                *packed = pixel[channel];
+            }
+            srgb_from_linear_row(&mut packed[..pixels]);
+            for (packed, pixel) in packed.iter().zip(chunk.chunks_exact_mut(channels)) {
+                pixel[channel] = *packed;
+            }
+        }
+    }
+}
+
+fn decode_full_into(
+    input: &[u8],
+    expected: &ImageInfo,
+    output: &mut [f32],
+    max_pixels: u64,
+    threads: usize,
+    color: EmittedColor,
+) -> Result<(), Error> {
     if output.len() != expected.sample_count()? {
         return Err(Error::BufferSize);
     }
@@ -1201,6 +1392,7 @@ pub fn decode_into_with_threads(
         expected,
         max_pixels,
         threads,
+        color,
         &mut |decoder, format| {
             let mut bytes = 0;
             if api::jxl_decoder_image_out_buffer_size(decoder, Some(format), Some(&mut bytes))
@@ -1302,11 +1494,13 @@ pub fn decode_region_into_with_threads(
         output,
         max_pixels,
         threads,
+        EmittedColor::Encoded,
         #[cfg(test)]
         false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_region_into_inner(
     input: &[u8],
     expected: &ImageInfo,
@@ -1314,6 +1508,7 @@ fn decode_region_into_inner(
     output: &mut [f32],
     max_pixels: u64,
     threads: usize,
+    color: EmittedColor,
     #[cfg(test)] inject_panic: bool,
 ) -> Result<(), Error> {
     if output.len() != expected.region_sample_count(region)? {
@@ -1346,6 +1541,7 @@ fn decode_region_into_inner(
         expected,
         max_pixels,
         threads,
+        color,
         &mut |decoder, format| {
             // SAFETY: See the callback contract above: `opaque` points to
             // `sink`, which outlives the decoder (and its parallel runner)
@@ -1495,6 +1691,7 @@ fn drive(
     expected: &ImageInfo,
     max_pixels: u64,
     threads: usize,
+    output_color: EmittedColor,
     register: &mut dyn FnMut(&mut JxlDecoder, &JxlPixelFormat) -> Result<(), Error>,
     poll: &dyn Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -1531,6 +1728,11 @@ fn drive(
                 if !checked || icc != expected.rendered_icc {
                     break Err(Error::Decode);
                 }
+                if output_color == EmittedColor::LinearSrgb
+                    && let Err(err) = decoder.prefer_linear_srgb()
+                {
+                    break Err(err);
+                }
                 color = true;
             }
             Status::FRAME => {
@@ -1539,6 +1741,11 @@ fn drive(
                 }
                 if let Err(err) = decoder.check_frame_header(max_pixels) {
                     break Err(err);
+                }
+                if output_color == EmittedColor::LinearSrgb
+                    && api::jxl_decoder_frames_need_blending(decoder.get_ref())
+                {
+                    break Err(Error::Unsupported);
                 }
             }
             Status::NEED_IMAGE_OUT_BUFFER => {
@@ -1555,7 +1762,18 @@ fn drive(
             }
             Status::FULL_IMAGE => full = true,
             Status::SUCCESS if full => break Ok(()),
-            Status::ERROR => break Err(decoder.decode_error()),
+            Status::ERROR => {
+                break Err(match decoder.decode_error() {
+                    // A hidden blended frame fails before a FRAME event.
+                    Error::Decode
+                        if output_color == EmittedColor::LinearSrgb
+                            && api::jxl_decoder_frames_need_blending(decoder.get_ref()) =>
+                    {
+                        Error::Unsupported
+                    }
+                    err => err,
+                });
+            }
             Status::NEED_MORE_INPUT | Status::SUCCESS => break Err(Error::Decode),
             _ => break Err(Error::Unsupported),
         }
@@ -1572,6 +1790,7 @@ mod tests {
         Region, RunnerError, Transfer, decode_into, decode_into_with_threads, decode_region_into,
         decode_region_into_inner, decode_region_into_with_threads, inspect,
     };
+    use jxl::jxl::frame_header::BlendMode;
 
     const SAMPLE: &[u8] = include_bytes!("../../../tests/fixtures/sample.jxl");
     const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
@@ -1746,6 +1965,7 @@ mod tests {
                     &mut output,
                     1 << 24,
                     threads,
+                    super::EmittedColor::Encoded,
                     true,
                 );
                 assert_eq!(result, Err(Error::Decode), "{name} threads={threads}");
@@ -2005,13 +2225,6 @@ mod tests {
         lossless: bool,
         modular_group_size: Option<i64>,
     ) -> Vec<u8> {
-        use jxl::jxl::codestream_header::JxlBasicInfo;
-        use jxl::jxl::color_encoding::JxlColorEncoding;
-        use jxl::jxl::encode::{
-            self as enc_api, JxlEncoderFrameSettingId as Id, JxlEncoderStatus as EncStatus,
-        };
-        use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
-
         let mut pixels = vec![0u8; width as usize * height as usize * 3];
         for y in 0..height as usize {
             for x in 0..width as usize {
@@ -2021,6 +2234,33 @@ mod tests {
                 pixels[idx + 2] = ((x.wrapping_mul(13).wrapping_add(y * 17)) & 0xff) as u8;
             }
         }
+        encode_pixels(
+            &pixels,
+            super::JxlDataType::UINT8,
+            [width, height, 3, 8],
+            orientation,
+            lossless,
+            modular_group_size,
+        )
+    }
+
+    /// Encode interleaved sRGB samples of `data_type` in native byte order;
+    /// `[width, height, channels, bits]`, where the bits are the header's.
+    fn encode_pixels(
+        pixels: &[u8],
+        data_type: super::JxlDataType,
+        [width, height, channels, bits]: [u32; 4],
+        orientation: jxl::jxl::codestream_header::JxlOrientation,
+        lossless: bool,
+        modular_group_size: Option<i64>,
+    ) -> Vec<u8> {
+        use jxl::jxl::codestream_header::JxlBasicInfo;
+        use jxl::jxl::color_encoding::JxlColorEncoding;
+        use jxl::jxl::encode::{
+            self as enc_api, JxlEncoderFrameSettingId as Id, JxlEncoderStatus as EncStatus,
+        };
+        use jxl::jxl::types::{JxlEndianness, JxlPixelFormat};
+
         // SAFETY: Null memory manager selects the default allocator; destroyed
         // before returning.
         let enc_ptr = unsafe { enc_api::jxl_encoder_create(std::ptr::null()) };
@@ -2039,8 +2279,12 @@ mod tests {
         enc_api::jxl_encoder_init_basic_info(&mut basic);
         basic.xsize = width;
         basic.ysize = height;
-        basic.bits_per_sample = 8;
+        basic.bits_per_sample = bits;
         basic.num_color_channels = 3;
+        if channels == 4 {
+            basic.alpha_bits = bits;
+            basic.num_extra_channels = 1;
+        }
         basic.uses_original_profile = i32::from(lossless);
         basic.orientation = orientation;
         assert_eq!(
@@ -2092,13 +2336,13 @@ mod tests {
                 );
             }
             let format = JxlPixelFormat {
-                num_channels: 3,
-                data_type: JxlDataType::UINT8,
+                num_channels: channels,
+                data_type,
                 endianness: JxlEndianness::NATIVE,
                 align: 0,
             };
             assert_eq!(
-                enc_api::jxl_encoder_add_image_frame(settings, &format, Some(&pixels)),
+                enc_api::jxl_encoder_add_image_frame(settings, &format, Some(pixels)),
                 EncStatus::SUCCESS
             );
         }
@@ -2621,6 +2865,16 @@ mod tests {
     /// times as zero-duration layers (`is_last = false`, `duration = 0`)
     /// followed by one final visible frame (`is_last = true`).
     fn repeat_zero_duration_layers(single: &[u8], extra_zero_duration: usize) -> Vec<u8> {
+        layered(
+            single,
+            &vec![BlendMode::REPLACE; extra_zero_duration],
+            BlendMode::REPLACE,
+        )
+    }
+
+    /// Repeat the frame of `single` as hidden full-canvas layers, each blended
+    /// with its mode over the one below, under a visible one of mode `last`.
+    fn layered(single: &[u8], hidden: &[BlendMode], last: BlendMode) -> Vec<u8> {
         use jxl::jxl::dec_bit_reader::BitReader;
         use jxl::jxl::enc_bit_writer::BitWriter;
         use jxl::jxl::enc_fields::write_frame_header;
@@ -2663,32 +2917,336 @@ mod tests {
         let sections = &frame_bytes[reader.total_bits_consumed() / 8..];
         reader.close().unwrap();
 
-        let mut layer_fh = FrameHeader::new(Some(&meta));
-        layer_fh.encoding = fh.encoding;
-        layer_fh.flags = fh.flags;
-        layer_fh.color_transform = fh.color_transform;
-        layer_fh.loop_filter = fh.loop_filter.clone();
-        layer_fh.passes = fh.passes.clone();
-        layer_fh.is_last = false;
-        layer_fh.save_as_reference = 1;
-        let mut writer = BitWriter::new();
-        write_frame_header(&mut layer_fh, &mut writer, None).unwrap();
-        write_toc_permutation(&[], &mut writer, None).unwrap();
-        let toc_sizes: Vec<usize> = sizes.iter().map(|&s| s as usize).collect();
-        write_toc_sizes(&toc_sizes, &mut writer, None).unwrap();
-        writer.zero_pad_to_byte();
+        let write_layer = |mode: BlendMode, is_last: bool| {
+            let mut layer_fh = FrameHeader::new(Some(&meta));
+            layer_fh.encoding = fh.encoding;
+            layer_fh.flags = fh.flags;
+            layer_fh.color_transform = fh.color_transform;
+            layer_fh.loop_filter = fh.loop_filter.clone();
+            layer_fh.passes = fh.passes.clone();
+            layer_fh.is_last = is_last;
+            layer_fh.blending_info.mode = mode;
+            if mode != BlendMode::REPLACE {
+                layer_fh.blending_info.source = 1;
+            }
+            if !is_last {
+                layer_fh.save_as_reference = 1;
+            }
+            let mut writer = BitWriter::new();
+            write_frame_header(&mut layer_fh, &mut writer, None).unwrap();
+            write_toc_permutation(&[], &mut writer, None).unwrap();
+            let toc_sizes: Vec<usize> = sizes.iter().map(|&s| s as usize).collect();
+            write_toc_sizes(&toc_sizes, &mut writer, None).unwrap();
+            writer.zero_pad_to_byte();
 
-        let mut layer = Vec::new();
-        layer.extend_from_slice(writer.get_span());
-        layer.extend_from_slice(sections);
-
+            let mut layer = Vec::new();
+            layer.extend_from_slice(writer.get_span());
+            layer.extend_from_slice(sections);
+            layer
+        };
         let mut combined = Vec::new();
         combined.extend_from_slice(&single[..frame_offset]);
-        for _ in 0..extra_zero_duration {
-            combined.extend_from_slice(&layer);
+        for &mode in hidden {
+            combined.extend_from_slice(&write_layer(mode, false));
         }
-        combined.extend_from_slice(frame_bytes);
+        if last == BlendMode::REPLACE {
+            combined.extend_from_slice(frame_bytes);
+        } else {
+            combined.extend_from_slice(&write_layer(last, true));
+        }
         combined
+    }
+
+    fn eotf(encoded: f32) -> f64 {
+        let magnitude = f64::from(encoded.abs());
+        let linear = if magnitude <= 0.040_45 {
+            magnitude / 12.92
+        } else {
+            ((magnitude + 0.055) / 1.055).powf(2.4)
+        };
+        linear.copysign(f64::from(encoded))
+    }
+
+    /// Linear output is the encoded output without libjxl's sRGB transfer
+    /// function: decoding the encoded samples gives the same light within
+    /// that function's approximation error. Every orientation, region and
+    /// thread count gives the same samples.
+    #[test]
+    fn linear_output_is_the_encoded_output_without_the_transfer_function() {
+        use super::{can_render_linear_srgb, decode_linear_srgb_region_into, encode_srgb_row};
+        use jxl::jxl::codestream_header::JxlOrientation;
+        let bits = |samples: &[f32]| samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+        let mut worst = [0.0_f64; 2];
+        for bytes in [
+            encode_test_jxl(300, 260, JxlOrientation::IDENTITY, false, None),
+            encode_test_jxl(300, 260, JxlOrientation::ROTATE_90_CW, false, None),
+            std::fs::read(format!("{ROOT}tests/fixtures/jxl-deep/d12-37x19-a1-d1.jxl")).unwrap(),
+            std::fs::read(format!(
+                "{ROOT}tests/fixtures/jxl-deep/d10-2049x40-a0-d1.jxl"
+            ))
+            .unwrap(),
+        ] {
+            let info = inspect(&bytes, 1 << 24).unwrap();
+            assert!(info.xyb_encoded && can_render_linear_srgb(&bytes, &info, 1 << 24).unwrap());
+            let full = Region::full(&info);
+            let crop = rect(info.width / 3, info.height / 3, info.width / 2, 5);
+            let mut encoded = vec![f32::NAN; info.sample_count().unwrap()];
+            decode_into(&bytes, &info, &mut encoded, 1 << 24).unwrap();
+            let decode = |region: Region, threads| {
+                let mut out = vec![f32::NAN; info.region_sample_count(region).unwrap()];
+                assert_eq!(
+                    decode_linear_srgb_region_into(
+                        &bytes,
+                        &info,
+                        region,
+                        &mut out,
+                        1 << 24,
+                        threads
+                    ),
+                    Ok(())
+                );
+                out
+            };
+            let linear = decode(full, 1);
+            let channels = info.channels as usize;
+            for (encoded, linear) in encoded
+                .chunks_exact(channels)
+                .zip(linear.chunks_exact(channels))
+            {
+                for channel in 0..3 {
+                    // As a difference of sRGB codes, where the
+                    // approximation has a uniform bound.
+                    let light = eotf(encoded[channel]);
+                    let slope = if encoded[channel].abs() <= 0.040_45 {
+                        1.0 / 12.92
+                    } else {
+                        2.4 / 1.055
+                            * ((f64::from(encoded[channel].abs()) + 0.055) / 1.055).powf(1.4)
+                    };
+                    let error = (f64::from(linear[channel]) - light).abs() / slope;
+                    let extended = usize::from(encoded[channel].abs() > 1.0);
+                    worst[extended] = worst[extended].max(error);
+                }
+                assert_eq!(bits(&encoded[3..]), bits(&linear[3..]), "alpha");
+            }
+            assert_eq!(bits(&decode(full, 4)), bits(&linear));
+            let mut encoded_again = linear.clone();
+            for row in encoded_again.chunks_exact_mut(info.width as usize * channels) {
+                encode_srgb_row(row, channels);
+            }
+            assert_eq!(bits(&encoded_again), bits(&encoded));
+            let row = info.width as usize * channels;
+            let expected: Vec<f32> = (crop.y..crop.y + crop.height)
+                .flat_map(|y| {
+                    let start = y as usize * row + crop.x as usize * channels;
+                    linear[start..start + crop.width as usize * channels].to_vec()
+                })
+                .collect();
+            for threads in [1, 4] {
+                assert_eq!(bits(&decode(crop, threads)), bits(&expected));
+            }
+        }
+        eprintln!("largest difference in sRGB code values: {worst:?}");
+        // libjxl's rational approximation is within 5e-7 in [0, 1]; above 1
+        // its error grows with the value. An 8-bit code is 3.9e-3.
+        assert!(worst[0] < 5e-7 && worst[1] < 1e-5, "{worst:?}");
+    }
+
+    /// Images whose linear output would be another picture, or would need a
+    /// color management system, are not admitted.
+    #[test]
+    fn linear_output_is_admitted_for_plain_srgb_xyb_images_only() {
+        use super::{can_render_linear_srgb, decode_linear_srgb_region_into};
+        use jxl::jxl::codestream_header::JxlOrientation;
+        let lossless = encode_test_jxl(40, 30, JxlOrientation::IDENTITY, true, None);
+        let read = |path: &str| std::fs::read(format!("{ROOT}tests/fixtures/{path}")).unwrap();
+        for (name, bytes) in [
+            ("lossless", lossless),
+            ("p3", read("jxl-color/xyb-p3.jxl")),
+            ("pq", read("jxl-color/xyb-pq.jxl")),
+            ("icc", read("parity/rgb-p3-icc.jxl")),
+            ("linear", read("jxl-color/lossless-linear-srgb.jxl")),
+        ] {
+            let info = inspect(&bytes, 1 << 20).unwrap();
+            assert_eq!(
+                can_render_linear_srgb(&bytes, &info, 1 << 20),
+                Ok(false),
+                "{name}"
+            );
+            let mut out = vec![0f32; info.sample_count().unwrap()];
+            assert_eq!(
+                decode_linear_srgb_region_into(
+                    &bytes,
+                    &info,
+                    Region::full(&info),
+                    &mut out,
+                    1 << 20,
+                    1
+                ),
+                Err(Error::Unsupported),
+                "{name}"
+            );
+        }
+        let bytes = encode_test_jxl(40, 30, JxlOrientation::IDENTITY, false, None);
+        let mut associated = inspect(&bytes, 1 << 20).unwrap();
+        assert!(associated.renders_linear_srgb());
+        associated.alpha_premultiplied = true;
+        assert!(!associated.renders_linear_srgb());
+    }
+
+    fn native_bytes(samples: &[f32]) -> Vec<u8> {
+        samples.iter().flat_map(|s| s.to_ne_bytes()).collect()
+    }
+
+    /// Writes `tests/fixtures/jxl-linear/` (see the README there).
+    #[test]
+    #[ignore = "writes the committed fixtures"]
+    fn write_linear_fixtures() {
+        use super::JxlDataType;
+        use jxl::jxl::codestream_header::JxlOrientation;
+        let directory = format!("{ROOT}tests/fixtures/jxl-linear");
+        let write = |name: &str, bytes: &[u8]| {
+            std::fs::write(format!("{directory}/{name}.jxl"), bytes).unwrap();
+        };
+        let (width, height) = (64_u32, 48_u32);
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut noise = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 40) as f32 / (1 << 24) as f32
+        };
+        // Highlights of up to eight times white, one per 4x4 block, and
+        // colors outside the sRGB gamut, over mid-tones.
+        let mut extended = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let peak = 1.0 + (x / 4 + y / 4 * 16) as f32 / 192.0 * 1.5;
+                let pixel = match (x % 4, y % 4) {
+                    (1, 1) => [peak, peak, peak],
+                    (3, 3) if y >= height / 2 => [peak, -0.2, 0.1],
+                    _ => std::array::from_fn(|_| 0.2 + 0.5 * noise()),
+                };
+                extended.extend(pixel);
+            }
+        }
+        let size = [width, height, 3, 16];
+        let up = JxlOrientation::IDENTITY;
+        let float = JxlDataType::FLOAT;
+        write(
+            "extended-d16",
+            &encode_pixels(&native_bytes(&extended), float, size, up, false, None),
+        );
+        // Alpha codes 0 to 15 of 4095 beside opaque pixels.
+        let mut translucent = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                translucent.extend([noise(), noise(), noise()]);
+                translucent.push(match (x / 8 + y / 8) % 3 {
+                    0 => 1.0,
+                    _ => (noise() * 16.0).floor() / 4095.0,
+                });
+            }
+        }
+        let size = [width, height, 4, 12];
+        write(
+            "low-alpha-d12",
+            &encode_pixels(&native_bytes(&translucent), float, size, up, false, None),
+        );
+        let single = encode_test_jxl(width, height, up, false, None);
+        write(
+            "hidden-add",
+            &layered(
+                &single,
+                &[BlendMode::REPLACE, BlendMode::ADD],
+                BlendMode::REPLACE,
+            ),
+        );
+    }
+
+    /// libjxl blends layers in the original encoding, so an image with a
+    /// blended frame is not admitted, whether that frame is the visible one or
+    /// a hidden one that the visible one replaces.
+    #[test]
+    fn blended_layers_do_not_render_linear() {
+        use super::{can_render_linear_srgb, decode_linear_srgb_region_into};
+        use jxl::jxl::codestream_header::JxlOrientation;
+        const ADD: BlendMode = BlendMode::ADD;
+        const REPLACE: BlendMode = BlendMode::REPLACE;
+        let single = encode_test_jxl(40, 30, JxlOrientation::IDENTITY, false, None);
+        for (hidden, last) in [
+            (vec![REPLACE], REPLACE),
+            (vec![REPLACE], ADD),
+            (vec![REPLACE, ADD], REPLACE),
+            (vec![REPLACE, ADD, REPLACE], REPLACE),
+        ] {
+            let blended = last == ADD || hidden.contains(&ADD);
+            let bytes = layered(&single, &hidden, last);
+            let info = inspect(&bytes, 1 << 20).unwrap();
+            assert!(info.renders_linear_srgb());
+            assert_eq!(
+                can_render_linear_srgb(&bytes, &info, 1 << 20),
+                Ok(!blended),
+                "{hidden:?} {last:?}"
+            );
+            let mut out = vec![0f32; info.sample_count().unwrap()];
+            // The file itself decodes; only its linear form is refused.
+            decode_into(&bytes, &info, &mut out, 1 << 20).unwrap();
+            assert_eq!(
+                decode_linear_srgb_region_into(
+                    &bytes,
+                    &info,
+                    Region::full(&info),
+                    &mut out,
+                    1 << 20,
+                    1
+                ),
+                if blended {
+                    Err(Error::Unsupported)
+                } else {
+                    Ok(())
+                },
+                "{hidden:?} {last:?}"
+            );
+        }
+    }
+
+    /// An input whose headers cannot be read is an error of its own kind and
+    /// not an image without linear output (ADR-0042 D3).
+    #[test]
+    fn a_failed_linear_probe_is_not_a_refusal() {
+        use super::{TEST_MEMORY_CAP_OVERRIDE, TEST_OS_OOM_AFTER, can_render_linear_srgb};
+        use jxl::jxl::codestream_header::JxlOrientation;
+        let bytes = encode_test_jxl(40, 30, JxlOrientation::IDENTITY, false, None);
+        let info = inspect(&bytes, 1 << 20).unwrap();
+        let probe = |bytes: &[u8], max_pixels| can_render_linear_srgb(bytes, &info, max_pixels);
+        assert_eq!(probe(&bytes, 1 << 20), Ok(true));
+        assert_eq!(probe(&bytes[..8], 1 << 20), Err(Error::Decode));
+        assert_eq!(probe(b"no JPEG XL file", 1 << 20), Err(Error::Decode));
+        assert_eq!(
+            probe(&bytes, 1000),
+            Err(Error::PixelLimit {
+                pixels: 1200,
+                limit: 1000
+            })
+        );
+        // Allocation failures at the decoder's creation and while it reads,
+        // up to a cap that is large enough.
+        let mut refused = 0;
+        for cap in std::iter::once(0).chain((0..20).map(|shift| 1 << shift)) {
+            TEST_MEMORY_CAP_OVERRIDE.with(|cell| cell.set(Some((cap, cap))));
+            let result = probe(&bytes, 1 << 20);
+            TEST_MEMORY_CAP_OVERRIDE.with(|cell| cell.set(None));
+            if result != Ok(true) {
+                assert_eq!(result, Err(Error::Allocation), "{cap}");
+                refused = cap;
+            }
+        }
+        assert!(refused >= 1 << 10, "{refused}");
+        TEST_OS_OOM_AFTER.with(|cell| cell.set(Some(0)));
+        let result = probe(&bytes, 1 << 20);
+        TEST_OS_OOM_AFTER.with(|cell| cell.set(None));
+        assert_eq!(result, Err(Error::Allocation));
     }
 
     #[test]

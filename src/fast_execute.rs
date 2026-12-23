@@ -28,7 +28,7 @@ use ferrisma_kernels::{KernelError, Kernels, Taps};
 use crate::color::{AlphaMode, ColorEncoding};
 use crate::composite::CompositePlanF32;
 use crate::decoder::{
-    ChannelLayout, DecodeReport, DecodeSource, DecodedRow, RowConversion, SampleType,
+    ChannelLayout, DecodeReport, DecodeSource, DecodedRow, EncodeSrgbRow, RowConversion, SampleType,
 };
 use crate::error::Error;
 use crate::flatten::{FlattenOptions, composite_premultiplied_f32_to_f32};
@@ -785,7 +785,9 @@ pub(crate) enum LinearFastOutcome {
 /// `(crop, width, height, filter)` geometry require different output bit depths
 /// (e.g., 8-bit WebP alongside 10/12-bit AVIF or JPEG XL): the linear-light
 /// resized frame is computed once and each consumer format quantizes it via
-/// [`quantize_linear_row`] for bit-identical output.
+/// [`quantize_linear_row`] for bit-identical output. `max_depth` is the
+/// deepest of these formats; see [`reads_linear_rows`] for a source that can
+/// emit linear rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_fast_linear(
     graph: &Graph,
@@ -795,6 +797,7 @@ pub(crate) fn execute_fast_linear(
     requested: Rect,
     budget: &MemoryBudget,
     kernels: &Kernels,
+    max_depth: u8,
     sharpen: Option<SharpenOptions>,
     composite: Option<Arc<CompositePlanF32>>,
     flatten: Option<FlattenOptions>,
@@ -810,6 +813,7 @@ pub(crate) fn execute_fast_linear(
             requested,
             budget,
             kernels,
+            max_depth,
             sharpen,
             composite,
             None,
@@ -823,6 +827,7 @@ pub(crate) fn execute_fast_linear(
             requested,
             budget,
             kernels,
+            max_depth,
             sharpen,
             composite,
             flatten,
@@ -1182,7 +1187,75 @@ pub(crate) fn source_row_to_linear<const C: usize>(
         }
         None => row,
     };
-    linearize_row::<C>(row, plan.primaries, &plan.p3, kernels, linear)
+    linearize_row::<C>(row, plan.primaries, &plan.p3, kernels, linear)?;
+    match (plan.left_out, row) {
+        (Some(encode), DecodedRow::F32(samples)) => {
+            linearize_extended_samples::<C>(samples, encode, kernels, linear)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Replace the color samples beyond `[-1, 1]` of a row that a source emitted
+/// without its encoding step ([`prefer_linear_rows`]) by what the encoded row
+/// linearizes to. libjxl's approximation of the sRGB curve is only close to
+/// the curve in `[-1, 1]`; beyond, its error grows with the value, and the
+/// reference executor, which reads encoded rows, carries that error. A sample's
+/// result does not depend on its neighbors, so crops and threads agree.
+fn linearize_extended_samples<const C: usize>(
+    samples: &[f32],
+    encode: EncodeSrgbRow,
+    kernels: &Kernels,
+    out: &mut [f32],
+) -> Result<(), Error> {
+    const ONE: u32 = 0x3F80_0000;
+    const INFINITE: u32 = 0x7F80_0000;
+    // The usual row has none and pays for this scan only.
+    if max_abs_bits(samples) <= ONE {
+        return Ok(());
+    }
+    let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
+    let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+    for (chunk_in, chunk_out) in samples
+        .as_chunks::<C>()
+        .0
+        .chunks(TRANSFER_CHUNK_PIXELS)
+        .zip(out.as_chunks_mut::<4>().0.chunks_mut(TRANSFER_CHUNK_PIXELS))
+    {
+        if max_abs_bits(chunk_in.as_flattened()) <= ONE {
+            continue;
+        }
+        let encoded = &mut encoded_buf[..chunk_in.len() * 3];
+        let decoded = &mut linear_buf[..chunk_in.len() * 3];
+        for (encoded, pixel) in encoded.as_chunks_mut::<3>().0.iter_mut().zip(chunk_in) {
+            *encoded = [pixel[0], pixel[1], pixel[2]];
+        }
+        encode(encoded, 3);
+        if max_abs_bits(encoded) >= INFINITE {
+            return Err(Error::NonFinitePixelSample);
+        }
+        kernels
+            .srgb_to_linear(encoded, decoded)
+            .map_err(kernel_error)?;
+        for (((pixel, encoded), decoded), linear) in chunk_in
+            .iter()
+            .zip(encoded.as_chunks::<3>().0)
+            .zip(decoded.as_chunks::<3>().0)
+            .zip(chunk_out.iter_mut())
+        {
+            let alpha = if C == 4 { f64::from(pixel[3]) } else { 1.0 };
+            for channel in 0..3 {
+                if pixel[channel].to_bits() & 0x7FFF_FFFF > ONE {
+                    linear[channel] =
+                        narrow_srgb_channel(encoded[channel], decoded[channel], alpha);
+                }
+            }
+        }
+    }
+    if max_abs_bits(out) >= INFINITE {
+        return Err(Error::NonFinitePixelSample);
+    }
+    Ok(())
 }
 
 /// Encode one row of filtered linear samples to straight sRGB8 RGBA, optionally
@@ -1462,6 +1535,8 @@ pub(crate) struct RowPlan {
     pub footprint_y: u32,
     pub requested_y: u32,
     pub primaries: Primaries,
+    /// The encoding step a source left out of its (then linear) rows.
+    pub left_out: Option<EncodeSrgbRow>,
     pub p3: [[f32; 3]; 3],
     pub row_samples: usize,
     pub source_samples: usize,
@@ -1487,6 +1562,39 @@ fn primaries_from_color(color: &ColorEncoding) -> Result<Primaries, Error> {
         ColorEncoding::Cicp([12, 13, 0, 1]) => Ok(Primaries::DisplayP3),
         ColorEncoding::Cicp([1, 8, 0, 1]) => Ok(Primaries::LinearSrgb),
         _ => Err(Error::UnsupportedColorEncoding),
+    }
+}
+
+/// Whether an output is rendered from rows without the source's own encoding
+/// step, if the source offers them. That step is an approximation (libjxl's is
+/// within `5e-7`), which the reference executor sees and linear rows do not
+/// contain. At 16 bits it changes more than 0.2 % of the codes by one, above
+/// ADR-0021's bound for that depth. With alpha, the division by a small
+/// filtered alpha multiplies it: where Lanczos lobes cancel, 10- and 12-bit
+/// outputs differ by more than one code, so only 8-bit ones qualify.
+pub(crate) const fn reads_linear_rows(depth: u8, has_alpha: bool) -> bool {
+    depth <= if has_alpha { 8 } else { 12 }
+}
+
+/// Let a source of sRGB-encoded rows skip its encoding step when this
+/// executor would only undo it (ADR-0021); the result names the rows' color
+/// and the step left out. The choice depends on the source and `depth` only,
+/// so every route to the same output (a transcode, a recipe) makes the same
+/// one.
+fn prefer_linear_rows<const C: usize>(
+    source: &mut dyn DecodeSource,
+    primaries: Primaries,
+    conversion: Option<&Arc<dyn RowConversion>>,
+    depth: u8,
+) -> Result<(Primaries, Option<EncodeSrgbRow>), Error> {
+    if reads_linear_rows(depth, C == 4)
+        && primaries == Primaries::Srgb
+        && conversion.is_none()
+        && let Some(encode) = source.emit_linear_srgb()?
+    {
+        Ok((Primaries::LinearSrgb, Some(encode)))
+    } else {
+        Ok((primaries, None))
     }
 }
 
@@ -1520,6 +1628,7 @@ impl RowPlan {
         conversion: Option<Arc<dyn RowConversion>>,
         requested: Rect,
         primaries: Primaries,
+        left_out: Option<EncodeSrgbRow>,
     ) -> Result<Self, Error> {
         #[allow(clippy::cast_possible_truncation)]
         let p3 = p3_to_srgb_matrix().map(|row| row.map(|value| value as f32));
@@ -1611,6 +1720,7 @@ impl RowPlan {
             footprint_y: plan.footprint.y,
             requested_y: requested.y,
             primaries,
+            left_out,
             p3,
             row_samples,
             source_samples,
@@ -1773,6 +1883,8 @@ fn run<const C: usize>(
     }
 
     let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
+    let (primaries, left_out) =
+        prefer_linear_rows::<C>(source, primaries, conversion.as_ref(), depth)?;
     let plan = RowPlan::from_prepared::<C>(
         prepared,
         sample,
@@ -1784,6 +1896,7 @@ fn run<const C: usize>(
         conversion,
         requested,
         primaries,
+        left_out,
     )?;
     let used_threads = if threads > 1 && plan.needed.len() >= PARALLEL_MIN_ROWS {
         threads
@@ -1833,6 +1946,7 @@ fn run_linear<const C: usize>(
     requested: Rect,
     budget: &MemoryBudget,
     kernels: &Kernels,
+    max_depth: u8,
     sharpen: Option<SharpenOptions>,
     composite: Option<Arc<CompositePlanF32>>,
     flatten: Option<FlattenOptions>,
@@ -1856,6 +1970,8 @@ fn run_linear<const C: usize>(
     }
 
     let _plan_reservation = reserve_resize_plan(graph, target, requested, budget)?;
+    let (primaries, left_out) =
+        prefer_linear_rows::<C>(source, primaries, conversion.as_ref(), max_depth)?;
     let plan = RowPlan::from_prepared::<C>(
         prepared,
         sample,
@@ -1867,6 +1983,7 @@ fn run_linear<const C: usize>(
         conversion,
         requested,
         primaries,
+        left_out,
     )?;
     let (report, source_time, transform_time) =
         run_sequential_linear::<C>(&plan, source, budget, kernels, sink)?;

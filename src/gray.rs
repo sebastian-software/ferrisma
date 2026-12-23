@@ -69,6 +69,10 @@ impl DecodeSource for GrayToRgb<'_> {
         self.source.orientation()
     }
 
+    fn emit_linear_srgb(&mut self) -> Result<Option<crate::decoder::EncodeSrgbRow>, Error> {
+        self.source.emit_linear_srgb()
+    }
+
     fn set_decode_threads(&mut self, threads: usize) {
         self.source.set_decode_threads(threads);
     }

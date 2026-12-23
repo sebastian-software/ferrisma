@@ -17,12 +17,13 @@ use crate::composite::{
     refuse_hdr_preserve_composite, union_discarded,
 };
 use crate::decoder::{
-    CodecWork, DecodeReport, DecodeSource, DecodedRow, DecoderInfo, RowConversion, SampleType,
-    WorkCount,
+    CodecWork, DecodeReport, DecodeSource, DecodedRow, DecoderInfo, EncodeSrgbRow, RowConversion,
+    SampleType, WorkCount,
 };
 use crate::error::Error;
 use crate::fast_execute::{
     LinearFastOutcome, execute_fast_linear, execute_fast_with_transfer, quantize_linear_row,
+    reads_linear_rows,
 };
 use crate::geometry::{Rect, Size};
 use crate::graph::Graph;
@@ -1923,30 +1924,11 @@ fn decode_recipe_batch_item<'a>(
     let _ = hidden_color_crops.set(stored_probes);
 
     let decode_started = Instant::now();
-    let cache_precision = if planned.iter().any(|target| {
-        crate::sharpen::effective_working_precision(
-            recipe.precision,
-            target.output_depth,
-            Size {
-                width: target.crop.width,
-                height: target.crop.height,
-            },
-            target.target_size,
-            recipe.filter,
-            recipe.sharpen,
-            target.composite_layers > 0,
-            target.flatten,
-            has_extended_linear,
-        ) == WorkingPrecision::F64Reference
-    }) {
-        WorkingPrecision::F64Reference
-    } else {
-        recipe.precision
-    };
+    let cache_rows = CacheRows::plan(&planned, recipe, actual.info());
     let cached = CachedRegion::decode_once(
         &mut *actual,
         union_rect,
-        cache_precision,
+        cache_rows,
         &budget,
         control,
         #[cfg(test)]
@@ -2425,30 +2407,11 @@ fn run_recipe_inner(
         let _ = hidden_color_crops.set(stored_probes);
 
         let decode_started = Instant::now();
-        let cache_precision = if planned.iter().any(|target| {
-            crate::sharpen::effective_working_precision(
-                recipe.precision,
-                target.output_depth,
-                Size {
-                    width: target.crop.width,
-                    height: target.crop.height,
-                },
-                target.target_size,
-                recipe.filter,
-                recipe.sharpen,
-                target.composite_layers > 0,
-                target.flatten,
-                has_extended_linear,
-            ) == WorkingPrecision::F64Reference
-        }) {
-            WorkingPrecision::F64Reference
-        } else {
-            recipe.precision
-        };
+        let cache_rows = CacheRows::plan(&planned, recipe, actual.info());
         let cached = CachedRegion::decode_once(
             &mut *actual,
             union_rect,
-            cache_precision,
+            cache_rows,
             &budget,
             control,
             #[cfg(test)]
@@ -2901,7 +2864,14 @@ fn build_geometry_groups(
             flatten,
             cached.may_have_extended_linear(),
         );
-        if all_f32 && !is_identity && recipe.sharpen.is_none() && !has_composites {
+        // Targets on both sides of the depth limit of linear rows read
+        // different rows, as their transcodes would.
+        let same_rows = cached.linear.is_none()
+            || indices.iter().all(|&idx| {
+                cached.serves_linear(planned[idx].output_depth)
+                    == cached.serves_linear(planned[indices[0]].output_depth)
+            });
+        if all_f32 && same_rows && !is_identity && recipe.sharpen.is_none() && !has_composites {
             groups.push(GeometryGroup {
                 crop,
                 target_size,
@@ -3302,9 +3272,10 @@ fn group_resize_reservation_bytes(
     group: &GeometryGroup,
     planned: &[PlannedTarget],
     recipe: &Recipe,
-    supports_identity_bypass: bool,
-    has_extended_linear: bool,
+    cached: &CachedRegion,
 ) -> Result<usize, Error> {
+    let supports_identity_bypass = cached.supports_identity_bypass();
+    let has_extended_linear = cached.may_have_extended_linear();
     let crop_size = Size {
         width: group.crop.width,
         height: group.crop.height,
@@ -3355,7 +3326,9 @@ fn group_resize_reservation_bytes(
         && effective_precision == WorkingPrecision::F32
         && output_transfer == crate::hdr::OutputTransfer::Srgb
     {
-        return Ok(out_row_bytes);
+        return out_row_bytes
+            .checked_add(cached.encoded_row_bytes())
+            .ok_or(Error::GeometryOverflow);
     }
 
     let plan_bytes = crate::quality_execute::resize_plan_reservation_bytes(
@@ -3421,7 +3394,11 @@ fn group_resize_reservation_bytes(
         0
     };
     let conversion_bytes = if supports_identity_bypass {
-        0
+        if effective_precision == WorkingPrecision::F32 && cached.serves_linear(group_depth) {
+            0
+        } else {
+            cached.encoded_row_bytes()
+        }
     } else {
         // Conservative scratch + converted buffers for deferred ICC conversion.
         in_w.checked_mul(8)
@@ -3500,8 +3477,6 @@ fn effective_dag_workers(
     requested_workers: usize,
 ) -> Result<usize, Error> {
     let actual_alpha = transparent && cached.has_non_opaque_alpha();
-    let supports_identity_bypass = cached.supports_identity_bypass();
-    let has_extended_linear = cached.may_have_extended_linear();
     let cached_bytes = cached.buffer_bytes();
     if requested_workers <= 1 || groups.is_empty() {
         return Ok(requested_workers);
@@ -3512,13 +3487,7 @@ fn effective_dag_workers(
             return Ok(1);
         }
         let shared = shared_frame_bytes(group)?;
-        let resize_bytes = group_resize_reservation_bytes(
-            group,
-            planned,
-            recipe,
-            supports_identity_bypass,
-            has_extended_linear,
-        )?;
+        let resize_bytes = group_resize_reservation_bytes(group, planned, recipe, cached)?;
         // For a single group, `CachedRegion` is dropped immediately after the
         // shared intermediate is materialized, so concurrent consumer sinks
         // compete only against `available_bytes + cached_bytes - shared`.
@@ -3552,11 +3521,7 @@ fn effective_dag_workers(
             .checked_add(shared_frame_bytes(group)?)
             .ok_or(Error::GeometryOverflow)?;
         all_resizes.push(group_resize_reservation_bytes(
-            group,
-            planned,
-            recipe,
-            supports_identity_bypass,
-            has_extended_linear,
+            group, planned, recipe, cached,
         )?);
         let is_linear_shared = matches!(group.mode, GroupMode::SharedLinearF32);
         for &idx in &group.target_indices {
@@ -3933,6 +3898,12 @@ fn materialize_shared_frame(
             } else {
                 None
             };
+            let max_depth = group
+                .target_indices
+                .iter()
+                .map(|&idx| planned[idx].output_depth)
+                .max()
+                .unwrap_or(EIGHT);
             let outcome = execute_fast_linear(
                 &graph,
                 finished,
@@ -3941,6 +3912,7 @@ fn materialize_shared_frame(
                 request_rect,
                 budget,
                 &kernels,
+                max_depth,
                 recipe.sharpen,
                 composite_f32,
                 group.flatten,
@@ -5329,6 +5301,56 @@ enum CachedPixels {
     F32(ManagedBuffer<f32>),
 }
 
+/// The rows that the one decode of a recipe stores.
+#[derive(Clone, Copy)]
+struct CacheRows {
+    /// `F64Reference` keeps a source conversion out of the executors.
+    precision: WorkingPrecision,
+    /// Ask for linear rows, because some target reads them. Targets that do
+    /// not get them encoded from a view.
+    linear: bool,
+}
+
+impl CacheRows {
+    /// Each target reads what its own transcode would: linear rows exactly
+    /// where the `f32` executor resamples to a depth that admits them.
+    fn plan(planned: &[PlannedTarget], recipe: &Recipe, info: &DecoderInfo) -> Self {
+        let mut rows = Self {
+            precision: recipe.precision,
+            linear: false,
+        };
+        for target in planned {
+            let crop = Size {
+                width: target.crop.width,
+                height: target.crop.height,
+            };
+            let precision = crate::sharpen::effective_working_precision(
+                recipe.precision,
+                target.output_depth,
+                crop,
+                target.target_size,
+                recipe.filter,
+                recipe.sharpen,
+                target.composite_layers > 0,
+                target.flatten,
+                crate::sharpen::source_may_have_extended_linear(info),
+            );
+            let is_identity = crop == target.target_size
+                && recipe.sharpen.is_none()
+                && target.composite_layers == 0
+                && target.flatten.is_none();
+            match precision {
+                WorkingPrecision::F64Reference => rows.precision = precision,
+                WorkingPrecision::F32 => {
+                    rows.linear |= !is_identity
+                        && reads_linear_rows(target.output_depth, info.layout.has_alpha());
+                }
+            }
+        }
+        rows
+    }
+}
+
 struct CachedRegion {
     info: DecoderInfo,
     region: Rect,
@@ -5336,6 +5358,10 @@ struct CachedRegion {
     row_stride: usize,
     pixels: CachedPixels,
     deferred: Option<Arc<dyn RowConversion>>,
+    /// The rows are linear sRGB although `info` says sRGB; the step that
+    /// encodes them for targets that need encoded rows (deep, 1:1 and `f64`
+    /// ones), so that each target reads the rows a transcode would.
+    linear: Option<EncodeSrgbRow>,
     decode_report: DecodeReport,
     has_non_opaque_alpha: bool,
 }
@@ -5346,6 +5372,18 @@ impl CachedRegion {
             CachedPixels::U8(buf) => buf.as_slice().len(),
             CachedPixels::F32(buf) => std::mem::size_of_val(buf.as_slice()),
         }
+    }
+
+    /// The row a view needs to encode linear rows for one target.
+    fn encoded_row_bytes(&self) -> usize {
+        self.linear.map_or(0, |_| {
+            self.row_stride.saturating_mul(std::mem::size_of::<f32>())
+        })
+    }
+
+    /// Whether an `f32` resize to `depth` reads the cache's linear rows.
+    fn serves_linear(&self, depth: u8) -> bool {
+        self.linear.is_some() && reads_linear_rows(depth, self.info.layout.has_alpha())
     }
 
     fn supports_identity_bypass(&self) -> bool {
@@ -5364,16 +5402,24 @@ impl CachedRegion {
     fn decode_once(
         source: &mut dyn DecodeSource,
         region: Rect,
-        precision: WorkingPrecision,
+        rows: CacheRows,
         budget: &MemoryBudget,
         control: ProcessingControl<'_>,
         #[cfg(test)] on_row: Option<(usize, &BatchRowHook)>,
     ) -> Result<Self, Error> {
         control.check()?;
         let info = source.info().clone();
-        let deferred = match precision {
+        let deferred = match rows.precision {
             WorkingPrecision::F32 => source.defer_conversion(),
             WorkingPrecision::F64Reference => None,
+        };
+        let linear = if rows.linear
+            && deferred.is_none()
+            && info.semantics().color == ColorEncoding::Cicp([1, 13, 0, 1])
+        {
+            source.emit_linear_srgb()?
+        } else {
+            None
         };
         let (sample_type, channels) = match &deferred {
             Some(conv) => (conv.input_sample(), conv.input_channels()),
@@ -5452,6 +5498,7 @@ impl CachedRegion {
             row_stride,
             pixels,
             deferred,
+            linear,
             decode_report,
             has_non_opaque_alpha,
         })
@@ -5460,11 +5507,16 @@ impl CachedRegion {
 
 struct CachedRegionView<'a> {
     cached: &'a CachedRegion,
+    /// The encoding step to apply before a row leaves the cache.
+    encode: Option<EncodeSrgbRow>,
 }
 
 impl<'a> CachedRegionView<'a> {
     fn new(cached: &'a CachedRegion) -> Self {
-        Self { cached }
+        Self {
+            cached,
+            encode: cached.linear,
+        }
     }
 }
 
@@ -5475,6 +5527,11 @@ impl DecodeSource for CachedRegionView<'_> {
 
     fn defer_conversion(&mut self) -> Option<Arc<dyn RowConversion>> {
         self.cached.deferred.clone()
+    }
+
+    fn emit_linear_srgb(&mut self) -> Result<Option<EncodeSrgbRow>, Error> {
+        self.encode = None;
+        Ok(self.cached.linear)
     }
 
     fn streams_rows(&self) -> bool {
@@ -5502,6 +5559,10 @@ impl DecodeSource for CachedRegionView<'_> {
         let col_len = usize::try_from(rect.width).map_err(|_| Error::GeometryOverflow)?
             * self.cached.channels;
 
+        let mut encoded = match self.encode {
+            Some(_) => budget.allocate_typed::<f32>(col_len)?,
+            None => budget.allocate_empty::<f32>(),
+        };
         for row_idx in 0..rect.height {
             let src_row = y_off + usize::try_from(row_idx).map_err(|_| Error::GeometryOverflow)?;
             let start = src_row * self.cached.row_stride + col_start;
@@ -5512,7 +5573,13 @@ impl DecodeSource for CachedRegionView<'_> {
                     sink(decoder_y, DecodedRow::U8(&buf.as_slice()[start..end]))?;
                 }
                 CachedPixels::F32(buf) => {
-                    sink(decoder_y, DecodedRow::F32(&buf.as_slice()[start..end]))?;
+                    let mut row = &buf.as_slice()[start..end];
+                    if let Some(encode) = self.encode {
+                        encoded.as_mut_slice().copy_from_slice(row);
+                        encode(encoded.as_mut_slice(), self.cached.channels);
+                        row = encoded.as_slice();
+                    }
+                    sink(decoder_y, DecodedRow::F32(row))?;
                 }
             }
         }
@@ -5667,6 +5734,131 @@ mod tests {
         }
     }
 
+    /// The cache holds linear rows only if some target reads them.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn the_cache_asks_for_linear_rows_only_where_a_target_reads_them() {
+        use crate::color::AlphaMode;
+        use crate::decoder::{ChannelLayout, DecodeAccess};
+        use WorkingPrecision::{F32, F64Reference};
+
+        let source = Size::new(64, 48).unwrap();
+        let (same, half) = (source, Size::new(32, 24).unwrap());
+        let target = |target_size: Size, output_depth: u8| PlannedTarget {
+            variant_index: 0,
+            crop: Rect::new(0, 0, source.width, source.height).unwrap(),
+            focus_used: ResolvedFocus::Center,
+            target_size,
+            output_size: target_size,
+            extend: None,
+            density: 1,
+            format: OutputFormat::WebP,
+            output_settings: OutputSettings::default_for(OutputFormat::WebP),
+            output_depth,
+            hdr_output: None,
+            discard_hdr_metadata: false,
+            composite_group_id: 0,
+            composite_layers: 0,
+            overlay_discarded: DiscardedSet::default(),
+            overlay_max_depth: 0,
+            overlay_decoder_requests: 0,
+            overlay_buffer_bytes: 0,
+            flatten: None,
+            output_transparent: false,
+            output_grayscale: false,
+        };
+        let composited = |mut target: PlannedTarget| {
+            target.composite_layers = 1;
+            target
+        };
+        let plain = Recipe::new();
+        let sharp = Recipe::new().with_sharpen(Some(crate::sharpen::SharpenOptions::default()));
+        let reference = Recipe::new().with_precision(F64Reference);
+        for (name, recipe, alpha, targets, precision, linear) in [
+            ("identity", &plain, false, vec![target(same, 8)], F32, false),
+            ("16-bit", &plain, false, vec![target(half, 16)], F32, false),
+            ("8-bit", &plain, false, vec![target(half, 8)], F32, true),
+            ("12-bit", &plain, false, vec![target(half, 12)], F32, true),
+            (
+                "8-bit alpha",
+                &plain,
+                true,
+                vec![target(half, 8)],
+                F32,
+                true,
+            ),
+            (
+                "deep alpha",
+                &plain,
+                true,
+                vec![target(half, 10)],
+                F32,
+                false,
+            ),
+            (
+                "resize next to identity and 16-bit",
+                &plain,
+                false,
+                vec![target(same, 8), target(half, 16), target(half, 8)],
+                F32,
+                true,
+            ),
+            (
+                "sharpened 8-bit next to sharpened deep",
+                &sharp,
+                false,
+                vec![target(half, 10), target(half, 8)],
+                F64Reference,
+                true,
+            ),
+            (
+                "sharpened deep only",
+                &sharp,
+                false,
+                vec![target(half, 10)],
+                F64Reference,
+                false,
+            ),
+            (
+                "deep composite next to an 8-bit resize",
+                &plain,
+                false,
+                vec![composited(target(half, 12)), target(half, 8)],
+                F64Reference,
+                true,
+            ),
+            (
+                "reference recipe",
+                &reference,
+                false,
+                vec![target(half, 8)],
+                F64Reference,
+                false,
+            ),
+        ] {
+            let info = DecoderInfo {
+                depth: 16,
+                size: source,
+                layout: if alpha {
+                    ChannelLayout::Rgba
+                } else {
+                    ChannelLayout::Rgb
+                },
+                sample: SampleType::F32,
+                access: DecodeAccess::FullFrameFallback,
+                alpha: if alpha {
+                    AlphaMode::Straight
+                } else {
+                    AlphaMode::Opaque
+                },
+                rendered_icc: None,
+                rendered_cicp: Some([1, 13, 0, 1]),
+            };
+            let rows = CacheRows::plan(&targets, recipe, &info);
+            assert_eq!((rows.precision, rows.linear), (precision, linear), "{name}");
+        }
+    }
+
     #[test]
     fn cached_region_aborts_mid_orientation_gather_after_cancellation() {
         use std::sync::Arc;
@@ -5725,7 +5917,10 @@ mod tests {
             let err = CachedRegion::decode_once(
                 &mut *source,
                 display_rect,
-                WorkingPrecision::F32,
+                CacheRows {
+                    precision: WorkingPrecision::F32,
+                    linear: true,
+                },
                 &budget,
                 control,
                 None,

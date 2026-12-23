@@ -199,6 +199,179 @@ mod parity {
             .with_profile_policy(policy)
     }
 
+    /// Run `recipe` with one and four threads and compare every target with
+    /// its own transcode under `options` (the geometry is replaced).
+    #[cfg(feature = "jpeg-xl-write")]
+    #[track_caller]
+    fn assert_targets_match(
+        name: &str,
+        bytes: &[u8],
+        recipe: &Recipe,
+        options: &TransformOptions,
+        depths: &[u8],
+    ) {
+        for threads in [1_usize, 4] {
+            let engine = Engine::new(Threads::Count(threads.try_into().unwrap())).unwrap();
+            let output = engine
+                .run(Source::bytes(bytes, ImageFormat::JpegXl), recipe)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let mut seen: Vec<u8> = Vec::new();
+            for target in &output.targets {
+                let settings = recipe.variants()[0]
+                    .quality_for(target.width)
+                    .resolve_settings(target.format, 1, recipe.encoder_overrides())
+                    .unwrap();
+                let single =
+                    options
+                        .clone()
+                        .with_output(settings)
+                        .with_geometry(OutputGeometry::Resize(
+                            ResizeOptions::default().with_width(target.width),
+                        ));
+                let single = transcode(bytes, ImageFormat::JpegXl, &single)
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                seen.push(target.report.output_depth);
+                assert_eq!(target.report.output_depth, single.report.output_depth);
+                assert!(
+                    target.bytes == single.bytes,
+                    "{name} {:?} {} threads={threads}",
+                    target.format,
+                    target.width
+                );
+            }
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen, depths, "{name}");
+        }
+    }
+
+    #[cfg(feature = "jpeg-xl-write")]
+    fn base_options() -> TransformOptions {
+        TransformOptions::new(OutputGeometry::Resize(ResizeOptions::default()))
+            .with_transform_threads(Threads::ONE)
+    }
+
+    #[cfg(feature = "jpeg-xl-write")]
+    fn widths_recipe(widths: &[u32], formats: &[OutputFormat]) -> Recipe {
+        Recipe::new()
+            .variant(Crop::full())
+            .widths(widths.iter().copied())
+            .without_enlargement(false)
+            .formats(formats.iter().copied())
+    }
+
+    /// A lossy JPEG XL source is read as linear rows by the resizes that may
+    /// (up to 12 bits, or 8 with alpha) and as sRGB rows elsewhere (ADR-0021).
+    /// One recipe decode serves both, so every target must still equal its
+    /// own transcode: 8-bit, deep, 1:1 and enlarged outputs together, and
+    /// 1:1 or deep ones alone.
+    #[test]
+    #[cfg(feature = "jpeg-xl-write")]
+    fn every_target_of_a_lossy_jpeg_xl_recipe_matches_its_transcode() {
+        const BOTH: [OutputFormat; 2] = [OutputFormat::WebP, OutputFormat::JpegXl];
+        for (name, widths, depth) in [
+            ("jxl-deep/d10-37x19-a0-d1", [37, 20, 50], 10),
+            ("jxl-deep/d12-37x19-a1-d1", [37, 20, 50], 12),
+            ("jxl-deep/d16-37x19-a0-d1", [37, 20, 50], 16),
+            ("jxl-deep/d10-2049x40-a0-d1", [2049, 1000, 600], 10),
+            ("jxl-linear/extended-d16", [64, 32, 80], 16),
+            ("jxl-linear/low-alpha-d12", [64, 32, 80], 12),
+        ] {
+            let bytes = read(&format!("tests/fixtures/{name}.jxl"));
+            let options = base_options();
+            let check = |case: &str, widths: &[u32], formats: &[OutputFormat], depths: &[u8]| {
+                assert_targets_match(
+                    &format!("{name} {case}"),
+                    &bytes,
+                    &widths_recipe(widths, formats),
+                    &options,
+                    depths,
+                );
+            };
+            check("mixed", &widths, &BOTH, &[8, depth]);
+            if widths[0] > 100 {
+                continue; // One case of many groups and rows is enough.
+            }
+            check("identity", &widths[..1], &BOTH, &[8, depth]);
+            check("deep", &widths[1..], &[OutputFormat::JpegXl], &[depth]);
+        }
+        // Every frame is 8 bits deep; a hidden one is blended.
+        let bytes = read("tests/fixtures/jxl-linear/hidden-add.jxl");
+        assert_targets_match(
+            "hidden-add",
+            &bytes,
+            &widths_recipe(&[64, 32], &BOTH),
+            &base_options(),
+            &[8],
+        );
+    }
+
+    /// Sharpening, composites and flattening send deep targets to the `f64`
+    /// reference, which reads sRGB rows, while the 8-bit targets of the same
+    /// recipe read linear ones.
+    #[test]
+    #[cfg(feature = "jpeg-xl-write")]
+    fn mixed_precision_jpeg_xl_recipes_match_their_transcodes() {
+        use ferrisma::pipeline::{
+            CompositeLayer, CompositeSource, FlattenOptions, ResizeFilter, SharpenOptions,
+            WorkingPrecision,
+        };
+
+        const BOTH: [OutputFormat; 2] = [OutputFormat::WebP, OutputFormat::JpegXl];
+        let layer = CompositeLayer::new(CompositeSource::bytes(
+            read("tests/fixtures/orientation/jxl-1.jxl"),
+            ImageFormat::JpegXl,
+        ))
+        .with_opacity(0.5);
+        let sharpen = Some(SharpenOptions::default());
+        let flatten = Some(FlattenOptions::default());
+        for (name, depth) in [
+            ("jxl-deep/d10-37x19-a0-d1", 10),
+            ("jxl-linear/extended-d16", 16),
+            ("jxl-linear/low-alpha-d12", 12),
+        ] {
+            let bytes = read(&format!("tests/fixtures/{name}.jxl"));
+            let recipe = || {
+                if name.contains("37x19") {
+                    widths_recipe(&[37, 20], &BOTH)
+                } else {
+                    widths_recipe(&[64, 40], &BOTH)
+                }
+            };
+            for filter in [ResizeFilter::Area, ResizeFilter::Lanczos3] {
+                let recipe = || recipe().with_filter(filter);
+                let options = base_options().with_filter(filter);
+                for (case, recipe, options) in [
+                    (
+                        "sharpen",
+                        recipe().with_sharpen(sharpen),
+                        options.clone().with_sharpen(sharpen),
+                    ),
+                    (
+                        "composite",
+                        recipe().with_composite(layer.clone()),
+                        options.clone().with_composite(layer.clone()),
+                    ),
+                    (
+                        "flatten",
+                        recipe().with_flatten(flatten),
+                        options.clone().with_flatten(flatten),
+                    ),
+                    (
+                        "reference",
+                        recipe().with_precision(WorkingPrecision::F64Reference),
+                        options
+                            .clone()
+                            .with_precision(WorkingPrecision::F64Reference),
+                    ),
+                ] {
+                    let name = format!("{name} {case} {filter:?}");
+                    assert_targets_match(&name, &bytes, &recipe, &options, &[8, depth]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn untagged_color_signals_match_transcode() {
         let jpeg = read("tests/fixtures/sample.jpg");

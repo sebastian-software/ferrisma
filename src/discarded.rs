@@ -296,6 +296,12 @@ impl crate::decoder::DecodeSource for HiddenColorProbe<'_> {
         self.source.prepare_conversion(expected_pixels, budget)
     }
 
+    fn emit_linear_srgb(
+        &mut self,
+    ) -> Result<Option<crate::decoder::EncodeSrgbRow>, crate::error::Error> {
+        self.source.emit_linear_srgb()
+    }
+
     fn set_decode_threads(&mut self, threads: usize) {
         self.source.set_decode_threads(threads);
     }
