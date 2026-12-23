@@ -1,3 +1,26 @@
+# The Foundry edition (2026-12-23)
+
+The homepage follows the Foundry Homepage Playbook in the Ferramenta repository
+(`docs/foundry-homepage-playbook.md`). Only `/` is dark. This section replaces the
+responsive photo edition below wherever the two differ.
+
+The order: opening, one recipe with its files, capability cards, the race against
+Sharp and libvips, the four layers, the workbench, reports and memory, the ports'
+checks, installation, and the light closing band with the codec authors.
+
+- The headline claims Rust down to the codecs, which the repository enforces. The
+  race stays out of the opening because its machine was busy.
+- The race shows all four independent large photographs of the record. Its three
+  dialogs hold every figure, the differences between the tools, and the Rust ports
+  against their C and C++ originals, including the slower results.
+- The linear-light chart is a real CLI output. The gamma-encoded picture beside it
+  is arithmetic from our own script and is labeled so.
+- The full-width landscape between the layers and the workbench is one of the
+  recipe's files. It separates two heavy panels.
+- Every aside about a port links the record that proves it.
+- Site CSS holds only the specimens (`fx-`). One rule keeps the Copy button in the
+  shared install bar on one line; drop it when the package does.
+
 # The responsive photo edition
 
 The opening, masking frame and loupe come from Ferramenta's photography package.

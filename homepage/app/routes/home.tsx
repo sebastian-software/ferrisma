@@ -1,457 +1,522 @@
 import type { ArdoMetaFunction } from "ardo/runtime";
-import { ArdoCodeBlock } from "ardo/ui";
 import {
-  MonoAction,
   MonoActions,
+  MonoAside,
+  MonoAsides,
+  MonoCapabilityGrid,
   MonoChapter,
-  MonoDisclosure,
-  MonoInstall,
-  MonoMagazine,
-  MonoMagazineHero,
+  MonoEcosystemFinale,
+  MonoHeroInstall,
+  MonoInterlude,
+  type MonoLayerItem,
+  MonoLayerStack,
+  MonoPhotoSheet,
+  MonoProductPage,
   MonoSpread,
-  MonoExampleSwitch,
 } from "ferramenta-family/monografie";
-import { banner, opening, crop, loupe } from "ferramenta-family/photography/ferrisma";
+import { banner, crop, loupe, opening } from "ferramenta-family/photography/ferrisma";
+import diagnostics from "../diagnostics.json";
 import {
+  blob,
+  mib,
+  NAME,
   OUTCOMES,
+  path,
   PORTS,
   PRODUCT,
-  QUALITY_LEVELS,
-  REPOSITORY,
   RELEASE,
-  path,
-  blob,
+  REPOSITORY,
+  SPEED_SUMMARY,
 } from "../ferrisma";
-import { Recipe, Comparison } from "../Recipe";
+import { Race } from "../home/Race";
+import { RecipeStage } from "../home/RecipeStage";
+import { Workbench } from "../home/Workbench";
 import runs from "../recipe-runs.json";
 
 export const handle = { layout: "bare" };
 export const meta: ArdoMetaFunction = () => [
-  { title: "Ferrisma — Responsive image processing for Rust" },
+  { title: "Ferrisma — The all-Rust image pipeline, down to the codecs" },
   {
     name: "description",
     content:
-      "Generate multiple crops, widths and formats from one photo with a single Rust recipe. Inspect real WebP and AVIF files, compare quality and explore the codec ports.",
+      "Decode a photo once and write every crop, width and format from its original pixels, in linear light. Rust ports of libjpeg-turbo, libwebp, libjxl and libavif, with a report for every conversion.",
   },
 ];
 
-/* The first saved run of the recipe chapter: the files it wrote from one decode. */
-const [recipeRun] = runs;
-if (recipeRun === undefined || recipeRun.requests !== 1) {
-  throw new Error("The opening figure expects the first recipe run to need one decoder request");
+/* The first saved run: every figure about the recipe on this page comes from it. */
+const [run] = runs;
+if (run === undefined || run.requests !== 1) {
+  throw new Error("The page expects the first recipe run to need one decoder request");
 }
-const recipeWidths = new Set(recipeRun.files.map(({ width }) => width)).size;
-const recipeFormats = new Set(recipeRun.files.map(({ format }) => format)).size;
 
-function Opening() {
+const FEATURES = "jpeg-read,webp-write,avif-write,icc";
+const COMMANDS = {
+  rust: `cargo add ferrisma --features ${FEATURES}`,
+  cli: "cargo install --locked --features cli ferrisma",
+};
+
+const CAPABILITIES = [
+  {
+    tag: "Recipes",
+    title: "Name every file up front",
+    summary: "Crops, widths and formats go into one recipe. The photo is decoded once for all.",
+    meta: "See the recipe",
+    href: "#use",
+  },
+  {
+    tag: "Linear light",
+    title: "Keep fine detail bright",
+    summary: "Pixels are averaged by the light they send out, in 32-bit float.",
+    meta: "See the test chart",
+    href: "#linear-light",
+  },
+  {
+    tag: "Focus",
+    title: "Keep the subject in frame",
+    summary: "Set a point or a box, and each new shape is cut around it.",
+    meta: "Move the crop",
+    href: "#focus",
+  },
+  {
+    tag: "Quality",
+    title: "Set quality once",
+    summary: "Low, Medium, High and Lossless mean the same for WebP, AVIF and JPEG XL.",
+    meta: "Compare the formats",
+    href: "#quality",
+  },
+  {
+    tag: "Color",
+    title: "Know why a file was refused",
+    summary: "Missing color, HDR and CMYK stop with a reason your code can match on.",
+    meta: "Read the diagnostics",
+    href: "#color",
+  },
+  {
+    tag: "Ports",
+    title: "Build with Cargo alone",
+    summary: "No C compiler, CMake or NASM. The codecs are Rust and checked against C.",
+    meta: "Follow the checks",
+    href: "#rust",
+  },
+];
+
+const LAYERS: MonoLayerItem[] = [
+  {
+    code: "L1",
+    role: "Codecs",
+    title: "Four Rust codec ports",
+    metric: `${PORTS.length} ports`,
+    status: "Pinned originals",
+    chips: ["libjpeg-turbo", "libwebp", "libjxl", "libavif + libaom + dav1d"],
+    tone: "core",
+  },
+  {
+    code: "L2",
+    role: "Contract",
+    title: "Color and orientation settled first",
+    metric: "Strict",
+    status: "Default policy",
+    chips: ["ICC and CICP", "EXIF orientation", "Alpha", "HDR by choice"],
+    tone: "standard",
+  },
+  {
+    code: "L3",
+    role: "Engine",
+    title: "One decode, then each resize in linear light",
+    metric: `${run.requests} decode`,
+    status: `${run.files.length} files`,
+    chips: ["Crops and focus", "Lanczos3 or area", "32-bit float", "Shared resizes"],
+    tone: "optional",
+  },
+  {
+    code: "L4",
+    role: "Output",
+    title: "Encoders with an account of every buffer",
+    metric: "2 GiB",
+    status: "Default budget",
+    chips: ["WebP", "AVIF", "JPEG XL", "PNG", "JPEG (experimental)"],
+    tone: "ecosystem",
+  },
+];
+
+const REPORT: [string, string][] = [
+  ["decoder_requests", String(run.requests)],
+  ["resize_executions", String(run.resizes)],
+  ["shared_intermediate_reuses", String(run.reuses)],
+  ["source_buffer_bytes", mib(run.sourceBufferBytes)],
+  ["peak_managed_bytes", mib(run.peakManagedBytes)],
+];
+
+/** Every upstream project whose code the ports translate, with its own license. */
+const ORIGINALS = [
+  {
+    name: "libjpeg-turbo",
+    href: "https://github.com/libjpeg-turbo/libjpeg-turbo",
+    license: "codecs/libjpeg-turbo-rs/LICENSE.md",
+    terms: "IJG and zlib",
+  },
+  {
+    name: "libwebp",
+    href: "https://chromium.googlesource.com/webm/libwebp",
+    license: "codecs/libwebp-rs/LICENSE",
+    terms: "BSD",
+  },
+  {
+    name: "libjxl",
+    href: "https://github.com/libjxl/libjxl",
+    license: "codecs/libjxl-rs/LICENSE",
+    terms: "BSD",
+  },
+  {
+    name: "libavif",
+    href: "https://github.com/AOMediaCodec/libavif",
+    license: "codecs/libavif-rs/LICENSE",
+    terms: "BSD",
+  },
+  {
+    name: "libaom",
+    href: "https://aomedia.googlesource.com/aom",
+    license: "codecs/libavif-rs/crates/aom/LICENSES/LICENSE",
+    terms: "BSD",
+  },
+  {
+    name: "dav1d",
+    href: "https://code.videolan.org/videolan/dav1d",
+    license: "codecs/libavif-rs/crates/dav1d/LICENSES/COPYING",
+    terms: "BSD",
+  },
+];
+
+function Provenance() {
   return (
-    <MonoMagazineHero
-      product={PRODUCT}
-      photo={opening}
-      banner={banner}
-      instrumentLabel={opening.alt}
-      kicker={`Image processing for Rust · Preview ${RELEASE}`}
-      title="Ferrisma"
-      subtitle="Six images from a single decode."
-      actions={
-        <>
-          <MonoAction href="#use" primary>
-            Explore the recipe
-          </MonoAction>
-          <a href="#status">Try the preview&nbsp;→</a>
-        </>
-      }
-      figures={[
-        {
-          value: recipeRun.files.length,
-          label: `images from a single decode: ${recipeWidths} widths in ${recipeFormats} formats`,
-          href: "#use",
-        },
-        {
-          value: QUALITY_LEVELS.length,
-          label: `quality levels on one scale for every format, from ${QUALITY_LEVELS[0]} to ${QUALITY_LEVELS.at(-1)}`,
-          href: "#quality",
-        },
-        {
-          value: PORTS.length,
-          label: `formats whose reference codecs are translated into Rust: ${PORTS.map(({ format }) => format).join(", ")}`,
-          href: "#rust",
-        },
-        {
-          value: OUTCOMES.length,
-          label: `outcomes for every part of the input: ${OUTCOMES.slice(0, -1).join(", ")} or ${OUTCOMES.at(-1)}`,
-          href: "#report",
-        },
-      ]}
-    >
+    <div className="fx-provenance">
       <p>
-        Give the same photo a full spread on a laptop and a quick download on a phone. One Rust
-        recipe makes three widths in WebP and AVIF. Ferrisma decodes the photo once and resizes each
-        version in linear light from the original pixels.
+        The codec ports are translations. Their design, and years of tuning, belong to the people
+        who wrote the originals:
       </p>
-    </MonoMagazineHero>
+      <ul>
+        {ORIGINALS.map(({ name, href, license, terms }) => (
+          <li key={name}>
+            <a href={href}>{name}</a> · <a href={blob(license)}>{terms} license</a>
+          </li>
+        ))}
+      </ul>
+      <p>
+        This software is based in part on the work of the Independent JPEG Group. The engine itself
+        is licensed under MIT or Apache-2.0.
+      </p>
+    </div>
   );
 }
 
-function Framing() {
-  return (
-    <MonoChapter
-      id="focus"
-      label="Art direction"
-      bridge="Not every version keeps the shape of the photograph."
-      title="Keep the hiker in the frame."
-      tone="steel"
-      photo={{ ...crop, position: "right" }}
-      lead={
-        <>
-          <p>
-            A wide photograph rarely keeps its shape everywhere it appears. The same picture that
-            fills a banner also has to work as a square card in a grid. A square cut from the middle
-            loses both edges, which is fine until the subject stands near one of them. Here, the
-            hiker does.
-          </p>
-          <p>
-            Ferrisma cuts the largest rectangle of the new shape that still contains a focus you
-            choose. The focus is a point or a box in the recipe, or a region another tool, such as a
-            face detector, wrote into the image’s XMP metadata. Ferrisma does not detect faces
-            itself. Without a focus, it crops around the center.
-          </p>
-        </>
-      }
-    >
-      <MonoSpread layout="balanced">
-        <MonoExampleSwitch
-          label="Square crop"
-          examples={[
-            {
-              value: "center",
-              label: "Center",
-              content: (
-                <img
-                  className="fx-square"
-                  alt="The center crop shows mountains and water but loses the hiker."
-                  src={path("recipe/center.webp")}
-                  loading="lazy"
-                  width={800}
-                  height={800}
-                />
-              ),
-            },
-            {
-              value: "point",
-              label: "Hiker",
-              content: (
-                <img
-                  className="fx-square"
-                  alt="The hiker in red is visible above the lake."
-                  src={path("recipe/hiker.webp")}
-                  loading="lazy"
-                  width={800}
-                  height={800}
-                />
-              ),
-            },
-          ]}
-        />
-        <div>
-          <p>
-            Switch from the center to the hiker. Two coordinates tell Ferrisma which part of the
-            photograph to keep when the shape changes. Each runs from 0 to 1 across the width or the
-            height, so the same point holds at any size.
-          </p>
-          <ArdoCodeBlock
-            language="rust"
-            title="Square crop · focus point"
-          >{`Crop::aspect(1, 1).focus(Focus::Point {
-    x: 0.84,
-    y: 0.28,
-})`}</ArdoCodeBlock>
-          <p>
-            When you ask for the focus from metadata and the image has none, Ferrisma falls back to
-            the center and records that in the report, so a missed region doesn’t go unnoticed.
-          </p>
-        </div>
-      </MonoSpread>
-    </MonoChapter>
-  );
-}
-
-function Codecs() {
-  return (
-    <MonoChapter
-      id="rust"
-      label="The codec workshop"
-      bridge="Both files in that comparison came from encoders ported to Rust."
-      title="Rust, down to the codecs."
-      align="end"
-      lead={
-        <>
-          <p>
-            The reference codecs for the web’s image formats are written in C and C++. Binding them
-            from Rust brings their build into yours: C and C++ compilers, CMake, and NASM for the x86
-            assembly.
-          </p>
-          <p>
-            Ferrisma translates the originals into Rust instead, each at a pinned version:
-            libjpeg-turbo, libwebp, libjxl, and libavif with libaom and dav1d. The engine and its
-            codecs build with Cargo, without a C compiler. Translated code still has to prove
-            itself, so follow one thumbnail back to the file it came from, then see how the team
-            checks the ports against their originals.
-          </p>
-        </>
-      }
-    >
-      <MonoSpread layout="balanced">
-        <div id="originals">
-          <h3>From a JPEG to a WebP</h3>
-          <p>
-            A Rust port of <a href={path("codecs/jpeg")}>libjpeg-turbo</a> reads the photograph.
-            Ferrisma applies its orientation and resizes in linear light, so bright and dark pixels
-            mix according to their light levels. The <a href={path("codecs/webp")}>libwebp port</a>{" "}
-            encodes the result.
-          </p>
-          <p>
-            Choose <a href={path("codecs/avif")}>AVIF</a> and the writer uses the libavif and AOM
-            ports. For <a href={path("codecs/jpeg-xl")}>JPEG XL</a>, the team ported libjxl.
-          </p>
-          <MonoActions>
-            <a href={path("how-a-port-is-made")}>Follow a port from C to Rust&nbsp;→</a>
-            <a href={path("guide/codec-architecture")}>
-              Codec selection and execution model&nbsp;→
-            </a>
-          </MonoActions>
-        </div>
-        <div id="safety">
-          <h3>How close is the translation?</h3>
-          <p>
-            The team runs the ports and their originals on matching inputs. The release gate calls
-            for bit-for-bit agreement on corresponding scalar and SIMD paths. Each port has its own
-            coverage and open work.
-          </p>
-          <p>
-            The engine crate forbids unsafe Rust. Low-level codec code still has unsafe boundaries.
-            The technical guide shows where they are and how the team checks them.
-          </p>
-          <a href={path("how-it-is-built#gate")}>Inspect the verification work&nbsp;→</a>
-        </div>
-      </MonoSpread>
-    </MonoChapter>
-  );
-}
-
-function Reports() {
+function Report() {
   return (
     <MonoChapter
       id="report"
-      label="Processing reports"
-      bridge="The team checks the ports. Each build hands you a record of your own."
-      title="What happened to the pixels?"
+      label="Reports"
+      title="Every conversion tells you what it did"
+      lead={
+        <p>
+          Each part of the input has one of three outcomes. It is carried into the output, it is
+          left out and named in the report, or the job is refused with a typed reason. The report
+          also counts the decodes, the resizes and the buffers the engine held.
+        </p>
+      }
+    >
+      <MonoPhotoSheet
+        photo={opening}
+        label={`Report for ${run.files.length} files`}
+        meta="RecipeReport"
+      >
+        <dl className="fx-report">
+          {REPORT.map(([field, value]) => (
+            <div key={field}>
+              <dt>{field}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </MonoPhotoSheet>
+      <MonoSpread layout="balanced">
+        <div>
+          <h3>Memory you can plan for</h3>
+          <p>
+            The engine’s own buffers count against a budget, 2 GiB unless you change it. Work inside
+            the codecs is reported as an estimate, and the budget does not enforce it.
+          </p>
+          <a href={blob("docs/adr/0004-buffer-ownership-and-budget.md")}>
+            How buffers are counted&nbsp;→
+          </a>
+        </div>
+        <div>
+          <h3>The same rules in every format</h3>
+          <p>
+            Transparency, gray, depth, orientation and color signals get the same treatment in each
+            format that can carry them. The matrix lists the exceptions and why they exist.
+          </p>
+          <a href={path("guide/supported-matrix")}>Check the format matrix&nbsp;→</a>
+        </div>
+      </MonoSpread>
+    </MonoChapter>
+  );
+}
+
+const SIDE_CHECKS = "docs/benchmarks/v1.0-three-column-2026-12-09.md#correctness-side-checks";
+const AOM_CHECKS =
+  "codecs/libavif-rs/docs/adr/0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md";
+
+function Evidence({ record, port }: { record: string; port: string }) {
+  return (
+    <>
+      <a href={blob(record)}>Test record&nbsp;→</a>
+      <a href={path(port)}>About the port&nbsp;→</a>
+    </>
+  );
+}
+
+function Ports() {
+  return (
+    <MonoChapter
+      id="rust"
+      label="Codec ports"
+      title="Each port has to match its original"
       lead={
         <>
           <p>
-            A build produced the right files. That doesn’t tell you whether the camera’s EXIF data
-            survived, what happened to an embedded color profile, or whether an HDR photograph came
-            out flattened to SDR. A converter that drops what it cannot handle hands you a different
-            picture without saying so.
+            We run the Rust ports and the C or C++ libraries they translate on the same inputs and
+            compare the results. The engine crate forbids unsafe code. The ports still contain it,
+            and the <a href={blob("docs/unsafe-review.md")}>unsafe review</a> says where.
           </p>
           <p>
-            Ferrisma gives every part of the input one of three outcomes. It is carried into the
-            output, it is left out and named in the report, or the job is refused with a typed
-            reason. Each run also reports its own work: decoder requests, resizes and the buffers
-            the engine held. Codec-internal memory remains an estimate.
+            No port has passed the full 1.0 quality gate on both processor families yet. These are
+            recorded results so far.
           </p>
         </>
       }
     >
-      <MonoSpread>
-        <div id="speed">
-          <h3>One read, several outputs</h3>
+      <MonoAsides>
+        <MonoAside label="JPEG" links={<Evidence record={SIDE_CHECKS} port="codecs/jpeg" />}>
           <p>
-            For a multi-target recipe, Ferrisma holds the area covering all requested crops in a
-            shared buffer. Each resize starts there, so the smallest image never inherits blur from
-            a larger thumbnail.
+            Four camera files decode to the same checksums as libjpeg-turbo 3.2.1 on five test
+            platforms.
           </p>
+        </MonoAside>
+        <MonoAside label="WebP" links={<Evidence record={SIDE_CHECKS} port="codecs/webp" />}>
           <p>
-            The decoder may still need to reconstruct the full frame. Check decoder work and managed
-            buffers before drawing conclusions about peak memory or speed.
+            All 28 encode, decode and round-trip checks agree with libwebp 1.6.0 on five test
+            platforms.
           </p>
-          <MonoActions>
-            <a href={path("how-it-is-built#report")}>Read a report&nbsp;→</a>
-            <a href={path("how-it-is-built#speed")}>See the measurements&nbsp;→</a>
-          </MonoActions>
-        </div>
-        <div>
-          <h3>When color is missing</h3>
+        </MonoAside>
+        <MonoAside
+          label="JPEG XL"
+          links={<Evidence record="codecs/libjxl-rs/docs/CONFORMANCE.md" port="codecs/jpeg-xl" />}
+        >
           <p>
-            Ferrisma never treats untagged color as sRGB on its own. Under the default policy, an
-            upload without a color signal is refused, and the CLI names the kind and the reason on
-            one line, so a script can act on it.
+            The decoder passes 27 of 27 level 10 and 24 of 24 level 5 cases in the conformance
+            suite.
           </p>
-          <ArdoCodeBlock language="text" wrap title="CLI · missing color signal">
-            {"failure: kind=unsupported-color reason=color-signal-missing"}
-          </ArdoCodeBlock>
+        </MonoAside>
+        <MonoAside
+          label="AVIF"
+          links={
+            <Evidence record="docs/benchmarks/v1.0-argon-dav1d-2026-11-23.md" port="codecs/avif" />
+          }
+        >
           <p>
-            For our known sRGB source, the recipe explicitly allows that assumption if the signal is
-            missing. For an unknown source, check its origin first.
+            82 of 82 <a href={blob(AOM_CHECKS)}>libaom test cases</a> match with AVX2, SSE4.1 and
+            scalar code. The dav1d port passes all 2,763 Argon streams.
           </p>
-          <a href={path("guide/color")}>Review color handling&nbsp;→</a>
-        </div>
-      </MonoSpread>
+        </MonoAside>
+      </MonoAsides>
+      <MonoActions>
+        <a href={path("how-it-is-built#gate")}>Where each port stands&nbsp;→</a>
+        <a href={path("how-a-port-is-made")}>Follow a port from C to Rust&nbsp;→</a>
+      </MonoActions>
     </MonoChapter>
   );
 }
 
 export default function Home() {
   return (
-    <MonoMagazine>
-      <Opening />
+    <MonoProductPage
+      guide={path("guide/getting-started")}
+      hero={{
+        product: PRODUCT,
+        photo: opening,
+        banner,
+        instrumentLabel: opening.alt,
+        title: NAME,
+        subtitle: "The all-Rust image pipeline, down to the codecs",
+        pitch: (
+          <>
+            <p>
+              Decode a photo once, then write every crop, width and format from its original pixels.
+              Early preview: the API can change before 1.0.
+            </p>
+            <MonoHeroInstall
+              commands={[
+                { id: "cli", label: "CLI", command: COMMANDS.cli },
+                { id: "rust", label: "Rust", command: COMMANDS.rust },
+              ]}
+            />
+          </>
+        ),
+        figures: [
+          {
+            value: run.files.length,
+            label: "files from a single decode in the recipe below",
+            href: "#use",
+          },
+          {
+            value: SPEED_SUMMARY.cells,
+            label: "published timings of the Rust ports against their C and C++ originals",
+            href: "#speed",
+          },
+          {
+            value: OUTCOMES.length,
+            label: `outcomes for every part of the input: ${OUTCOMES.slice(0, -1).join(", ")} or ${OUTCOMES.at(-1)}`,
+            href: "#report",
+          },
+          {
+            value: PORTS.length,
+            label: `codec ports in Rust: ${PORTS.map(({ format }) => format).join(", ")}`,
+            href: "#rust",
+          },
+        ],
+      }}
+      install={{
+        label: "Installation",
+        title: "Try it on your own photos",
+        lead: (
+          <p>
+            Use the crate to run recipes, or the command line to convert one file. Ferrisma{" "}
+            {RELEASE} needs Rust 1.99 or later. AVIF runs on macOS ARM64, Linux x86-64 and ARM64,
+            and Windows x86-64.
+          </p>
+        ),
+        commands: [
+          {
+            value: "rust",
+            label: "Rust",
+            command: COMMANDS.rust,
+            note: (
+              <>
+                These features run the recipe above. AVIF does not build with{" "}
+                <code>panic = &quot;abort&quot;</code>; see the{" "}
+                <a
+                  href={`${blob("docs/publishing.md")}#3-consumer-profile-requirements-of-the-avif-packages-209`}
+                >
+                  build profile notes
+                </a>
+                .
+              </>
+            ),
+          },
+          {
+            value: "cli",
+            label: "CLI",
+            command: COMMANDS.cli,
+            note: "Includes every format. Run ferrisma --help for the options.",
+          },
+        ],
+      }}
+      links={
+        <MonoActions>
+          <a href={path("guide/getting-started")}>Read the guide&nbsp;→</a>
+          <a href={path("guide/status")}>Current status&nbsp;→</a>
+          <a href={REPOSITORY}>GitHub&nbsp;→</a>
+        </MonoActions>
+      }
+      finale={
+        <MonoEcosystemFinale
+          product={PRODUCT}
+          title="Built on the work of the codec authors"
+          provenance={<Provenance />}
+        />
+      }
+    >
       <MonoChapter
         id="use"
-        label="Responsive images"
-        bridge="Here is that recipe, and the files it writes in each format."
-        title="One recipe for the whole page."
+        label="Recipes"
+        title="Six files, one decode"
+        photo={{ ...crop, position: "right" }}
         lead={
           <>
             <p>
-              A responsive page needs the same photograph several times: a small file for a phone, a
-              large one for a wide screen, and each of them in more than one format. Convert them
-              one at a time and every file decodes the photograph again, while the list of
-              conversions has to keep up with your layout by hand.
+              A responsive page needs the same photo at several widths and in more than one format.
+              Convert them one by one, and the photo is decoded again for every file.
             </p>
             <p>
-              A Ferrisma recipe names every output up front: the crop, the widths and the formats.
-              The engine checks it against its limits before any work starts, decodes the photograph
-              once, and resizes each width from the source pixels rather than from a larger copy.
-              For a new breakpoint, add one number to the list. Each run below needed a single
-              decoder request.
+              A Ferrisma recipe lists them all. The engine decodes once and resizes each width from
+              the source pixels, never from a larger thumbnail. A new breakpoint is one more number.
             </p>
           </>
         }
       >
-        <Recipe />
-        <MonoActions>
-          <a href={blob("homepage/recipe")}>Run the complete Rust example&nbsp;→</a>
-          <a href={blob("homepage/app/recipe-runs.json")}>View both runs&nbsp;→</a>
-        </MonoActions>
+        <RecipeStage />
       </MonoChapter>
-      <Framing />
+      <MonoChapter id="capabilities" label="Capabilities" title="One pipeline from upload to page">
+        <MonoCapabilityGrid items={CAPABILITIES} />
+      </MonoChapter>
       <MonoChapter
-        id="quality"
-        label="Visual quality"
-        bridge="The same photograph goes to two encoders. How far apart do they look?"
-        title="Look along the ridgeline."
+        id="speed"
+        label="Speed"
+        title="Ahead of Sharp and libvips on large photos"
         photo={{ ...loupe, position: "left" }}
         lead={
           <>
             <p>
-              Every encoder brings its own quality scale, and the same number means something
-              different in WebP than in AVIF. A pipeline that writes both leaves you guessing which
-              settings match. Fine rock, still water and a soft sky make the difference easy to see.
+              On four photos from 24 to 60 megapixels, Ferrisma finished 2.7 to 6.8 times sooner
+              than Sharp at the same measured quality, with less memory and smaller files.
             </p>
             <p>
-              Ferrisma offers one scale for every format: Low, Medium, High and Lossless. Each level
-              aims at an SSIMULACRA 2 score, a measure of how close the output looks to the source,
-              and a committed calibration maps it to each encoder’s settings. Both files below use{" "}
-              <code>Quality::High</code>. Drag the divider across the ridge, then compare the file
-              sizes. The exact result depends on the photograph.
+              The numbers are from Ferrisma 0.2.0 on one Mac that was also running other work, so
+              treat them as indicative. Every tool resized in linear light.
             </p>
           </>
         }
       >
-        <Comparison />
-        <MonoActions>
-          <a href={path("quality-calibration")}>
-            Compare five more scenes and quality levels&nbsp;→
-          </a>
-        </MonoActions>
+        <Race />
       </MonoChapter>
-      <Codecs />
-      <Reports />
       <MonoChapter
-        id="status"
-        label={`Rust preview · ${RELEASE}`}
-        bridge="Every result on this page started from one generated landscape."
-        title="Try your own photograph."
-        align="end"
+        id="architecture"
+        label="Architecture"
+        title="Rust from the file to the pixels and back"
+        lead={
+          <p>
+            Each layer hands the next one a settled answer. By the time a pixel is resized, its
+            color, orientation and transparency are known.
+          </p>
+        }
+      >
+        <MonoLayerStack
+          label="Layers of the Ferrisma pipeline"
+          layers={LAYERS}
+          footerText="Cargo features decide which formats end up in your build."
+          footerActions={<a href={path("how-it-is-built")}>How Ferrisma is built&nbsp;→</a>}
+        />
+      </MonoChapter>
+      <MonoInterlude
+        src={path("recipe/1440.webp")}
+        small={path("recipe/960.webp")}
+        alt="The test landscape: a hiker in red above a mountain lake at first light."
+      />
+      <MonoChapter
+        id="workbench"
+        label="Workbench"
+        title="Judge the pixels yourself"
         tone="steel"
         lead={
-          <>
-            <p>
-              Your own photographs come from cameras, editors and uploads, each with color profiles
-              and metadata of its own. Running Ferrisma on a few of them is the quickest way to see
-              what it carries through, what it reports and what it refuses.
-            </p>
-            <p>
-              Use the Rust API for a set of variants or the CLI for one conversion. The preview
-              needs Rust 1.99 or later on Apple silicon or x86-64 GNU/Linux; Windows and other
-              targets are not verified. It is experimental, and the API can change before 1.0, so
-              the commands below pin the exact version.
-            </p>
-          </>
+          <p>
+            These are saved results from Ferrisma {diagnostics.release}. Nothing is encoded in your
+            browser.
+          </p>
         }
       >
-        <div className="mono-bench">
-          <MonoInstall
-            commands={[
-              {
-                label: "Rust",
-                value: "rust",
-                command: `cargo add ferrisma@=${RELEASE} --features jpeg-read,webp-write,avif-write,icc`,
-                note: (
-                  <>
-                    Features for the recipe above. For AVIF, check the{" "}
-                    <a
-                      href={
-                        blob("docs/publishing.md") +
-                        "#3-consumer-profile-requirements-of-the-avif-packages-209"
-                      }
-                    >
-                      build profile
-                    </a>
-                    .
-                  </>
-                ),
-              },
-              {
-                label: "CLI",
-                value: "cli",
-                command: `cargo install --locked --version '=${RELEASE}' --features cli ferrisma`,
-                note: "Run ferrisma --version to inspect the compiled features.",
-              },
-            ]}
-          />
-        </div>
-        <MonoDisclosure summary="Which files can I process?">
-          <p>
-            Read supported SDR JPEG, WebP, JPEG XL and AVIF images. Write still WebP, AVIF or
-            experimental JPEG XL codestreams. JPEG is input only. The npm package currently reserves
-            the name.
-          </p>
-          <a href={path("guide/supported-matrix")}>Check the format matrix&nbsp;→</a>
-        </MonoDisclosure>
-        <MonoActions>
-          <a href={path("guide/status")}>Current status&nbsp;→</a>
-          <a href={REPOSITORY}>GitHub&nbsp;→</a>
-        </MonoActions>
+        <Workbench />
       </MonoChapter>
-      <section className="mono-close">
-        <div className="mono-edition">
-          <p className="mono-close-line">
-            Name the files once. Ferrisma decodes the photograph once.
-          </p>
-          <div>
-            <p>
-              The guides cover the rest: supported inputs and outputs, color handling, the quality
-              gate and where each codec port stands.
-            </p>
-            <MonoActions>
-              <MonoAction primary href={path("guide/getting-started")}>
-                Read the guide
-              </MonoAction>
-            </MonoActions>
-          </div>
-        </div>
-      </section>
-    </MonoMagazine>
+      <Report />
+      <Ports />
+    </MonoProductPage>
   );
 }

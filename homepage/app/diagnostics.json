@@ -1,0 +1,191 @@
+{
+  "release": "0.4.0",
+  "chart": {
+    "command": "ferrisma stripes.png small.png 720 360 --assume-srgb",
+    "fields": [
+      {
+        "linear": [
+          188,
+          188,
+          188
+        ],
+        "encoded": [
+          128,
+          128,
+          128
+        ]
+      },
+      {
+        "linear": [
+          188,
+          188,
+          0
+        ],
+        "encoded": [
+          128,
+          128,
+          0
+        ]
+      },
+      {
+        "linear": [
+          188,
+          188,
+          188
+        ],
+        "encoded": [
+          128,
+          128,
+          128
+        ]
+      }
+    ]
+  },
+  "runs": {
+    "untagged": {
+      "source": "homepage/public/recipe/alpine.jpg",
+      "command": "ferrisma upload.jpg card.webp 960 540",
+      "exit": 1,
+      "error": "error: unsupported or ambiguous rendered color profile; a color-management transform is required",
+      "failure": "failure: kind=unsupported-color reason=color-signal-missing"
+    },
+    "assumed": {
+      "source": "homepage/public/recipe/alpine.jpg",
+      "command": "ferrisma upload.jpg card.webp 960 540 --assume-srgb",
+      "exit": 0,
+      "report": {
+        "output_bytes": "89364",
+        "peak_managed_bytes": "15724112",
+        "encoder_frame_bytes": "2332800",
+        "orientation_buffer_bytes": "0",
+        "decoder_requests": "1",
+        "decoder_full_frames": "0",
+        "precision": "f32",
+        "encoder_threads": "1",
+        "kernel_level": "neon",
+        "transform_threads": "20",
+        "encoder": "libwebp",
+        "decoder": "libjpeg-turbo",
+        "color_signal": "assumed-srgb",
+        "input_depth": "8",
+        "depth": "8",
+        "decoder_internal_bytes": "473536",
+        "decoder_internal_basis": "jpeg-baseline-imcu-strip",
+        "encoder_internal_bytes": "6244352",
+        "encoder_internal_basis": "webp-lossy-vp8-encode",
+        "execution_path": "linear-rgb",
+        "native_yuv_policy": "disabled",
+        "avoided_rgb_bytes": "0",
+        "hdr_policy": "refuse",
+        "hdr_tone_mapping": "none",
+        "hdr_output": "none",
+        "metadata_policy": "drop",
+        "metadata_preserved": "none",
+        "sharpen": "none",
+        "flatten": "none",
+        "composites": "0",
+        "extend": "none",
+        "discarded": "other-metadata"
+      }
+    },
+    "profile": {
+      "source": "codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg",
+      "command": "ferrisma phone.jpg card.webp 960 960",
+      "exit": 1,
+      "error": "error: unsupported or ambiguous rendered color profile; a color-management transform is required",
+      "failure": "failure: kind=unsupported-color reason=rendered-icc-requires-opt-in"
+    },
+    "converted": {
+      "source": "codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg",
+      "command": "ferrisma phone.jpg card.webp 960 960 --use-rendered-icc",
+      "exit": 0,
+      "report": {
+        "output_bytes": "111510",
+        "peak_managed_bytes": "62060272",
+        "encoder_frame_bytes": "4147200",
+        "orientation_buffer_bytes": "36578304",
+        "decoder_requests": "1",
+        "decoder_full_frames": "0",
+        "precision": "f32",
+        "encoder_threads": "1",
+        "kernel_level": "neon",
+        "transform_threads": "16",
+        "encoder": "libwebp",
+        "decoder": "libjpeg-turbo",
+        "color_signal": "rendered-icc",
+        "input_depth": "8",
+        "depth": "8",
+        "decoder_internal_bytes": "670336",
+        "decoder_internal_basis": "jpeg-baseline-imcu-strip",
+        "encoder_internal_bytes": "9469952",
+        "encoder_internal_basis": "webp-lossy-vp8-encode",
+        "execution_path": "linear-rgb",
+        "native_yuv_policy": "disabled",
+        "avoided_rgb_bytes": "0",
+        "hdr_policy": "refuse",
+        "hdr_tone_mapping": "none",
+        "hdr_output": "none",
+        "metadata_policy": "drop",
+        "metadata_preserved": "none",
+        "sharpen": "none",
+        "flatten": "none",
+        "composites": "0",
+        "extend": "none",
+        "discarded": "exif,xmp,icc-profile"
+      }
+    },
+    "hdr": {
+      "source": "tests/fixtures/avif-color/cicp-hlg.avif",
+      "command": "ferrisma hdr.avif card.webp 24 16",
+      "exit": 1,
+      "error": "error: unsupported or ambiguous rendered color profile; a color-management transform is required",
+      "failure": "failure: kind=unsupported-color reason=hdr-transfer"
+    },
+    "tonemapped": {
+      "source": "tests/fixtures/avif-color/cicp-hlg.avif",
+      "command": "ferrisma hdr.avif card.webp 24 16 --hdr=tonemap",
+      "exit": 0,
+      "report": {
+        "output_bytes": "3280",
+        "peak_managed_bytes": "127344",
+        "encoder_frame_bytes": "1728",
+        "orientation_buffer_bytes": "0",
+        "decoder_requests": "1",
+        "decoder_full_frames": "1",
+        "precision": "f32",
+        "encoder_threads": "1",
+        "kernel_level": "neon",
+        "transform_threads": "1",
+        "encoder": "libwebp",
+        "decoder": "libavif/dav1d",
+        "color_signal": "cicp",
+        "input_depth": "10",
+        "depth": "8",
+        "decoder_internal_bytes": "35653888",
+        "decoder_internal_basis": "avif-dav1d-frame-buffers",
+        "encoder_internal_bytes": "2100224",
+        "encoder_internal_basis": "webp-lossy-vp8-encode",
+        "execution_path": "linear-rgb",
+        "native_yuv_policy": "disabled",
+        "avoided_rgb_bytes": "0",
+        "hdr_policy": "tonemap",
+        "hdr_tone_mapping": "hlg:bt2020:bt2408:white=203:peak=1000",
+        "hdr_output": "none",
+        "metadata_policy": "drop",
+        "metadata_preserved": "none",
+        "sharpen": "none",
+        "flatten": "none",
+        "composites": "0",
+        "extend": "none",
+        "discarded": "precision-reduced,hdr-dynamic-range"
+      }
+    },
+    "cmyk": {
+      "source": "tests/fixtures/cmyk.jpg",
+      "command": "ferrisma print.jpg card.webp 3 2",
+      "exit": 1,
+      "error": "error: decoder pixel or color layout is not supported",
+      "failure": "failure: kind=unsupported-input reason=unsupported-layout"
+    }
+  }
+}

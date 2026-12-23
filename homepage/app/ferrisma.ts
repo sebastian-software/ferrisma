@@ -6,13 +6,16 @@
  */
 
 import { displayName, family } from "ferramenta-family/registry";
+import { RELEASE } from "./foundry.generated";
 
 export const PRODUCT = "ferrisma";
 const member = family.find(({ name }) => name === PRODUCT);
 if (member === undefined) throw new Error("Ferrisma is missing from the Ferramenta registry");
 
 export const NAME = displayName(member);
-export const { repo: REPOSITORY, version: RELEASE } = member;
+export const { repo: REPOSITORY } = member;
+/** The released version, from .release-please-manifest.json (scripts/foundry-data.ts). */
+export { RELEASE };
 
 /**
  * A path inside the site, below Vite's base. Pages end with a slash, as GitHub
@@ -172,3 +175,91 @@ export const QUALITY_LEVELS = ["Low", "Medium", "High", "Lossless"] as const;
  * Source: docs/adr/0042-no-silent-loss-refuse-or-report.md.
  */
 export const OUTCOMES = ["carried", "named in the report", "refused"] as const;
+
+/*
+ * Large photographs against Sharp and libvips: JPEG to a 1600-pixel AVIF 4:4:4
+ * on all cores, matched by SSIMULACRA 2 score.
+ *
+ * Source: docs/benchmarks/quality-corpus-comparison-2026-12-09.md, section 8:
+ * Ferrisma 0.2.0, Sharp 0.35.6 and the vips 8.19.0 command line on one Apple
+ * M1 Ultra that was running other work. Medians of five runs after a warmup.
+ * `inProcess` leaves out process start-up; the vips command line has no such
+ * figure. The record's fifth lane, a 48 MP crop of the beach photo, is not an
+ * independent photograph and is named in the method instead.
+ */
+export type RaceEntry = {
+  tool: "Ferrisma" | "Sharp" | "libvips";
+  wallSeconds: number;
+  inProcessMs?: number;
+  peakMiB: number;
+  bytes: number;
+  score: number;
+};
+export type RacePhoto = {
+  id: string;
+  label: string;
+  megapixels: string;
+  entries: [RaceEntry, RaceEntry, RaceEntry];
+};
+
+export const RACE_RECORD = {
+  title: "Quality-matched record of December 9, 2026",
+  href: blob("docs/benchmarks/quality-corpus-comparison-2026-12-09.md"),
+  versions: "Ferrisma 0.2.0, Sharp 0.35.6 and libvips 8.19.0",
+  host: "one Apple M1 Ultra",
+};
+
+const race = (
+  tool: RaceEntry["tool"],
+  wallSeconds: number,
+  inProcessMs: number | undefined,
+  peakMiB: number,
+  bytes: number,
+  score: number,
+): RaceEntry => ({ tool, wallSeconds, inProcessMs, peakMiB, bytes, score });
+
+export const RACE: RacePhoto[] = [
+  {
+    id: "mountain",
+    label: "Mountain",
+    megapixels: "24.0",
+    entries: [
+      race("Ferrisma", 0.2345, 222.4, 130.9, 401_599, 85.728),
+      race("Sharp", 0.9767, 955.8, 427.7, 475_307, 85.622),
+      race("libvips", 1.7703, undefined, 471.6, 475_307, 85.622),
+    ],
+  },
+  {
+    id: "deer",
+    label: "Deer",
+    megapixels: "24.0",
+    entries: [
+      race("Ferrisma", 0.2091, 193.3, 131.2, 334_245, 86.9),
+      race("Sharp", 0.9975, 1053.3, 432.5, 358_158, 86.928),
+      race("libvips", 1.7458, undefined, 472.0, 358_158, 86.928),
+    ],
+  },
+  {
+    id: "elcito",
+    label: "Elcito",
+    megapixels: "42.2",
+    entries: [
+      race("Ferrisma", 0.5772, 566.7, 151.4, 233_706, 84.381),
+      race("Sharp", 1.5589, 1422.4, 633.6, 325_570, 84.578),
+      race("libvips", 2.5069, undefined, 676.3, 294_757, 83.999),
+    ],
+  },
+  {
+    id: "beach",
+    label: "Beach",
+    megapixels: "60.2",
+    entries: [
+      race("Ferrisma", 0.1845, 170.8, 146.7, 370_878, 86.514),
+      race("Sharp", 1.2599, 1118.8, 700.3, 401_479, 86.423),
+      race("libvips", 2.2475, undefined, 860.0, 405_052, 86.697),
+    ],
+  },
+];
+
+export const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
+export const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;

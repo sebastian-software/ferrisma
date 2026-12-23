@@ -1,2 +1,4 @@
 # Generated from docs/quality-gate.md by scripts/gate-state.ts
 /app/gate-state.generated.ts
+# Generated from .release-please-manifest.json and app/samples.ts by scripts/foundry-data.ts
+/app/foundry.generated.ts
