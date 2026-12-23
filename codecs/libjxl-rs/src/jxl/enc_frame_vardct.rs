@@ -17,10 +17,11 @@
 //! EncodeGlobalACInfo, EncodeGroups, and JPEG transcoding. The caller's pool
 //! (JxlEncoderSetParallelRunner) reaches every RunOnPool schedule of these
 //! functions and of the units they call; a task body runs in index order
-//! without a runner and under `run_on_pool_exclusive`'s lock with one, on the
-//! runner's threads, in its order and with its thread ids (port ADR 0003,
-//! "Encoder schedules under a runner"). The fixed lossless Thunder
-//! configuration in `enc_frame.rs` remains a separate internal entry.
+//! without a runner and on the runner's threads, in its order and with its
+//! thread ids, with one. The group, stream and row bodies run concurrently
+//! over disjoint parts; the DC-group and Tectonic Plate trial bodies run under
+//! `run_on_pool_exclusive`'s lock (port ADR 0003, "Split parts"). The fixed
+//! lossless Thunder configuration in `enc_frame.rs` remains a separate internal entry.
 //!
 //! All runtime admission gates are removed (encoder step 14, issue #105):
 //! every public encoder path translates the pinned upstream `enc_frame.cc`
@@ -37,7 +38,8 @@
 use super::ac_strategy::{AcStrategy, AcStrategyImage, AcStrategyType};
 use super::base::bits::ceil_log2_nonzero;
 use super::base::data_parallel::{
-    ThreadPool, run_on_pool_exclusive, run_on_pool_exclusive_no_init,
+    ThreadPool, ThreadSlots, run_on_pool_exclusive_no_init, run_on_pool_parts,
+    run_on_pool_parts_no_init,
 };
 use super::base::float::{max_f32, mul_add_f32, mul_add_f64};
 use super::base::libcpp_sort;
@@ -55,7 +57,7 @@ use super::common::SpeedTier;
 use super::dct_util::{AcImage, AcPtrMut, AcType, ConstAcPtr};
 use super::dec_external_image::{convert_float_channels_to_buffer, convert_float_to_buffer};
 use super::dec_modular::ModularStreamId;
-use super::enc_ans::EntropyEncodingData;
+use super::enc_ans::{EntropyEncodingData, Token};
 use super::enc_ans_params::{HistogramParams, LZ77Method};
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
@@ -75,7 +77,7 @@ use super::enc_fields::{u32_coder, write_frame_header, write_quantizer_params};
 use super::enc_frame::{
     FrameInfo, make_frame_header, num_groups_for_frame, params_post_init, set_progressive_mode,
 };
-use super::enc_group::encode_group_tokenized_coefficients;
+use super::enc_group::{TokenizedGroups, encode_tokenized_group};
 use super::enc_heuristics_ar::compute_ar_heuristics;
 use super::enc_heuristics_lossy::lossy_frame_heuristics;
 use super::enc_modular::ModularFrameEncoder;
@@ -124,6 +126,7 @@ use super::toc::{ac_group_index, num_toc_entries};
 /// kNumFixedHistograms from enc_ans.h.
 const NUM_FIXED_HISTOGRAMS: usize = 1;
 use super::types::{JxlBitDepth, JxlBitDepthType, JxlDataType, JxlEndianness, JxlPixelFormat};
+use std::sync::{Mutex, PoisonError};
 
 /// Result type of the frame encoder (`Status` / `StatusOr<T>` in upstream).
 pub type FrameResult<T = ()> = Result<T, StatusCode>;
@@ -750,10 +753,9 @@ fn compute_jpeg_transcoding_data(
             };
             let map_ysize = map.ysize();
             let scaled_qtable_ref: &[i32] = &scaled_qtable;
-            let process_row = |map: &mut Plane<i8>, task: u32, _thread: usize| -> Status {
+            let map_xsize = map.xsize();
+            let process_row = |row_out: &mut [i8], task: u32, _thread: usize| -> Status {
                 let ty = task as usize;
-                let map_xsize = map.xsize();
-                let row_out = map.row_mut(ty);
                 for tx in 0..map_xsize {
                     let y0 = ty * COLOR_TILE_DIM_IN_BLOCKS;
                     let x0 = tx * COLOR_TILE_DIM_IN_BLOCKS;
@@ -818,11 +820,7 @@ fn compute_jpeg_transcoding_data(
                 }
                 Ok(())
             };
-            // SAFETY: `run_on_pool_exclusive_no_init` serializes access to `map`
-            // and joins all runner threads before returning.
-            unsafe {
-                run_on_pool_exclusive_no_init(pool, 0, map_ysize as u32, map, process_row)?;
-            }
+            run_on_pool_parts_no_init(pool, map.split_rows_mut(0, map_ysize), &process_row)?;
         }
     }
 
@@ -1172,73 +1170,71 @@ fn tokenize_all_coefficients(
     let num_groups = enc_state.shared.frame_dim.num_groups;
     // std::vector<EncCache> group_caches: one per thread, sized by the
     // init function; InitOnce allocates a cache's num_nzeroes on first use.
-    type State<'s, 'e> = (
-        &'s mut PassesEncoderState<'e>,
-        &'s mut Vec<Option<Image3<i32>>>,
-    );
-    let mut group_caches: Vec<Option<Image3<i32>>> = Vec::new();
-    let tokenize_group_init = |state: &mut State<'_, '_>, num_threads: usize| -> Status {
-        state.1.resize_with(num_threads, || None);
-        Ok(())
+    let group_caches: ThreadSlots<Option<Image3<i32>>> = ThreadSlots::default();
+    let tokenize_group_init = |num_threads: usize| -> Status {
+        group_caches.init((0..num_threads).map(|_| None).collect())
     };
-    let tokenize_group = |state: &mut State<'_, '_>, group_index: u32, thread: usize| -> Status {
-        let enc_state = &mut *state.0;
-        let num_nzeroes = &mut state.1[thread];
-        let group_index = group_index as usize;
-        let rect = enc_state.shared.frame_dim.block_group_rect(group_index);
-        for idx_pass in 0..enc_state.passes.len() {
-            let coeffs = enc_state.coeffs[idx_pass]
-                .as_ref()
-                .ok_or(StatusCode::GenericError)?;
-            if coeffs.image_type() != AcType::I32 {
-                return Err(StatusCode::GenericError);
-            }
-            let rows: [&[i32]; 3] =
-                std::array::from_fn(|c| match coeffs.plane_row(c, group_index, 0) {
-                    ConstAcPtr::I32(row) => row,
-                    ConstAcPtr::I16(_) => unreachable!("checked I32 above"),
-                });
-            // Ensure group cache is initialized.
-            if num_nzeroes.is_none() {
-                *num_nzeroes = Some(Image3::create_in(
-                    GROUP_DIM_IN_BLOCKS,
-                    GROUP_DIM_IN_BLOCKS,
-                    memory_manager,
-                )?);
-            }
-            let shared = &enc_state.shared;
-            let mut tokens = std::mem::take(&mut enc_state.passes[idx_pass].ac_tokens[group_index]);
-            let result = tokenize_coefficients(
-                &shared.coeff_orders[idx_pass * shared.coeff_order_size..],
-                rect,
-                rows,
-                &shared.ac_strategy,
-                &frame_header.chroma_subsampling,
-                num_nzeroes.as_mut().expect("initialized above"),
-                &mut tokens,
-                &shared.quant_dc,
-                &shared.raw_quant_field,
-                &shared.block_ctx_map,
-            );
-            enc_state.passes[idx_pass].ac_tokens[group_index] = tokens;
-            result?;
+    // Each group owns its token vector of every pass.
+    let mut parts: Vec<Vec<&mut Vec<Token>>> = (0..num_groups)
+        .map(|_| Vec::with_capacity(enc_state.passes.len()))
+        .collect();
+    for pass in &mut enc_state.passes {
+        if pass.ac_tokens.len() < num_groups {
+            return Err(StatusCode::GenericError);
         }
-        Ok(())
-    };
-    let mut state: State<'_, '_> = (enc_state, &mut group_caches);
-    // SAFETY: The tasks use only the exclusively borrowed encoder state and
-    // the per-thread caches; neither holds a thread-affine value, and nothing
-    // else uses them until the call returns.
-    unsafe {
-        run_on_pool_exclusive(
-            pool,
-            0,
-            num_groups as u32,
-            &mut state,
-            tokenize_group_init,
-            tokenize_group,
-        )
+        for (part, tokens) in parts.iter_mut().zip(&mut pass.ac_tokens) {
+            part.push(tokens);
+        }
     }
+    let coeffs = &enc_state.coeffs;
+    let frame_dim = enc_state.shared.frame_dim;
+    let coeff_orders = &enc_state.shared.coeff_orders;
+    let coeff_order_size = enc_state.shared.coeff_order_size;
+    let ac_strategy = &enc_state.shared.ac_strategy;
+    let quant_dc = &enc_state.shared.quant_dc;
+    let raw_quant_field = &enc_state.shared.raw_quant_field;
+    let block_ctx_map = &enc_state.shared.block_ctx_map;
+    let chroma_subsampling = &frame_header.chroma_subsampling;
+    let tokenize_group =
+        |passes: Vec<&mut Vec<Token>>, group_index: u32, thread: usize| -> Status {
+            let group_index = group_index as usize;
+            let rect = frame_dim.block_group_rect(group_index);
+            group_caches.with(thread, |num_nzeroes| {
+                for (idx_pass, tokens) in passes.into_iter().enumerate() {
+                    let coeffs = coeffs[idx_pass].as_ref().ok_or(StatusCode::GenericError)?;
+                    if coeffs.image_type() != AcType::I32 {
+                        return Err(StatusCode::GenericError);
+                    }
+                    let rows: [&[i32]; 3] =
+                        std::array::from_fn(|c| match coeffs.plane_row(c, group_index, 0) {
+                            ConstAcPtr::I32(row) => row,
+                            ConstAcPtr::I16(_) => unreachable!("checked I32 above"),
+                        });
+                    // Ensure group cache is initialized.
+                    if num_nzeroes.is_none() {
+                        *num_nzeroes = Some(Image3::create_in(
+                            GROUP_DIM_IN_BLOCKS,
+                            GROUP_DIM_IN_BLOCKS,
+                            memory_manager,
+                        )?);
+                    }
+                    tokenize_coefficients(
+                        &coeff_orders[idx_pass * coeff_order_size..],
+                        rect,
+                        rows,
+                        ac_strategy,
+                        chroma_subsampling,
+                        num_nzeroes.as_mut().expect("initialized above"),
+                        tokens,
+                        quant_dc,
+                        raw_quant_field,
+                        block_ctx_map,
+                    )?;
+                }
+                Ok(())
+            })
+        };
+    run_on_pool_parts(pool, parts, &tokenize_group_init, &tokenize_group)
 }
 
 /// EncodeGlobalDCInfo.
@@ -1376,7 +1372,25 @@ fn resize_group_aux_outs(
     Ok(())
 }
 
-/// EncodeGroups from `lib/jxl/enc_frame.cc`.
+/// The AuxOuts of EncodeGroups: one per runner thread, and the caller's.
+struct GroupAuxOuts<'a> {
+    threads: Vec<Option<Box<AuxOut>>>,
+    destination: Option<&'a mut AuxOut>,
+}
+
+/// Moves one section's writer out of the split `sections`; each is taken once.
+fn take_section<'w>(
+    sections: &mut [Option<&'w mut BitWriter>],
+    index: usize,
+) -> StatusOr<&'w mut BitWriter> {
+    sections
+        .get_mut(index)
+        .and_then(Option::take)
+        .ok_or(StatusCode::GenericError)
+}
+
+/// EncodeGroups from `lib/jxl/enc_frame.cc`. The section tasks run
+/// concurrently under a runner: each owns the writers of its sections.
 fn encode_groups(
     frame_header: &FrameHeader<'_>,
     enc_state: &mut PassesEncoderState<'_>,
@@ -1449,36 +1463,43 @@ fn encode_groups(
         )?;
     }
 
-    let mut aux_outs: Vec<Option<Box<AuxOut>>> = Vec::new();
-    // The section writers, frame encoder, encoder state, per-thread AuxOuts,
-    // and optional destination AuxOut of one group task.
-    type State<'s, 'm, 'e> = (
-        &'s mut Vec<BitWriter>,
-        &'s mut ModularFrameEncoder<'m>,
-        &'s PassesEncoderState<'e>,
-        &'s mut Vec<Option<Box<AuxOut>>>,
-        Option<&'s mut AuxOut>,
-    );
-    let resize_aux_outs = |state: &mut State<'_, '_, '_>, num_threads: usize| -> Status {
-        resize_group_aux_outs(state.3, num_threads, state.4.as_deref_mut())
+    // The per-thread AuxOuts and the destination they are assimilated into.
+    let aux_outs = Mutex::new(GroupAuxOuts {
+        threads: Vec::new(),
+        destination: aux_out,
+    });
+    let lock_aux = || aux_outs.lock().unwrap_or_else(PoisonError::into_inner);
+    let resize_aux_outs = |num_threads: usize| -> Status {
+        let mut aux_outs = lock_aux();
+        let GroupAuxOuts {
+            threads,
+            destination,
+        } = &mut *aux_outs;
+        resize_group_aux_outs(threads, num_threads, destination.as_deref_mut())
     };
-    let process_dc_group =
-        |state: &mut State<'_, '_, '_>, group_index: u32, thread: usize| -> Status {
-            let group_codes = &mut *state.0;
-            let enc_modular = &mut *state.1;
-            let enc_state = state.2;
-            let mut my_aux_out = state.3[thread].as_deref_mut();
-            let group_index = group_index as usize;
-            let input_index = if enc_state.streaming_mode {
-                0
-            } else {
-                group_index
-            };
-            let output = &mut group_codes[output_index(input_index + 1)];
+    // Runs a task body with its thread's AuxOut, lent for the body.
+    let with_aux_out = |thread: usize, body: &mut dyn FnMut(Option<&mut AuxOut>) -> Status| {
+        let mut my_aux_out = lock_aux().threads[thread].take();
+        let status = body(my_aux_out.as_deref_mut());
+        lock_aux().threads[thread] = my_aux_out;
+        status
+    };
+
+    // Each group task owns its section writers and reads the prepared
+    // streams, tokens and histograms.
+    let streaming_mode = enc_state.streaming_mode;
+    let mut sections: Vec<Option<&mut BitWriter>> = group_codes.iter_mut().map(Some).collect();
+    let dc_streams = enc_modular.stream_writer();
+    let extra_dc_precision = dc_streams.extra_dc_precision;
+    let ac_metadata_size = dc_streams.ac_metadata_size;
+    let process_dc_group = |output: &mut BitWriter, group_index: u32, thread: usize| -> Status {
+        let group_index = group_index as usize;
+        let input_index = if streaming_mode { 0 } else { group_index };
+        with_aux_out(thread, &mut |mut my_aux_out| {
             if frame_header.encoding == FrameEncoding::VAR_DCT
                 && frame_header.flags & FLAG_USE_DC_FRAME == 0
             {
-                let precision = enc_modular.extra_dc_precision[group_index];
+                let precision = extra_dc_precision[group_index];
                 output.with_max_bits(
                     2,
                     LayerType::Dc,
@@ -1489,24 +1510,24 @@ fn encode_groups(
                     },
                     false,
                 )?;
-                enc_modular.encode_stream(
+                dc_streams.encode_stream(
                     output,
                     my_aux_out.as_deref_mut(),
                     LayerType::Dc,
                     &ModularStreamId::var_dct_dc(group_index),
                 )?;
             }
-            enc_modular.encode_stream(
+            dc_streams.encode_stream(
                 output,
                 my_aux_out.as_deref_mut(),
                 LayerType::ModularDcGroup,
                 &ModularStreamId::modular_dc(group_index),
             )?;
             if frame_header.encoding == FrameEncoding::VAR_DCT {
-                let rect = enc_state.shared.frame_dim.dc_group_rect(input_index);
+                let rect = frame_dim.dc_group_rect(input_index);
                 let nb_bits = ceil_log2_nonzero(rect.xsize() * rect.ysize());
                 if nb_bits != 0 {
-                    let size = enc_modular.ac_metadata_size[group_index];
+                    let size = ac_metadata_size[group_index];
                     output.with_max_bits(
                         nb_bits,
                         LayerType::ControlFields,
@@ -1518,7 +1539,7 @@ fn encode_groups(
                         false,
                     )?;
                 }
-                enc_modular.encode_stream(
+                dc_streams.encode_stream(
                     output,
                     my_aux_out,
                     LayerType::ControlFields,
@@ -1526,114 +1547,96 @@ fn encode_groups(
                 )?;
             }
             Ok(())
-        };
-    if enc_state.streaming_mode {
+        })
+    };
+    if streaming_mode {
         if frame_dim.num_dc_groups != 1 {
             return Err(StatusCode::GenericError);
         }
-        resize_group_aux_outs(&mut aux_outs, 1, aux_out.as_deref_mut())?;
-        let dc_group_index = enc_state.dc_group_index as u32;
-        let mut state: State<'_, '_, '_> = (
-            &mut *group_codes,
-            &mut *enc_modular,
-            &*enc_state,
-            &mut aux_outs,
-            aux_out.as_deref_mut(),
-        );
-        process_dc_group(&mut state, dc_group_index, 0)?;
+        resize_aux_outs(1)?;
+        let output = take_section(&mut sections, output_index(1))?;
+        process_dc_group(output, enc_state.dc_group_index as u32, 0)?;
     } else {
-        let mut state: State<'_, '_, '_> = (
-            &mut *group_codes,
-            &mut *enc_modular,
-            &*enc_state,
-            &mut aux_outs,
-            aux_out.as_deref_mut(),
-        );
-        // SAFETY: The tasks write only the exclusively borrowed section
-        // writers, frame encoder, and per-thread AuxOuts and read the encoder
-        // state through a shared borrow; none of them holds a thread-affine
-        // value, and nothing else uses these owners until the call returns.
-        unsafe {
-            run_on_pool_exclusive(
-                pool,
-                0,
-                frame_dim.num_dc_groups as u32,
-                &mut state,
-                resize_aux_outs,
-                process_dc_group,
-            )
-        }?;
+        // A small image writes everything into section 0, which its single
+        // group's task then borrows for the call.
+        let outputs = (0..frame_dim.num_dc_groups)
+            .map(|group| take_section(&mut sections, output_index(group + 1)))
+            .collect::<StatusOr<Vec<_>>>()?;
+        run_on_pool_parts(pool, outputs, &resize_aux_outs, &process_dc_group)?;
     }
+    drop(sections);
     if frame_header.encoding == FrameEncoding::VAR_DCT {
         let output = &mut group_codes[output_index(global_ac_index)];
-        encode_global_ac_info(enc_state, output, enc_modular, aux_out.as_deref_mut())?;
+        encode_global_ac_info(
+            enc_state,
+            output,
+            enc_modular,
+            lock_aux().destination.as_deref_mut(),
+        )?;
     }
 
-    let process_group =
-        |state: &mut State<'_, '_, '_>, group_index: u32, thread: usize| -> Status {
-            let group_codes = &mut *state.0;
-            let enc_modular = &mut *state.1;
-            let enc_state = state.2;
-            let mut my_aux_out = state.3[thread].as_deref_mut();
-            let group_index = group_index as usize;
-            let ac_group_id = if enc_state.streaming_mode {
+    let mut sections: Vec<Option<&mut BitWriter>> = group_codes.iter_mut().map(Some).collect();
+    let mut outputs: Vec<Vec<&mut BitWriter>> = Vec::with_capacity(num_groups);
+    for group in 0..num_groups {
+        outputs.push(
+            (0..num_passes)
+                .map(|pass| {
+                    let index =
+                        ac_group_index(pass, group, frame_dim.num_groups, frame_dim.num_dc_groups);
+                    take_section(&mut sections, output_index(index))
+                })
+                .collect::<StatusOr<_>>()?,
+        );
+    }
+    let ac_group_ids: Vec<usize> = (0..num_groups)
+        .map(|group| {
+            if streaming_mode {
                 enc_modular.compute_streaming_absolute_ac_group_id(
                     enc_state.dc_group_index,
-                    group_index,
-                    &enc_state.shared.frame_dim,
+                    group,
+                    &frame_dim,
                 )
             } else {
-                group_index
-            };
-            for i in 0..num_passes {
-                let output = &mut group_codes[output_index(ac_group_index(
-                    i,
-                    group_index,
-                    frame_dim.num_groups,
-                    frame_dim.num_dc_groups,
-                ))];
+                group
+            }
+        })
+        .collect();
+    let streams = enc_modular.stream_writer();
+    let tokenized = TokenizedGroups::new(enc_state);
+    let histogram_idx = &enc_state.histogram_idx;
+    let process_group = |outputs: Vec<&mut BitWriter>, group_index: u32, thread: usize| -> Status {
+        let group_index = group_index as usize;
+        let mut outputs = outputs;
+        with_aux_out(thread, &mut |mut my_aux_out| {
+            for (i, output) in outputs.iter_mut().enumerate() {
                 if frame_header.encoding == FrameEncoding::VAR_DCT {
-                    encode_group_tokenized_coefficients(
+                    encode_tokenized_group(
                         group_index,
                         i,
-                        enc_state.histogram_idx[group_index],
-                        enc_state,
+                        histogram_idx[group_index],
+                        tokenized,
                         output,
                         my_aux_out.as_deref_mut(),
                     )?;
                 }
                 // Write all modular encoded data (color?, alpha, depth, extra channels)
-                enc_modular.encode_stream(
+                streams.encode_stream(
                     output,
                     my_aux_out.as_deref_mut(),
                     LayerType::ModularAcGroup,
-                    &ModularStreamId::modular_ac(ac_group_id, i),
+                    &ModularStreamId::modular_ac(ac_group_ids[group_index], i),
                 )?;
             }
             Ok(())
-        };
-    {
-        let mut state: State<'_, '_, '_> = (
-            &mut *group_codes,
-            &mut *enc_modular,
-            &*enc_state,
-            &mut aux_outs,
-            aux_out.as_deref_mut(),
-        );
-        // SAFETY: As for the DC groups above.
-        unsafe {
-            run_on_pool_exclusive(
-                pool,
-                0,
-                num_groups as u32,
-                &mut state,
-                resize_aux_outs,
-                process_group,
-            )
-        }?;
-    }
+        })
+    };
+    run_on_pool_parts(pool, outputs, &resize_aux_outs, &process_group)?;
     // Resizing aux_outs to 0 also Assimilates the array.
-    let _ = resize_group_aux_outs(&mut aux_outs, 0, aux_out.as_deref_mut());
+    let _ = resize_aux_outs(0);
+    let mut aux_out = aux_outs
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .destination;
 
     for bw in group_codes.iter_mut() {
         bw.with_max_bits(

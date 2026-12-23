@@ -355,6 +355,11 @@ impl std::ops::Deref for XmpPacket<'_> {
     }
 }
 
+/// The encoding step that [`DecodeSource::emit_linear_srgb`] leaves out:
+/// turns a linear row of the given channel count into the row the source
+/// would have emitted, bit for bit, in place.
+pub(crate) type EncodeSrgbRow = fn(&mut [f32], usize);
+
 pub(crate) trait DecodeSource {
     fn info(&self) -> &DecoderInfo;
     /// How emitted (stored-order) samples must be reoriented for display.
@@ -391,6 +396,20 @@ pub(crate) trait DecodeSource {
         _budget: &MemoryBudget,
     ) -> Result<(), Error> {
         Ok(())
+    }
+    /// Ask a source whose rows are sRGB-encoded for linear sRGB rows instead,
+    /// when it can leave out its own encoding step. `Some` means that the
+    /// rows of the next `read_region` are linear, although [`Self::info`]
+    /// still describes the encoded ones, and returns the step left out. Only
+    /// a caller that linearizes the rows itself may ask, after
+    /// [`Self::defer_conversion`] returned `None`.
+    ///
+    /// The step may only approximate the sRGB curve, so linearizing its result
+    /// need not give the linear row back; `fast_execute` corrects the samples
+    /// beyond `[-1, 1]`, where the difference is large. `Ok(None)` means that
+    /// the source looked and has no such rows; a failure to look is an error.
+    fn emit_linear_srgb(&mut self) -> Result<Option<EncodeSrgbRow>, Error> {
+        Ok(None)
     }
     /// Allow the codec up to `threads` worker threads for its own decode.
     /// Called before `read_region`; the default ignores it. A source may use

@@ -3,14 +3,14 @@
 
 //! Highway scalar inverse RCT from `lib/jxl/modular/transform/rct.cc`.
 //! Rows run through `RunOnPool`: a null pool runs them in ascending task order;
-//! a runner's tasks are serialized by `run_on_pool_exclusive`. NEON and AVX2
+//! a runner's tasks run concurrently on their own rows. NEON and AVX2
 //! SIMD paths live in `rct_simd.rs` (AVX-512/SVE tracked in #245). Disjoint
 //! row borrows retain the source's load-all-inputs-before-stores rule for
 //! in-place permutations.
 
 use super::super::modular_image::{Channel, Image, Pixel};
 use super::transform::check_equal_channels;
-use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use crate::jxl::base::status::{Status, StatusCode};
 use crate::jxl::hwy::decoder_target;
 
@@ -56,6 +56,26 @@ pub(super) fn image_rows(
         input,
         output,
     }
+}
+/// The rows `0..h` of the three channels in source order: one part per row
+/// task of InvRCT. RunOnPool narrows its range end to uint32_t in the source,
+/// so a height that wraps to zero schedules no row.
+pub(super) fn split_channel_rows(
+    image: &mut Image,
+    begin: usize,
+    h: usize,
+) -> Vec<[&mut [Pixel]; 3]> {
+    let [a, b, c] = &mut image.channel[begin..begin + 3] else {
+        unreachable!()
+    };
+    let h = h as u32 as usize;
+    a.plane
+        .split_rows_mut(0, h)
+        .into_iter()
+        .zip(b.plane.split_rows_mut(0, h))
+        .zip(c.plane.split_rows_mut(0, h))
+        .map(|((a, b), c)| [a, b, c])
+        .collect()
 }
 pub(super) struct SeparateRows<'a> {
     pub input: [&'a [Pixel]; 3],
@@ -108,17 +128,16 @@ fn inverse_rows<const TRANSFORM: usize>(
     h: usize,
     pool: Option<&ThreadPool>,
 ) -> Status {
-    let process_row = |image: &mut Image, task: u32, _thread: usize| -> Status {
-        let y = task as usize;
-        let mut rows = image_rows(image, begin, y, [0, 1, 2], dest);
+    let process_row = |rows: [&mut [Pixel]; 3], _task: u32, _thread: usize| -> Status {
+        let mut rows = InPlaceRows {
+            rows,
+            input: [0, 1, 2],
+            output: dest,
+        };
         inv_rct_row::<TRANSFORM>(&mut rows, w);
         Ok(())
     };
-    // RunOnPool narrows its range end to uint32_t in the source.
-    // SAFETY: The row body borrows only the image's channel owners, which
-    // hold no thread-affine values, and the image stays exclusively borrowed
-    // by this call until it returns.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, h as u32, image, process_row) }
+    run_on_pool_parts_no_init(pool, split_channel_rows(image, begin, h), &process_row)
 }
 fn permute_channels(channels: &mut [Channel], permutation: i32) {
     // Express the original three ownership moves with swaps; never allocate

@@ -12,13 +12,14 @@
 //!   `cjxl -d 0 -e 2 -x color_space=RGB_D65_SRG_Rel_SRG` (issue #249;
 //!   `jxl_output_tests` compares them). Until 2026-11-15 the sink used the
 //!   port's fixed one-shot `LosslessThunderConfig`, the `--buffering=0`
-//!   bytes; at most 8 groups both are the same file.
+//!   bytes; at most 8 groups both are the same file. Groups can encode in
+//!   parallel; the bytes do not depend on the thread count.
 //! - **Lossy:** the port's public encoder API through the safe
 //!   `ferrisma-jxl-encoder` bridge: `VarDCT` in XYB at effort 7, distance
 //!   0.05 to below 3.0, patches off, 8-bit RGB with enum sRGB and, when any
 //!   alpha sample is below 255, one straight 8-bit alpha channel coded
-//!   losslessly; one frame, raw codestream, with optional parallel tile
-//!   analysis. The result equals
+//!   losslessly; one frame, raw codestream, with optional parallel tiles and
+//!   groups. The result equals
 //!   `cjxl --patches=0 -e 7 -d <distance> -x color_space=RGB_D65_SRG_Rel_SRG`
 //!   on the finished rows (byte-identical with pinned libjxl in the port's
 //!   own oracle tests; the color hint selects the relative rendering intent
@@ -716,62 +717,38 @@ impl JxlSink {
         }
         let samples = pixels * channels;
         match self.mode {
-            Mode::Lossless => self
-                .finish_lossless(samples)
-                .map(|(image, codec_bytes)| (image, 1, codec_bytes)),
+            Mode::Lossless => self.finish_lossless(samples),
             Mode::Lossy { distance } => self.finish_lossy(samples, distance),
         }
     }
 
-    fn finish_lossless(&self, samples: usize) -> Result<(EncodedImage, usize), Error> {
-        let width = self.intake.width();
-        let height = self.intake.height();
-        let has_alpha = self.intake.has_alpha();
+    fn finish_lossless(&self, samples: usize) -> Result<(EncodedImage, usize, usize), Error> {
+        let image = self.bridge_image()?;
+        let parallel_bytes = image
+            .estimated_parallel_lossless_bytes(self.encoder_threads)
+            .ok_or(Error::GeometryOverflow)?;
         let codec_bytes = lossless_codec_reservation_bytes_for_frame(
-            width,
-            height,
-            has_alpha,
+            self.intake.width(),
+            self.intake.height(),
+            self.intake.has_alpha(),
             self.depth,
             self.frame.allocated_bytes(),
         )?;
-        let _codec_frames: ExternalReservation = self.budget.reserve_external(codec_bytes)?;
-        let image = bridge_image_with_hdr(width, height, has_alpha, self.depth, self.hdr_output)?;
-        let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
-        let codestream_limit = self.codestream_output_limit(has_alpha)?;
-        let mut bytes = Vec::new();
-        let result = match &self.frame {
-            FrameBuffer::U8(frame) => bridge::encode_lossless(
-                image,
-                &frame.as_slice()[..samples],
-                &mut bytes,
-                codestream_limit,
-            ),
-            FrameBuffer::U16(frame) => bridge::encode_lossless_u16_with_intensity(
-                image,
-                intensity_target,
-                &frame.as_slice()[..samples],
-                &mut bytes,
-                codestream_limit,
-            ),
-        };
         // Not reachable for the admitted request (effort 2, 8-to-16-bit RGB
         // with optional straight alpha, enum sRGB); typed, never a fallback.
-        result.map_err(|error| {
-            self.map_jxl_error(
-                error,
-                "the workspace encoder does not admit this lossless request",
-            )
-        })?;
-        let bytes = self.wrap_metadata_container(bytes)?;
-        Ok((
-            EncodedImage::new(
-                OutputFormat::JpegXl,
-                bytes,
-                self.frame.allocated_bytes() + codec_bytes,
-                true,
-            ),
+        self.finish_frame(
+            samples,
             codec_bytes,
-        ))
+            parallel_bytes,
+            "the workspace encoder does not admit this lossless request",
+            |intensity_target| {
+                bridge::Encoder::new_lossless_with_threads_and_intensity(
+                    image,
+                    self.encoder_threads,
+                    intensity_target,
+                )
+            },
+        )
     }
 
     fn finish_lossy(
@@ -779,36 +756,70 @@ impl JxlSink {
         samples: usize,
         distance: f32,
     ) -> Result<(EncodedImage, usize, usize), Error> {
-        let width = self.intake.width();
-        let height = self.intake.height();
-        let has_alpha = self.intake.has_alpha();
-        let image = bridge_image_with_hdr(width, height, has_alpha, self.depth, self.hdr_output)?;
+        let image = self.bridge_image()?;
         let parallel_bytes = image
             .estimated_parallel_lossy_bytes(self.encoder_threads)
             .ok_or(Error::GeometryOverflow)?;
         let codec_bytes = lossy_codec_reservation_bytes_for_frame(
-            width,
-            height,
-            has_alpha,
+            self.intake.width(),
+            self.intake.height(),
+            self.intake.has_alpha(),
             self.depth,
             self.frame.allocated_bytes(),
         )?;
+        // Not reachable for the admitted request (patches off, 8-to-16-bit
+        // straight alpha, enum sRGB); kept typed, never a fallback.
+        self.finish_frame(
+            samples,
+            codec_bytes,
+            parallel_bytes,
+            "the workspace encoder does not admit this lossy request",
+            |intensity_target| {
+                let mut encoder = bridge::Encoder::new_lossy_with_threads_and_intensity(
+                    image,
+                    self.encoder_threads,
+                    intensity_target,
+                )?;
+                // Patches off, always: see the module documentation.
+                encoder.set_frame_options(
+                    bridge::FrameOptions::with_distance(distance).with_patches(false),
+                )?;
+                Ok(encoder)
+            },
+        )
+    }
+
+    fn bridge_image(&self) -> Result<bridge::ImageInfo, Error> {
+        bridge_image_with_hdr(
+            self.intake.width(),
+            self.intake.height(),
+            self.intake.has_alpha(),
+            self.depth,
+            self.hdr_output,
+        )
+    }
+
+    /// Reserve the codec's memory, encode the finished frame with the encoder
+    /// `configure` returns, and wrap the metadata. Returns the image, the
+    /// encoder's workers and the reserved codec bytes.
+    fn finish_frame(
+        &self,
+        samples: usize,
+        codec_bytes: usize,
+        parallel_bytes: usize,
+        not_admitted_reason: &'static str,
+        configure: impl FnOnce(Option<f32>) -> Result<bridge::Encoder, bridge::Error>,
+    ) -> Result<(EncodedImage, usize, usize), Error> {
         let total_codec_bytes = codec_bytes
             .checked_add(parallel_bytes)
             .ok_or(Error::GeometryOverflow)?;
         let _codec_frames: ExternalReservation = self.budget.reserve_external(total_codec_bytes)?;
-        let codestream_limit = self.codestream_output_limit(has_alpha)?;
+        let codestream_limit = self.codestream_output_limit(self.intake.has_alpha())?;
+        let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
         let mut bytes = Vec::new();
-        // Not reachable for the admitted request (patches off, 8-to-16-bit
-        // straight alpha, enum sRGB); kept typed, never a fallback.
-        let threads = self
-            .encode_lossy(image, samples, distance, codestream_limit, &mut bytes)
-            .map_err(|error| {
-                self.map_jxl_error(
-                    error,
-                    "the workspace encoder does not admit this lossy request",
-                )
-            })?;
+        let threads = configure(intensity_target)
+            .and_then(|encoder| self.encode_frame(encoder, samples, codestream_limit, &mut bytes))
+            .map_err(|error| self.map_jxl_error(error, not_admitted_reason))?;
         let bytes = self.wrap_metadata_container(bytes)?;
         Ok((
             EncodedImage::new(
@@ -822,23 +833,13 @@ impl JxlSink {
         ))
     }
 
-    fn encode_lossy(
+    fn encode_frame(
         &self,
-        image: bridge::ImageInfo,
+        mut encoder: bridge::Encoder,
         samples: usize,
-        distance: f32,
         codestream_limit: usize,
         bytes: &mut Vec<u8>,
     ) -> Result<usize, bridge::Error> {
-        let intensity_target = self.hdr_output.and_then(|hdr| hdr.intensity_target_nits);
-        let mut encoder = bridge::Encoder::new_lossy_with_threads_and_intensity(
-            image,
-            self.encoder_threads,
-            intensity_target,
-        )?;
-        // Patches off, always: see the module documentation.
-        encoder
-            .set_frame_options(bridge::FrameOptions::with_distance(distance).with_patches(false))?;
         match &self.frame {
             FrameBuffer::U8(frame) => encoder.add_frame(&frame.as_slice()[..samples])?,
             FrameBuffer::U16(frame) => encoder.add_frame_u16(&frame.as_slice()[..samples])?,

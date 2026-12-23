@@ -1147,6 +1147,10 @@ impl DecodeSource for OrientedSource<'_> {
         &self.info
     }
 
+    fn emit_linear_srgb(&mut self) -> Result<Option<crate::decoder::EncodeSrgbRow>, Error> {
+        self.source.emit_linear_srgb()
+    }
+
     fn set_orientation_threads(&mut self, threads: usize) {
         self.threads = threads.max(1);
     }

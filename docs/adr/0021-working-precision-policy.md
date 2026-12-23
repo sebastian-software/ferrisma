@@ -337,6 +337,99 @@ target/release/ferrisma tests/fixtures/jxl-deep/d16-2049x40-a1-lossless.jxl /tmp
 | 12 MP 16-bit JXL → JXL 1:1 (`t0`) | 75,016 → 33,497 (−55.3 %, 2.2×) | 1,452,269 → 1,419,498 (−2.3 %) | 778.7 → 778.7 MB | 664.4 → 666.8 MiB | identical |
 | `d16-2049x40-a1-lossless.jxl` 1:1 (`t1`) | 6,303 → 275 (−95.6 %, 22.9×) | 21,894 → 15,028 (−31.4 %) | 21.2 → 21.2 MB | 15.8 → 14.5 MiB (−1.3 MiB) | identical |
 
+## Amendment: linear rows from a JPEG XL decoder (2026-12-23)
+
+An XYB JPEG XL file (lossy VarDCT as `cjxl` writes it) decodes through linear
+light. libjxl then applies the sRGB transfer function, and the `f32` executor
+inverted it for every source sample. The executor now asks the source for the
+linear samples instead (`DecodeSource::emit_linear_srgb`), through libjxl's
+`JxlDecoderSetPreferredColorProfile`.
+
+**When.** Only the `f32` executor asks, after the 1:1 identity pass-through was
+ruled out, when the source's color is plain sRGB and no color conversion
+follows, and only for an opaque output of at most 12 bits
+(`fast_execute::reads_linear_rows`). The JPEG XL source agrees
+only for an image that is coded in XYB, signals enumerated sRGB (no embedded
+ICC profile, no Display P3, PQ or HLG), has no associated alpha and blends no
+frame: libjxl un-premultiplies in the output encoding, and it refuses to blend
+in any encoding but the original one. That holds for every frame up to the
+visible one, also for a hidden layer that a later one replaces, so the answer
+comes from all their headers. A header that cannot be read is the decoder's
+error, never a "no". A lossless file with its original profile stores the sRGB
+codes themselves; nothing is encoded and undone there, and it keeps its path.
+`WorkingPrecision::F64Reference` never asks.
+
+**Samples beyond `[-1, 1]`.** libjxl's encoding step is a rational
+approximation, within about `5e-7` (up to `5.3e-7`) of the sRGB function on
+`[-1, 1]`. Beyond `[-1, 1]` its error
+grows with the value, and XYB files do hold such samples (highlights, colors
+outside the sRGB gamut). The reference executor reads encoded rows and carries
+that error into the picture: without it, `extended-d16.jxl` was up to 2, 9 and
+36 codes away at 8, 10 and 12 bits. The executor therefore passes each color
+sample beyond `[-1, 1]` through libjxl's own step and back, as an encoded row
+would. Other rows cost one scan for the largest magnitude.
+
+**What changes.** Within `[-1, 1]` the reference inverts the encoded sample
+exactly and so carries the approximation error, and linear rows do not. The
+output of these files therefore changes by at most one code. Shares of exactly
+equal samples against the reference, both filters, every pixel with nonzero
+alpha (`jxl_linear_tests`, committed XYB fixtures at distance 1.0), measured
+2026-12-23 with linear rows at every depth; values in parentheses are not used:
+
+| Input | 8 bits | 10 bits | 12 bits | 16 bits |
+| --- | ---: | ---: | ---: | ---: |
+| `d10-2049x40-a0-d1`, opaque | 99.9988 % | 99.9945 % | 99.9729 % | (99.6173 %) |
+| `d16-37x19-a0-d1`, opaque | 100 % | 100 % | 100 % | (99.6606 %) |
+| `extended-d16`, opaque | 100 % | 100 % | 99.9435 % | (99.7174 %) |
+| `d12-37x19-a1-d1`, alpha | (100 %) | (100 %) | (99.9321 %) | (99.5587 %) |
+| `low-alpha-d12`, alpha | (100 %) | (99.9819 %) | (99.9646 %) | (99.6553 %) |
+
+At 16 bits the shares fall below the 99.8 % of that depth's rule. The error is
+still far smaller than a code: one normalized 16-bit code is about `1.53e-5`,
+some 30 times `5e-7`. But a sample changes its code whenever the difference
+carries it across a rounding boundary, and the share of samples that close to a
+boundary grows with the number of codes: `5e-7` is roughly 0.03 code at 16 bits
+and 0.002 code at 12 bits. Outputs above 12 bits keep the encoded rows.
+
+With alpha, the division by the filtered alpha multiplies the difference.
+Where one-dimensional Lanczos lobes cancel to an alpha of about one code,
+constructed rows (20,000 per depth) were up to 1, 2 and 34 codes away at 8, 10
+and 12 bits; under two-dimensional Lanczos3 cancellation (`4×4 → 5×5`), even
+8-bit linear rows can differ by 2 codes (`(6, 6, 6, 1)` against `(8, 8, 8, 1)`
+on both encoded `f32` and the `f64` reference). Straight-alpha inputs therefore
+keep encoded rows at every depth. The one-dimensional rows also show a limit of
+the `f32` executor
+itself: from encoded rows it stays within one code at 8 and 10 bits but is up
+to 9 codes away at 12 bits, and 2 codes for a pixel of alpha 3/65535 in
+`d16-2049x40-a1-lossless.jxl` at 16 bits. Rule A does not hold for such deep
+outputs. This was so before this amendment, for every input format, and is not
+changed by it.
+
+**Recipes.** One decode serves all targets. The region cache holds linear rows
+if at least one target reads them, that is, if the `f32` executor resizes it to
+a depth that admits them (`CacheRows::plan`). Every other target (1:1, deeper,
+or sent to the `f64` reference by the recipe, sharpening, a composite or
+flattening) reads the cache through a view that applies libjxl's encoding step
+to each row, which gives the row an ordinary decode delivers. A recipe with
+only such targets caches encoded rows. Targets of one size share a resize only
+if they read the same kind of rows. Each target is byte-identical with its own
+transcode (`tests/recipe_parity.rs`).
+
+**Measurement.** The 12.2 MP photograph of the 2026-11-26 entry as lossy JPEG XL
+(distance 1.0, 4032x3024) to a 1600x1200 WebP, best of 10 interleaved runs on
+an Apple M1 Ultra under load (one-minute load average 38 to 46), baseline
+`a8f5f324`:
+
+| Threads | Transform before | Transform after | Total before | Total after | Peak RSS before / after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 129.5 ms | 59.5 ms | 621.6 ms | 540.9 ms | 177 / 177 MiB |
+| 4 | 29.5 ms | 13.0 ms | 307.1 ms | 289.1 ms | 179 / 179 MiB |
+
+The scan for samples beyond `[-1, 1]` and their correction are included; in
+the same runs a build without them took 53.6 ms and 11.8 ms.
+
+A lossless source has the same output bytes and the same peak RSS as before.
+
 ## Amendment log
 
 - 2026-11-05 — Initial proposal: `f32` as the working type, a Q1.14 fixed-point path for opaque 8-bit sRGB and Display P3 input with a per-plan integer interval bound, exact lookup tables, and a testable bound, backed by the precision experiment.
@@ -392,3 +485,4 @@ target/release/ferrisma tests/fixtures/jxl-deep/d16-2049x40-a1-lossless.jxl /tmp
   - Emulated AVX2 under Rosetta 2 (`ROSETTA_ADVERTISE_AVX=1 cargo run --release -p ferrisma-kernels --target x86_64-apple-darwin --example bench`): `powf-ref` EOTF `1449.1 ms` / OETF `126.4 ms`; `scalar` EOTF `147.8 ms` (9.80×) / OETF `29.6 ms` (4.27×); `avx2` EOTF `509.8 ms` (2.84×) / OETF `48.4 ms` (2.61×).
 - 2026-12-11 — **Issue #511: extend the #281 `LanesF64` + exact threshold-table pattern to HDR (PQ/HLG) input, tone mapping, and output quantization.** `src/hdr.rs::quantize_row_hdr` replaces per-sample `f64::powf`/`ln` with `OnceLock` IEEE-754 bit-prefix bucketed exact monotone threshold tables at 10-bit and 12-bit (bit-identical across all 1,065,353,217 `f32` values in `[0, 1]`, 21.9× faster on PQ 10-bit and 16.2× faster on PQ 12-bit) and `Kernels::{linear_to_pq_u16, linear_to_hlg_u16}` at 11-bit and 13–16-bit. HDR input decoding and BT.2408/Reinhard/Hable tone mapping run in 64-pixel chunks via `ferrisma-kernels` `LanesF64` SIMD kernels (`pq_eotf_unit`, `pq_eotf_unit_f64`, `pq_oetf_unit_f64`, `hlg_inverse_oetf`, `pow_positive_f64`) with tie-refinement to stay bit-identical to the scalar `f64` reference (`6.84×`–`7.48×` faster on 24 MP PQ tone-map, `3.69×`–`5.07×` faster on 24 MP PQ 10-bit preserve, `4.20×`–`4.45×` faster on 24 MP HLG tone-map, exact output SHA-256 and zero memory regression). See [ADR-0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md) and [ADR-0020](0020-kernel-crate-and-isa-dispatch.md) for the full measurements and kernel budget.
 - 2026-12-23 — **Exact table for 16-bit sRGB codes in float rows.** 10- and 12-bit AVIF arrives as 16-bit RGB codes normalized to `f32`. Opaque sRGB chunks whose samples all have exactly the bits of `code / 65535` are now looked up in a 65,536-entry table instead of being decoded in `f64` lanes; the result is bit-identical. A 1,024- or 4,096-entry table was rejected because the YUV matrix produces codes between those entries. The table is built once per process, under a lock, with a fallible allocation and 3 KiB of scratch. Rows that contain other floats stop trying after their first such chunk. Translucent pixels, Display P3, ICC, HDR, linear input, and `WorkingPrecision::F64Reference` are unchanged. On a 12 MP 10-bit 4:4:4 AVIF scaled to 1600 px with one thread, the transform stage drops from 135.8 to 79.6 ms ([record](../benchmarks/libavif-yuv-rgb-2026-12-23.md)). Re-evaluate if the table's cache footprint shows up as a loss on hosts with small L2 caches.
+- 2026-12-23 — Linear rows from an XYB JPEG XL source for `f32` outputs of at most 12 bits; see the amendment above.

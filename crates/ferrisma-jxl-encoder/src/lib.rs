@@ -13,7 +13,7 @@
 //! its `src/jxl/enc_frame_vardct.rs`): effort 7, VarDCT with XYB, distance in
 //! [`MIN_DISTANCE`]`..`[`MAX_ADMITTED_DISTANCE`], gray or RGB, optionally with
 //! one straight alpha channel coded losslessly, enum sRGB or linear sRGB,
-//! one frame, optional parallel tile analysis, default memory manager. Samples are 8-bit, or (since
+//! one frame, optional parallel tiles and groups, default memory manager. Samples are 8-bit, or (since
 //! 2026-11-15) 9 to 16 bits as `uint16` with `JXL_BIT_DEPTH_FROM_CODESTREAM`,
 //! alpha at the color depth, as `cjxl` passes a PNM of that `maxval`. Patches
 //! are off by default ([`FrameOptions::patches`]); with them off the port
@@ -352,8 +352,9 @@ impl ImageInfo {
             .is_none_or(|groups| groups > MAX_ONE_SHOT_GROUPS)
     }
 
-    // Streaming VarDCT analyzes one DC group at a time (8 AC groups per side).
-    fn lossy_analysis_dims(&self) -> Option<(usize, usize)> {
+    // The streaming encode works on one DC group at a time (8 AC groups per
+    // side), lossy and lossless.
+    fn encoded_area_dims(&self) -> Option<(usize, usize)> {
         let (width, height) = self.dims()?;
         if self.streaming() {
             let dc_group_dim = GROUP_DIM * BLOCK_DIM;
@@ -364,11 +365,41 @@ impl ImageInfo {
     }
 
     fn lossy_workers(&self, requested: usize) -> Option<usize> {
-        let (width, height) = self.lossy_analysis_dims()?;
+        let (width, height) = self.encoded_area_dims()?;
         let tiles = width
             .div_ceil(ENC_TILE_DIM)
             .checked_mul(height.div_ceil(ENC_TILE_DIM))?;
         Some(requested.min(tiles).clamp(1, MAX_THREADS))
+    }
+
+    // The lossless Modular encode runs one task per 256x256 group.
+    fn lossless_workers(&self, requested: usize) -> Option<usize> {
+        let (width, height) = self.encoded_area_dims()?;
+        let groups = width
+            .div_ceil(GROUP_DIM)
+            .checked_mul(height.div_ceil(GROUP_DIM))?;
+        Some(requested.min(groups).clamp(1, MAX_THREADS))
+    }
+
+    /// Estimated extra bytes for a parallel lossless encode at this worker
+    /// limit. The serial estimate and the engine's frame are accounted for
+    /// separately.
+    #[must_use]
+    pub fn estimated_parallel_lossless_bytes(&self, requested: usize) -> Option<usize> {
+        let workers = self.lossless_workers(requested)?;
+        if workers == 1 {
+            return Some(0);
+        }
+        // Every group's channels, tokens and section writers exist in the
+        // serial encode too. A worker adds the scratch of the one group it
+        // works on: the i32 channels a transform replaces, and the token
+        // vector while it grows (a token has 8 bytes; growing holds the old
+        // and the new buffer).
+        let samples = (GROUP_DIM * GROUP_DIM).checked_mul(self.channel_count() as usize)?;
+        samples
+            .checked_mul(4 + 2 * 8)?
+            .checked_add(1 << 20)?
+            .checked_mul(workers)
     }
 
     /// Estimated extra bytes for parallel lossy analysis at this worker limit.
@@ -379,7 +410,7 @@ impl ImageInfo {
         if workers == 1 {
             return Some(0);
         }
-        let (width, height) = self.lossy_analysis_dims()?;
+        let (width, height) = self.encoded_area_dims()?;
         let (bx, by) = (width.div_ceil(BLOCK_DIM), height.div_ceil(BLOCK_DIM));
         let (tx, ty) = (width.div_ceil(ENC_TILE_DIM), height.div_ceil(ENC_TILE_DIM));
         // TileThread's working copies: one byte-sized AC strategy plane,
@@ -551,12 +582,47 @@ impl Encoder {
         let workers = image
             .lossy_workers(requested)
             .ok_or(Error::Misuse("image dimensions overflow"))?;
+        let mut encoder = Self::new_with_workers(workers)?;
+        encoder.set_image_with(image, false, intensity_target)?;
+        Ok(encoder)
+    }
+
+    /// Set up a lossless image and its profile ([`Encoder::set_lossless_image`]
+    /// and [`Encoder::set_lossless`]) with a lazy runner when several groups
+    /// can run concurrently. `requested` is the maximum number of active
+    /// workers (clamped to 1 through 256); it does not change the codestream.
+    ///
+    /// # Errors
+    /// As for [`Encoder::new`], [`Encoder::set_lossless_image`] and
+    /// [`Encoder::set_lossless`].
+    pub fn new_lossless_with_threads(image: ImageInfo, requested: usize) -> Result<Self, Error> {
+        Self::new_lossless_with_threads_and_intensity(image, requested, None)
+    }
+
+    /// Like [`Encoder::new_lossless_with_threads`], with an optional explicit
+    /// `intensity_target` in cd/m².
+    ///
+    /// # Errors
+    /// As for [`Encoder::new_lossless_with_threads`].
+    pub fn new_lossless_with_threads_and_intensity(
+        image: ImageInfo,
+        requested: usize,
+        intensity_target: Option<f32>,
+    ) -> Result<Self, Error> {
+        let workers = image
+            .lossless_workers(requested)
+            .ok_or(Error::Misuse("image dimensions overflow"))?;
+        let mut encoder = Self::new_with_workers(workers)?;
+        encoder.set_image_with(image, true, intensity_target)?;
+        encoder.set_lossless()?;
+        Ok(encoder)
+    }
+
+    fn new_with_workers(workers: usize) -> Result<Self, Error> {
         let runner = (workers > 1)
             .then(|| LazyThreadParallelRunner::new(workers).map_err(map_runner_error))
             .transpose()?;
-        let mut encoder = Self::new_with_runner(runner)?;
-        encoder.set_image_with(image, false, intensity_target)?;
-        Ok(encoder)
+        Self::new_with_runner(runner)
     }
 
     /// Number of workers started by the runner, or one for caller-thread

@@ -14,14 +14,14 @@
 //! stores reach `RoundUpTo(xsize, Lanes)` samples, inside the row padding of
 //! the image's planes (`bytes_per_row` rounds every row to 128 bytes). The
 //! pre-broadcast constants hold `Lanes` copies of each of the 12 entries.
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
 use super::cms::opsin_params::{OPSIN_ABSORBANCE_BIAS, OPSIN_ABSORBANCE_MATRIX};
 use super::cms_interface::JxlCmsInterface;
 use super::color_encoding_internal::ColorEncoding;
 use super::enc_image_bundle::{apply_color_transform, apply_color_transform_in_place};
-use super::enc_xyb::XybInputEncoding;
+use super::enc_xyb::{XybInputEncoding, YcbcrStripe};
 use super::frame_dimensions::GROUP_DIM;
 use super::hwy::{Kernel, SimdF32, Target, dispatch};
 use super::image::{Image3F, ImageF};
@@ -290,11 +290,8 @@ fn rows_to_xyb(
     kind: RowKind,
 ) -> Status {
     let xsize = image.xsize();
-    let ysize = image.ysize();
 
-    let process_row = |image: &mut Image3F, task: u32, _thread: usize| -> Status {
-        let y = task as usize;
-        let rows = image.plane_rows_mut(y);
+    let process_row = |rows: [&mut [f32]; 3], _task: u32, _thread: usize| -> Status {
         dispatch(
             t,
             XybRow {
@@ -306,9 +303,7 @@ fn rows_to_xyb(
         );
         Ok(())
     };
-    // SAFETY: The rows write only the exclusively borrowed image and read the
-    // constants through a shared borrow; neither holds a thread-affine value.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, ysize as u32, image, process_row) }?;
+    run_on_pool_parts_no_init(pool, image.split_plane_rows_mut(), &process_row)?;
     Ok(())
 }
 
@@ -320,27 +315,28 @@ fn srgb_to_xyb_and_linear(
     linear: &mut Image3F,
 ) -> Status {
     let xsize = image.xsize();
-    let ysize = image.ysize();
 
-    let mut images = (image, linear);
-    let process_row =
-        |(image, linear): &mut (&mut Image3F, &mut Image3F), task: u32, _thread: usize| -> Status {
-            let y = task as usize;
-            dispatch(
-                t,
-                XybAndLinearRow {
-                    image: image.plane_rows_mut(y),
-                    linear: linear.plane_rows_mut(y),
-                    premul_absorb,
-                    xsize,
-                },
-            );
-            Ok(())
-        };
-    // SAFETY: The rows write only the two exclusively borrowed, distinct
-    // images and read the constants through a shared borrow; none of them
-    // holds a thread-affine value.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, ysize as u32, &mut images, process_row) }?;
+    let process_row = |(image, linear): ([&mut [f32]; 3], [&mut [f32]; 3]),
+                       _task: u32,
+                       _thread: usize|
+     -> Status {
+        dispatch(
+            t,
+            XybAndLinearRow {
+                image,
+                linear,
+                premul_absorb,
+                xsize,
+            },
+        );
+        Ok(())
+    };
+    let rows = image
+        .split_plane_rows_mut()
+        .into_iter()
+        .zip(linear.split_plane_rows_mut())
+        .collect();
+    run_on_pool_parts_no_init(pool, rows, &process_row)?;
     Ok(())
 }
 
@@ -600,32 +596,41 @@ pub fn rgb_to_ycbcr_simd(
     const GROUP_AREA: usize = GROUP_DIM * GROUP_DIM;
     let lines_per_group = GROUP_AREA.div_ceil(xsize);
     let num_stripes = ysize.div_ceil(lines_per_group);
-    let mut outputs = (y_plane, cb_plane, cr_plane);
     let transform =
-        |(y_plane, cb_plane, cr_plane): &mut (&mut ImageF, &mut ImageF, &mut ImageF),
-         idx: u32,
-         _thread: usize|
-         -> Status {
+        |(y_rows, cb_rows, cr_rows): YcbcrStripe<'_>, idx: u32, _thread: usize| -> Status {
             let y0 = (idx as usize) * lines_per_group;
-            let y1 = (y0 + lines_per_group).min(ysize);
-            for y in y0..y1 {
+            for (line, ((y_row, cb_row), cr_row)) in
+                y_rows.into_iter().zip(cb_rows).zip(cr_rows).enumerate()
+            {
+                let y = y0 + line;
                 dispatch(
                     t,
                     RgbToYcbcrRow {
                         r: r_plane.row(y),
                         g: g_plane.row(y),
                         b: b_plane.row(y),
-                        y: y_plane.row_mut(y),
-                        cb: cb_plane.row_mut(y),
-                        cr: cr_plane.row_mut(y),
+                        y: y_row,
+                        cb: cb_row,
+                        cr: cr_row,
                         xsize,
                     },
                 );
             }
             Ok(())
         };
-    // SAFETY: Stripes write only the exclusively borrowed output planes.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stripes as u32, &mut outputs, transform) }
+    let mut y_rows = y_plane.split_rows_mut(0, ysize).into_iter();
+    let mut cb_rows = cb_plane.split_rows_mut(0, ysize).into_iter();
+    let mut cr_rows = cr_plane.split_rows_mut(0, ysize).into_iter();
+    let stripes = (0..num_stripes)
+        .map(|_| {
+            (
+                y_rows.by_ref().take(lines_per_group).collect(),
+                cb_rows.by_ref().take(lines_per_group).collect(),
+                cr_rows.by_ref().take(lines_per_group).collect(),
+            )
+        })
+        .collect();
+    run_on_pool_parts_no_init(pool, stripes, &transform)
 }
 
 /// In-place `RgbToYcbcr` for a SIMD target.
@@ -642,20 +647,15 @@ pub fn rgb_to_ycbcr_in_place_simd(
     const GROUP_AREA: usize = GROUP_DIM * GROUP_DIM;
     let lines_per_group = GROUP_AREA.div_ceil(xsize);
     let num_stripes = ysize.div_ceil(lines_per_group);
-    let transform = |image: &mut Image3F, idx: u32, _thread: usize| -> Status {
-        let y0 = (idx as usize) * lines_per_group;
-        let y1 = (y0 + lines_per_group).min(ysize);
-        for y in y0..y1 {
-            dispatch(
-                t,
-                RgbToYcbcrInPlaceRow {
-                    rows: image.plane_rows_mut(y),
-                    xsize,
-                },
-            );
+    let transform = |rows: Vec<[&mut [f32]; 3]>, _idx: u32, _thread: usize| -> Status {
+        for rows in rows {
+            dispatch(t, RgbToYcbcrInPlaceRow { rows, xsize });
         }
         Ok(())
     };
-    // SAFETY: Stripes write only the exclusively borrowed image.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stripes as u32, image, transform) }
+    let mut rows = image.split_plane_rows_mut().into_iter();
+    let stripes = (0..num_stripes)
+        .map(|_| rows.by_ref().take(lines_per_group).collect())
+        .collect();
+    run_on_pool_parts_no_init(pool, stripes, &transform)
 }

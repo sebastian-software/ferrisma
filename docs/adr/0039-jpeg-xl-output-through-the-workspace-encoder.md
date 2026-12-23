@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-12-04
+- **Last reviewed:** 2026-12-23
 - **Supersedes:** None; settles the separate JPEG XL output gate left open by [0018](0018-optional-codec-and-cms-dependencies.md) and the [M1 plan](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M1-complete-image-pipeline.md)
 - **Related:** [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [0019](0019-source-side-orientation.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), [0032](0032-jpeg-xl-workspace-decoder-input.md), [0037](0037-selectable-workspace-avif-encoder.md), libjxl-rs [encoder plan](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/ENCODER_EXPANSION.md) and [first image path](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/codecs/libjxl-rs/docs/FIRST_IMAGE.md) (both removed since, #91: the plan's steps are issues #105 to #118, its oracle rules are in port ADR 0002), issues [#27](https://github.com/sebastian-software/ferrisma/issues/27), [#249](https://github.com/sebastian-software/ferrisma/issues/249), [#238](https://github.com/sebastian-software/ferrisma/issues/238), [#92](https://github.com/sebastian-software/ferrisma/issues/92), [#102](https://github.com/sebastian-software/ferrisma/issues/102), [#66](https://github.com/sebastian-software/ferrisma/issues/66)
 
@@ -85,18 +85,21 @@ actually admits, and widen it only as the port's steps land.
   text-like content with "this content needs the JPEG XL encoder's patch
   path"; both errors are removed.)
 
-- **Threading (2026-12-04, #232).** The default is one thread. A larger
-  `encoder_threads` ceiling enables the port's lazy runner for lossy output,
-  limited to the number of 64×64 heuristic tiles in the image or its largest
-  streaming DC group. The tile analysis is concurrent. The port executes
-  other schedules under its exclusive lock (libjxl-rs [ADR 0003](../../codecs/libjxl-rs/docs/adr/0003-rust-representation.md#encoder-schedules-under-a-runner)).
-  Lossless output and single-tile lossy output use the calling thread.
+- **Threading (2026-12-04, #232; amended 2026-12-23).** The default is one
+  thread. A larger `encoder_threads` ceiling enables the port's lazy runner,
+  limited to the number of 64×64 heuristic tiles (lossy) or 256×256 groups
+  (lossless) in the image or its largest streaming DC group. The row, tile,
+  group and stream schedules of both profiles run concurrently. Until
+  2026-12-23 only the lossy tile analysis did, and lossless output used the
+  calling thread; the schedules that still run under the port's exclusive lock
+  are listed in libjxl-rs [ADR 0003](../../codecs/libjxl-rs/docs/adr/0003-rust-representation.md#split-parts).
+  An image of one tile or group uses the calling thread.
   `ProcessingReport::encoder_threads` and the CLI report show how many
   workers started, or one for caller-thread encoding. The default path
   creates no runner. The encoded bytes stay the same across thread counts.
-  Worker startup failure returns `ResourceExhausted`. Revisit the lossless
-  behavior when the port can run its Modular schedules concurrently. See
-  the [CLI measurement](#2026-12-04-parallel-lossy-cli-measurement-232).
+  Worker startup failure returns `ResourceExhausted`. See the
+  [measurement of 2026-12-23](#2026-12-23-parallel-lossy-and-lossless-encoding)
+  and the [earlier one](#2026-12-04-parallel-lossy-cli-measurement-232).
 
 ### Output semantics
 
@@ -137,9 +140,11 @@ measured peak model** (`PeakModel` in `src/jxl_sink.rs`,
 [record](../benchmarks/v1.0-jxl-encoder-memory-2026-11-16.md)); the
 paragraphs below are the history it replaces.
 
-With parallel lossy analysis, the sink reserves an additional estimate
-before entering the codec. It includes the AC strategy, chroma and quantization
-working copies and each worker's scratch. The budget reports this reservation
+With parallel encoding, the sink reserves an additional estimate before
+entering the codec. For lossy output it includes the AC strategy, chroma and
+quantization working copies and each worker's scratch; for lossless output, the
+transformed channels and growing token buffers of the one group each worker
+holds. The budget reports this reservation
 in `peak_managed_bytes`. Codec memory stays opaque, including worker stacks
 and allocator retention.
 
@@ -225,7 +230,7 @@ by default, and lossless with exact pixels. Lossless files are large (3.2 MB
 for the 2268x1512 test photograph below, 371,465 bytes for its 600x400
 thumbnail); the lossy default writes the same thumbnail in 73,020 bytes.
 No size or quality comparison against other formats or encoders is made
-here. The memory cost per pixel is high. Parallel lossy tile analysis uses
+here. The memory cost per pixel is high. Parallel encoding uses
 additional per-worker scratch. `TransformOptions` and `EncodeRequest` gain a public
 field and `OutputFormat` a variant: exhaustive struct literals and matches in
 callers must be updated (experimental API, as in ADR-0037). The lossy
@@ -674,6 +679,45 @@ amendment), or the port's encoder starts selecting SIMD by default.
   hosts or allocators.
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
 - 2026-11-26 — Opaque-frame 3-channel allocation and linear compaction (#282). When the pipeline guarantees opaque output (`ChannelLayout::Rgb` after gray expansion), `JxlSink` allocates a 3-channel RGB frame (`3 * sample_bytes` per pixel, eliminating the 25 % over-allocation) and writes RGB directly in `write_output_row`, skipping both the per-row alpha scan and finish-time compaction. When the input carries an alpha channel and every pixel turns out opaque, `compact_rgba_to_rgb` compacts in place with a single linear safe pass instead of per-pixel `copy_within`. The codec reservation remains `PeakModel - frame_bytes` against the committed 2026-11-16 measured peak model; before/after sink time and peak-memory measurements are recorded in [2026-11-26: opaque 3-channel sink and linear compaction measurement (#282)](#2026-11-26-opaque-3-channel-sink-and-linear-compaction-measurement-282).
+- 2026-12-23 — Lossless output runs its groups concurrently and reports the
+  workers it started; the remaining row, group and stream schedules of lossy
+  output run concurrently too. The sink reserves an estimate for the scratch of
+  lossless workers. `PeakModel` is unchanged. See the measurement below.
+
+## 2026-12-23: Parallel lossy and lossless encoding
+
+The photograph and the flags of the measurement below, at 4032x3024 and
+1600x1200, lossless with `--jxl-lossless`; baseline `a8f5f324`. Best encode
+time of three runs and highest peak RSS on an Apple M1 Ultra under load
+(one-minute load average 10 to 25).
+
+| Output | Threads | Encode before | Encode after | Peak RSS before | Peak RSS after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lossy 12.2 MP | 1 | 4549 ms | 3997 ms | 328 MiB | 330 MiB |
+| lossy 12.2 MP | 4 | 2223 ms | 1302 ms | 342 MiB | 344 MiB |
+| lossless 12.2 MP | 1 | 867 ms | 678 ms | 300 MiB | 294 MiB |
+| lossless 12.2 MP | 4 | 775 ms | 223 ms | 300 MiB | 307 MiB |
+| lossy 1600x1200 | 1 | 680 ms | 648 ms | 127 MiB | 128 MiB |
+| lossy 1600x1200 | 4 | 369 ms | 235 ms | 134 MiB | 140 MiB |
+| lossless 1600x1200 | 1 | 126 ms | 114 ms | 92 MiB | 93 MiB |
+| lossless 1600x1200 | 4 | 133 ms | 40 ms | 92 MiB | 106 MiB |
+
+The lossless baseline ignored the thread count. The one-thread lossy difference
+is within the noise of this host: single runs of both builds ranged from 3.95 s
+to 4.55 s. One-thread lossless encoding is faster because the port no longer
+fills the debug image of the predictors and converts samples to integers in a
+vectorized loop. An interleaved comparison of six runs gave 753 ms before and
+716 ms after the first change, and one of eight runs 714 ms before and 677 ms
+after the second.
+
+Every output has the baseline's bytes at one and four threads. SHA-256
+prefixes: `09164707d173547e` (lossy 12.2 MP), `2438088e6f4bac65` (lossless
+12.2 MP), `90ae739576ed850f` (lossy 1600x1200) and `5813b47643a5c678` (lossless
+1600x1200). Ten size, distance and depth combinations also matched at one,
+three, four and eight threads.
+
+At eight lossless threads the peak RSS rose by 22 MiB over one thread, and the
+sink reserved 38 MiB more.
 
 ## 2026-12-04: Parallel lossy CLI measurement (#232)
 

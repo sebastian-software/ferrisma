@@ -5,13 +5,13 @@
 //! `ConvertFromExternalPlaneNoSizeCheck`, `ConvertFromExternal` (single-plane
 //! and `ImageBundle` overloads), `BufferToImageF`, and `BufferToImageBundle`.
 //! Rows run through `RunOnPool`: in index order without a runner, and
-//! serialized by `run_on_pool_exclusive` under one (port ADR 0003, "Encoder
+//! concurrently under one, each writing its own row (port ADR 0003, "Encoder
 //! schedules under a runner"). Byte slices retain the source buffer validity
 //! precondition; the explicit `size` argument on the plane overload preserves
 //! the original `size == 0` validation behavior.
 
 use super::base::byte_order::is_little_endian;
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::float::load_float_row;
 use super::base::status::{Status, StatusCode};
 use super::color_encoding_internal::ColorEncoding;
@@ -69,10 +69,9 @@ pub fn convert_from_external_plane_no_size_check(
     let scale = 1.0f32 / ((1u64 << bits_per_sample) - 1) as f32;
     let little_endian = format.endianness == JxlEndianness::LITTLE
         || (format.endianness == JxlEndianness::NATIVE && is_little_endian());
-    let convert_row = |channel: &mut Plane<f32>, task: u32, _thread: usize| -> Status {
+    let convert_row = |row_out: &mut [f32], task: u32, _thread: usize| -> Status {
         let y = task as usize;
         let offset = y.wrapping_mul(stride).wrapping_add(pixel_offset);
-        let row_out = channel.row_mut(y);
         load_float_row(
             &data[offset..],
             xsize,
@@ -84,10 +83,7 @@ pub fn convert_from_external_plane_no_size_check(
         )
         .map_err(|_| StatusCode::GenericError)
     };
-    // SAFETY: The rows write only the exclusively borrowed plane and read the
-    // caller's bytes through a shared borrow; neither holds a thread-affine
-    // value, and nothing else uses the plane until the call returns.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, ysize as u32, channel, convert_row) }?;
+    run_on_pool_parts_no_init(pool, channel.split_rows_mut(0, ysize), &convert_row)?;
     Ok(())
 }
 

@@ -10,7 +10,7 @@
 //! on `HWY_SCALAR`, so `rect.xsize() % 1 == 0` and the scalar tail is never
 //! reached on the scalar target.
 
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
 use super::convolve::WeightsSeparable5;
@@ -192,22 +192,15 @@ pub fn separable5_scalar(
         }
     }
     if yend > ybegin {
-        let begin = (ybegin - rect.y0()) as u32;
-        let end = (yend - rect.y0()) as u32;
-        let process_row = |out: &mut ImageF, y: u32, _thread: usize| -> Status {
-            convolve_row(
-                input,
-                rect,
-                weights,
-                y as usize,
-                false,
-                out.row_mut(y as usize),
-            );
+        let begin = ybegin - rect.y0();
+        let end = yend - rect.y0();
+        let process_row = |row_out: &mut [f32], task: u32, _thread: usize| -> Status {
+            let y = begin + task as usize;
+            convolve_row(input, rect, weights, y, false, row_out);
             Ok(())
         };
-        // SAFETY: Each task writes only its own row of `out` and reads `input`
-        // and `weights` through shared borrows.
-        unsafe { run_on_pool_exclusive_no_init(pool, begin, end, out, process_row) }?;
+        let rows = out.split_rows_mut(begin, end);
+        run_on_pool_parts_no_init(pool, rows, &process_row)?;
     }
     if yend < rect.y1() {
         for y in (yend - rect.y0())..rect.ysize() {

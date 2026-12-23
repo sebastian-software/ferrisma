@@ -37,10 +37,10 @@
 //!   unpublished `abi/` crate (`ferrisma-libjxl-abi`).
 //! - The frame decoder retains a pointer to the boxed thread pool, as the
 //!   source's `pool_`; the box is replaced only while no frame decoder
-//!   exists. RunOnPool tasks run through the caller's runner: the AC group
-//!   tasks concurrently (`base::data_parallel::run_on_pool_shared`), the
-//!   others serialized (`run_on_pool_exclusive`); see ADR 0003, "Concurrent
-//!   decoder tasks".
+//!   exists. RunOnPool tasks run concurrently on the caller's runner: the
+//!   group tasks through `base::data_parallel::run_on_pool_shared`, the row
+//!   loops through `run_on_pool_parts`; see ADR 0003, "Concurrent decoder
+//!   tasks" and "Split parts".
 
 use super::base::data_parallel::{JxlParallelRunner, ThreadPool};
 use super::base::status::StatusCode;
@@ -565,6 +565,8 @@ pub struct JxlDecoder {
     counted_frames: usize,
     counted_frame_pixels: u64,
     last_frame_limit_error: Option<JxlFrameLimitError>,
+    /// Not in the source: see `jxl_decoder_frames_need_blending`.
+    frames_need_blending: bool,
     stage: DecoderStage,
     got_signature: bool,
     got_codestream_signature: bool,
@@ -678,6 +680,7 @@ impl JxlDecoder {
             counted_frames: 0,
             counted_frame_pixels: 0,
             last_frame_limit_error: None,
+            frames_need_blending: false,
             stage: DecoderStage::Inited,
             got_signature: false,
             got_codestream_signature: false,
@@ -1040,6 +1043,7 @@ pub fn jxl_decoder_rewind_decoding_state(dec: &mut JxlDecoder) {
     dec.counted_frames = 0;
     dec.counted_frame_pixels = 0;
     dec.last_frame_limit_error = None;
+    dec.frames_need_blending = false;
 }
 
 pub fn jxl_decoder_reset(dec: &mut JxlDecoder) {
@@ -1293,6 +1297,14 @@ pub fn jxl_decoder_set_frame_limits(
 /// [`jxl_decoder_set_frame_limits`], if any.
 pub fn jxl_decoder_last_frame_limit_error(dec: &JxlDecoder) -> Option<JxlFrameLimitError> {
     dec.last_frame_limit_error
+}
+
+/// Whether any frame whose header was read so far is blended over earlier
+/// ones (`NeedsBlending`). That includes the hidden frames, which
+/// `JXL_DEC_FRAME` does not report. Coalescing blends in the original color
+/// encoding, so an image with such a frame cannot be decoded to another one.
+pub fn jxl_decoder_frames_need_blending(dec: &JxlDecoder) -> bool {
+    dec.frames_need_blending
 }
 
 /// GetCurrentDimensions: the dimensions of the current image buffer.
@@ -1838,6 +1850,7 @@ fn jxl_decoder_process_codestream(dec: &mut JxlDecoder) -> JxlDecoderStatus {
             let frame_dec = dec.frame_dec.as_mut().expect("allocated above");
             let frame_header = dec.frame_header.as_mut().expect("allocated above");
             **frame_header = frame_dec.get_frame_header().clone();
+            dec.frames_need_blending |= super::blending::needs_blending(frame_header);
             let frame_dim = frame_header.to_frame_dimensions();
             if count_this_frame {
                 let frame_pixels = u64::try_from(frame_dim.xsize_upsampled)

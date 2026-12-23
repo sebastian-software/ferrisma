@@ -5,7 +5,9 @@
 //! ComputeACMetadata and InitializePassesEncoder (including the recursive
 //! progressive-DC branch through EncodeFrame + DecodeFrame) from enc_cache.cc.
 //! `std::pow(1.25f, scale - 2.0f)` is the host powf.
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{
+    ThreadPool, run_on_pool_exclusive_no_init, run_on_pool_parts_no_init,
+};
 use super::base::float::max_f32;
 use super::base::override_option::Override;
 use super::base::rect::Rect;
@@ -22,7 +24,7 @@ use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::enc_frame::FrameInfo;
 use super::enc_frame_vardct::{FrameResult, encode_frame_image_bundle};
-use super::enc_group::compute_coefficients;
+use super::enc_group::{GroupOutputs, compute_group_coefficients, split_coefficient_groups};
 use super::enc_modular::ModularFrameEncoder;
 use super::enc_params::{CompressParams, MIN_BUTTERAUGLI_DISTANCE};
 use super::enc_progressive_split::ProgressiveSplitter;
@@ -186,7 +188,8 @@ pub fn initialize_passes_encoder<'m>(
 /// InitializePassesEncoder from enc_cache.cc, including the recursive
 /// progressive-DC branch (`FLAG_USE_DC_FRAME`) through `EncodeFrame` and
 /// `DecodeFrame`. Its schedules run through RunOnPool: in index order without
-/// a runner, serialized under one.
+/// a runner. Under one the AC groups run concurrently and the DC groups one
+/// at a time.
 ///
 /// # Safety
 /// `cms` callbacks and opaque pointers must satisfy `cms_interface.h` for the
@@ -245,23 +248,13 @@ pub unsafe fn initialize_passes_encoder_with_cms<'m>(
         memory_manager,
     )?;
     {
-        type State<'s, 'e> = (&'s mut PassesEncoderState<'e>, &'s mut Image3<f32>);
-        let process_group = |state: &mut State<'_, '_>, group_idx: u32, _thread: usize| -> Status {
-            compute_coefficients(
-                group_idx as usize,
-                &mut *state.0,
-                opsin,
-                rect,
-                &mut *state.1,
-            )
+        // Each group writes its own coefficient rows and its own blocks of
+        // the quantization field and the DC image.
+        let (inputs, groups) = split_coefficient_groups(enc_state, opsin, rect, &mut dc)?;
+        let process_group = |outputs: GroupOutputs<'_>, group: u32, _thread: usize| -> Status {
+            compute_group_coefficients(group as usize, &inputs, outputs)
         };
-        let num_groups = enc_state.shared.frame_dim.num_groups as u32;
-        let mut state: State<'_, '_> = (&mut *enc_state, &mut dc);
-        // SAFETY: The tasks write only the exclusively borrowed encoder state
-        // and DC image and read the opsin image through a shared borrow; none
-        // of them holds a thread-affine value, and nothing else uses these
-        // owners until the call returns.
-        unsafe { run_on_pool_exclusive_no_init(pool, 0, num_groups, &mut state, process_group) }?;
+        run_on_pool_parts_no_init(pool, groups, &process_group)?;
     }
 
     if frame_header.flags & FLAG_USE_DC_FRAME != 0 {

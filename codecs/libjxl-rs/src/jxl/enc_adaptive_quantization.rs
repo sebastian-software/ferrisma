@@ -22,7 +22,7 @@
 //! `ln_1p`/`powf` do. The source tiles run through RunOnPool with one
 //! scratch slot per thread; their order and thread slots are preserved.
 use super::ac_strategy::AcStrategyImage;
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
+use super::base::data_parallel::{ThreadPool, ThreadSlots, run_on_pool_parts};
 use super::base::fast_math::{fast_log2f, fast_pow2f};
 use super::base::float::{max_f32, min_f32, mul_add_f32};
 use super::base::hwy_scalar::{max, min, zero_if_negative};
@@ -32,7 +32,7 @@ use super::convolve::WeightsSymmetric5;
 use super::convolve_symmetric5::symmetric5;
 use super::enc_params::ENC_TILE_DIM;
 use super::frame_dimensions::BLOCK_DIM;
-use super::image::{Image3F, ImageF};
+use super::image::{Image3F, ImageF, PlaneWindow};
 use super::memory_manager_internal::MemoryManagerPtr;
 
 pub(super) const ENC_TILE_DIM_IN_BLOCKS: usize = ENC_TILE_DIM / BLOCK_DIM;
@@ -243,7 +243,7 @@ fn per_block_modulations(
     rect_in: Rect,
     scale: f32,
     rect_out: Rect,
-    out: &mut ImageF,
+    out: &mut PlaneWindow<'_, f32>,
 ) {
     let base_level = 0.48f32 * scale;
     let dampen_ramp_start = 2.0f32;
@@ -262,7 +262,7 @@ fn per_block_modulations(
         let y = iy * 8;
         for ix in rect_out.x0()..rect_out.x1() {
             let x = ix * 8;
-            let mut mask_val = compute_mask(out.row(iy)[ix]);
+            let mut mask_val = compute_mask(out.row_from(ix, iy)[0]);
             mask_val = gamma_modulation(x, y, xyb_x, xyb_y, rect_in, mask_val);
             let mut out_val = hf_modulation(x, y, xyb_y, rect_in, mask_val);
             out_val = min(
@@ -271,7 +271,8 @@ fn per_block_modulations(
             );
             // We want multiplicative quantization field, so everything
             // until this point has been modulating the exponent.
-            out.row_mut(iy)[ix] = mul_add_f32(fast_pow2f(out_val * 1.442695041f32), mul, add);
+            out.row_from_mut(ix, iy)[0] =
+                mul_add_f32(fast_pow2f(out_val * 1.442695041f32), mul, add);
         }
     }
 }
@@ -314,7 +315,7 @@ fn fuzzy_erosion(
     from_rect: Rect,
     from: &ImageF,
     to_rect: Rect,
-    to: &mut ImageF,
+    to: &mut PlaneWindow<'_, f32>,
 ) -> Status {
     let xsize = from.xsize();
     let ysize = from.ysize();
@@ -397,7 +398,7 @@ fn fuzzy_erosion(
                     mul_add_f32(k_mul[0], min[0], k_mul[1] * min[1]),
                 ),
             );
-            let row_out = &mut to.row_mut(to_rect.y0() + fy / 2)[to_rect.x0()..];
+            let row_out = to.row_from_mut(to_rect.x0(), to_rect.y0() + fy / 2);
             if fx % 2 == 0 && fy % 2 == 0 {
                 row_out[fx / 2] = v;
             } else {
@@ -408,43 +409,65 @@ fn fuzzy_erosion(
     Ok(())
 }
 
+/// `AdaptiveQuantizationImpl`: the block map and one scratch slot per thread
+/// (a row of the source's `diff_buffer` and an image of its `pre_erosion`).
 #[derive(Default)]
 struct AdaptiveQuantizationImpl {
     // Reverse of C++ member order (`pre_erosion`, `aq_map`, `diff_buffer`) so
     // Rust's forward field drop matches C++'s reverse destructor order.
-    diff_buffer: ImageF,
+    diff_buffer: super::base::libcpp_vector::Vector<ImageF>,
     aq_map: ImageF,
     pre_erosion: super::base::libcpp_vector::Vector<ImageF>,
 }
 
-impl AdaptiveQuantizationImpl {
-    fn prepare_buffers(&mut self, memory_manager: MemoryManagerPtr, num_threads: usize) -> Status {
-        self.diff_buffer = ImageF::create_in(ENC_TILE_DIM + 8, num_threads, 0, memory_manager)?;
-        for _ in self.pre_erosion.len()..num_threads {
-            let tmp = ImageF::create_in(
+/// The scratch of one thread. The source keeps every thread's difference row
+/// in one image; separate rows let the tiles run without a lock.
+pub(super) struct TileScratch {
+    pub(super) diff_buffer: ImageF,
+    pub(super) pre_erosion: ImageF,
+}
+
+impl TileScratch {
+    fn new(memory_manager: MemoryManagerPtr) -> StatusOr<Self> {
+        Ok(Self {
+            diff_buffer: ImageF::create_in(ENC_TILE_DIM + 8, 1, 0, memory_manager)?,
+            pre_erosion: ImageF::create_in(
                 ENC_TILE_DIM_IN_BLOCKS * 2 + 2,
                 ENC_TILE_DIM_IN_BLOCKS * 2 + 2,
                 0,
                 memory_manager,
-            )?;
-            self.pre_erosion.push(tmp);
-        }
-        Ok(())
+            )?,
+        })
     }
+}
 
-    #[expect(clippy::too_many_arguments, reason = "mirrors the source signature")]
-    #[expect(clippy::manual_is_multiple_of, reason = "keeps the source's % tests")]
-    fn compute_tile(
-        &mut self,
-        butteraugli_target: f32,
-        scale: f32,
-        xyb: &Image3F,
-        rect_in: Rect,
-        rect_out: Rect,
-        thread: usize,
-        mask: &mut ImageF,
-        mask1x1: &mut ImageF,
-    ) -> Status {
+/// One `ComputeTile` call: its thread's scratch, the windows of the three
+/// output planes that only this tile writes, and the shared inputs.
+pub(super) struct Tile<'a> {
+    pub(super) scratch: &'a mut TileScratch,
+    pub(super) butteraugli_target: f32,
+    pub(super) scale: f32,
+    pub(super) xyb: &'a Image3F,
+    pub(super) rect_in: Rect,
+    pub(super) rect_out: Rect,
+    pub(super) aq_map: PlaneWindow<'a, f32>,
+    pub(super) mask: PlaneWindow<'a, f32>,
+    pub(super) mask1x1: PlaneWindow<'a, f32>,
+}
+
+impl Tile<'_> {
+    fn compute(self) -> Status {
+        let Self {
+            scratch,
+            butteraugli_target,
+            scale,
+            xyb,
+            rect_in,
+            rect_out,
+            mut aq_map,
+            mut mask,
+            mut mask1x1,
+        } = self;
         if rect_in.x0() % BLOCK_DIM != 0 || rect_in.y0() % BLOCK_DIM != 0 {
             return Err(StatusCode::GenericError);
         }
@@ -486,7 +509,7 @@ impl AdaptiveQuantizationImpl {
             let row_in = xyb.plane_row(1, y);
             let row_in1 = xyb.plane_row(1, y1);
             let row_in2 = xyb.plane_row(1, y2);
-            let mask1x1_out = mask1x1.row_mut(y);
+            let mask1x1_out = mask1x1.row_from_mut(x_start_1x1, y);
             for x in x_start_1x1..x_end_1x1 {
                 let x2 = if x + 1 < xsize { x + 1 } else { x };
                 let x1 = if x > 0 { x - 1 } else { x };
@@ -501,7 +524,7 @@ impl AdaptiveQuantizationImpl {
                 diff = diff.ln_1p();
                 const MUL: f32 = 1.0;
                 const OFFSET: f32 = 0.01f64 as f32;
-                mask1x1_out[x] = MUL / (diff + OFFSET);
+                mask1x1_out[x - x_start_1x1] = MUL / (diff + OFFSET);
             }
         }
 
@@ -523,7 +546,9 @@ impl AdaptiveQuantizationImpl {
         if y_end != ysize {
             y_end += 4;
         }
-        self.pre_erosion[thread].shrink_to((x_end - x_start) / 4, (y_end - y_start) / 4)?;
+        scratch
+            .pre_erosion
+            .shrink_to((x_end - x_start) / 4, (y_end - y_start) / 4)?;
 
         let limit = 0.2f32;
         for y in y_start..y_end {
@@ -533,7 +558,7 @@ impl AdaptiveQuantizationImpl {
             let row_in = xyb.plane_row(1, y);
             let row_in1 = xyb.plane_row(1, y1);
             let row_in2 = xyb.plane_row(1, y2);
-            let row_out = self.diff_buffer.row_mut(thread);
+            let row_out = scratch.diff_buffer.row_mut(0);
 
             let scalar_pixel = |row_out: &mut [f32], x: usize| {
                 let x2 = if x + 1 < xsize { x + 1 } else { x };
@@ -591,8 +616,8 @@ impl AdaptiveQuantizationImpl {
                 x += 1;
             }
             if y % 4 == 3 {
-                let row_d_out = self.pre_erosion[thread].row_mut((y - y_start) / 4);
-                let row_out = self.diff_buffer.row(thread);
+                let row_d_out = scratch.pre_erosion.row_mut((y - y_start) / 4);
+                let row_out = scratch.diff_buffer.row(0);
                 for qx in 0..(x_end - x_start) / 4 {
                     row_d_out[qx] = (row_out[qx * 4]
                         + row_out[qx * 4 + 1]
@@ -614,13 +639,13 @@ impl AdaptiveQuantizationImpl {
         fuzzy_erosion(
             butteraugli_target,
             from_rect,
-            &self.pre_erosion[thread],
+            &scratch.pre_erosion,
             rect_out,
-            &mut self.aq_map,
+            &mut aq_map,
         )?;
         for y in 0..rect_out.ysize() {
-            let aq_map_row = &self.aq_map.row(rect_out.y0() + y)[rect_out.x0()..];
-            let mask_row = &mut mask.row_mut(rect_out.y0() + y)[rect_out.x0()..];
+            let aq_map_row = aq_map.row_from(rect_out.x0(), rect_out.y0() + y);
+            let mask_row = mask.row_from_mut(rect_out.x0(), rect_out.y0() + y);
             for x in 0..rect_out.xsize() {
                 mask_row[x] = compute_mask_for_ac_strategy_use(aq_map_row[x]);
             }
@@ -633,7 +658,7 @@ impl AdaptiveQuantizationImpl {
             rect_in,
             scale,
             rect_out,
-            &mut self.aq_map,
+            &mut aq_map,
         );
         Ok(())
     }
@@ -683,7 +708,6 @@ pub(super) fn blur1x1_masking(
     Ok(())
 }
 
-#[expect(clippy::manual_is_multiple_of, reason = "keeps the source's % tests")]
 fn adaptive_quantization_map(
     butteraugli_target: f32,
     xyb: &Image3F,
@@ -692,6 +716,33 @@ fn adaptive_quantization_map(
     pool: Option<&ThreadPool>,
     mask: &mut ImageF,
     mask1x1: &mut ImageF,
+) -> StatusOr<ImageF> {
+    map_tiles(
+        butteraugli_target,
+        xyb,
+        rect,
+        scale,
+        pool,
+        mask,
+        mask1x1,
+        |tile| tile.compute(),
+    )
+}
+
+/// `AdaptiveQuantizationMap`: the tiles of the source's RunOnPool, each run
+/// by `run_tile`, then Blur1x1Masking. The tiles write disjoint windows of
+/// the three output planes, so they run concurrently under a runner.
+#[expect(clippy::too_many_arguments, reason = "mirrors the source signature")]
+#[expect(clippy::manual_is_multiple_of, reason = "keeps the source's % tests")]
+pub(super) fn map_tiles(
+    butteraugli_target: f32,
+    xyb: &Image3F,
+    rect: Rect,
+    scale: f32,
+    pool: Option<&ThreadPool>,
+    mask: &mut ImageF,
+    mask1x1: &mut ImageF,
+    run_tile: impl Fn(Tile<'_>) -> Status + Sync,
 ) -> StatusOr<ImageF> {
     if rect.xsize() % BLOCK_DIM != 0 || rect.ysize() % BLOCK_DIM != 0 {
         return Err(StatusCode::GenericError);
@@ -703,41 +754,75 @@ fn adaptive_quantization_map(
     imp.aq_map = ImageF::create_in(xsize_blocks, ysize_blocks, 0, memory_manager)?;
     *mask = ImageF::create_in(xsize_blocks, ysize_blocks, 0, memory_manager)?;
     *mask1x1 = ImageF::create_in(xyb.xsize(), xyb.ysize(), 0, memory_manager)?;
-    let prepare = |state: &mut (&mut AdaptiveQuantizationImpl, &mut ImageF, &mut ImageF),
-                   num_threads: usize|
-     -> Status { state.0.prepare_buffers(memory_manager, num_threads) };
-    let process_tile = |state: &mut (&mut AdaptiveQuantizationImpl, &mut ImageF, &mut ImageF),
+
+    let n_enc_tiles = xsize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
+    let block_cuts = |blocks: usize| -> Vec<usize> {
+        (0..=blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS))
+            .map(|tile| (tile * ENC_TILE_DIM_IN_BLOCKS).min(blocks))
+            .collect()
+    };
+    // The tiles at the rectangle's borders also fill the two pixels around it
+    // that Blur1x1Masking reads, where the image has them.
+    let pixel_cuts = |cuts: &[usize], begin: usize, end: usize, size: usize| -> Vec<usize> {
+        let mut cuts: Vec<usize> = cuts.iter().map(|cut| begin + cut * BLOCK_DIM).collect();
+        if let Some(first) = cuts.first_mut().filter(|_| begin != 0) {
+            *first -= 2;
+        }
+        if let Some(last) = cuts.last_mut().filter(|_| end < size) {
+            *last += 2;
+        }
+        cuts
+    };
+    let x_cuts = block_cuts(xsize_blocks);
+    let y_cuts = block_cuts(ysize_blocks);
+    let x_cuts_1x1 = pixel_cuts(&x_cuts, rect.x0(), rect.x1(), xyb.xsize());
+    let y_cuts_1x1 = pixel_cuts(&y_cuts, rect.y0(), rect.y1(), xyb.ysize());
+    let tiles = imp
+        .aq_map
+        .split_windows_mut(&x_cuts, &y_cuts)
+        .into_iter()
+        .zip(mask.split_windows_mut(&x_cuts, &y_cuts))
+        .zip(mask1x1.split_windows_mut(&x_cuts_1x1, &y_cuts_1x1))
+        .collect();
+
+    let scratch = ThreadSlots::default();
+    let prepare = |num_threads: usize| -> Status {
+        scratch.init(
+            (0..num_threads)
+                .map(|_| TileScratch::new(memory_manager))
+                .collect::<StatusOr<_>>()?,
+        )
+    };
+    type Windows<'a> = PlaneWindow<'a, f32>;
+    let process_tile = |((aq_map, mask), mask1x1): ((Windows<'_>, Windows<'_>), Windows<'_>),
                         tid: u32,
                         thread: usize|
      -> Status {
-        let n_enc_tiles = xsize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
         let tx = tid as usize % n_enc_tiles;
         let ty = tid as usize / n_enc_tiles;
-        let by0 = ty * ENC_TILE_DIM_IN_BLOCKS;
-        let by1 = ((ty + 1) * ENC_TILE_DIM_IN_BLOCKS).min(ysize_blocks);
-        let bx0 = tx * ENC_TILE_DIM_IN_BLOCKS;
-        let bx1 = ((tx + 1) * ENC_TILE_DIM_IN_BLOCKS).min(xsize_blocks);
-        let rect_out = Rect::new(bx0, by0, bx1 - bx0, by1 - by0);
-        let (imp, mask, mask1x1) = state;
-        imp.compute_tile(
-            butteraugli_target,
-            scale,
-            xyb,
-            rect,
-            rect_out,
-            thread,
-            mask,
-            mask1x1,
-        )
+        let (bx0, bx1) = (x_cuts[tx], x_cuts[tx + 1]);
+        let (by0, by1) = (y_cuts[ty], y_cuts[ty + 1]);
+        scratch.with(thread, |scratch| {
+            run_tile(Tile {
+                scratch,
+                butteraugli_target,
+                scale,
+                xyb,
+                rect_in: rect,
+                rect_out: Rect::new(bx0, by0, bx1 - bx0, by1 - by0),
+                aq_map,
+                mask,
+                mask1x1,
+            })
+        })
     };
-    let num_tiles = xsize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS)
-        * ysize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
-    let mut state = (&mut imp, &mut *mask, &mut *mask1x1);
-    // SAFETY: The tasks mutate only the exclusively borrowed implementation
-    // state and output planes and read the shared input image; none of them
-    // holds a thread-affine value, and nothing else uses these owners until
-    // the call returns.
-    unsafe { run_on_pool_exclusive(pool, 0, num_tiles as u32, &mut state, prepare, process_tile) }?;
+    let status = run_on_pool_parts(pool, tiles, &prepare, &process_tile);
+    // The scratch lives as long as the source's implementation object.
+    for slot in scratch.into_inner() {
+        imp.diff_buffer.push(slot.diff_buffer);
+        imp.pre_erosion.push(slot.pre_erosion);
+    }
+    status?;
 
     blur1x1_masking(memory_manager, pool, mask1x1, rect)?;
     Ok(std::mem::take(&mut imp.aq_map))
@@ -1053,15 +1138,13 @@ fn roundtrip_with_state<'a, 'p>(
 where
     'a: 'p,
 {
-    use super::dec_cache::{GroupDecCache, PassesDecoderState, PipelineOptions};
-    use super::dec_group::{AcGroupDecoderState, decode_group_for_roundtrip};
+    use super::dec_cache::PipelineOptions;
     use super::image_ops::fill_plane;
-    use super::memory_manager_internal::AlignedArray;
+    use super::render_pipeline::simple_render_pipeline::RenderPipelineInput;
 
     dec_state.init(frame_header)?;
     dec_state.init_for_ac(num_passes)?;
     let memory_manager = dec_state.memory_manager();
-    let frame_dim = dec_state.shared().frame_dim;
     let num_extra_channels = shared_metadata.m.num_extra_channels as usize;
     {
         let mut decoded = decoded.borrow_mut();
@@ -1084,75 +1167,20 @@ where
     // leaves cms_set false, matching ReconstructImage.
     unsafe { dec_state.prepare_pipeline(frame_header, &shared_metadata.m, decoded, options) }?;
 
-    type State<'s, 'a, 'p> = (
-        &'s mut PassesDecoderState<'a, 'p>,
-        &'s mut AlignedArray<GroupDecCache>,
-    );
-    let mut group_dec_caches: AlignedArray<GroupDecCache> = AlignedArray::default();
-    let allocate_storage = |state: &mut State<'_, 'a, 'p>, num_threads: usize| -> Status {
-        state
-            .0
-            .render_pipeline
-            .as_mut()
-            .expect("PreparePipeline built the pipeline")
-            .prepare_for_threads(num_threads, false)?;
-        *state.1 = AlignedArray::<GroupDecCache>::create(memory_manager, num_threads)?;
-        Ok(())
+    let fill_extra_channels = |_group: usize, input: &mut RenderPipelineInput<'_, '_>| {
+        for c in 0..num_extra_channels {
+            let (plane, rect) = input.get_buffer_mut(3 + c);
+            fill_plane(0.0f32, plane, rect);
+        }
     };
-    let process_group =
-        |state: &mut State<'_, 'a, 'p>, group_index: u32, thread: usize| -> Status {
-            let dec_state = &mut *state.0;
-            let group_dec_caches = &mut *state.1;
-            let group_index = group_index as usize;
-            if frame_header.loop_filter.epf_iters > 0 {
-                super::epf::compute_sigma(
-                    &frame_header.loop_filter,
-                    frame_dim.block_group_rect(group_index),
-                    dec_state,
-                )?;
-            }
-            let mut input = dec_state
-                .render_pipeline
-                .as_mut()
-                .unwrap()
-                .get_input_buffers(group_index, thread);
-            let group_state = AcGroupDecoderState {
-                shared: &dec_state.shared_storage,
-                code: &dec_state.code,
-                context_map: &dec_state.context_map,
-                coefficients: dec_state.coefficients.as_mut().unwrap(),
-                x_dm_multiplier: dec_state.x_dm_multiplier,
-                b_dm_multiplier: dec_state.b_dm_multiplier,
-                quant_biases: &dec_state.output_encoding_info.opsin_params.quant_biases,
-                upsampler8x: dec_state.upsampler8x.as_deref_mut(),
-            };
-            decode_group_for_roundtrip(
-                frame_header,
-                coeffs,
-                group_index,
-                group_state,
-                &mut group_dec_caches[thread],
-                &mut input,
-                None,
-            )?;
-            for c in 0..num_extra_channels {
-                let (plane, rect) = input.get_buffer_mut(3 + c);
-                fill_plane(0.0f32, plane, rect);
-            }
-            input.done()
-        };
-    let mut state: State<'_, 'a, 'p> = (dec_state, &mut group_dec_caches);
-    // SAFETY: Exclusive borrow of dec_state and per-thread caches; matches ReconstructImage.
-    unsafe {
-        run_on_pool_exclusive(
-            pool,
-            0,
-            num_groups as u32,
-            &mut state,
-            allocate_storage,
-            process_group,
-        )
-    }
+    super::enc_heuristics_ar::run_roundtrip_groups(
+        frame_header,
+        coeffs,
+        dec_state,
+        num_groups,
+        pool,
+        &fill_extra_channels,
+    )
 }
 
 const DEFAULT_BUTTERAUGLI_ITERS: i32 = 2;

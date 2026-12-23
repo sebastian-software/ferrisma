@@ -5,7 +5,7 @@
 //! targets (port ADR 0004), written once against [`SimdF32`] (`HWY_CAPPED(float, 16)`
 //! is 4 lanes on NEON and 8 lanes on AVX2, equal to `HWY_FULL(float)`).
 
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
 use super::convolve::WeightsSeparable5;
@@ -278,9 +278,10 @@ pub fn separable5_simd(
         }
     }
     if yend > ybegin {
-        let begin = (ybegin - rect.y0()) as u32;
-        let end = (yend - rect.y0()) as u32;
-        let process_row = |out: &mut ImageF, y: u32, _thread: usize| -> Status {
+        let begin = ybegin - rect.y0();
+        let end = yend - rect.y0();
+        let process_row = |row_out: &mut [f32], task: u32, _thread: usize| -> Status {
+            let y = begin + task as usize;
             dispatch(
                 target,
                 Row {
@@ -288,16 +289,15 @@ pub fn separable5_simd(
                     input,
                     rect,
                     weights,
-                    y: y as usize,
+                    y,
                     border: false,
-                    row_out: out.row_mut(y as usize),
+                    row_out,
                 },
             );
             Ok(())
         };
-        // SAFETY: Each task writes only its own row of `out` and reads `input`
-        // and `weights` through shared borrows.
-        unsafe { run_on_pool_exclusive_no_init(pool, begin, end, out, process_row) }?;
+        let rows = out.split_rows_mut(begin, end);
+        run_on_pool_parts_no_init(pool, rows, &process_row)?;
     }
     if yend < rect.y1() {
         for y in (yend - rect.y0())..rect.ysize() {

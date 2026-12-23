@@ -3,20 +3,20 @@
 
 //! Palette lookup, inverse pixels, and metadata from modular/transform/
 //! palette.{h,cc}. RunOnPool keeps the original task order with a null pool;
-//! a runner's tasks are serialized by `run_on_pool_exclusive`. Plane owners
-//! move through the source index-buffer swap; short shared borrows end before
-//! each output write. Channels allocate through the image's memory manager,
+//! a runner's tasks run concurrently on their own rows or channels. Plane
+//! owners move through the source index-buffer swap; short shared borrows end
+//! before each output write. Channels allocate through the image's memory manager,
 //! and channel erasure keeps the libc++ release order.
 
 use super::transform::check_equal_channels;
-use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use crate::jxl::base::status::{Status, StatusCode};
 use crate::jxl::image::ImageI;
 use crate::jxl::memory_manager_internal::MemoryManagerPtr;
 use crate::jxl::modular::encoding::context_predict::{
     PixelPosition, predict_no_tree_no_wp, predict_no_tree_wp, weighted,
 };
-use crate::jxl::modular::modular_image::{Channel, Image};
+use crate::jxl::modular::modular_image::{Channel, Image, Pixel};
 use crate::jxl::modular::options::Predictor;
 
 pub mod palette_internal {
@@ -188,12 +188,16 @@ pub fn inv_palette(
     if w == 0 {
         // Avoid touching empty channels with nonzero height, as in the source.
     } else if nb_deltas == 0 && predictor == Predictor::ZERO {
+        // The palette channel precedes the channels it expands.
+        let (head, tail) = input.channel.split_at_mut(c0i);
+        let palette = head[0].plane.pixels().unwrap_or(&[]);
+        // RunOnPool narrows its range end to uint32_t in the source.
+        let h = h as u32 as usize;
         if nb == 1 {
-            let process_row = |input: &mut Image, task: u32, _thread: usize| -> Status {
-                let y = task as usize;
-                for x in 0..w {
+            let process_row = |row: &mut [Pixel], _task: u32, _thread: usize| -> Status {
+                for sample in &mut row[..w] {
                     // Clamp1 preserves this order even when palette_size==0.
-                    let value = input.channel[c0i].row(y)[x];
+                    let value = *sample;
                     let index = if value < 0 {
                         0
                     } else if value > palette_size - 1 {
@@ -201,64 +205,69 @@ pub fn inv_palette(
                     } else {
                         value
                     };
-                    let value = palette_internal::get_palette_value(
-                        input.channel[0].plane.pixels().unwrap_or(&[]),
+                    *sample = palette_internal::get_palette_value(
+                        palette,
                         index,
                         0,
                         palette_size,
                         onerow,
                         bit_depth,
                     );
-                    input.channel[c0i].row_mut(y)[x] = value;
                 }
                 Ok(())
             };
-            // SAFETY: The rows borrow only the image's channel owners, which
-            // hold no thread-affine values.
-            unsafe { run_on_pool_exclusive_no_init(pool, 0, h as u32, input, process_row) }?;
+            run_on_pool_parts_no_init(pool, tail[0].plane.split_rows_mut(0, h), &process_row)?;
         } else {
-            let process_row = |input: &mut Image, task: u32, _thread: usize| -> Status {
-                let y = task as usize;
+            // Each task owns its row of every expanded channel.
+            let mut rows: Vec<Vec<&mut [Pixel]>> =
+                (0..h).map(|_| Vec::with_capacity(nb as usize)).collect();
+            for channel in &mut tail[..nb as usize] {
+                for (task, row) in rows.iter_mut().zip(channel.plane.split_rows_mut(0, h)) {
+                    task.push(row);
+                }
+            }
+            let process_row = |mut rows: Vec<&mut [Pixel]>, _task: u32, _thread: usize| -> Status {
                 for x in 0..w {
-                    let index = input.channel[c0i].row(y)[x];
-                    for c in 0..nb as usize {
-                        let value = palette_internal::get_palette_value(
-                            input.channel[0].plane.pixels().unwrap_or(&[]),
+                    let index = rows[0][x];
+                    for (c, row) in rows.iter_mut().enumerate() {
+                        row[x] = palette_internal::get_palette_value(
+                            palette,
                             index,
                             c,
                             palette_size,
                             onerow,
                             bit_depth,
                         );
-                        input.channel[c0i + c].row_mut(y)[x] = value;
                     }
                 }
                 Ok(())
             };
-            // SAFETY: As above.
-            unsafe { run_on_pool_exclusive_no_init(pool, 0, h as u32, input, process_row) }?;
+            run_on_pool_parts_no_init(pool, rows, &process_row)?;
         }
     } else {
         let plane = &mut input.channel[c0i].plane;
         let mut indices = ImageI::create_in(plane.xsize(), plane.ysize(), 0, memory_manager)?;
         plane.swap(&mut indices);
+        // The palette channel precedes the channels it expands; each task owns
+        // one of those.
+        let (head, tail) = input.channel.split_at_mut(c0i);
+        let palette = head[0].plane.pixels().unwrap_or(&[]);
+        let channels: Vec<&mut Channel> = tail[..nb as usize].iter_mut().collect();
         if predictor == Predictor::WEIGHTED {
-            let process_channel = |input: &mut Image, c: u32, _thread: usize| -> Status {
-                let ci = c0i + c as usize;
-                let (cw, ch) = (input.channel[ci].w, input.channel[ci].h);
+            let process_channel = |channel: &mut Channel, c: u32, _thread: usize| -> Status {
+                let (cw, ch) = (channel.w, channel.h);
                 let mut state = weighted::State::new(wp_header, cw, ch);
                 for y in 0..ch {
                     for x in 0..cw {
                         let index = indices.row(y)[x];
                         let palette_entry = palette_internal::get_palette_value(
-                            input.channel[0].plane.pixels().unwrap_or(&[]),
+                            palette,
                             index,
                             c as usize,
                             palette_size,
                             onerow,
                             bit_depth,
                         );
-                        let channel = &input.channel[ci];
                         let pp = PixelPosition::new(
                             channel.plane.pixels().unwrap(),
                             y * channel.plane.pixels_per_row() as usize + x,
@@ -271,24 +280,21 @@ pub fn inv_palette(
                         } else {
                             i64::from(palette_entry)
                         };
-                        input.channel[ci].row_mut(y)[x] = val as i32;
-                        state.update_errors(i64::from(input.channel[ci].row(y)[x]), x, y, cw);
+                        channel.row_mut(y)[x] = val as i32;
+                        state.update_errors(i64::from(channel.row(y)[x]), x, y, cw);
                     }
                 }
                 Ok(())
             };
-            // SAFETY: The channels borrow the image's owners and the local
-            // index plane, which hold no thread-affine values.
-            unsafe { run_on_pool_exclusive_no_init(pool, 0, nb as u32, input, process_channel) }?;
+            run_on_pool_parts_no_init(pool, channels, &process_channel)?;
         } else {
-            let process_channel = |input: &mut Image, c: u32, _thread: usize| -> Status {
-                let ci = c0i + c as usize;
-                let (cw, ch) = (input.channel[ci].w, input.channel[ci].h);
+            let process_channel = |channel: &mut Channel, c: u32, _thread: usize| -> Status {
+                let (cw, ch) = (channel.w, channel.h);
                 for y in 0..ch {
                     for x in 0..cw {
                         let index = indices.row(y)[x];
                         let palette_entry = palette_internal::get_palette_value(
-                            input.channel[0].plane.pixels().unwrap_or(&[]),
+                            palette,
                             index,
                             c as usize,
                             palette_size,
@@ -296,7 +302,6 @@ pub fn inv_palette(
                             bit_depth,
                         );
                         let val = if index < (nb_deltas as i32) {
-                            let channel = &input.channel[ci];
                             let pp = PixelPosition::new(
                                 channel.plane.pixels().unwrap(),
                                 y * channel.plane.pixels_per_row() as usize + x,
@@ -307,13 +312,12 @@ pub fn inv_palette(
                         } else {
                             i64::from(palette_entry)
                         };
-                        input.channel[ci].row_mut(y)[x] = val as i32;
+                        channel.row_mut(y)[x] = val as i32;
                     }
                 }
                 Ok(())
             };
-            // SAFETY: As above.
-            unsafe { run_on_pool_exclusive_no_init(pool, 0, nb as u32, input, process_channel) }?;
+            run_on_pool_parts_no_init(pool, channels, &process_channel)?;
         }
     }
     if c0 as usize >= input.nb_meta_channels {

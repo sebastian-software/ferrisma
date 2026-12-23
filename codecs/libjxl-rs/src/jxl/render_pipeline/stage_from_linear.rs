@@ -201,3 +201,18 @@ pub fn get_from_linear_stage(
     };
     Some(Box::new(FromLinearStage { op }))
 }
+
+/// The sRGB operation of [`get_from_linear_stage`] on one row of samples, in
+/// place: the same function on the target a decoder selects, so a row
+/// rendered in linear light becomes the row the pipeline renders in sRGB, bit
+/// for bit. Not in the source; for callers that keep linear rows and need
+/// both.
+pub fn srgb_from_linear_row(row: &mut [f32]) {
+    if let Some(target) = crate::jxl::hwy::decoding(crate::jxl::hwy::decoder_target) {
+        super::stage_from_linear_simd::srgb_from_linear_row_simd(row, target);
+        return;
+    }
+    for value in row {
+        *value = crate::jxl::cms::transfer_functions_scalar::srgb_encoded_from_display(*value);
+    }
+}

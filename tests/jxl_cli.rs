@@ -192,6 +192,23 @@ fn jpeg_xl_encoder_threads_are_reported_without_changing_the_bytes() {
         assert!(report.contains(" encoder_threads=2 "), "{report}");
         assert_eq!(std::fs::read(&output).unwrap(), serial, "{depth}");
     }
+    // Lossless output runs one worker per 256x256 group.
+    write_webp(&input, 300, 200, &translucent(300, 200));
+    let mut args = vec![
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+        "300",
+        "200",
+        "--assume-srgb",
+        "--jxl-lossless",
+    ];
+    let report = ferrisma(&args);
+    assert!(report.contains(" encoder_threads=1 "), "{report}");
+    let serial = std::fs::read(&output).unwrap();
+    args.push("--encoder-threads=4");
+    let report = ferrisma(&args);
+    assert!(report.contains(" encoder_threads=2 "), "{report}");
+    assert_eq!(std::fs::read(&output).unwrap(), serial);
     std::fs::remove_file(input).unwrap();
     std::fs::remove_file(output).unwrap();
 }

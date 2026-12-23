@@ -3,10 +3,10 @@
 
 //! Scalar DequantDC and AdaptiveDCSmoothing from lib/jxl/compressed_dc.cc.
 //! One-lane Highway expressions retain their original order. The row ranges
-//! run through RunOnPool: serially with a null pool, and serialized by
-//! `run_on_pool_exclusive` under a runner. Storage swaps remain explicit.
+//! run through RunOnPool: serially with a null pool, and concurrently under a
+//! runner, each writing its own row. Storage swaps remain explicit.
 use super::ac_context::BlockCtxMap;
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::float::{add_first_nan, mul_promoted_first_nan};
 use super::base::rect::Rect;
 use super::base::status::Status;
@@ -94,11 +94,12 @@ pub fn adaptive_dc_smoothing_in(
                 smoothed.plane_row_mut(c, y)[..xsize].copy_from_slice(&dc.plane_row(c, y)[..xsize]);
             }
         }
-        let process_row = |smoothed: &mut Image3<f32>, y: u32, _thread: usize| -> Status {
-            let y = y as usize;
+        #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
+        let process_row = |rows: [&mut [f32]; 3], task: u32, _thread: usize| -> Status {
+            let y = task as usize + 1;
             for x in [0, xsize - 1] {
                 for c in 0..3 {
-                    smoothed.plane_row_mut(c, y)[x] = dc.plane_row(c, y)[x];
+                    rows[c][x] = dc.plane_row(c, y)[x];
                 }
             }
             for x in 1..xsize - 1 {
@@ -122,17 +123,16 @@ pub fn adaptive_dc_smoothing_in(
                     factor
                 };
                 for c in 0..3 {
-                    smoothed.plane_row_mut(c, y)[x] = mul_add(sm[c] - mc[c], factor, mc[c]);
+                    rows[c][x] = mul_add(sm[c] - mc[c], factor, mc[c]);
                 }
             }
             Ok(())
         };
-        // SAFETY: The rows write only the local smoothed image and read the
-        // DC image through a shared borrow; neither holds a thread-affine
-        // value.
-        unsafe {
-            run_on_pool_exclusive_no_init(pool, 1, (ysize - 1) as u32, &mut smoothed, process_row)
-        }?;
+        // Rows 1 .. ysize - 2; the border rows are copied above.
+        let mut rows = smoothed.split_plane_rows_mut();
+        rows.pop();
+        rows.remove(0);
+        run_on_pool_parts_no_init(pool, rows, &process_row)?;
         dc.swap(&mut smoothed);
     } else {
         let mut smoothed = Plane::create_in(xsize, ysize, 0, memory_manager)?;
@@ -145,10 +145,11 @@ pub fn adaptive_dc_smoothing_in(
             for y in [0, height - 1] {
                 smoothed.row_mut(y)[..width].copy_from_slice(&dc.plane_row(c, y)[..width]);
             }
-            let process_row = |smoothed: &mut Plane<f32>, y: u32, _thread: usize| -> Status {
-                let y = y as usize;
+            #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
+            let process_row = |row: &mut [f32], task: u32, _thread: usize| -> Status {
+                let y = task as usize + 1;
                 for x in [0, width - 1] {
-                    smoothed.row_mut(y)[x] = dc.plane_row(c, y)[x];
+                    row[x] = dc.plane_row(c, y)[x];
                 }
                 for x in 1..width - 1 {
                     let mut gap = 0.5;
@@ -166,20 +167,11 @@ pub fn adaptive_dc_smoothing_in(
                     } else {
                         factor
                     };
-                    smoothed.row_mut(y)[x] = mul_add(sm - mc, factor, mc);
+                    row[x] = mul_add(sm - mc, factor, mc);
                 }
                 Ok(())
             };
-            // SAFETY: As above, for the single smoothed plane.
-            unsafe {
-                run_on_pool_exclusive_no_init(
-                    pool,
-                    1,
-                    (height - 1) as u32,
-                    &mut smoothed,
-                    process_row,
-                )
-            }?;
+            run_on_pool_parts_no_init(pool, smoothed.split_rows_mut(1, height - 1), &process_row)?;
             dc.plane_mut(c).swap(&mut smoothed);
         }
     }

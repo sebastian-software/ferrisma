@@ -9,7 +9,7 @@
 //! neighbor list (`{1, 0}` listed twice, `{-1, 0}` omitted) and libc++
 //! `std::sort` ordering of connected components by score.
 
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::float::{mul_add_f32, mul_add_f64};
 use super::base::libcpp_sort;
 use super::base::rect::Rect;
@@ -87,7 +87,7 @@ fn sum_of_square_differences_scalar(
     let xsize = forig.xsize();
     let ysize = forig.ysize();
     let mut sum_of_squares = ImageF::create_in(xsize, ysize, 0, memory_manager)?;
-    let process_row = |out: &mut ImageF, task: u32, _thread: usize| {
+    let process_row = |sos_row: &mut [f32], task: u32, _thread: usize| {
         let y = task as usize;
         let orig_row0 = forig.plane_row(0, y);
         let orig_row1 = forig.plane_row(1, y);
@@ -95,7 +95,6 @@ fn sum_of_square_differences_scalar(
         let smooth_row0 = smooth.plane_row(0, y);
         let smooth_row1 = smooth.plane_row(1, y);
         let smooth_row2 = smooth.plane_row(2, y);
-        let sos_row = out.row_mut(y);
         for x in 0..xsize {
             let mut v0 = orig_row0[x] - smooth_row0[x];
             let mut v1 = orig_row1[x] - smooth_row1[x];
@@ -107,10 +106,7 @@ fn sum_of_square_differences_scalar(
         }
         Ok(())
     };
-    // SAFETY: Each task writes only its own row of `sum_of_squares`.
-    unsafe {
-        run_on_pool_exclusive_no_init(pool, 0, ysize as u32, &mut sum_of_squares, process_row)
-    }?;
+    run_on_pool_parts_no_init(pool, sum_of_squares.split_rows_mut(0, ysize), &process_row)?;
     Ok(sum_of_squares)
 }
 

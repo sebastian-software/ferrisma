@@ -10,7 +10,7 @@
 //! both products and additions separate. `kernel_row` reproduces both.
 //! Similarly, SlowSeparablePixel's `mul += row[sx] * wx * wy` contracts
 //! `(row[sx] * wx) * wy + mul` on AArch64 (`mul_add_f32`).
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::float::mul_add_f32;
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
@@ -91,9 +91,8 @@ pub fn slow_symmetric3(
     let ysize = rect.ysize() as i64;
     const RADIUS: i64 = 1;
 
-    let process_row = |out: &mut ImageF, task: u32, _thread: usize| -> Status {
+    let process_row = |out_row: &mut [f32], task: u32, _thread: usize| -> Status {
         let iy = i64::from(task);
-        let out_row = out.row_mut(iy as usize);
 
         if iy < RADIUS || iy >= ysize - RADIUS {
             slow_symmetric3_row::<WrapMirror>(input, iy, xsize, ysize, weights, out_row);
@@ -102,10 +101,8 @@ pub fn slow_symmetric3(
         }
         Ok(())
     };
-    // SAFETY: The rows write only the exclusively borrowed output plane and
-    // read the input plane and weights through shared borrows; none of them
-    // holds a thread-affine value.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, ysize as u32, out, process_row) }?;
+    let rows = out.split_rows_mut(0, ysize as usize);
+    run_on_pool_parts_no_init(pool, rows, &process_row)?;
     Ok(())
 }
 
@@ -160,18 +157,16 @@ pub fn slow_separable5(
     let horz_weights = &weights.horz;
     let vert_weights = &weights.vert;
     let ysize = in_rect.ysize();
-    let process_row = |out: &mut ImageF, task: u32, _thread: usize| -> Status {
+    let process_row = |row_out: &mut [f32], task: u32, _thread: usize| -> Status {
         let y = i64::from(task);
-        let row_out = &mut out.row_mut(out_rect.y0() + task as usize)[out_rect.x0()..];
+        let row_out = &mut row_out[out_rect.x0()..];
         for (x, dst) in row_out.iter_mut().enumerate().take(in_rect.xsize()) {
             *dst =
                 slow_separable_pixel(input, in_rect, x as i64, y, 2, horz_weights, vert_weights)?;
         }
         Ok(())
     };
-    // SAFETY: The rows write only the exclusively borrowed output plane and
-    // read the input plane and weights through shared borrows; none of them
-    // holds a thread-affine value.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, ysize as u32, out, process_row) }?;
+    let rows = out.split_rows_mut(out_rect.y0(), out_rect.y0() + ysize);
+    run_on_pool_parts_no_init(pool, rows, &process_row)?;
     Ok(())
 }

@@ -6,7 +6,7 @@
 // check the source's properties of every run, not one schedule.
 use jxl::jxl::base::data_parallel::{
     JXL_PARALLEL_RET_RUNNER_ERROR, JXL_PARALLEL_RET_SUCCESS, JxlParallelRetCode, JxlParallelRunner,
-    ThreadPool, run_on_pool_exclusive,
+    ThreadPool, ThreadSlots, run_on_pool_exclusive, run_on_pool_parts,
 };
 use jxl::jxl::base::status::{Status, StatusCode};
 use jxl::jxl::memory_manager::JxlMemoryManager;
@@ -592,4 +592,59 @@ fn exclusive_runs_keep_the_schedule() {
         tasks.sort_unstable();
         assert_eq!(tasks, (0..500).collect::<Vec<u32>>());
     }
+}
+
+/// run_on_pool_parts keeps the runner's schedule, hands every task its own
+/// part once and gives every thread its own slot.
+#[test]
+fn parts_reach_their_own_tasks_once() {
+    for (make, threads, expected) in [
+        (PoolForTests::new as fn(usize) -> PoolForTests, 0, 1),
+        (PoolForTests::new, 1, 1),
+        (PoolForTests::new, 6, 6),
+        (PoolForTests::resizable, 6, 6),
+    ] {
+        let pool = make(threads);
+        let mut written = vec![0u32; 500];
+        let slots = ThreadSlots::default();
+        run_on_pool_parts(
+            Some(pool.get()),
+            written.iter_mut().collect(),
+            &|num_threads| slots.init(vec![0usize; num_threads]),
+            &|part: &mut u32, task, thread| {
+                *part += task + 1;
+                slots.with(thread, |count| {
+                    *count += 1;
+                    Ok(())
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(written, (1..=500).collect::<Vec<u32>>());
+        let counts = slots.into_inner();
+        assert_eq!(counts.len(), expected);
+        assert_eq!(counts.iter().sum::<usize>(), 500);
+    }
+}
+
+/// A failing body fails the call, and a slot outside the init count is an
+/// error, not a panic.
+#[test]
+fn parts_report_failures() {
+    let pool = PoolForTests::new(4);
+    for pool in [None, Some(pool.get())] {
+        let status = run_on_pool_parts(pool, vec![(); 50], &no_init_func, &|(), task, _| {
+            if task == 17 {
+                return Err(StatusCode::GenericError);
+            }
+            Ok(())
+        });
+        assert_eq!(status, Err(StatusCode::GenericError));
+    }
+    let slots = ThreadSlots::<u8>::default();
+    assert!(slots.with(0, |_| Ok(())).is_err());
+    slots.init(vec![1]).unwrap();
+    assert!(slots.init(vec![1]).is_err());
+    assert!(slots.with(1, |_| Ok(())).is_err());
+    assert_eq!(slots.into_inner(), [1]);
 }

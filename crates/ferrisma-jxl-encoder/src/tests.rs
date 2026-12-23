@@ -718,3 +718,69 @@ fn u16_frame_api_enforces_depth_and_encodes_deep_samples() {
         );
     }
 }
+
+/// The groups of a lossless frame encode concurrently: one-shot and streaming
+/// frames, at 8 and 16 bits, with and without alpha, have the bytes of the
+/// one-shot helper (no runner) at every thread count, and the encoder reports
+/// the workers it started.
+#[test]
+fn lossless_threads_change_the_reported_workers_and_not_the_bytes() {
+    for (width, height, alpha, groups) in [
+        (200, 100, false, 1),
+        (300, 260, false, 4),
+        (300, 260, true, 4),
+        (768, 768, false, 9),
+        (2049, 300, true, 16),
+    ] {
+        let image = if alpha {
+            ImageInfo::srgba8(width, height)
+        } else {
+            ImageInfo::srgb8(width, height)
+        };
+        let (w, h) = (width as usize, height as usize);
+        let pixels = if alpha {
+            with_alpha(w, h, 3)
+        } else {
+            photo(w, h, 3)
+        };
+        let deep: Vec<u16> = pixels.iter().map(|&v| u16::from(v) * 257).collect();
+        let mut serial = Vec::new();
+        encode_lossless(image, &pixels, &mut serial, LIMIT).unwrap();
+        let mut serial_deep = Vec::new();
+        encode_lossless_u16(image.with_bits(16), &deep, &mut serial_deep, LIMIT).unwrap();
+        for requested in [0, 1, 2, 4, 32] {
+            let label = format!("{width}x{height} alpha={alpha} threads={requested}");
+            let run = |mut encoder: Encoder| {
+                encoder.close_input();
+                let mut out = Vec::new();
+                encoder.process_output_into(&mut out, LIMIT).unwrap();
+                (out, encoder.encoder_threads())
+            };
+            let mut encoder = Encoder::new_lossless_with_threads(image, requested).unwrap();
+            encoder.add_frame(&pixels).unwrap();
+            let (out, threads) = run(encoder);
+            assert_eq!(threads, requested.clamp(1, groups), "{label}");
+            assert!(out == serial, "{label}");
+            let mut encoder =
+                Encoder::new_lossless_with_threads(image.with_bits(16), requested).unwrap();
+            encoder.add_frame_u16(&deep).unwrap();
+            assert!(run(encoder).0 == serial_deep, "{label} 16-bit");
+        }
+    }
+}
+
+#[test]
+fn the_parallel_lossless_estimate_follows_the_workers_and_channels() {
+    let image = ImageInfo::srgb8(4032, 3024);
+    let bytes = |image: ImageInfo, threads| image.estimated_parallel_lossless_bytes(threads);
+    assert_eq!(bytes(image, 0), Some(0));
+    assert_eq!(bytes(image, 1), Some(0));
+    let one = bytes(image, 2).unwrap() / 2;
+    assert_eq!(one, 256 * 256 * 3 * 20 + (1 << 20));
+    assert_eq!(bytes(image, 4), Some(4 * one));
+    // At most the 64 groups of one DC group work at a time.
+    assert_eq!(bytes(image, 256), Some(64 * one));
+    assert!(bytes(ImageInfo::srgba8(4032, 3024), 4) > bytes(image, 4));
+    // One group encodes on the calling thread.
+    assert_eq!(bytes(ImageInfo::srgb8(256, 256), 8), Some(0));
+}

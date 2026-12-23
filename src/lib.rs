@@ -212,5 +212,8 @@ mod refusal_reason_tests;
 #[cfg(all(test, feature = "jpeg-xl-read"))]
 mod jxl_color_tests;
 
+#[cfg(all(test, feature = "jpeg-xl-read"))]
+mod jxl_linear_tests;
+
 #[cfg(all(test, feature = "jpeg-xl-write", feature = "jpeg-xl-read"))]
 mod jxl_alpha_tests;
