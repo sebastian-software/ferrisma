@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
+import { writeFoundryData } from "./foundry-data.ts";
 import { writeGateState } from "./gate-state.ts";
 
 const homepage = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -111,7 +112,7 @@ export function render(source: string, markdown: string): string {
   return markdown;
 }
 
-export function sync(): void {
+export async function sync(): Promise<void> {
   for (const [sourceName, route] of pages) {
     const source = resolve(root, sourceName);
     const markdown = readFileSync(source, "utf8");
@@ -125,5 +126,7 @@ export function sync(): void {
     );
   }
   writeGateState();
+  await writeFoundryData();
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) sync();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)
+  await sync();

@@ -40,8 +40,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             ));
         }
         records.push(format!(
-            r#"{{"requests":{},"files":[{}]}}"#,
+            r#"{{"requests":{},"resizes":{},"reuses":{},"sourceBufferBytes":{},"peakManagedBytes":{},"files":[{}]}}"#,
             outputs.report.decoder_requests,
+            outputs.report.resize_executions,
+            outputs.report.shared_intermediate_reuses,
+            outputs.report.source_buffer_bytes,
+            outputs.report.peak_managed_bytes,
             files.join(",")
         ));
     }

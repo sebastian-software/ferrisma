@@ -7,7 +7,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-ferrisma = { version = "=0.2.0", features = ["jpeg-read", "webp-write", "avif-write", "icc"] }
+ferrisma = { version = "=0.4.0", features = ["jpeg-read", "webp-write", "avif-write", "icc"] }
 
 [profile.release]
 panic = "unwind"

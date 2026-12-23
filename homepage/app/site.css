@@ -3,50 +3,106 @@
  * --mono- tokens; the drawings have their own sheet (drawings/drawings.css).
  */
 
-/* The contact sheet keeps a common scale across the three widths. */
-.mono .fx-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 1rem;
-  margin-bottom: 2rem;
+/* ---------- Homepage specimens on the Foundry surface ---------- */
+.fx-stack {
+  display: grid;
+  gap: 20px;
 }
-.mono .fx-controls .mono-seg {
-  flex-wrap: wrap;
-  max-width: 100%;
+.fx-code,
+.fx-terminal {
+  margin: 0;
+  overflow-x: auto;
+  font: 400 13px/1.68 var(--mono-mono);
+  color: #ebe6dc;
 }
-.mono .fx-prints {
+.fx-terminal {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fx-terminal b {
+  font-weight: 500;
+  color: #f8f4ec;
+}
+.fx-terminal em {
+  font-style: normal;
+  color: #ffa36c;
+}
+.fx-answer {
+  margin: 0;
+}
+.fx-prints {
   display: flex;
   align-items: flex-end;
-  gap: 2cqi;
-  margin-bottom: clamp(48px, 6cqi, 96px);
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 500 12.5px/1.5 var(--mono-sans);
 }
-.mono .fx-prints a {
-  min-width: 0;
+.fx-prints li {
+  display: grid;
   flex-basis: 0;
-  font: 500 clamp(13px, 1.35cqi, 18px)/1.4 var(--mono-sans);
+  min-width: 92px;
 }
-.mono .fx-prints img,
-.mono .fx-square {
+.fx-prints img,
+.fx-specimen {
   display: block;
   width: 100%;
   height: auto;
-  margin-bottom: 1rem;
+  border-radius: 3px;
 }
-.mono .fx-square {
-  max-height: 70svh;
-  object-fit: contain;
+.fx-prints strong {
+  margin-top: 8px;
 }
-@container (max-width: 700px) {
-  .mono .fx-prints {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1.5rem 0.75rem;
-  }
-  .mono .fx-prints a:nth-child(3) {
-    grid-column: 1/-1;
-  }
+.fx-prints a {
+  justify-self: start;
+  white-space: nowrap;
 }
+.fx-pixels {
+  image-rendering: pixelated;
+}
+.fx-square {
+  max-width: 420px;
+  margin-inline: auto;
+}
+.fx-report {
+  margin: 0;
+  font: 400 13.5px/1.4 var(--mono-mono);
+}
+.fx-report div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--mono-hair);
+}
+.fx-report div:last-child {
+  border-bottom: 0;
+}
+.fx-report dd {
+  margin: 0;
+  color: var(--mono-oxide);
+  white-space: nowrap;
+}
+.fx-copy {
+  display: grid;
+  gap: 14px;
+}
+.fx-copy p {
+  margin: 0;
+}
+.fx-table-wrap.fx-flush {
+  margin: 0;
+}
+/* A long command wraps in the hero's install bar; its Copy button must not. */
+.mono-banner-pitch button {
+  flex: none;
+}
+.fx-provenance ul {
+  margin: 14px 0;
+  padding-left: 1.1rem;
+}
+
 .fx-contents {
   display: flex;
   flex-wrap: wrap;
@@ -165,16 +221,6 @@
 .fx-home .mono-code,
 .fx-home .ardo-code-block {
   margin: 1.5rem 0;
-}
-
-/* The install note on the cast iron bench reads in paper; its link (the AVIF
-   build profile) follows it, since oxide is too dark on the iron. */
-.mono .mono-bench .mono-install-note a,
-.mono .mono-bench .mono-install-note a:hover {
-  color: inherit;
-}
-.mono .mono-bench .mono-install-note a:hover {
-  text-decoration-thickness: 2px;
 }
 
 @media (max-width: 42rem) {

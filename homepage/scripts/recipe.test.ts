@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
+import { SAMPLES } from "../app/samples.ts";
 
 type Target = { width: number; format: string; bytes: number };
 type Run = { requests: number; files: Target[] };
@@ -28,8 +29,9 @@ test("the recipe records one decoder request and matches every downloadable file
 });
 
 test("the highlighted widths match the recorded runs", () => {
-  const page = readFileSync(new URL("../app/Recipe.tsx", import.meta.url), "utf8");
-  const widths = [...page.matchAll(/\.widths\(\[([\d, ]+)\]\)/g)].map((match) => match[1]);
+  const widths = [SAMPLES.threeWidths, SAMPLES.twoWidths].flatMap((sample) =>
+    [...sample.matchAll(/\.widths\(\[([\d, ]+)\]\)/g)].map((match) => match[1]),
+  );
   assert.deepEqual(
     widths,
     runs.map((run) =>

@@ -100,8 +100,10 @@ export default function Root() {
         links={links}
         repository={REPOSITORY}
         // The explainers share the homepage's shell; only the homepage has the install chapter.
-        start={page === "/" ? { href: "#status" } : undefined}
+        start={page === "/" ? { href: "#install" } : undefined}
         sections={landing ? [] : sections}
+        // Foundry is the homepage alone; the explainers and the guide stay on paper.
+        homeTheme={page === "/" ? "foundry" : "paper"}
         docsClassName={page === "/404/" ? "fx-not-found" : undefined}
         footer={<a href={REPOSITORY}>GitHub</a>}
       />
