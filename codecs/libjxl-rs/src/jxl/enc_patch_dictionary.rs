@@ -3,7 +3,7 @@
 
 //! Patch dictionary encoder from lib/jxl/enc_patch_dictionary.{h,cc}:
 //! PatchDictionaryEncoder (Encode, SetPositions, SubtractFrom),
-//! FindTextLikePatches (row schedule through RunOnPool, serialized under a
+//! FindTextLikePatches (row schedule through RunOnPool, concurrent under a
 //! runner, without WantDebugOutput dumps), FindBestPatchDictionary (including
 //! `FindDotDictionary`, area sort with the reference libc++ specialization,
 //! bin packing, and RoundtripPatchFrame).
@@ -13,7 +13,7 @@
 //! `ref_xsize * kBinPackingSlackness + 1` / `ref_ysize * kBinPackingSlackness + 1`
 //! are front-end fmuladd sites, fused on AArch64 and separate on x86-64.
 
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::float::mul_add_f32;
 use super::base::libcpp_sort;
 use super::base::override_option::{Override, apply_override};
@@ -364,9 +364,10 @@ pub fn find_text_like_patches(
     // std::atomic<uint32_t> screenshot_area_seeds: each row task adds its
     // count once.
     let screenshot_area_seeds = AtomicU32::new(0);
-    let process_row = |is_screenshot_like: &mut Plane<u8>, py: u32, _thread: usize| -> Status {
+    #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
+    let process_row = |screenshot_row: &mut [u8], task: u32, _thread: usize| -> Status {
         {
-            let py = py as usize;
+            let py = task as usize + 1;
             let mut found = 0u32;
             for px in 1..=pw - 2 {
                 let (ox, oy) = (px * PATCH_SIDE, py * PATCH_SIDE);
@@ -388,7 +389,7 @@ pub fn find_text_like_patches(
                 if num_same < 8 {
                     continue;
                 }
-                is_screenshot_like.row_mut(py)[px] = 1;
+                screenshot_row[px] = 1;
                 found += 1;
             }
             screenshot_area_seeds.fetch_add(found, AtomicOrdering::SeqCst);
@@ -397,20 +398,9 @@ pub fn find_text_like_patches(
     };
     let can_have_seeds = pw >= 3 && ph >= 3;
     if can_have_seeds {
-        // RunOnPool(pool, 1, ph - 2): rows 1 .. ph - 3.
-        // SAFETY: The rows write only the exclusively borrowed plane and read
-        // the opsin image through shared borrows; neither holds a
-        // thread-affine value, and nothing else uses the plane until the
-        // call returns.
-        unsafe {
-            run_on_pool_exclusive_no_init(
-                pool,
-                1,
-                (ph - 2) as u32,
-                &mut is_screenshot_like,
-                process_row,
-            )
-        }?;
+        // RunOnPool(pool, 1, ph - 2): rows 1 .. ph - 3, each task on its own.
+        let rows = is_screenshot_like.split_rows_mut(1, ph - 2);
+        run_on_pool_parts_no_init(pool, rows, &process_row)?;
     }
 
     if want_debug_output(cparams) {

@@ -224,6 +224,60 @@ impl<T: Sample> Plane<T> {
         assert!(y < self.ysize());
         self.row_at_mut(y.wrapping_mul(self.bytes_per_row()), self.bytes_per_row())
     }
+    /// `count` rows from `begin` on, `stride` bytes apart, as disjoint
+    /// exclusive borrows.
+    fn split_rows_at_mut(&mut self, begin: usize, count: usize, stride: usize) -> Vec<&mut [T]> {
+        if stride == 0 {
+            return (0..count).map(|_| <&mut [T]>::default()).collect();
+        }
+        self.row_at_mut(begin * stride, count * stride)
+            .chunks_exact_mut(stride / size_of::<T>())
+            .collect()
+    }
+    /// The rows `begin..end` as disjoint exclusive borrows, each as `row_mut`
+    /// returns it: one part per row task of `run_on_pool_parts`.
+    pub(crate) fn split_rows_mut(&mut self, begin: usize, end: usize) -> Vec<&mut [T]> {
+        assert!(begin <= end && end <= self.ysize());
+        self.split_rows_at_mut(begin, end - begin, self.bytes_per_row())
+    }
+    /// The plane cut into a grid of disjoint windows in row-major order.
+    /// `x_cuts` and `y_cuts` hold the ascending window borders, including the
+    /// first and the last one. The windows of the last column also own the
+    /// row padding behind them, which vector stores may write.
+    pub(crate) fn split_windows_mut(
+        &mut self,
+        x_cuts: &[usize],
+        y_cuts: &[usize],
+    ) -> Vec<PlaneWindow<'_, T>> {
+        let columns = x_cuts.len().saturating_sub(1);
+        let (Some(&top), Some(&bottom), true) = (y_cuts.first(), y_cuts.last(), columns > 0) else {
+            return Vec::new();
+        };
+        let mut rows = self.split_rows_mut(top, bottom).into_iter();
+        let mut windows = Vec::with_capacity(columns * (y_cuts.len() - 1));
+        for y_pair in y_cuts.windows(2) {
+            let first = windows.len();
+            windows.extend(x_cuts[..columns].iter().map(|&x0| PlaneWindow {
+                x0,
+                y0: y_pair[0],
+                rows: Vec::with_capacity(y_pair[1] - y_pair[0]),
+            }));
+            for row in rows.by_ref().take(y_pair[1] - y_pair[0]) {
+                let (_, mut rest) = row.split_at_mut(x_cuts[0]);
+                for (column, window) in windows[first..].iter_mut().enumerate() {
+                    if column + 1 == columns {
+                        window.rows.push(std::mem::take(&mut rest));
+                    } else {
+                        let width = x_cuts[column + 1] - x_cuts[column];
+                        let (head, tail) = std::mem::take(&mut rest).split_at_mut(width);
+                        window.rows.push(head);
+                        rest = tail;
+                    }
+                }
+            }
+        }
+        windows
+    }
     pub fn shrink_to(&mut self, xsize: usize, ysize: usize) -> Status {
         self.base.shrink_to(xsize, ysize)
     }
@@ -243,6 +297,27 @@ impl<T: Sample> Plane<T> {
         self.base.swap(&mut other.base);
     }
 }
+/// An exclusive view of one rectangle of a plane, addressed in the plane's own
+/// coordinates: what a tile or group task of the source writes through its row
+/// pointers. A write outside the rectangle panics instead of racing.
+pub(crate) struct PlaneWindow<'a, T> {
+    x0: usize,
+    y0: usize,
+    rows: Vec<&'a mut [T]>,
+}
+impl<T> PlaneWindow<'_, T> {
+    /// The samples of plane row `y` from plane column `x` to the window's end.
+    #[inline(always)]
+    pub(crate) fn row_from(&self, x: usize, y: usize) -> &[T] {
+        &self.rows[y - self.y0][x - self.x0..]
+    }
+    /// `row_from`, exclusively.
+    #[inline(always)]
+    pub(crate) fn row_from_mut(&mut self, x: usize, y: usize) -> &mut [T] {
+        &mut self.rows[y - self.y0][x - self.x0..]
+    }
+}
+
 pub type ImageSB = Plane<i8>;
 pub type ImageB = Plane<u8>;
 pub type ImageS = Plane<i16>;
@@ -327,6 +402,19 @@ impl<T: Sample> Image3<T> {
             plane2.row_at_mut(y.wrapping_mul(stride), stride),
         ]
     }
+    /// `plane_rows_mut` of every row, as disjoint exclusive borrows.
+    pub(crate) fn split_plane_rows_mut(&mut self) -> Vec<[&mut [T]; 3]> {
+        let ysize = self.ysize();
+        let stride = self.planes[0].bytes_per_row();
+        let [plane0, plane1, plane2] = &mut self.planes;
+        plane0
+            .split_rows_at_mut(0, ysize, stride)
+            .into_iter()
+            .zip(plane1.split_rows_at_mut(0, ysize, stride))
+            .zip(plane2.split_rows_at_mut(0, ysize, stride))
+            .map(|((row0, row1), row2)| [row0, row1, row2])
+            .collect()
+    }
     /// Original Image3 move assignment, including the retained source headers.
     pub(crate) fn move_from(&mut self, source: &mut Self) {
         for c in 0..3 {
@@ -366,3 +454,59 @@ pub type Image3S = Image3<i16>;
 pub type Image3U = Image3<u16>;
 pub type Image3I = Image3<i32>;
 pub type Image3F = Image3<f32>;
+
+#[cfg(test)]
+mod split_tests {
+    use super::Plane;
+
+    fn plane(xsize: usize, ysize: usize) -> Plane<u32> {
+        Plane::create(xsize, ysize).unwrap()
+    }
+
+    #[test]
+    fn split_rows_are_the_rows_of_the_plane() {
+        let mut plane = plane(37, 9);
+        for (i, row) in plane.split_rows_mut(2, 7).into_iter().enumerate() {
+            row[..37].fill(i as u32 + 1);
+        }
+        for y in 0..9 {
+            let expected = if (2..7).contains(&y) { y as u32 - 1 } else { 0 };
+            assert_eq!(plane.row(y)[..37], [expected; 37], "row {y}");
+        }
+        assert!(plane.split_rows_mut(4, 4).is_empty());
+        assert!(self::plane(0, 0).split_rows_mut(0, 0).is_empty());
+    }
+
+    #[test]
+    fn split_windows_cover_the_grid_in_row_major_order() {
+        let mut plane = plane(37, 9);
+        let (x_cuts, y_cuts) = ([0, 16, 32, 37], [0, 4, 9]);
+        let windows = plane.split_windows_mut(&x_cuts, &y_cuts);
+        assert_eq!(windows.len(), 6);
+        for (i, mut window) in windows.into_iter().enumerate() {
+            let (column, row) = (i % 3, i / 3);
+            for y in y_cuts[row]..y_cuts[row + 1] {
+                for x in x_cuts[column]..x_cuts[column + 1] {
+                    assert_eq!(window.row_from(x, y)[0], 0);
+                    window.row_from_mut(x, y)[0] = i as u32 + 1;
+                }
+            }
+        }
+        for y in 0..9 {
+            for x in 0..37 {
+                let expected = (y / 4).min(1) * 3 + x / 16 + 1;
+                assert_eq!(plane.row(y)[x], expected as u32, "{x},{y}");
+            }
+        }
+        assert!(plane.split_windows_mut(&[], &[0, 9]).is_empty());
+        assert!(plane.split_windows_mut(&[0, 37], &[]).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "out of")]
+    fn a_window_does_not_reach_its_neighbor() {
+        let mut plane = plane(32, 4);
+        let mut windows = plane.split_windows_mut(&[0, 16, 32], &[0, 4]);
+        windows[0].row_from_mut(16, 0)[0] = 1;
+    }
+}

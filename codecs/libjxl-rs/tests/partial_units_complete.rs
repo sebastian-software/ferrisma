@@ -428,7 +428,8 @@ struct RawCallbackCapture {
     destroy_calls: usize,
     init_threads: usize,
     init_stride: usize,
-    rows: HashMap<usize, Vec<u8>>,
+    /// Filled by the run callback, which the pool's threads call concurrently.
+    rows: Mutex<HashMap<usize, Vec<u8>>>,
     fail_init: bool,
 }
 
@@ -458,12 +459,12 @@ unsafe extern "C" fn capture_run(
     pixels: *const c_void,
 ) {
     assert_eq!(x, 0);
-    // SAFETY: `run_opaque` points to `RawCallbackCapture` and `run_on_pool_exclusive`
-    // serializes invocations.
-    let cap = unsafe { &mut *run_opaque.cast::<RawCallbackCapture>() };
+    // SAFETY: `run_opaque` points to `RawCallbackCapture`, which is only shared
+    // between the init and the destroy call.
+    let cap = unsafe { &*run_opaque.cast::<RawCallbackCapture>() };
     // SAFETY: `pixels` holds `cap.init_stride` bytes.
     let bytes = unsafe { std::slice::from_raw_parts(pixels.cast::<u8>(), cap.init_stride) };
-    let prev = cap.rows.insert(y, bytes.to_vec());
+    let prev = cap.rows.lock().unwrap().insert(y, bytes.to_vec());
     assert!(prev.is_none(), "duplicate row {y}");
 }
 
@@ -594,7 +595,7 @@ fn dec_external_image_callback_matches_buffer_across_formats_orientations_and_si
                                 destroy_calls: 0,
                                 init_threads: 0,
                                 init_stride: 0,
-                                rows: HashMap::new(),
+                                rows: Mutex::new(HashMap::new()),
                                 fail_init: false,
                             };
                             let cb = PixelCallback::new(
@@ -624,16 +625,17 @@ fn dec_external_image_callback_matches_buffer_across_formats_orientations_and_si
                             assert_eq!(cap.init_calls, 1);
                             assert_eq!(cap.destroy_calls, 1);
                             assert_eq!(cap.init_stride, stride);
-                            assert_eq!(cap.rows.len(), out_h);
+                            let rows = cap.rows.into_inner().unwrap();
+                            assert_eq!(rows.len(), out_h);
                             for y in 0..out_h {
                                 assert_eq!(
-                                    &cap.rows[&y][..row_size],
+                                    &rows[&y][..row_size],
                                     &ref_buf[y * stride..y * stride + row_size],
                                     "mismatch bits={bits} float={float_out} ch={num_channels} ori={} unpremul={unpremul} y={y}",
                                     orientation.0
                                 );
                                 // Padding tail stays zeroed.
-                                assert!(cap.rows[&y][row_size..stride].iter().all(|&b| b == 0));
+                                assert!(rows[&y][row_size..stride].iter().all(|&b| b == 0));
                             }
 
                             // 2. Safe callback wrapper matches identically.
@@ -737,7 +739,7 @@ fn dec_external_image_callback_nullable_channel_and_error_guards() {
         destroy_calls: 0,
         init_threads: 0,
         init_stride: 0,
-        rows: HashMap::new(),
+        rows: Mutex::new(HashMap::new()),
         fail_init: false,
     };
     let cb = PixelCallback::new(

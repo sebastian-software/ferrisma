@@ -3,16 +3,17 @@
 
 //! Original scalar inverse/metadata/defaults from
 //! `lib/jxl/modular/transform/squeeze.{h,cc}`. `RunOnPool` tasks retain
-//! eight-row / 64-column spans; a runner's tasks are serialized by
-//! `run_on_pool_exclusive`. NEON and AVX2 SIMD paths live in `squeeze_simd.rs`
+//! eight-row / 64-column spans; a runner's tasks run concurrently on
+//! their own spans. NEON and AVX2 SIMD paths live in `squeeze_simd.rs`
 //! (AVX-512/SVE tracked in #245). Owned output channels replace pointer
 //! aliases and move into the image at the source checkpoints.
 
 use super::squeeze_params::SqueezeParams;
-use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use crate::jxl::base::status::{Status, StatusCode};
 use crate::jxl::hwy::{Target, decoder_target};
-use crate::jxl::modular::modular_image::{Channel, Image};
+use crate::jxl::image::PlaneWindow;
+use crate::jxl::modular::modular_image::{Channel, Image, Pixel};
 pub const MAX_FIRST_PREVIEW_SIZE: usize = 8;
 
 pub fn smooth_tendency(b: i64, a: i64, n: i64) -> i64 {
@@ -63,14 +64,12 @@ pub fn inv_h_squeeze(input: &mut Image, c: u32, rc: u32, pool: Option<&ThreadPoo
         return Ok(());
     }
     const ROWS_PER_THREAD: usize = 8;
-    let unsqueeze_span = |chout: &mut Channel, task: u32, _thread: usize| -> Status {
+    let outw = chout.w;
+    let unsqueeze_span = |rows: Vec<&mut [Pixel]>, task: u32, _thread: usize| -> Status {
         let y0 = task as usize * ROWS_PER_THREAD;
-        let rows = ROWS_PER_THREAD.min(chin.h - y0);
-        for y in y0..y0 + rows {
-            let p_residual = residual.row(y);
-            let p_avg = chin.row(y);
-            let outw = chout.w;
-            let p_out = chout.row_mut(y);
+        for (i, p_out) in rows.into_iter().enumerate() {
+            let p_residual = residual.row(y0 + i);
+            let p_avg = chin.row(y0 + i);
             for x in 0..residual.w {
                 let diff_minus_tendency = i64::from(p_residual[x]);
                 let avg = i64::from(p_avg[x]);
@@ -97,13 +96,12 @@ pub fn inv_h_squeeze(input: &mut Image, c: u32, rc: u32, pool: Option<&ThreadPoo
         }
         Ok(())
     };
-    let num_tasks = chin
-        .h
-        .wrapping_add(ROWS_PER_THREAD - 1)
-        .wrapping_div(ROWS_PER_THREAD) as u32;
-    // SAFETY: The spans write only the local output channel and read the
-    // input channels through shared borrows; none holds a thread-affine value.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, num_tasks, &mut chout, unsqueeze_span) }?;
+    // One part per task: the eight output rows it writes.
+    let mut rows = chout.plane.split_rows_mut(0, chin.h).into_iter();
+    let spans = (0..chin.h.div_ceil(ROWS_PER_THREAD))
+        .map(|_| rows.by_ref().take(ROWS_PER_THREAD).collect())
+        .collect();
+    run_on_pool_parts_no_init(pool, spans, &unsqueeze_span)?;
     input.channel[ci] = chout;
     Ok(())
 }
@@ -134,40 +132,41 @@ pub fn inv_v_squeeze(input: &mut Image, c: u32, rc: u32, pool: Option<&ThreadPoo
         return Ok(());
     }
     const COLS_PER_THREAD: u32 = 64;
-    let unsqueeze_slice = |chout: &mut Channel, task: u32, _thread: usize| -> Status {
-        let x0 = task.wrapping_mul(COLS_PER_THREAD) as usize;
-        let x1 = ((task.wrapping_add(1) as usize) * COLS_PER_THREAD as usize).min(chin.w);
-        let w = x1 - x0;
-        for y in 0..residual.h {
-            let p_residual = residual.row(y);
-            let p_avg = chin.row(y);
-            let p_navg = chin.row(if y + 1 < chin.h { y + 1 } else { y });
-            for x in 0..w {
-                let j = x + x0;
-                let avg = i64::from(p_avg[j]);
-                let next_avg = i64::from(p_navg[j]);
-                let top = if y > 0 {
-                    i64::from(chout.row((y << 1) - 1)[j])
-                } else {
-                    avg
-                };
-                let tendency = smooth_tendency(top, avg, next_avg);
-                let diff_minus_tendency = i64::from(p_residual[j]);
-                let diff = diff_minus_tendency + tendency;
-                let out = avg + diff / 2;
-                chout.row_mut(y << 1)[j] = out as i32;
-                chout.row_mut((y << 1) + 1)[j] = (out - diff) as i32;
+    let unsqueeze_slice =
+        |mut chout: PlaneWindow<'_, Pixel>, task: u32, _thread: usize| -> Status {
+            let x0 = task.wrapping_mul(COLS_PER_THREAD) as usize;
+            let x1 = ((task.wrapping_add(1) as usize) * COLS_PER_THREAD as usize).min(chin.w);
+            let w = x1 - x0;
+            for y in 0..residual.h {
+                let p_residual = residual.row(y);
+                let p_avg = chin.row(y);
+                let p_navg = chin.row(if y + 1 < chin.h { y + 1 } else { y });
+                for x in 0..w {
+                    let j = x + x0;
+                    let avg = i64::from(p_avg[j]);
+                    let next_avg = i64::from(p_navg[j]);
+                    let top = if y > 0 {
+                        i64::from(chout.row_from(j, (y << 1) - 1)[0])
+                    } else {
+                        avg
+                    };
+                    let tendency = smooth_tendency(top, avg, next_avg);
+                    let diff_minus_tendency = i64::from(p_residual[j]);
+                    let diff = diff_minus_tendency + tendency;
+                    let out = avg + diff / 2;
+                    chout.row_from_mut(j, y << 1)[0] = out as i32;
+                    chout.row_from_mut(j, (y << 1) + 1)[0] = (out - diff) as i32;
+                }
             }
-        }
-        Ok(())
-    };
-    let num_tasks = chin
-        .w
-        .wrapping_add(COLS_PER_THREAD as usize - 1)
-        .wrapping_div(COLS_PER_THREAD as usize) as u32;
-    // SAFETY: As in inv_h_squeeze: the slices write only the local output
-    // channel and read the input channels through shared borrows.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, num_tasks, &mut chout, unsqueeze_slice) }?;
+            Ok(())
+        };
+    // One part per task: the 64 output columns it writes.
+    let x_cuts: Vec<usize> = (0..chin.w)
+        .step_by(COLS_PER_THREAD as usize)
+        .chain([chin.w])
+        .collect();
+    let slices = chout.plane.split_windows_mut(&x_cuts, &[0, chout.h]);
+    run_on_pool_parts_no_init(pool, slices, &unsqueeze_slice)?;
     if chout.h & 1 != 0 {
         let y = chin.h - 1;
         let p_avg = chin.row(y);

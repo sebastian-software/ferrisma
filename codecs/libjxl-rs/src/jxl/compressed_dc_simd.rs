@@ -13,7 +13,7 @@
 //! channel's width that the original never initialized; those words are
 //! not comparable, and the port stores only the rectangle's samples.
 use super::ac_context::BlockCtxMap;
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::rect::Rect;
 use super::base::status::Status;
 use super::frame_header::YCbCrChromaSubsampling;
@@ -190,8 +190,8 @@ pub fn adaptive_dc_smoothing_simd(
         }
         let factors: Vec<f32> = channels.iter().map(|&c| dc_factors[c]).collect();
         let dc_ref = &*dc;
-        let process_row = |smoothed: &mut Vec<Plane<f32>>, y: u32, _thread: usize| -> Status {
-            let y = y as usize;
+        let process_row = |smoothed: Vec<&mut [f32]>, task: u32, _thread: usize| -> Status {
+            let y = task as usize + 1;
             let rows: Vec<[&[f32]; 3]> = channels
                 .iter()
                 .map(|&c| {
@@ -212,16 +212,19 @@ pub fn adaptive_dc_smoothing_simd(
                     out: &mut out,
                 },
             );
-            for (s, o) in smoothed.iter_mut().zip(&out) {
-                s.row_mut(y)[..width].copy_from_slice(o);
+            for (s, o) in smoothed.into_iter().zip(&out) {
+                s[..width].copy_from_slice(o);
             }
             Ok(())
         };
-        // SAFETY: as in the scalar AdaptiveDCSmoothing, each task writes only
-        // its own row `y` of the exclusively borrowed `smoothed` owners.
-        unsafe {
-            run_on_pool_exclusive_no_init(pool, 1, (height - 1) as u32, &mut smoothed, process_row)
-        }?;
+        // Rows 1 .. height - 2 of the channel set's planes, one part per row.
+        let mut parts: Vec<Vec<&mut [f32]>> = (1..height - 1).map(|_| Vec::new()).collect();
+        for plane in smoothed.iter_mut().take(channels.len()) {
+            for (part, row) in parts.iter_mut().zip(plane.split_rows_mut(1, height - 1)) {
+                part.push(row);
+            }
+        }
+        run_on_pool_parts_no_init(pool, parts, &process_row)?;
         for (s, &c) in smoothed.iter_mut().zip(&channels) {
             dc.plane_mut(c).swap(s);
         }

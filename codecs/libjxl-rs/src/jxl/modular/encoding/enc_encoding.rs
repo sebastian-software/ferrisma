@@ -23,7 +23,6 @@ use crate::jxl::enc_aux_out::{AuxOut, LayerType};
 use crate::jxl::enc_bit_writer::BitWriter;
 use crate::jxl::fields::bundle;
 use crate::jxl::image::Image3F;
-use crate::jxl::image_ops::fill_image;
 use crate::jxl::modular::modular_image::{Channel, Image};
 use crate::jxl::modular::options::{
     ModularMultiplierInfo, ModularOptions, NUM_MODULAR_PREDICTORS, Predictor, StaticPropRange,
@@ -32,19 +31,6 @@ use crate::jxl::modular::options::{
 use crate::jxl::pack_signed::pack_signed;
 use std::collections::VecDeque;
 
-fn predictor_color(p: Predictor) -> [u8; 3] {
-    match p {
-        Predictor::ZERO => [0, 0, 0],
-        Predictor::LEFT => [255, 0, 0],
-        Predictor::TOP => [0, 255, 0],
-        Predictor::AVERAGE0 => [0, 0, 255],
-        Predictor::AVERAGE4 => [192, 128, 128],
-        Predictor::SELECT => [255, 255, 0],
-        Predictor::GRADIENT => [255, 0, 255],
-        Predictor::WEIGHTED => [0, 255, 255],
-        _ => [255, 255, 255],
-    }
-}
 fn make_fixed_tree(
     property: i32,
     cutoffs: &[i32],
@@ -192,7 +178,15 @@ fn encode_modular_channel_maans(
     if channel.w == 0 || channel.h == 0 {
         return Err(StatusCode::GenericError);
     }
-    let mut predictor_img = Image3F::create_in(channel.w, channel.h, memory_manager)?;
+    // The source colors a `kWantDebug` image by predictor here, whose only
+    // consumer (DumpImage) is commented out. Nothing reads its samples, so
+    // they are not written, and the image itself is kept only for a caller's
+    // memory manager, which can observe the request and its release.
+    let _predictor_img = if memory_manager.has_caller_callbacks() {
+        Some(Image3F::create_in(channel.w, channel.h, memory_manager)?)
+    } else {
+        None
+    };
     let mut static_props = [chan, group_id as i32];
     let (mut use_wp, mut is_wp_only, mut is_gradient_only) = (false, false, false);
     let mut num_props = 0;
@@ -213,9 +207,6 @@ fn encode_modular_channel_maans(
         is_gradient_only = tree_to_lookup_table(&tree, &mut tree_lut);
     }
     if is_wp_only && !skip_encoder_fast_path {
-        for (c, color) in predictor_color(Predictor::WEIGHTED).into_iter().enumerate() {
-            fill_image(f32::from(color), predictor_img.plane_mut(c));
-        }
         let onerow = channel.plane.pixels_per_row();
         let mut wp_state = weighted::State::new(wp_header, channel.w, channel.h);
         let mut properties = vec![0; 1];
@@ -287,9 +278,6 @@ fn encode_modular_channel_maans(
         && tree[0].predictor_offset() == 0
         && !skip_encoder_fast_path
     {
-        for (c, color) in predictor_color(Predictor::GRADIENT).into_iter().enumerate() {
-            fill_image(f32::from(color), predictor_img.plane_mut(c));
-        }
         let onerow = channel.plane.pixels_per_row();
         let mut unhealthy = false;
         for y in 0..channel.h {
@@ -324,9 +312,6 @@ fn encode_modular_channel_maans(
             return Err(StatusCode::GenericError);
         }
     } else if is_gradient_only && !skip_encoder_fast_path {
-        for (c, color) in predictor_color(Predictor::GRADIENT).into_iter().enumerate() {
-            fill_image(f32::from(color), predictor_img.plane_mut(c));
-        }
         let onerow = channel.plane.pixels_per_row();
         let mut unhealthy = false;
         for y in 0..channel.h {
@@ -375,9 +360,6 @@ fn encode_modular_channel_maans(
         && tree[0].predictor_offset() == 0
         && !skip_encoder_fast_path
     {
-        for (c, color) in predictor_color(Predictor::ZERO).into_iter().enumerate() {
-            fill_image(f32::from(color), predictor_img.plane_mut(c));
-        }
         for y in 0..channel.h {
             for &v in &channel.row(y)[..channel.w] {
                 tokens[tokenp] = Token::new(tree[0].child_id, pack_signed(v));
@@ -390,9 +372,6 @@ fn encode_modular_channel_maans(
         && tree[0].predictor_offset() == 0
         && !skip_encoder_fast_path
     {
-        for (c, color) in predictor_color(tree[0].predictor()).into_iter().enumerate() {
-            fill_image(f32::from(color), predictor_img.plane_mut(c));
-        }
         let mul_shift = floor_log2_nonzero(tree[0].multiplier() as u32);
         let onerow = channel.plane.pixels_per_row();
         for y in 0..channel.h {
@@ -442,9 +421,6 @@ fn encode_modular_channel_maans(
                     &tree_lookup,
                     &references,
                 );
-                for (i, color) in predictor_color(res.predictor).into_iter().enumerate() {
-                    predictor_img.plane_row_mut(i, y)[x] = f32::from(color);
-                }
                 let residual = i64::from(v) - res.guess;
                 tokens[tokenp] = Token::new(
                     res.context as u32,
@@ -484,9 +460,6 @@ fn encode_modular_channel_maans(
                     &references,
                     &mut wp_state,
                 );
-                for (i, color) in predictor_color(res.predictor).into_iter().enumerate() {
-                    predictor_img.plane_row_mut(i, y)[x] = f32::from(color);
-                }
                 let residual = i64::from(v) - res.guess;
                 tokens[tokenp] = Token::new(
                     res.context as u32,

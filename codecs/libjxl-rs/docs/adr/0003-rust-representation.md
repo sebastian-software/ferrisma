@@ -2421,11 +2421,10 @@ the original (group caches, group images); `MemoryManagerPtr` is `Send` and
 - *ModularToRect* (FinalizeDecoding's group tasks) renders concurrently as
   the AC groups do when the pipeline renders concurrently.
 - *Row loops* (the modular inverse transforms, AdaptiveDCSmoothing, the
-  convolutions) remain serialized: their task bodies take `&mut` of the
-  image. A view that splits the planes into disjoint rows (RCT, palette,
-  smoothing) or row spans and column spans (squeeze) would make them
-  concurrent within these rules; not done in this change (they are a small
-  share of the measured decodes).
+  convolutions, the export of `dec_external_image.cc`) were serialized until
+  2026-12-23. Each task now owns the rows (RCT, palette, smoothing, export),
+  the row span or column span (squeeze) or the channel (palette with deltas)
+  it writes: see "Split parts" below.
 
 **Proposal for the owner (rendering).** Let stages process rows through
 `&self`, with their per-thread storage in a `Vec` of per-thread cells
@@ -2534,29 +2533,31 @@ schedule that the admitted profiles reach, at the source's parameter position.
 
 A schedule's task bodies borrow the frame's owners exclusively, as the
 straightforward translation of the source's `enc_state` and
-`ModularFrameEncoder` pointers, so every site except the one in the next
-section runs through `run_on_pool_exclusive`: the runner chooses the init
-thread count, the threads, the task order and the thread ids, and one lock per
-call runs one body at a time. What that shows, and what the runner gate
-(below) compares, is that no task depends on its order, its thread or its
-thread id; it gives no speedup.
+`ModularFrameEncoder` pointers. In this step every site except the one in the
+next section therefore ran through `run_on_pool_exclusive`: the runner chooses
+the init thread count, the threads, the task order and the thread ids, and one
+lock per call runs one body at a time. What that shows, and what the runner
+gate (below) compares, is that no task depends on its order, its thread or its
+thread id; it gives no speedup. Since 2026-12-23 most sites give every task its
+own part of the written storage and run concurrently ("Split parts" below);
+the table names the form of each site today.
 
 | Site (source) | Tasks | Per thread, sized by the init function | Translation |
 | --- | --- | --- | --- |
-| ConvertFromExternalNoSizeCheck (`enc_external_image.cc`) | rows | none | exclusive |
-| ToXYB rows (`enc_xyb.cc`, three loops) | rows | none | exclusive (before this step, with a null pool) |
-| AdaptiveQuantizationMap (`enc_adaptive_quantization.cc`) | tiles | `pre_erosion[thread]` | exclusive (as above) |
-| GaborishInverse, Symmetric5, the slow convolutions | rows | none | exclusive (as above) |
-| FindTextLikePatches, IsScreenshotLike (`enc_patch_dictionary.cc`) | rows | none; the seed count is the source's atomic (`AtomicU32`, one `fetch_add` per row) | exclusive |
+| ConvertFromExternalNoSizeCheck (`enc_external_image.cc`) | rows | none | split parts |
+| ToXYB rows (`enc_xyb.cc`, three loops) | rows | none | split parts |
+| AdaptiveQuantizationMap (`enc_adaptive_quantization.cc`) | tiles | `pre_erosion[thread]` | split parts, `ThreadSlots` |
+| GaborishInverse, Symmetric5, the slow convolutions | rows | none | split parts |
+| FindTextLikePatches, IsScreenshotLike (`enc_patch_dictionary.cc`) | rows | none; the seed count is the source's atomic (`AtomicU32`, one `fetch_add` per row) | split parts |
 | LossyFrameHeuristics, process_tile (`enc_heuristics.cc`) | tiles | AcStrategyHeuristics and CfLHeuristics scratch (PrepareForThreads) | concurrent under a runner (next section); exclusive form without one |
-| InitializePassesEncoder, ComputeCoefficients (`enc_cache.cc`) | groups | none (the body allocates its scratch) | exclusive |
+| InitializePassesEncoder, ComputeCoefficients (`enc_cache.cc`) | groups | none (the body allocates its scratch) | split parts |
 | InitializePassesEncoder, AddVarDCTDC; ComputeACMetadata (`enc_cache.cc`) | DC groups | none | exclusive |
-| AdaptiveDCSmoothing (`compressed_dc.cc`) | rows | none | exclusive (the decoder's translation) |
-| ReconstructImage for ComputeARHeuristics (`enc_heuristics.cc`) | groups | the render pipeline's PrepareForThreads storage and `group_dec_caches[thread]` | exclusive |
-| TokenizeAllCoefficients (`enc_frame.cc`) | groups | `group_caches[thread]` (EncCache, InitOnce on first use) | exclusive |
-| ModularFrameEncoder::ComputeEncodingData: float2int rows, ChooseParams (`enc_modular.cc`) | rows, stream parameters | none | exclusive |
-| ComputeTree, LearnTrees; ComputeTokens (`enc_modular.cc`) | tree chunks, streams | none | exclusive |
-| EncodeGroups: DC groups, AC groups (`enc_frame.cc`) | DC groups, groups | `aux_outs[thread]`: null pointers without an `aux_out`, which the public encoder never has, so nothing is sized or assimilated | exclusive |
+| AdaptiveDCSmoothing (`compressed_dc.cc`) | rows | none | split parts (the decoder's translation) |
+| ReconstructImage for ComputeARHeuristics (`enc_heuristics.cc`) | groups | the render pipeline's PrepareForThreads storage and `group_dec_caches[thread]` | split parts, `ThreadSlots` |
+| TokenizeAllCoefficients (`enc_frame.cc`) | groups | `group_caches[thread]` (EncCache, InitOnce on first use) | split parts, `ThreadSlots` |
+| ModularFrameEncoder::ComputeEncodingData: float2int rows, ChooseParams (`enc_modular.cc`) | rows, stream parameters | none | split parts |
+| ComputeTree, LearnTrees; ComputeTokens (`enc_modular.cc`) | tree chunks, streams | none | split parts |
+| EncodeGroups: DC groups, AC groups (`enc_frame.cc`) | DC groups, groups | `aux_outs[thread]`: null pointers without an `aux_out`, which the public encoder never has, so nothing is sized or assimilated | split parts; the DC groups of a transcoded JPEG and the kTectonicPlate trials exclusive |
 
 Not threaded, with a null pool as before: the global modular transforms that
 ComputeEncodingData applies to the whole image (`do_transform`,
@@ -2625,38 +2626,73 @@ form with the source's allocations in the source's order. Under a runner the
 allocations are those of the list above; the memory manager is called from
 the init function only.
 
-**Still serialized, and what is missing.**
+### Split parts
 
-- *ComputeCoefficients* (the final transform and quantization, the other
-  large share of an effort 7 encode): `compute_coefficients` and its helpers
-  in `enc_group.rs` and `enc_group_simd.rs` take `&mut PassesEncoderState`.
-  A task writes its group's row of every pass's coefficient image, its
-  block rect of the DC image and its block rect of the raw quant field, and
-  reads the strategy, the correlation maps, the quantizer, the matrices, two
-  multipliers and the progressive splitter. Running it concurrently needs
-  those functions to take that narrowed state instead of the encoder state:
-  the group's coefficient rows from `AcImage::split_group_rows` (each task
-  owns its rows), and the DC image and the raw quant field as per-thread
-  working copies with a commit of the group's rect, as the tile tasks do.
-  The private-copy form alone does not work here, because a private encoder
-  state would need a coefficient image of the frame's size per thread.
-- *TokenizeAllCoefficients and EncodeGroups*: each task writes its group's
-  tokens or its group's section writer; a split of `passes[i].ac_tokens` and
-  of the section writers by group would make them concurrent. EncodeGroups
-  also calls `ModularFrameEncoder::encode_stream(&mut self)`, which needs a
-  per-stream split of the frame encoder.
-- *The modular schedules* (ChooseParams, LearnTrees, ComputeTokens): the
-  bodies take the whole `ModularFrameEncoder`; they need per-stream views of
-  its images, options, headers and tokens.
-- *ReconstructImage*: the simple form is the decoder's own split
-  (`run_ac_groups`), which the roundtrip does not use yet.
-- *The row loops* (ToXYB, the convolutions, DC smoothing, float2int,
-  ConvertFromExternal): a view that splits a plane into disjoint rows, as
-  noted for the decoder's row loops.
+Added 2026-12-23, under the same owner decision. `run_on_pool_parts`
+(`base/data_parallel.rs`) is the form for the source's loops whose tasks write
+disjoint storage through raw pointers. The caller splits that storage into one
+owned part per task before the call, and the body of task `i` receives part
+`i` by value. The borrow checker proves the parts disjoint, the compiler checks
+that they are `Send` and that everything else a body captures is `Sync`, and
+no site needs a lock around its body or an `unsafe` block of its own. The parts:
 
-No performance figure is recorded here: a runner's effect on encode time is
-measured on a quiet host and recorded with the engine's adoption of the
-runner.
+- *Rows*: `Plane::split_rows_mut` and `Image3::split_plane_rows_mut`.
+- *Tiles, groups and column spans*: `Plane::split_windows_mut` cuts a plane
+  into a grid of `PlaneWindow`s, addressed in the plane's coordinates. An
+  access outside a window panics; it cannot race.
+- *Coefficient rows, section writers, token lists, modular streams*: one
+  element, or one tuple of elements, of the owning vectors per task.
+
+`ThreadSlots` is the source's vector of per-thread scratch, sized by the init
+function. A slot lock is uncontended with every runner that obeys
+parallel_runner.h, and keeps one that does not sound. Values that the source
+accumulates across tasks (flags, sums, first errors) are collected per task
+and reduced in task order after the call, so no result depends on the
+schedule.
+
+Two source behaviors must survive the split:
+
+- `EncodeStream` writes each stream's `GroupHeader` in place, which updates its
+  `all_default`. The section tasks share the prepared streams, so
+  `StreamWriter` lends every header behind its own uncontended lock instead of
+  writing a copy.
+- RunOnPool narrows its range end to `uint32_t`. A site that takes the range
+  from a channel's `h` field instead of the plane narrows it before splitting.
+
+Three details follow from the split and change no sample:
+
+- `UndoOrientation`'s transposing loops run over input columns instead of
+  input rows, because a task then owns the output row it writes. The runner
+  sees a range of the image's width there.
+- The export caches of `ConvertChannelsToExternal` are one plane per thread
+  instead of one plane for all threads. Without a runner that is the source's
+  single allocation.
+- The export's `PixelCallback` is called concurrently, as in the source. The
+  safe `FnMut` adapters take a lock around the closure only.
+
+**Still serialized, and why.**
+
+- *ComputeACMetadata, AddVarDCTDC and the DC groups of a transcoded JPEG* run
+  one task per DC group, and a streaming frame, which is every large frame of
+  the default configuration, has one DC group per call. Splitting them would
+  only help one-shot frames of more than one DC group.
+- *The CMS row loops* of `enc_image_bundle.cc` call the caller's
+  `JxlCmsInterface` through per-thread buffers that the interface owns.
+- *The kTectonicPlate trial encodes* hold a whole frame encoder each.
+- *process_tile without a runner* keeps the source's allocations, as above.
+
+The original's debug image of the predictors (`predictor_img` in
+`EncodeModularChannelMAANS`, under `kWantDebug`) has no reader: its `DumpImage`
+is commented out. The port does not write it, and allocates it only when a
+caller's memory manager can observe the request.
+
+A free list of the encoder's large blocks was measured and rejected on the
+same day (12.2 MP, one and four threads, Apple Silicon): lossless and lossy
+encode times stayed within 0.5 %, and the peak resident size grew by 19 to
+44 MiB.
+
+The engine's encode times with a runner are recorded in the engine's
+[ADR-0039](../../../../docs/adr/0039-jpeg-xl-output-through-the-workspace-encoder.md).
 
 ### Decoder memory-manager propagation
 
@@ -2715,7 +2751,8 @@ instead. Such histories run as original-only probes that must terminate
 abnormally; all other failure histories compare exactly, also through the
 exported C ABI. Under a parallel runner, the serialized RunOnPool task bodies
 call the manager from runner threads, one at a time, which the manager
-contract above permits. The order of allocations made inside tasks then
+contract above permits; concurrent bodies call it from several threads at once.
+The order of allocations made inside tasks then
 follows the runner's schedule, in the original as well, so the allocator-log
 and allocation-failure histories run without a runner.
 

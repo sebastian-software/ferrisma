@@ -8,9 +8,8 @@
 //! control flow. DecodeGroup and image-to-pipeline conversion support both the
 //! simple and low-memory pipelines (`dec_frame.rs` / `decode.rs` own full
 //! decoder state orchestration); FinalizeDecoding runs its transforms and
-//! groups on the frame's pool: the transforms' row tasks serialized by
-//! `run_on_pool_exclusive`, the group tasks concurrently through
-//! `run_on_pool_shared` (port ADR 0003, "Concurrent decoder tasks"), as
+//! groups on the frame's pool: the transforms' row tasks through
+//! `run_on_pool_parts`, the group tasks through `run_on_pool_shared` (port ADR 0003, "Concurrent decoder tasks"), as
 //! DecodeGroup's are in the frame decoder, which reads `ModularGroupContext`
 //! and defers its full-image writes to `PendingGroupWrite`. VarDCT DC and AC
 //! metadata decoding preserve their reached dequantization, context, strategy,

@@ -168,3 +168,26 @@ pub fn get_from_linear_stage_simd(
     };
     Some(Box::new(FromLinearStageSimd { target, op }))
 }
+
+struct SrgbRow<'a>(&'a mut [f32]);
+impl Kernel for SrgbRow<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<D: SimdF32>(self, d: D) {
+        // A partial last vector is padded, as the pipeline's rows are.
+        let mut padded = [0.0f32; 16];
+        const { assert!(D::LANES <= 16) };
+        for lanes in self.0.chunks_mut(D::LANES) {
+            let target = &mut padded[..D::LANES];
+            target[..lanes.len()].copy_from_slice(lanes);
+            let encoded = srgb_encoded_from_display(d, d.load(target));
+            d.store(encoded, target);
+            lanes.copy_from_slice(&target[..lanes.len()]);
+        }
+    }
+}
+
+/// [`super::stage_from_linear::srgb_from_linear_row`] for one SIMD target.
+pub(crate) fn srgb_from_linear_row_simd(row: &mut [f32], target: Target) {
+    dispatch(target, SrgbRow(row));
+}

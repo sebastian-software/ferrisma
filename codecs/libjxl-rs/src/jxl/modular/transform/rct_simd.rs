@@ -15,7 +15,8 @@
 //! permutations read every input before it is overwritten, as in the source.
 
 use super::super::modular_image::{Image, Pixel};
-use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::rct::split_channel_rows;
+use crate::jxl::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use crate::jxl::base::status::Status;
 use crate::jxl::hwy::{Kernel, SimdF32, Target, dispatch};
 
@@ -96,20 +97,14 @@ impl<const TRANSFORM: usize> Kernel for InvRctRow<'_, TRANSFORM> {
     }
 }
 
+/// `rows` are the rows of the three channels in source order; `dest` names the
+/// row each result is stored to (the output channel pointers of the source).
 fn row<const TRANSFORM: usize>(
     target: Target,
-    image: &mut Image,
-    begin: usize,
+    rows: [&mut [Pixel]; 3],
     dest: [usize; 3],
     w: usize,
-    y: usize,
 ) {
-    let [a, b, c] = &mut image.channel[begin..begin + 3] else {
-        unreachable!()
-    };
-    // Rows of the three channels in source order; `dest` names the row each
-    // result is stored to (the output channel pointers of the source).
-    let rows = [a.row_mut(y), b.row_mut(y), c.row_mut(y)];
     dispatch(target, InvRctRow::<TRANSFORM> { rows, dest, w });
 }
 
@@ -129,22 +124,17 @@ pub fn inverse_rows_simd(
     h: usize,
     pool: Option<&ThreadPool>,
 ) -> Status {
-    let process_row = |image: &mut Image, task: u32, _thread: usize| -> Status {
-        let y = task as usize;
+    let process_row = |rows: [&mut [Pixel]; 3], _task: u32, _thread: usize| -> Status {
         match custom {
-            0 => row::<0>(target, image, begin, dest, w, y),
-            1 => row::<1>(target, image, begin, dest, w, y),
-            2 => row::<2>(target, image, begin, dest, w, y),
-            3 => row::<3>(target, image, begin, dest, w, y),
-            4 => row::<4>(target, image, begin, dest, w, y),
-            5 => row::<5>(target, image, begin, dest, w, y),
-            _ => row::<6>(target, image, begin, dest, w, y),
+            0 => row::<0>(target, rows, dest, w),
+            1 => row::<1>(target, rows, dest, w),
+            2 => row::<2>(target, rows, dest, w),
+            3 => row::<3>(target, rows, dest, w),
+            4 => row::<4>(target, rows, dest, w),
+            5 => row::<5>(target, rows, dest, w),
+            _ => row::<6>(target, rows, dest, w),
         }
         Ok(())
     };
-    // RunOnPool narrows its range end to uint32_t in the source.
-    // SAFETY: The row body borrows only the image's channel owners, which
-    // hold no thread-affine values, and the image stays exclusively borrowed
-    // by this call until it returns.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, h as u32, image, process_row) }
+    run_on_pool_parts_no_init(pool, split_channel_rows(image, begin, h), &process_row)
 }

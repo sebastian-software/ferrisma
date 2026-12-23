@@ -9,7 +9,7 @@
 //! Language-required deviations:
 //! - ReconstructImage's group tasks run through RunOnPool: without a runner
 //!   the init function gets one thread and the groups run in index order on
-//!   thread 0; under a runner they run one at a time on its threads, with the
+//!   thread 0; under a runner they run concurrently on its threads, with the
 //!   pipeline's per-thread storage and the group caches sized by its thread
 //!   count (port ADR 0003, "Encoder schedules under a runner").
 //! - ReconstructImage's `dec_state->shared = &shared` is a scoped move of the
@@ -27,16 +27,16 @@
 //! two double sums of its weighted result use `mul_add_f32`/`mul_add_f64`,
 //! fused on AArch64 and separate on x86-64. ComputeARHeuristics has no
 //! contracted expression: its multiplier divides before adding.
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts, run_on_pool_parts_no_init};
 use super::base::float::{max_f32, min_f32, mul_add_f32, mul_add_f64};
 use super::base::rect::Rect;
-use super::base::status::{Status, StatusOr};
+use super::base::status::{Status, StatusCode, StatusOr};
 use super::base::sync_cell::SyncRefCell;
 use super::color_encoding_internal::ColorEncoding;
 use super::common::SpeedTier;
-use super::dct_util::AcImage;
+use super::dct_util::{AcImage, GroupCoefficients};
 use super::dec_cache::{GroupDecCache, PassesDecoderState, PipelineOptions};
-use super::dec_group::{AcGroupDecoderState, decode_group_for_roundtrip};
+use super::dec_group::{GroupDecoderShared, decode_group_for_roundtrip_shared};
 use super::enc_cache::PassesEncoderState;
 use super::enc_params::MIN_BUTTERAUGLI_FOR_DYNAMIC_AR;
 use super::frame_dimensions::BLOCK_DIM;
@@ -44,7 +44,11 @@ use super::frame_header::{ColorTransform, FLAG_NOISE, FLAG_PATCHES, FLAG_SPLINES
 use super::image::{Image3F, ImageF, Plane};
 use super::image_bundle::ImageBundle;
 use super::image_ops::fill_plane;
+use super::memory_manager_internal::AlignedArray;
 use super::passes_state::PassesSharedState;
+use super::render_pipeline::low_memory_render_pipeline::{ConcurrentRender, ConcurrentStorage};
+use super::render_pipeline::simple_render_pipeline::RenderPipelineInput;
+use std::sync::{Mutex, PoisonError};
 
 /// FrameHeader::UpdateFlag.
 fn update_flag(frame_header: &mut FrameHeader<'_>, condition: bool, flag: u64) {
@@ -155,6 +159,10 @@ where
         decoded.set_from_image(&mut tmp, &dec_state.output_encoding_info.color_encoding)?;
     }
 
+    let dec_state_frame_index = (
+        dec_state.visible_frame_index,
+        dec_state.nonvisible_frame_index,
+    );
     let options = PipelineOptions {
         use_slow_render_pipeline: false,
         coalescing: false,
@@ -166,89 +174,161 @@ where
     // output-descriptor contract is reached.
     unsafe { dec_state.prepare_pipeline(frame_header, &shared_metadata.m, decoded, options) }?;
 
-    // The decoder state and the per-thread group caches of a group task.
-    type State<'s, 'a, 'p> = (
-        &'s mut PassesDecoderState<'a, 'p>,
-        &'s mut super::memory_manager_internal::AlignedArray<GroupDecCache>,
-    );
-    let mut group_dec_caches: super::memory_manager_internal::AlignedArray<GroupDecCache> =
-        super::memory_manager_internal::AlignedArray::default();
-    let allocate_storage = |state: &mut State<'_, 'a, 'p>, num_threads: usize| -> Status {
-        state
-            .0
-            .render_pipeline
-            .as_mut()
-            .expect("PreparePipeline built the pipeline")
-            .prepare_for_threads(num_threads, false)?;
-        *state.1 = super::memory_manager_internal::AlignedArray::<GroupDecCache>::create(
-            memory_manager,
-            num_threads,
-        )?;
+    let noise_input = |group_index: usize, input: &mut RenderPipelineInput<'_, '_>| {
+        if (frame_header.flags & FLAG_NOISE) != 0 {
+            super::dec_noise::prepare_noise_input(
+                dec_state_frame_index.0,
+                dec_state_frame_index.1,
+                &frame_dim,
+                frame_header,
+                group_index,
+                input,
+            );
+        }
+    };
+    run_roundtrip_groups(
+        frame_header,
+        coeffs,
+        dec_state,
+        frame_dim.num_groups,
+        pool,
+        &noise_input,
+    )
+}
+
+/// What the group tasks of `run_roundtrip_groups` write and share: the split
+/// pipeline's storage and the per-thread group caches, entered for the short
+/// steps that lend a group its buffers, copy borders and return them.
+struct RoundtripStorage<'s> {
+    pipeline: ConcurrentStorage<'s>,
+    group_dec_caches: AlignedArray<GroupDecCache>,
+}
+
+/// The RunOnPool over the groups of ReconstructImage and RoundtripImage:
+/// DecodeGroupForRoundtrip of every group into the prepared pipeline, which
+/// renders it. `fill_input` fills the channels behind the three colors before
+/// the group is done.
+///
+/// As in the decoder (port ADR 0003, "Concurrent decoder tasks"), the groups
+/// decode and render concurrently when every stage of the pipeline allows it.
+/// The source computes a group's sigma at the start of its task; here all of
+/// them precede the tasks, because the EPF stages read the sigma image while
+/// other groups render. A rectangle renders only after every group it touches
+/// has its sigma, so the stages read the same values either way.
+pub(super) fn run_roundtrip_groups(
+    frame_header: &FrameHeader<'_>,
+    coeffs: &[Option<Box<AcImage>>],
+    dec_state: &mut PassesDecoderState<'_, '_>,
+    num_groups: usize,
+    pool: Option<&ThreadPool>,
+    fill_input: &(dyn Fn(usize, &mut RenderPipelineInput<'_, '_>) + Sync),
+) -> Status {
+    let memory_manager = dec_state.memory_manager();
+    let frame_dim = dec_state.shared().frame_dim;
+    if frame_header.loop_filter.epf_iters > 0 {
+        for group_index in 0..num_groups {
+            super::epf::compute_sigma(
+                &frame_header.loop_filter,
+                frame_dim.block_group_rect(group_index),
+                dec_state,
+            )?;
+        }
+    }
+    let PassesDecoderState {
+        shared_storage,
+        x_dm_multiplier,
+        b_dm_multiplier,
+        coefficients,
+        render_pipeline,
+        output_encoding_info,
+        ..
+    } = dec_state;
+    let (x_dm_multiplier, b_dm_multiplier) = (*x_dm_multiplier, *b_dm_multiplier);
+    let quant_biases = &output_encoding_info.opsin_params.quant_biases;
+    let coefficients = coefficients.as_deref_mut().expect("Init allocates them");
+    let coefficient_type = coefficients.image_type();
+    let pipeline = render_pipeline
+        .as_deref_mut()
+        .expect("PreparePipeline built the pipeline");
+    // Both callers' pipelines hold only stages that render concurrently: the
+    // spot-color, tone-mapping and CMS stages, which do not, need options, a
+    // target intensity or a CMS that neither caller sets.
+    let ConcurrentRender {
+        cx: render,
+        storage,
+    } = pipeline
+        .split_concurrent()
+        .ok_or(StatusCode::GenericError)?;
+    // The guards stay borrowed for the call; the tasks read through the view.
+    let dc = shared_storage.dc();
+    let cmap_base = shared_storage.cmap.base();
+    let shared = GroupDecoderShared::new(shared_storage, Some(&dc), &cmap_base);
+
+    // Each group owns its row of the decoder's coefficients, if it has any.
+    let mut parts: Vec<GroupCoefficients<'_>> = coefficients
+        .split_group_rows()
+        .into_iter()
+        .take(num_groups)
+        .map(GroupCoefficients::Rows)
+        .collect();
+    parts.resize_with(num_groups, || GroupCoefficients::Empty(coefficient_type));
+    let storage = Mutex::new(RoundtripStorage {
+        pipeline: storage,
+        group_dec_caches: AlignedArray::default(),
+    });
+    let lock = || storage.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let allocate_storage = |num_threads: usize| -> Status {
+        let mut storage = lock();
+        render.prepare_for_threads(num_threads, false, storage.pipeline.s)?;
+        storage.group_dec_caches = AlignedArray::create(memory_manager, num_threads)?;
         Ok(())
     };
     let process_group =
-        |state: &mut State<'_, 'a, 'p>, group_index: u32, thread: usize| -> Status {
-            let dec_state = &mut *state.0;
-            let group_dec_caches = &mut *state.1;
+        |coefficients: GroupCoefficients<'_>, group_index: u32, thread: usize| -> Status {
             let group_index = group_index as usize;
-            if frame_header.loop_filter.epf_iters > 0 {
-                super::epf::compute_sigma(
-                    &frame_header.loop_filter,
-                    frame_dim.block_group_rect(group_index),
-                    dec_state,
-                )?;
-            }
-            let mut input = dec_state
-                .render_pipeline
-                .as_mut()
-                .unwrap()
-                .get_input_buffers(group_index, thread);
-            let group_state = AcGroupDecoderState {
-                shared: &dec_state.shared_storage,
-                code: &dec_state.code,
-                context_map: &dec_state.context_map,
-                coefficients: dec_state.coefficients.as_mut().unwrap(),
-                x_dm_multiplier: dec_state.x_dm_multiplier,
-                b_dm_multiplier: dec_state.b_dm_multiplier,
-                quant_biases: &dec_state.output_encoding_info.opsin_params.quant_biases,
-                upsampler8x: dec_state.upsampler8x.as_deref_mut(),
+            let (mut input, mut cache) = {
+                let mut storage = lock();
+                storage.pipeline.check_group(group_index);
+                let buffers = render.prepare_buffers_impl(group_index, thread, false);
+                let set = buffers.first().map_or(0, |b| b.0);
+                let planes = storage.pipeline.s.take_input_planes(set);
+                (
+                    RenderPipelineInput::lent(group_index, thread, buffers, set, planes),
+                    std::mem::take(&mut storage.group_dec_caches[thread]),
+                )
             };
-            decode_group_for_roundtrip(
+            let decoded = decode_group_for_roundtrip_shared(
                 frame_header,
                 coeffs,
                 group_index,
-                group_state,
-                &mut group_dec_caches[thread],
+                &shared,
+                coefficients,
+                (x_dm_multiplier, b_dm_multiplier),
+                quant_biases,
+                &mut cache,
                 &mut input,
-                None,
-            )?;
-            if (frame_header.flags & FLAG_NOISE) != 0 {
-                super::dec_noise::prepare_noise_input(
-                    dec_state.visible_frame_index,
-                    dec_state.nonvisible_frame_index,
-                    &frame_dim,
-                    frame_header,
-                    group_index,
-                    &mut input,
-                );
+            );
+            if decoded.is_ok() {
+                fill_input(group_index, &mut input);
             }
-            input.done()
+            let (_, _, set, mut planes) = input.into_lent();
+            // RenderPipelineInput::Done: InputReady's count, then
+            // ProcessBuffers.
+            let ready = {
+                let mut storage = lock();
+                storage.group_dec_caches[thread] = cache;
+                decoded.and_then(|()| storage.pipeline.input_ready(group_index))
+            };
+            let status = ready.and_then(|()| {
+                render.process_buffers_with(group_index, thread, &mut planes, &mut |f| {
+                    f(lock().pipeline.s)
+                })
+            });
+            lock().pipeline.s.restore_input_planes(set, planes);
+            status
         };
-    let mut state: State<'_, 'a, 'p> = (dec_state, &mut group_dec_caches);
-    // SAFETY: The tasks use only the exclusively borrowed decoder state, whose
-    // pipeline writes the decoded bundle behind its lock, and the per-thread
-    // group caches; none of them holds a thread-affine value, and nothing
-    // else uses these owners until the call returns.
-    unsafe {
-        run_on_pool_exclusive(
-            pool,
-            0,
-            frame_dim.num_groups as u32,
-            &mut state,
-            allocate_storage,
-            process_group,
-        )
-    }
+    run_on_pool_parts(pool, parts, &allocate_storage, &process_group)
 }
 
 /// ComputeBlockL2Distance: the mask-weighted squared error of block
@@ -361,17 +441,17 @@ pub fn compute_ar_heuristics(
             0,
             memory_manager,
         )?;
-        for by in 0..frame_dim.ysize_blocks {
-            for bx in 0..frame_dim.xsize_blocks {
-                image.row_mut(by)[bx] = compute_block_l2_distance(
-                    orig_opsin,
-                    &decoded,
-                    &enc_state.initial_quant_masking1x1,
-                    by,
-                    bx,
-                );
+        // The source computes the blocks in one loop; each depends only on
+        // its own samples, so the block rows run through the pool.
+        let mask1x1 = &enc_state.initial_quant_masking1x1;
+        let error_row = |row: &mut [f32], by: u32, _thread: usize| -> Status {
+            for (bx, error) in row[..frame_dim.xsize_blocks].iter_mut().enumerate() {
+                *error = compute_block_l2_distance(orig_opsin, &decoded, mask1x1, by as usize, bx);
             }
-        }
+            Ok(())
+        };
+        let rows = image.split_rows_mut(0, frame_dim.ysize_blocks);
+        run_on_pool_parts_no_init(pool, rows, &error_row)?;
     }
     let mut histo = [[0usize; NUM_EPF_VALS]; 9];
     let mut totals = [1usize; 9];

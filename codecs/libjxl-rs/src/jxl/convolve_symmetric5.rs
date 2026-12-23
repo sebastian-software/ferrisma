@@ -9,7 +9,7 @@
 //! pinned AArch64 and x86-64 objects contain no fused operation here. Rows are
 //! slices of the caller's planes; the source's row pointer offsets become
 //! indices. The NEON and AVX2 targets are in `convolve_symmetric5_simd`.
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode};
 use super::convolve::WeightsSymmetric5;
@@ -180,10 +180,10 @@ pub fn symmetric5(
         );
     }
     let ysize = in_rect.ysize();
-    let process_row = |out: &mut ImageF, task: u32, _thread: usize| -> Status {
+    let process_row = |row_out: &mut [f32], task: u32, _thread: usize| -> Status {
         let riy = i64::from(task);
         let iy = in_rect.y0() as i64 + riy;
-        let row_out = &mut out.row_mut(out_rect.y0() + riy as usize)[out_rect.x0()..];
+        let row_out = &mut row_out[out_rect.x0()..];
 
         if iy < 2 || iy >= input.ysize() as i64 - 2 {
             symmetric5_row::<WrapMirror>(input, in_rect, iy, weights, row_out);
@@ -192,9 +192,7 @@ pub fn symmetric5(
         }
         Ok(())
     };
-    // SAFETY: The rows write only the exclusively borrowed output plane and
-    // read the input plane and weights through shared borrows; none of them
-    // holds a thread-affine value.
-    unsafe { run_on_pool_exclusive_no_init(pool, 0, ysize as u32, out, process_row) }?;
+    let rows = out.split_rows_mut(out_rect.y0(), out_rect.y0() + ysize);
+    run_on_pool_parts_no_init(pool, rows, &process_row)?;
     Ok(())
 }

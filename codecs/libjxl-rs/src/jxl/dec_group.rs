@@ -902,6 +902,48 @@ pub fn decode_group_for_roundtrip(
     )
 }
 
+/// DecodeGroupForRoundtrip through the shared view, for group tasks that run
+/// concurrently (port ADR 0003, "Concurrent encoder tasks"): the group's own
+/// `coefficients`, cache and lent pipeline input, no JPEG data. `dm` holds the
+/// X and B dequantization multipliers.
+#[allow(clippy::too_many_arguments)] // Preserve the reached source arguments.
+pub(crate) fn decode_group_for_roundtrip_shared(
+    frame_header: &super::frame_header::FrameHeader<'_>,
+    ac: &[Option<Box<super::dct_util::AcImage>>],
+    group_idx: usize,
+    shared: &GroupDecoderShared<'_>,
+    coefficients: super::dct_util::GroupCoefficients<'_>,
+    dm: (f32, f32),
+    quant_biases: &[f32; 4],
+    group_dec_cache: &mut super::dec_cache::GroupDecCache,
+    render_pipeline_input: &mut super::render_pipeline::simple_render_pipeline::RenderPipelineInput<
+        '_,
+        '_,
+    >,
+) -> Status {
+    let mut get_block = GetBlockFromEncoder::create(ac, group_idx, &frame_header.passes.shift[..])?;
+    group_dec_cache.init_once_in(
+        shared.memory_manager(),
+        0,
+        (1usize << super::ac_strategy::NUM_VALID_STRATEGIES) - 1,
+    )?;
+    let (buffers, _) = group_dec_cache.split_buffers();
+    super::dec_group_render::decode_group_impl_shared(
+        frame_header,
+        &mut get_block,
+        buffers,
+        shared,
+        coefficients,
+        dm.0,
+        dm.1,
+        quant_biases,
+        group_idx,
+        render_pipeline_input,
+        None,
+        DrawMode::Draw,
+    )
+}
+
 /// Original null-JPEG specialization retained for existing pixel callers.
 #[allow(clippy::too_many_arguments)]
 pub fn decode_ac_group_pixels(

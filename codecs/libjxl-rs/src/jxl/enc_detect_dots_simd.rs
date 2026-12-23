@@ -4,7 +4,7 @@
 //! SIMD `SumOfSquareDifferences` from lib/jxl/enc_detect_dots.cc for NEON and
 //! AVX2 targets (port ADR 0004).
 
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::status::StatusOr;
 use super::hwy::{Kernel, SimdF32, Target, dispatch};
 use super::image::{Image3F, ImageF};
@@ -52,7 +52,7 @@ pub fn sum_of_square_differences_simd(
     let xsize = forig.xsize();
     let ysize = forig.ysize();
     let mut sum_of_squares = ImageF::create_in(xsize, ysize, 0, memory_manager)?;
-    let process_row = |out: &mut ImageF, task: u32, _thread: usize| {
+    let process_row = |sos_row: &mut [f32], task: u32, _thread: usize| {
         let y = task as usize;
         dispatch(
             target,
@@ -63,16 +63,12 @@ pub fn sum_of_square_differences_simd(
                 smooth_row0: smooth.plane_row(0, y),
                 smooth_row1: smooth.plane_row(1, y),
                 smooth_row2: smooth.plane_row(2, y),
-                sos_row: out.row_mut(y),
+                sos_row,
                 xsize,
             },
         );
         Ok(())
     };
-    // SAFETY: Each task writes only its own row of `sum_of_squares` and reads
-    // `forig` and `smooth` through shared borrows.
-    unsafe {
-        run_on_pool_exclusive_no_init(pool, 0, ysize as u32, &mut sum_of_squares, process_row)
-    }?;
+    run_on_pool_parts_no_init(pool, sum_of_squares.split_rows_mut(0, ysize), &process_row)?;
     Ok(sum_of_squares)
 }

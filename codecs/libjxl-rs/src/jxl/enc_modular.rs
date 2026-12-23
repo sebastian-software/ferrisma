@@ -11,8 +11,9 @@
 //! `float_to_int`, `EstimateWPCost`, `do_transform`, `maybe_do_transform`, and
 //! `try_palettes`.
 //! The general entries take the caller's pool: their RunOnPool schedules run in
-//! index order without a runner and serialized by `run_on_pool_exclusive` under
-//! one (port ADR 0003, "Encoder schedules under a runner"). The fixed Thunder
+//! index order without a runner and concurrently under one, each task owning
+//! the row, stream or tree it writes (port ADR 0003, "Concurrent encoder
+//! tasks"). The fixed Thunder
 //! entry keeps the null-pool configuration. Owning vectors replace their C++
 //! owners; borrowed custom
 //! parameter views retain their original lifetime obligations. Disjoint slices
@@ -21,7 +22,7 @@
 //! custom-float conversion retains its already written output prefix.
 
 use super::base::bits::ceil_log2_nonzero;
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive_no_init};
+use super::base::data_parallel::{ThreadPool, run_on_pool_parts_no_init};
 use super::base::float::{min_f32, mul_add_f32, mul_add_f64};
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
@@ -70,6 +71,7 @@ use super::modular::transform::enc_transform::{compute_minmax, transform_forward
 use super::modular::transform::squeeze::default_squeeze_parameters;
 use super::modular::transform::transform::{Transform, TransformId};
 use super::pack_signed::pack_signed;
+use std::sync::{Mutex, PoisonError};
 
 // Squeeze default quantization factors.
 const SQUEEZE_QUALITY_FACTOR: f32 = 0.35;
@@ -664,18 +666,14 @@ impl<'a> ModularFrameEncoder<'a> {
             if bits as i32 + i32::from(!ec_fp) > max_bitdepth {
                 max_bitdepth = bits as i32 + i32::from(!ec_fp);
             }
-            let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
+            let width = ch.plane.xsize();
+            let process_row = |row_out: &mut [i32], task: u32, _thread: usize| -> Status {
                 let y = task as usize;
                 let row_in = &extra.row(y + group_rect.y0())[group_rect.x0()..];
-                let width = ch.plane.xsize();
-                float_to_int(row_in, ch.row_mut(y), width, bits, exp_bits, ec_fp, factor)
+                float_to_int(row_in, row_out, width, bits, exp_bits, ec_fp, factor)
             };
-            let rows = ch.plane.ysize() as u32;
-            // SAFETY: The rows write only the exclusively borrowed channel and
-            // read the extra channel through a shared borrow; neither holds a
-            // thread-affine value, and nothing else uses the channel until
-            // the call returns.
-            unsafe { run_on_pool_exclusive_no_init(pool, 0, rows, ch, process_row) }?;
+            let rows = ch.plane.split_rows_mut(0, ch.plane.ysize());
+            run_on_pool_parts_no_init(pool, rows, &process_row)?;
             c += 1;
         }
         if c != nb_chans {
@@ -905,26 +903,7 @@ impl<'a> ModularFrameEncoder<'a> {
         self.gi_channel
             .resize_with(self.stream_images.len(), Vec::new);
 
-        let process_row = |this: &mut Self, i: u32, _thread: usize| -> Status {
-            let group = this.stream_params[i as usize];
-            let stream = group.id.id(&this.frame_dim);
-            if stream != 0 {
-                this.stream_options[stream] = this.stream_options[0].clone();
-            }
-            this.prepare_stream_params(
-                &group.rect,
-                group.min_shift,
-                group.max_shift,
-                &group.id,
-                false,
-                groupwise,
-            )
-        };
-        let num_stream_params = self.stream_params.len() as u32;
-        // SAFETY: The tasks use only the exclusively borrowed frame encoder,
-        // which holds no thread-affine value; nothing else uses it until the
-        // call returns.
-        unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stream_params, self, process_row) }?;
+        self.prepare_streams(pool, false, groupwise)?;
         {
             // Clear out channels that have been copied to groups.
             let full_image = &mut self.stream_images[0];
@@ -945,7 +924,6 @@ impl<'a> ModularFrameEncoder<'a> {
 
     /// The source's private caller always passes its own cparams member.
     /// Borrow that field directly so the same owner need not be aliased or copied.
-    #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
     pub fn prepare_stream_params(
         &mut self,
         rect: &Rect,
@@ -955,182 +933,120 @@ impl<'a> ModularFrameEncoder<'a> {
         do_color: bool,
         groupwise: bool,
     ) -> Status {
-        let cparams = &self.cparams;
         let s = stream.id(&self.frame_dim);
         if s == 0 && self.frame_dim.num_groups != 1 {
             return Ok(());
         }
-        if s > 0 {
-            // The group owner is disjoint from the global image owner.
-            let (before, after) = self.stream_images.split_at_mut(s);
-            let full_image = &before[0];
-            let gi = &mut after[0];
-            *gi = Image::create_in(
-                self.memory_manager,
-                rect.xsize(),
-                rect.ysize(),
-                full_image.bitdepth,
-                0,
-            )?;
-            let mut c = full_image.nb_meta_channels;
-            if !groupwise {
-                while c < full_image.channel.len() {
-                    let fc = &full_image.channel[c];
-                    if fc.w > self.frame_dim.group_dim || fc.h > self.frame_dim.group_dim {
-                        break;
-                    }
-                    c += 1;
-                }
-            }
-            for c in c..full_image.channel.len() {
-                let fc = &full_image.channel[c];
-                let shift = fc.hshift.min(fc.vshift);
-                if shift > max_shift {
-                    continue;
-                }
-                if shift < min_shift {
-                    continue;
-                }
-                let r = Rect::new_clamped(
-                    rect.x0() >> fc.hshift,
-                    rect.y0() >> fc.vshift,
-                    rect.xsize() >> fc.hshift,
-                    rect.ysize() >> fc.vshift,
-                    fc.w,
-                    fc.h,
-                );
-                if r.xsize() == 0 || r.ysize() == 0 {
-                    continue;
-                }
-                self.gi_channel[s].push(c as u32);
-                let mut gc = Channel::create_in(self.memory_manager, r.xsize(), r.ysize(), 0, 0)?;
-                gc.hshift = fc.hshift;
-                gc.vshift = fc.vshift;
-                for y in 0..r.ysize() {
-                    gc.row_mut(y)[..r.xsize()]
-                        .copy_from_slice(&fc.row(y + r.y0())[r.x0()..r.x0() + r.xsize()]);
-                }
-                gi.channel.push(gc);
-            }
-            if gi.channel.is_empty() {
-                return Ok(());
-            }
-            if self.cparams.modular_part_is_lossless()
-                && cparams.responsive == 0
-                && !cparams.lossy_palette
-                && cparams.speed_tier < SpeedTier::Cheetah
-            {
-                let (mut max_bitdepth, mut maxval) = (0, 0);
-                try_palettes(
-                    gi,
-                    &mut max_bitdepth,
-                    &mut maxval,
-                    cparams,
-                    cparams.channel_colors_percent,
-                )?;
-            }
+        // The group owner is disjoint from the global image owner.
+        let (full_image, group_images) = self
+            .stream_images
+            .split_first_mut()
+            .ok_or(StatusCode::GenericError)?;
+        let inputs = StreamInputs::new(
+            self.memory_manager,
+            self.frame_dim,
+            &self.cparams,
+            do_color,
+            groupwise,
+        );
+        let options = &mut self.stream_options[s];
+        if s == 0 {
+            return inputs.choose_transforms(full_image, options);
         }
-        let gi = &mut self.stream_images[s];
-        if cparams.color_transform == ColorTransform::NONE
-            && cparams.is_lossless()
-            && cparams.colorspace < 0
-            && gi.channel.len().wrapping_sub(gi.nb_meta_channels) >= 3
-            && cparams.responsive == 0
-            && do_color
-            && cparams.speed_tier <= SpeedTier::Hare
-        {
-            let mut nb_rcts_to_try = match cparams.speed_tier {
-                SpeedTier::Lightning
-                | SpeedTier::Thunder
-                | SpeedTier::Falcon
-                | SpeedTier::Cheetah => 0,
-                SpeedTier::Hare => 4,
-                SpeedTier::Wombat => 5,
-                SpeedTier::Squirrel => 7,
-                SpeedTier::Kitten => 9,
-                SpeedTier::TectonicPlate | SpeedTier::Glacier | SpeedTier::Tortoise => 19,
-            };
-            let mut best_cost = f32::MAX;
-            let mut best_rct = 0usize;
-            let need_to_restore = nb_rcts_to_try > 1;
-            let mut orig = Vec::with_capacity(3);
-            for rct_type in [
-                0usize, 6, 5, 10, 26, 40, 12, 19, 8, 4, 9, 15, 16, 17, 32, 33, 2, 1, 3,
-            ] {
-                if nb_rcts_to_try == 0 {
-                    break;
-                }
-                nb_rcts_to_try -= 1;
-                if rct_type == 0 {
-                    best_cost = estimate_cost(gi)?;
-                    for c in 0..3 {
-                        let genuine = &mut gi.channel[gi.nb_meta_channels + c];
-                        orig.push(Channel::create_in(
-                            self.memory_manager,
-                            genuine.w,
-                            genuine.h,
-                            genuine.hshift,
-                            genuine.vshift,
-                        )?);
-                        std::mem::swap(&mut genuine.plane, &mut orig[c].plane);
-                    }
-                } else {
-                    let begin = gi.nb_meta_channels;
-                    let [r, g, b] = &mut gi.channel[begin..begin + 3] else {
-                        unreachable!("source RCT search has three channels")
-                    };
-                    fwd_rct_channels([&orig[0], &orig[1], &orig[2]], [r, g, b], rct_type)?;
-                    let cost = estimate_cost(gi)?;
-                    if cost < best_cost {
-                        best_rct = rct_type;
-                        best_cost = cost;
-                    }
-                }
-            }
-            if need_to_restore {
-                #[allow(
-                    clippy::needless_range_loop,
-                    reason = "Preserve source triplet indices and plane-swap order."
-                )]
-                for c in 0..3 {
-                    std::mem::swap(
-                        &mut gi.channel[gi.nb_meta_channels + c].plane,
-                        &mut orig[c].plane,
-                    );
-                }
-            }
-            if best_rct != 0 {
-                let mut sg = Transform::new(TransformId::RCT);
-                sg.begin_c = gi.nb_meta_channels as u32;
-                sg.rct_type = best_rct as u32;
-                do_transform(gi, &sg, &weighted::Header::default(), false);
-            }
-        }
-        let nb_wp_modes = if cparams.speed_tier <= SpeedTier::Tortoise {
-            5
-        } else if cparams.speed_tier <= SpeedTier::Kitten {
-            2
-        } else {
-            1
+        let params = GroupParams {
+            rect: *rect,
+            min_shift,
+            max_shift,
+            id: *stream,
         };
-        if nb_wp_modes > 1
-            && self.cparams.custom_fixed_tree.is_empty()
-            && predictor_has_weighted(self.stream_options[s].predictor)
-        {
-            let mut best_cost = f32::MAX;
-            self.stream_options[s].wp_mode = 0;
-            for i in 0..nb_wp_modes {
-                let cost = estimate_wp_cost(gi, i);
-                if cost < best_cost {
-                    best_cost = cost;
-                    self.stream_options[s].wp_mode = i as i32;
-                }
+        inputs.prepare_group(
+            full_image,
+            &params,
+            StreamSlot {
+                image: &mut group_images[s - 1],
+                options,
+                gi_channel: &mut self.gi_channel[s],
+            },
+        )
+    }
+
+    /// The RunOnPool over `stream_params` that ends both ComputeEncodingData
+    /// variants: every group stream copies its channels out of the global
+    /// image and chooses its transforms. The streams write only their own
+    /// image, options and channel list, so they run concurrently; the global
+    /// stream, present only for a single group and then last, transforms the
+    /// image the others read and therefore follows them.
+    fn prepare_streams(
+        &mut self,
+        pool: Option<&ThreadPool>,
+        do_color: bool,
+        groupwise: bool,
+    ) -> Status {
+        let (full_image, group_images) = self
+            .stream_images
+            .split_first_mut()
+            .ok_or(StatusCode::GenericError)?;
+        let (global_options, group_options) = self
+            .stream_options
+            .split_first_mut()
+            .ok_or(StatusCode::GenericError)?;
+        let mut slots: Vec<Option<StreamSlot<'_>>> = group_images
+            .iter_mut()
+            .zip(group_options)
+            .zip(self.gi_channel.iter_mut().skip(1))
+            .map(|((image, options), gi_channel)| {
+                Some(StreamSlot {
+                    image,
+                    options,
+                    gi_channel,
+                })
+            })
+            .collect();
+        let mut global = None;
+        let mut parts = Vec::with_capacity(self.stream_params.len());
+        for params in &self.stream_params {
+            match params.id.id(&self.frame_dim) {
+                0 => global = Some(*params),
+                // Stream ids are unique, so each slot is taken once.
+                stream => parts.push((
+                    params,
+                    slots
+                        .get_mut(stream - 1)
+                        .and_then(Option::take)
+                        .ok_or(StatusCode::GenericError)?,
+                )),
             }
+        }
+        let inputs = StreamInputs::new(
+            self.memory_manager,
+            self.frame_dim,
+            &self.cparams,
+            do_color,
+            groupwise,
+        );
+        let global_options = &*global_options;
+        let full_image = &*full_image;
+        let process_row = |(params, slot): (&GroupParams, StreamSlot<'_>),
+                           _task: u32,
+                           _thread: usize|
+         -> Status {
+            *slot.options = global_options.clone();
+            inputs.prepare_group(full_image, params, slot)
+        };
+        run_on_pool_parts_no_init(pool, parts, &process_row)?;
+        if let Some(params) = global {
+            self.prepare_stream_params(
+                &params.rect,
+                params.min_shift,
+                params.max_shift,
+                &params.id,
+                do_color,
+                groupwise,
+            )?;
         }
         Ok(())
     }
 
-    #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
     pub fn compute_tree(&mut self, pool: Option<&ThreadPool>) -> Status {
         let mut multiplier_info: Vec<ModularMultiplierInfo> = Vec::new();
         if !self.quants.is_empty() {
@@ -1198,8 +1114,9 @@ impl<'a> ModularFrameEncoder<'a> {
             let mut useful_splits = Vec::with_capacity(self.tree_splits.len());
             for chunk in 0..self.tree_splits.len() - 1 {
                 let mut has_pixels = false;
-                for i in self.tree_splits[chunk]..self.tree_splits[chunk + 1] {
-                    if !self.stream_images[i].empty() {
+                let streams = self.tree_splits[chunk]..self.tree_splits[chunk + 1];
+                for image in &self.stream_images[streams] {
+                    if !image.empty() {
                         has_pixels = true;
                     }
                 }
@@ -1214,7 +1131,7 @@ impl<'a> ModularFrameEncoder<'a> {
             let mut trees = vec![Tree::new(); useful_splits.len() - 1];
             let stream_images = &self.stream_images;
             let stream_options = &self.stream_options;
-            let process_chunk = |trees: &mut Vec<Tree>, chunk: u32, _thread: usize| -> Status {
+            let process_chunk = |tree: &mut Tree, chunk: u32, _thread: usize| -> Status {
                 let chunk = chunk as usize;
                 let mut start = useful_splits[chunk] as u32;
                 let mut stop = useful_splits[chunk + 1] as u32;
@@ -1225,7 +1142,7 @@ impl<'a> ModularFrameEncoder<'a> {
                     stop -= 1;
                 }
                 if stream_options[start as usize].tree_kind == TreeKind::Learn {
-                    trees[chunk] =
+                    *tree =
                         learn_tree(stream_images, stream_options, start, stop, &multiplier_info)?;
                 } else {
                     let mut total_pixels = 0usize;
@@ -1235,7 +1152,7 @@ impl<'a> ModularFrameEncoder<'a> {
                         }
                     }
                     total_pixels = total_pixels.max(1);
-                    trees[chunk] = predefined_tree(
+                    *tree = predefined_tree(
                         stream_options[start as usize].tree_kind,
                         total_pixels,
                         8,
@@ -1244,14 +1161,7 @@ impl<'a> ModularFrameEncoder<'a> {
                 }
                 Ok(())
             };
-            let num_chunks = (useful_splits.len() - 1) as u32;
-            // SAFETY: The tasks write only the exclusively borrowed trees and
-            // read the stream images and options through shared borrows; none
-            // of them holds a thread-affine value, and nothing else uses the
-            // trees until the call returns.
-            unsafe {
-                run_on_pool_exclusive_no_init(pool, 0, num_chunks, &mut trees, process_chunk)
-            }?;
+            run_on_pool_parts_no_init(pool, trees.iter_mut().collect(), &process_chunk)?;
             self.tree.clear();
             merge_trees(
                 &trees,
@@ -1304,25 +1214,38 @@ impl<'a> ModularFrameEncoder<'a> {
             .resize_with(num_streams, GroupHeader::default);
         self.tokens.resize_with(num_streams, Vec::new);
         self.image_widths.resize(num_streams, 0);
-        let process_stream = |this: &mut Self, stream_id: u32, _thread: usize| -> Status {
-            let s = stream_id as usize;
-            this.tokens[s].clear();
+        let tree = &self.tree;
+        let parts = self
+            .stream_images
+            .iter()
+            .zip(&self.stream_options)
+            .zip(&mut self.stream_headers)
+            .zip(&mut self.tokens)
+            .zip(&mut self.image_widths)
+            .collect();
+        type Part<'p> = (
+            (
+                ((&'p Image, &'p ModularOptions), &'p mut GroupHeader),
+                &'p mut Vec<Token>,
+            ),
+            &'p mut usize,
+        );
+        let process_stream = |((((image, options), header), tokens), width): Part<'_>,
+                              stream_id: u32,
+                              _thread: usize|
+         -> Status {
+            tokens.clear();
             modular_compress(
-                &this.stream_images[s],
-                &this.stream_options[s],
-                s,
-                &this.tree,
-                &mut this.stream_headers[s],
-                &mut this.tokens[s],
-                &mut this.image_widths[s],
+                image,
+                options,
+                stream_id as usize,
+                tree,
+                header,
+                tokens,
+                width,
             )
         };
-        // SAFETY: The tasks use only the exclusively borrowed frame encoder,
-        // which holds no thread-affine value; nothing else uses it until the
-        // call returns.
-        unsafe {
-            run_on_pool_exclusive_no_init(pool, 0, num_streams as u32, self, process_stream)
-        }?;
+        run_on_pool_parts_no_init(pool, parts, &process_stream)?;
         Ok(())
     }
 
@@ -1393,33 +1316,34 @@ impl<'a> ModularFrameEncoder<'a> {
     pub fn encode_stream(
         &mut self,
         writer: &mut BitWriter,
-        mut aux: Option<&mut AuxOut>,
+        aux: Option<&mut AuxOut>,
         layer: LayerType,
         stream: &ModularStreamId,
     ) -> Status {
         let s = stream.id(&self.frame_dim);
-        if self.stream_images[s].channel.is_empty() {
-            return Ok(());
+        let streams = PreparedStreams {
+            images: &self.stream_images,
+            options: &self.stream_options,
+            tokens: &self.tokens,
+            code: &self.code,
+        };
+        streams.encode(s, self.stream_headers.get_mut(s), writer, aux, layer)
+    }
+
+    /// The view of the prepared streams that concurrent section tasks share.
+    pub(crate) fn stream_writer(&mut self) -> StreamWriter<'_> {
+        StreamWriter {
+            frame_dim: self.frame_dim,
+            extra_dc_precision: &self.extra_dc_precision,
+            ac_metadata_size: &self.ac_metadata_size,
+            streams: PreparedStreams {
+                images: &self.stream_images,
+                options: &self.stream_options,
+                tokens: &self.tokens,
+                code: &self.code,
+            },
+            headers: self.stream_headers.iter_mut().map(Mutex::new).collect(),
         }
-        if self.tokens.is_empty() {
-            modular_generic_compress(
-                &self.stream_images[s],
-                &self.stream_options[s],
-                writer,
-                aux,
-                layer,
-                s,
-            )?;
-        } else {
-            bundle::write(
-                &mut self.stream_headers[s],
-                writer,
-                layer,
-                aux.as_deref_mut(),
-            )?;
-            write_tokens_with_allotment(&self.tokens[s], &self.code, 0, writer, layer, aux)?;
-        }
-        Ok(())
     }
 
     pub fn clear_stream_data(&mut self, stream: &ModularStreamId) {
@@ -1455,6 +1379,307 @@ impl<'a> ModularFrameEncoder<'a> {
                     .wrapping_add(ac_group_y)
                     .wrapping_mul(self.frame_dim.xsize_groups),
             )
+    }
+}
+
+/// What the stream tasks of `prepare_streams` read, besides the global image:
+/// the frame encoder's plain settings (`CompressParams` itself holds CMS and
+/// callback pointers and is not `Sync`).
+struct StreamInputs {
+    memory_manager: MemoryManagerPtr,
+    frame_dim: FrameDimensions,
+    palette: PaletteParams,
+    channel_colors_percent: f32,
+    responsive: i32,
+    colorspace: i32,
+    color_transform: ColorTransform,
+    speed_tier: SpeedTier,
+    modular_part_is_lossless: bool,
+    is_lossless: bool,
+    no_fixed_tree: bool,
+    do_color: bool,
+    groupwise: bool,
+}
+
+/// What one group stream's task writes.
+struct StreamSlot<'s> {
+    image: &'s mut Image,
+    options: &'s mut ModularOptions,
+    gi_channel: &'s mut Vec<u32>,
+}
+
+impl StreamInputs {
+    fn new(
+        memory_manager: MemoryManagerPtr,
+        frame_dim: FrameDimensions,
+        cparams: &CompressParams<'_>,
+        do_color: bool,
+        groupwise: bool,
+    ) -> Self {
+        Self {
+            memory_manager,
+            frame_dim,
+            palette: PaletteParams::new(cparams),
+            channel_colors_percent: cparams.channel_colors_percent,
+            responsive: cparams.responsive,
+            colorspace: cparams.colorspace,
+            color_transform: cparams.color_transform,
+            speed_tier: cparams.speed_tier,
+            modular_part_is_lossless: cparams.modular_part_is_lossless(),
+            is_lossless: cparams.is_lossless(),
+            no_fixed_tree: cparams.custom_fixed_tree.is_empty(),
+            do_color,
+            groupwise,
+        }
+    }
+
+    /// PrepareStreamParams for a group stream.
+    #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
+    fn prepare_group(
+        &self,
+        full_image: &Image,
+        params: &GroupParams,
+        slot: StreamSlot<'_>,
+    ) -> Status {
+        let GroupParams {
+            rect,
+            min_shift,
+            max_shift,
+            ..
+        } = *params;
+        let groupwise = self.groupwise;
+        let gi = slot.image;
+        *gi = Image::create_in(
+            self.memory_manager,
+            rect.xsize(),
+            rect.ysize(),
+            full_image.bitdepth,
+            0,
+        )?;
+        let mut c = full_image.nb_meta_channels;
+        if !groupwise {
+            while c < full_image.channel.len() {
+                let fc = &full_image.channel[c];
+                if fc.w > self.frame_dim.group_dim || fc.h > self.frame_dim.group_dim {
+                    break;
+                }
+                c += 1;
+            }
+        }
+        for c in c..full_image.channel.len() {
+            let fc = &full_image.channel[c];
+            let shift = fc.hshift.min(fc.vshift);
+            if shift > max_shift {
+                continue;
+            }
+            if shift < min_shift {
+                continue;
+            }
+            let r = Rect::new_clamped(
+                rect.x0() >> fc.hshift,
+                rect.y0() >> fc.vshift,
+                rect.xsize() >> fc.hshift,
+                rect.ysize() >> fc.vshift,
+                fc.w,
+                fc.h,
+            );
+            if r.xsize() == 0 || r.ysize() == 0 {
+                continue;
+            }
+            slot.gi_channel.push(c as u32);
+            let mut gc = Channel::create_in(self.memory_manager, r.xsize(), r.ysize(), 0, 0)?;
+            gc.hshift = fc.hshift;
+            gc.vshift = fc.vshift;
+            for y in 0..r.ysize() {
+                gc.row_mut(y)[..r.xsize()]
+                    .copy_from_slice(&fc.row(y + r.y0())[r.x0()..r.x0() + r.xsize()]);
+            }
+            gi.channel.push(gc);
+        }
+        if gi.channel.is_empty() {
+            return Ok(());
+        }
+        if self.modular_part_is_lossless
+            && self.responsive == 0
+            && !self.palette.lossy_palette
+            && self.speed_tier < SpeedTier::Cheetah
+        {
+            let (mut max_bitdepth, mut maxval) = (0, 0);
+            try_palettes_with(
+                gi,
+                &mut max_bitdepth,
+                &mut maxval,
+                &self.palette,
+                self.channel_colors_percent,
+            )?;
+        }
+        self.choose_transforms(gi, slot.options)
+    }
+
+    /// PrepareStreamParams from the RCT search on.
+    #[allow(clippy::needless_range_loop, reason = "Keep the source index loops.")]
+    fn choose_transforms(&self, gi: &mut Image, options: &mut ModularOptions) -> Status {
+        let do_color = self.do_color;
+        if self.color_transform == ColorTransform::NONE
+            && self.is_lossless
+            && self.colorspace < 0
+            && gi.channel.len().wrapping_sub(gi.nb_meta_channels) >= 3
+            && self.responsive == 0
+            && do_color
+            && self.speed_tier <= SpeedTier::Hare
+        {
+            let mut nb_rcts_to_try = match self.speed_tier {
+                SpeedTier::Lightning
+                | SpeedTier::Thunder
+                | SpeedTier::Falcon
+                | SpeedTier::Cheetah => 0,
+                SpeedTier::Hare => 4,
+                SpeedTier::Wombat => 5,
+                SpeedTier::Squirrel => 7,
+                SpeedTier::Kitten => 9,
+                SpeedTier::TectonicPlate | SpeedTier::Glacier | SpeedTier::Tortoise => 19,
+            };
+            let mut best_cost = f32::MAX;
+            let mut best_rct = 0usize;
+            let need_to_restore = nb_rcts_to_try > 1;
+            let mut orig = Vec::with_capacity(3);
+            for rct_type in [
+                0usize, 6, 5, 10, 26, 40, 12, 19, 8, 4, 9, 15, 16, 17, 32, 33, 2, 1, 3,
+            ] {
+                if nb_rcts_to_try == 0 {
+                    break;
+                }
+                nb_rcts_to_try -= 1;
+                if rct_type == 0 {
+                    best_cost = estimate_cost(gi)?;
+                    for c in 0..3 {
+                        let genuine = &mut gi.channel[gi.nb_meta_channels + c];
+                        orig.push(Channel::create_in(
+                            self.memory_manager,
+                            genuine.w,
+                            genuine.h,
+                            genuine.hshift,
+                            genuine.vshift,
+                        )?);
+                        std::mem::swap(&mut genuine.plane, &mut orig[c].plane);
+                    }
+                } else {
+                    let begin = gi.nb_meta_channels;
+                    let [r, g, b] = &mut gi.channel[begin..begin + 3] else {
+                        unreachable!("source RCT search has three channels")
+                    };
+                    fwd_rct_channels([&orig[0], &orig[1], &orig[2]], [r, g, b], rct_type)?;
+                    let cost = estimate_cost(gi)?;
+                    if cost < best_cost {
+                        best_rct = rct_type;
+                        best_cost = cost;
+                    }
+                }
+            }
+            if need_to_restore {
+                #[allow(
+                    clippy::needless_range_loop,
+                    reason = "Preserve source triplet indices and plane-swap order."
+                )]
+                for c in 0..3 {
+                    std::mem::swap(
+                        &mut gi.channel[gi.nb_meta_channels + c].plane,
+                        &mut orig[c].plane,
+                    );
+                }
+            }
+            if best_rct != 0 {
+                let mut sg = Transform::new(TransformId::RCT);
+                sg.begin_c = gi.nb_meta_channels as u32;
+                sg.rct_type = best_rct as u32;
+                do_transform(gi, &sg, &weighted::Header::default(), false);
+            }
+        }
+        let nb_wp_modes = if self.speed_tier <= SpeedTier::Tortoise {
+            5
+        } else if self.speed_tier <= SpeedTier::Kitten {
+            2
+        } else {
+            1
+        };
+        if nb_wp_modes > 1 && self.no_fixed_tree && predictor_has_weighted(options.predictor) {
+            let mut best_cost = f32::MAX;
+            options.wp_mode = 0;
+            for i in 0..nb_wp_modes {
+                let cost = estimate_wp_cost(gi, i);
+                if cost < best_cost {
+                    best_cost = cost;
+                    options.wp_mode = i as i32;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What EncodeStream reads of the prepared streams.
+struct PreparedStreams<'s> {
+    images: &'s [Image],
+    options: &'s [ModularOptions],
+    tokens: &'s [Vec<Token>],
+    code: &'s EntropyEncodingData,
+}
+
+/// The prepared streams as the section tasks of EncodeGroups share them.
+/// Writing a header updates its `all_default` in place, as in the source. One
+/// section writes each stream, so the header locks are never contended.
+pub(crate) struct StreamWriter<'s> {
+    frame_dim: FrameDimensions,
+    pub(crate) extra_dc_precision: &'s [u8],
+    pub(crate) ac_metadata_size: &'s [usize],
+    streams: PreparedStreams<'s>,
+    headers: Vec<Mutex<&'s mut GroupHeader>>,
+}
+
+impl StreamWriter<'_> {
+    pub(crate) fn encode_stream(
+        &self,
+        writer: &mut BitWriter,
+        aux: Option<&mut AuxOut>,
+        layer: LayerType,
+        stream: &ModularStreamId,
+    ) -> Status {
+        let s = stream.id(&self.frame_dim);
+        let mut header = self
+            .headers
+            .get(s)
+            .map(|header| header.lock().unwrap_or_else(PoisonError::into_inner));
+        self.streams.encode(
+            s,
+            header.as_deref_mut().map(|h| &mut **h),
+            writer,
+            aux,
+            layer,
+        )
+    }
+}
+
+impl PreparedStreams<'_> {
+    /// `header` is the stream's, which exists once its tokens do.
+    fn encode(
+        &self,
+        s: usize,
+        header: Option<&mut GroupHeader>,
+        writer: &mut BitWriter,
+        mut aux: Option<&mut AuxOut>,
+        layer: LayerType,
+    ) -> Status {
+        if self.images[s].channel.is_empty() {
+            return Ok(());
+        }
+        if self.tokens.is_empty() {
+            modular_generic_compress(&self.images[s], &self.options[s], writer, aux, layer, s)?;
+        } else {
+            let header = header.ok_or(StatusCode::GenericError)?;
+            bundle::write(header, writer, layer, aux.as_deref_mut())?;
+            write_tokens_with_allotment(&self.tokens[s], self.code, 0, writer, layer, aux)?;
+        }
+        Ok(())
     }
 }
 
@@ -2006,7 +2231,25 @@ pub fn maybe_do_transform(
     cost_before: f32,
     force_jxlart: bool,
 ) -> StatusOr<bool> {
-    if force_jxlart || cparams.speed_tier >= SpeedTier::Squirrel {
+    maybe_do_transform_at(
+        image,
+        tr,
+        cparams.speed_tier,
+        wp_header,
+        cost_before,
+        force_jxlart,
+    )
+}
+
+fn maybe_do_transform_at(
+    image: &mut Image,
+    tr: &Transform,
+    speed_tier: SpeedTier,
+    wp_header: &weighted::Header,
+    cost_before: f32,
+    force_jxlart: bool,
+) -> StatusOr<bool> {
+    if force_jxlart || speed_tier >= SpeedTier::Squirrel {
         return Ok(do_transform(image, tr, wp_header, force_jxlart));
     }
     let mut did_it = do_transform(image, tr, wp_header, false);
@@ -2033,6 +2276,41 @@ pub fn try_palettes(
     max_bitdepth: &mut i32,
     maxval: &mut i32,
     cparams: &CompressParams<'_>,
+    channel_colors_percent: f32,
+) -> Status {
+    try_palettes_with(
+        gi,
+        max_bitdepth,
+        maxval,
+        &PaletteParams::new(cparams),
+        channel_colors_percent,
+    )
+}
+
+/// The CompressParams fields `try_palettes` reads: `CompressParams` holds CMS
+/// and callback pointers, so concurrent stream tasks cannot share it.
+struct PaletteParams {
+    palette_colors: i32,
+    lossy_palette: bool,
+    speed_tier: SpeedTier,
+    zero_tokens: bool,
+}
+impl PaletteParams {
+    fn new(cparams: &CompressParams<'_>) -> Self {
+        Self {
+            palette_colors: cparams.palette_colors,
+            lossy_palette: cparams.lossy_palette,
+            speed_tier: cparams.speed_tier,
+            zero_tokens: cparams.options.zero_tokens,
+        }
+    }
+}
+
+fn try_palettes_with(
+    gi: &mut Image,
+    max_bitdepth: &mut i32,
+    maxval: &mut i32,
+    cparams: &PaletteParams,
     channel_colors_percent: f32,
 ) -> Status {
     let mut cost_before = 0.0f32;
@@ -2063,13 +2341,13 @@ pub fn try_palettes(
             if t.lossy_palette {
                 t.predictor = Predictor::AVERAGE4;
             }
-            did_palette = usize::from(maybe_do_transform(
+            did_palette = usize::from(maybe_do_transform_at(
                 gi,
                 &t,
-                cparams,
+                cparams.speed_tier,
                 &weighted::Header::default(),
                 cost_before,
-                cparams.options.zero_tokens,
+                cparams.zero_tokens,
             )?);
         }
         if did_palette == 0 && nb_chans > 3 {
@@ -2089,13 +2367,13 @@ pub fn try_palettes(
             if t.lossy_palette {
                 t.predictor = Predictor::AVERAGE4;
             }
-            did_palette = usize::from(maybe_do_transform(
+            did_palette = usize::from(maybe_do_transform_at(
                 gi,
                 &t,
-                cparams,
+                cparams.speed_tier,
                 &weighted::Header::default(),
                 cost_before,
-                cparams.options.zero_tokens,
+                cparams.zero_tokens,
             )?);
         }
     }
@@ -2128,10 +2406,10 @@ pub fn try_palettes(
             t.nb_colors = source_i32((nb_pixels / 16.0) as f64).min(source_i32(
                 channel_colors_percent as f64 / 100.0 * colors as f64,
             )) as u32;
-            let did_ch_palette = maybe_do_transform(
+            let did_ch_palette = maybe_do_transform_at(
                 gi,
                 &t,
-                cparams,
+                cparams.speed_tier,
                 &weighted::Header::default(),
                 cost_before,
                 false,
@@ -2192,15 +2470,16 @@ pub fn float_to_int(
             }
         } else {
             let factor = dfactor as f32;
-            for x in 0..xsize {
-                let value =
-                    mul_add_f32(row_in[x], factor, if row_in[x] < 0.0 { -0.5 } else { 0.5 });
-                assert!(
-                    value.trunc() as f64 >= i32::MIN as f64
-                        && value.trunc() as f64 <= i32::MAX as f64
-                );
-                row_out[x] = value as i32;
+            // The range check covers the row at once, so that the loop has no
+            // exit and vectorizes. 2^31 is the first f32 above i32::MAX, and
+            // the comparisons reject NaN.
+            let mut in_range = true;
+            for (out, &sample) in row_out[..xsize].iter_mut().zip(&row_in[..xsize]) {
+                let value = mul_add_f32(sample, factor, if sample < 0.0 { -0.5 } else { 0.5 });
+                in_range &= (-2_147_483_648.0..2_147_483_648.0).contains(&value);
+                *out = value as i32;
             }
+            assert!(in_range);
         }
         return Ok(());
     }
@@ -2452,30 +2731,13 @@ impl<'a> ModularFrameEncoder<'a> {
                     let xsize_shifted = xsize.div_ceil(1 << ch.hshift);
                     let ysize_shifted = ysize.div_ceil(1 << ch.vshift);
                     ch.shrink_to(xsize_shifted as i32, ysize_shifted as i32)?;
-                    let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
+                    let process_row = |row_out: &mut [i32], task: u32, _thread: usize| -> Status {
                         let y = task as usize;
                         let row_in = &color.plane_row(c, y + group_rect.y0())[group_rect.x0()..];
-                        float_to_int(
-                            row_in,
-                            ch.row_mut(y),
-                            xsize_shifted,
-                            bits,
-                            exp_bits,
-                            fp,
-                            factor,
-                        )
+                        float_to_int(row_in, row_out, xsize_shifted, bits, exp_bits, fp, factor)
                     };
-                    // SAFETY: The rows write only the exclusively borrowed channel
-                    // and read the color image through a shared borrow.
-                    unsafe {
-                        run_on_pool_exclusive_no_init(
-                            pool,
-                            0,
-                            ysize_shifted as u32,
-                            ch,
-                            process_row,
-                        )
-                    }?;
+                    let rows = ch.plane.split_rows_mut(0, ysize_shifted);
+                    run_on_pool_parts_no_init(pool, rows, &process_row)?;
                 }
                 c += 1;
             }
@@ -2508,18 +2770,14 @@ impl<'a> ModularFrameEncoder<'a> {
             if bits as i32 + i32::from(!ec_fp) > max_bitdepth {
                 max_bitdepth = bits as i32 + i32::from(!ec_fp);
             }
-            let process_row = |ch: &mut Channel, task: u32, _thread: usize| -> Status {
+            let width = ch.plane.xsize();
+            let process_row = |row_out: &mut [i32], task: u32, _thread: usize| -> Status {
                 let y = task as usize;
                 let row_in = &extra.row(y + group_rect.y0())[group_rect.x0()..];
-                let width = ch.plane.xsize();
-                float_to_int(row_in, ch.row_mut(y), width, bits, exp_bits, ec_fp, factor)
+                float_to_int(row_in, row_out, width, bits, exp_bits, ec_fp, factor)
             };
-            let rows = ch.plane.ysize() as u32;
-            // SAFETY: The rows write only the exclusively borrowed channel and
-            // read the extra channel through a shared borrow; neither holds a
-            // thread-affine value, and nothing else uses the channel until
-            // the call returns.
-            unsafe { run_on_pool_exclusive_no_init(pool, 0, rows, ch, process_row) }?;
+            let rows = ch.plane.split_rows_mut(0, ch.plane.ysize());
+            run_on_pool_parts_no_init(pool, rows, &process_row)?;
             c += 1;
         }
         if c != nb_chans {
@@ -2796,26 +3054,7 @@ impl<'a> ModularFrameEncoder<'a> {
         self.gi_channel
             .resize_with(self.stream_images.len(), Vec::new);
 
-        let process_row = |this: &mut Self, i: u32, _thread: usize| -> Status {
-            let group = this.stream_params[i as usize];
-            let stream = group.id.id(&this.frame_dim);
-            if stream != 0 {
-                this.stream_options[stream] = this.stream_options[0].clone();
-            }
-            this.prepare_stream_params(
-                &group.rect,
-                group.min_shift,
-                group.max_shift,
-                &group.id,
-                do_color,
-                groupwise,
-            )
-        };
-        let num_stream_params = self.stream_params.len() as u32;
-        // SAFETY: The tasks use only the exclusively borrowed frame encoder,
-        // which holds no thread-affine value; nothing else uses it until the
-        // call returns.
-        unsafe { run_on_pool_exclusive_no_init(pool, 0, num_stream_params, self, process_row) }?;
+        self.prepare_streams(pool, do_color, groupwise)?;
         {
             // Clear out channels that have been copied to groups.
             let full_image = &mut self.stream_images[0];
@@ -2906,5 +3145,41 @@ impl<'a> ModularFrameEncoder<'a> {
         }
         self.stream_images[stream_id] = image;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stream_writer_tests {
+    use super::*;
+
+    /// Bundle::Write updates `all_default` in the retained header, which the
+    /// shared writer must not lose to a copy.
+    #[test]
+    fn a_shared_stream_writer_updates_the_retained_header() {
+        let mut header = GroupHeader::default();
+        header.wp_header.p1_c = 8;
+        header.wp_header.all_default = true;
+        let mut writer = BitWriter::new();
+        StreamWriter {
+            frame_dim: FrameDimensions::default(),
+            extra_dc_precision: &[],
+            ac_metadata_size: &[],
+            streams: PreparedStreams {
+                images: &[Image::create(1, 1, 8, 1).unwrap()],
+                options: &[ModularOptions::default()],
+                tokens: &[Vec::new()],
+                code: &EntropyEncodingData::default(),
+            },
+            headers: vec![Mutex::new(&mut header)],
+        }
+        .encode_stream(
+            &mut writer,
+            None,
+            LayerType::ModularGlobal,
+            &ModularStreamId::global(),
+        )
+        .unwrap();
+        assert!(!header.wp_header.all_default);
+        assert_eq!(header.wp_header.p1_c, 8);
     }
 }

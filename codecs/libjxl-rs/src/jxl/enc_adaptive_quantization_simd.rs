@@ -28,18 +28,16 @@
 //! the scalar translation. Blur1x1Masking is shared with the scalar
 //! translation: its only contractible product is exact. Its Symmetric5 is
 //! the separate convolve_symmetric5 export, which dispatches on its own.
-use super::base::data_parallel::{ThreadPool, run_on_pool_exclusive};
+use super::base::data_parallel::ThreadPool;
 use super::base::rect::Rect;
 use super::base::status::{Status, StatusCode, StatusOr};
 use super::enc_adaptive_quantization::{
-    ENC_TILE_DIM_IN_BLOCKS, INV_LOG2E, SG_MUL, SG_RET_MUL, SG_V_OFFSET, blur1x1_masking,
-    compute_mask_for_ac_strategy_use, store_min4,
+    INV_LOG2E, SG_MUL, SG_RET_MUL, SG_V_OFFSET, Tile, compute_mask_for_ac_strategy_use, map_tiles,
+    store_min4,
 };
-use super::enc_params::ENC_TILE_DIM;
 use super::frame_dimensions::BLOCK_DIM;
 use super::hwy::{Kernel, SimdF32, Target, dispatch};
-use super::image::{Image3F, ImageF};
-use super::memory_manager_internal::MemoryManagerPtr;
+use super::image::{Image3F, ImageF, PlaneWindow};
 use super::render_pipeline::simd_transfer::{fast_log2f, fast_pow2f};
 
 /// `ComputeMask(d, out_val)`.
@@ -276,7 +274,7 @@ fn per_block_modulations_d<D: SimdF32>(
     rect_in: Rect,
     scale: f32,
     rect_out: Rect,
-    out: &mut ImageF,
+    out: &mut PlaneWindow<'_, f32>,
 ) {
     let base_level = 0.48f32 * scale;
     let dampen_ramp_start = 2.0f32;
@@ -295,7 +293,7 @@ fn per_block_modulations_d<D: SimdF32>(
         let y = iy * 8;
         for ix in rect_out.x0()..rect_out.x1() {
             let x = ix * 8;
-            let mut mask_val = compute_mask_d(d, d.set(out.row(iy)[ix]));
+            let mut mask_val = compute_mask_d(d, d.set(out.row_from(ix, iy)[0]));
             mask_val = gamma_modulation_d(d, x, y, xyb_x, xyb_y, rect_in, mask_val);
             let mut out_val = hf_modulation_d(d, x, y, xyb_y, rect_in, mask_val);
             out_val = d.min(
@@ -307,7 +305,7 @@ fn per_block_modulations_d<D: SimdF32>(
             // FastPow2f(float) is the one-lane vector form; `* mul + add`
             // is contracted on both targets.
             let pow = d.get_lane(fast_pow2f(d, d.set(d.get_lane(out_val) * 1.442695041f32)));
-            out.row_mut(iy)[ix] = pow.mul_add(mul, add);
+            out.row_from_mut(ix, iy)[0] = pow.mul_add(mul, add);
         }
     }
 }
@@ -340,7 +338,7 @@ fn fuzzy_erosion_fused(
     from_rect: Rect,
     from: &ImageF,
     to_rect: Rect,
-    to: &mut ImageF,
+    to: &mut PlaneWindow<'_, f32>,
 ) -> Status {
     let xsize = from.xsize();
     let ysize = from.ysize();
@@ -418,7 +416,7 @@ fn fuzzy_erosion_fused(
                 min[3],
                 k_mul[2].mul_add(min[2], k_mul[0].mul_add(min[0], k_mul[1] * min[1])),
             );
-            let row_out = &mut to.row_mut(to_rect.y0() + fy / 2)[to_rect.x0()..];
+            let row_out = to.row_from_mut(to_rect.x0(), to_rect.y0() + fy / 2);
             if fx % 2 == 0 && fy % 2 == 0 {
                 row_out[fx / 2] = v;
             } else {
@@ -429,47 +427,20 @@ fn fuzzy_erosion_fused(
     Ok(())
 }
 
-#[derive(Default)]
-struct AdaptiveQuantizationImpl {
-    // Reverse of C++ member order (`pre_erosion`, `aq_map`, `diff_buffer`) so
-    // Rust's forward field drop matches C++'s reverse destructor order.
-    diff_buffer: ImageF,
-    aq_map: ImageF,
-    pre_erosion: super::base::libcpp_vector::Vector<ImageF>,
-}
-
-impl AdaptiveQuantizationImpl {
-    fn prepare_buffers(&mut self, memory_manager: MemoryManagerPtr, num_threads: usize) -> Status {
-        self.diff_buffer = ImageF::create_in(ENC_TILE_DIM + 8, num_threads, 0, memory_manager)?;
-        for _ in self.pre_erosion.len()..num_threads {
-            let tmp = ImageF::create_in(
-                ENC_TILE_DIM_IN_BLOCKS * 2 + 2,
-                ENC_TILE_DIM_IN_BLOCKS * 2 + 2,
-                0,
-                memory_manager,
-            )?;
-            self.pre_erosion.push(tmp);
-        }
-        Ok(())
-    }
-}
-
 /// `AdaptiveQuantizationImpl::ComputeTile` for one SIMD target.
-#[expect(clippy::too_many_arguments, reason = "mirrors the source signature")]
-#[expect(clippy::manual_is_multiple_of, reason = "keeps the source's % tests")]
 #[inline(always)]
-fn compute_tile_d<D: SimdF32>(
-    d: D,
-    imp: &mut AdaptiveQuantizationImpl,
-    butteraugli_target: f32,
-    scale: f32,
-    xyb: &Image3F,
-    rect_in: Rect,
-    rect_out: Rect,
-    thread: usize,
-    mask: &mut ImageF,
-    mask1x1: &mut ImageF,
-) -> Status {
+fn compute_tile_d<D: SimdF32>(d: D, tile: Tile<'_>) -> Status {
+    let Tile {
+        scratch,
+        butteraugli_target,
+        scale,
+        xyb,
+        rect_in,
+        rect_out,
+        mut aq_map,
+        mut mask,
+        mut mask1x1,
+    } = tile;
     if rect_in.x0() % BLOCK_DIM != 0 || rect_in.y0() % BLOCK_DIM != 0 {
         return Err(StatusCode::GenericError);
     }
@@ -512,7 +483,7 @@ fn compute_tile_d<D: SimdF32>(
         let row_in = xyb.plane_row(1, y);
         let row_in1 = xyb.plane_row(1, y1);
         let row_in2 = xyb.plane_row(1, y2);
-        let mask1x1_out = mask1x1.row_mut(y);
+        let mask1x1_out = mask1x1.row_from_mut(x_start_1x1, y);
         for x in x_start_1x1..x_end_1x1 {
             let x2 = if x + 1 < xsize { x + 1 } else { x };
             let x1 = if x > 0 { x - 1 } else { x };
@@ -524,7 +495,7 @@ fn compute_tile_d<D: SimdF32>(
             diff = diff.ln_1p();
             const MUL: f32 = 1.0;
             const OFFSET: f32 = 0.01f64 as f32;
-            mask1x1_out[x] = MUL / (diff + OFFSET);
+            mask1x1_out[x - x_start_1x1] = MUL / (diff + OFFSET);
         }
     }
 
@@ -546,7 +517,9 @@ fn compute_tile_d<D: SimdF32>(
     if y_end != ysize {
         y_end += 4;
     }
-    imp.pre_erosion[thread].shrink_to((x_end - x_start) / 4, (y_end - y_start) / 4)?;
+    scratch
+        .pre_erosion
+        .shrink_to((x_end - x_start) / 4, (y_end - y_start) / 4)?;
 
     let limit = 0.2f32;
     for y in y_start..y_end {
@@ -556,7 +529,7 @@ fn compute_tile_d<D: SimdF32>(
         let row_in = xyb.plane_row(1, y);
         let row_in1 = xyb.plane_row(1, y1);
         let row_in2 = xyb.plane_row(1, y2);
-        let row_out = imp.diff_buffer.row_mut(thread);
+        let row_out = scratch.diff_buffer.row_mut(0);
 
         // A nested function rather than a closure, so that it inlines into
         // the kernel and runs in the target's attribute context (port ADR
@@ -624,8 +597,8 @@ fn compute_tile_d<D: SimdF32>(
             x += 1;
         }
         if y % 4 == 3 {
-            let row_d_out = imp.pre_erosion[thread].row_mut((y - y_start) / 4);
-            let row_out = imp.diff_buffer.row(thread);
+            let row_d_out = scratch.pre_erosion.row_mut((y - y_start) / 4);
+            let row_out = scratch.diff_buffer.row(0);
             for qx in 0..(x_end - x_start) / 4 {
                 row_d_out[qx] = (row_out[qx * 4]
                     + row_out[qx * 4 + 1]
@@ -647,13 +620,13 @@ fn compute_tile_d<D: SimdF32>(
     fuzzy_erosion_fused(
         butteraugli_target,
         from_rect,
-        &imp.pre_erosion[thread],
+        &scratch.pre_erosion,
         rect_out,
-        &mut imp.aq_map,
+        &mut aq_map,
     )?;
     for y in 0..rect_out.ysize() {
-        let aq_map_row = &imp.aq_map.row(rect_out.y0() + y)[rect_out.x0()..];
-        let mask_row = &mut mask.row_mut(rect_out.y0() + y)[rect_out.x0()..];
+        let aq_map_row = aq_map.row_from(rect_out.x0(), rect_out.y0() + y);
+        let mask_row = mask.row_from_mut(rect_out.x0(), rect_out.y0() + y);
         for x in 0..rect_out.xsize() {
             mask_row[x] = compute_mask_for_ac_strategy_use(aq_map_row[x]);
         }
@@ -667,39 +640,16 @@ fn compute_tile_d<D: SimdF32>(
         rect_in,
         scale,
         rect_out,
-        &mut imp.aq_map,
+        &mut aq_map,
     );
     Ok(())
-}
-
-struct Tile<'a> {
-    imp: &'a mut AdaptiveQuantizationImpl,
-    butteraugli_target: f32,
-    scale: f32,
-    xyb: &'a Image3F,
-    rect_in: Rect,
-    rect_out: Rect,
-    thread: usize,
-    mask: &'a mut ImageF,
-    mask1x1: &'a mut ImageF,
 }
 
 impl Kernel for Tile<'_> {
     type Output = Status;
     #[inline(always)]
     fn run<D: SimdF32>(self, d: D) -> Status {
-        compute_tile_d(
-            d,
-            self.imp,
-            self.butteraugli_target,
-            self.scale,
-            self.xyb,
-            self.rect_in,
-            self.rect_out,
-            self.thread,
-            self.mask,
-            self.mask1x1,
-        )
+        compute_tile_d(d, self)
     }
 }
 
@@ -755,67 +705,4 @@ pub fn adaptive_quantization_map_d<D: SimdF32>(
         mask1x1,
         |tile| tile.run(d),
     )
-}
-
-#[expect(clippy::too_many_arguments, reason = "mirrors the source signature")]
-#[expect(clippy::manual_is_multiple_of, reason = "keeps the source's % tests")]
-fn map_tiles(
-    butteraugli_target: f32,
-    xyb: &Image3F,
-    rect: Rect,
-    scale: f32,
-    pool: Option<&ThreadPool>,
-    mask: &mut ImageF,
-    mask1x1: &mut ImageF,
-    run_tile: impl Fn(Tile<'_>) -> Status,
-) -> StatusOr<ImageF> {
-    if rect.xsize() % BLOCK_DIM != 0 || rect.ysize() % BLOCK_DIM != 0 {
-        return Err(StatusCode::GenericError);
-    }
-    let mut imp = AdaptiveQuantizationImpl::default();
-    let xsize_blocks = rect.xsize() / BLOCK_DIM;
-    let ysize_blocks = rect.ysize() / BLOCK_DIM;
-    let memory_manager = xyb.memory_manager();
-    imp.aq_map = ImageF::create_in(xsize_blocks, ysize_blocks, 0, memory_manager)?;
-    *mask = ImageF::create_in(xsize_blocks, ysize_blocks, 0, memory_manager)?;
-    *mask1x1 = ImageF::create_in(xyb.xsize(), xyb.ysize(), 0, memory_manager)?;
-    let prepare = |state: &mut (&mut AdaptiveQuantizationImpl, &mut ImageF, &mut ImageF),
-                   num_threads: usize|
-     -> Status { state.0.prepare_buffers(memory_manager, num_threads) };
-    let process_tile = |state: &mut (&mut AdaptiveQuantizationImpl, &mut ImageF, &mut ImageF),
-                        tid: u32,
-                        thread: usize|
-     -> Status {
-        let n_enc_tiles = xsize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
-        let tx = tid as usize % n_enc_tiles;
-        let ty = tid as usize / n_enc_tiles;
-        let by0 = ty * ENC_TILE_DIM_IN_BLOCKS;
-        let by1 = ((ty + 1) * ENC_TILE_DIM_IN_BLOCKS).min(ysize_blocks);
-        let bx0 = tx * ENC_TILE_DIM_IN_BLOCKS;
-        let bx1 = ((tx + 1) * ENC_TILE_DIM_IN_BLOCKS).min(xsize_blocks);
-        let rect_out = Rect::new(bx0, by0, bx1 - bx0, by1 - by0);
-        let (imp, mask, mask1x1) = state;
-        run_tile(Tile {
-            imp,
-            butteraugli_target,
-            scale,
-            xyb,
-            rect_in: rect,
-            rect_out,
-            thread,
-            mask,
-            mask1x1,
-        })
-    };
-    let num_tiles = xsize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS)
-        * ysize_blocks.div_ceil(ENC_TILE_DIM_IN_BLOCKS);
-    let mut state = (&mut imp, &mut *mask, &mut *mask1x1);
-    // SAFETY: The tasks mutate only the exclusively borrowed implementation
-    // state and output planes and read the shared input image; none of them
-    // holds a thread-affine value, and nothing else uses these owners until
-    // the call returns.
-    unsafe { run_on_pool_exclusive(pool, 0, num_tiles as u32, &mut state, prepare, process_tile) }?;
-
-    blur1x1_masking(memory_manager, pool, mask1x1, rect)?;
-    Ok(std::mem::take(&mut imp.aq_map))
 }

@@ -23,23 +23,24 @@
 //! the exact multiplication by kBlockDim, so both forms agree. Highway's
 //! scalar NegMulAdd/Mul (vector operator functions) are never fused.
 
-use super::ac_strategy::{AcStrategyType, MAX_BLOCK_DIM, MAX_COEFF_AREA};
+use super::ac_strategy::{AcStrategyImage, AcStrategyType, MAX_BLOCK_DIM, MAX_COEFF_AREA};
 use super::base::float::mul_add_f32;
 use super::base::hwy_scalar;
 use super::base::rect::Rect;
-use super::base::status::{Status, StatusCode};
-use super::chroma_from_luma::COLOR_TILE_DIM_IN_BLOCKS;
+use super::base::status::{Status, StatusCode, StatusOr};
+use super::chroma_from_luma::{COLOR_TILE_DIM_IN_BLOCKS, ColorCorrelation};
 use super::coeff_order_fwd::coefficient_layout;
 use super::common::{MAX_NUM_PASSES, SpeedTier};
 use super::dct_util::{AcPtrMut, AcType};
 use super::enc_ans::write_tokens_with_allotment;
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
-use super::enc_cache::PassesEncoderState;
+use super::enc_cache::{PassData, PassesEncoderState};
+use super::enc_progressive_split::ProgressiveSplitter;
 use super::enc_transforms::{dc_from_lowest_frequencies, transform_from_pixels};
-use super::frame_dimensions::{BLOCK_DIM, DCT_BLOCK_SIZE};
-use super::image::Image3;
-use super::memory_manager_internal::AlignedMemory;
+use super::frame_dimensions::{BLOCK_DIM, DCT_BLOCK_SIZE, FrameDimensions};
+use super::image::{Image3, Plane, PlaneWindow};
+use super::memory_manager_internal::{AlignedMemory, MemoryManagerPtr};
 use super::quant_weights::DequantMatrices;
 use super::quantizer::{DEFAULT_QUANT_BIAS, Quantizer};
 use super::quantizer_inl::adjust_quant_bias;
@@ -419,7 +420,7 @@ fn float64_to_int(v: f64) -> i32 {
 /// channels, `size` samples apart.
 #[allow(clippy::too_many_arguments)] // Preserve the original function boundary.
 pub fn quantize_roundtrip_y_block_ac(
-    enc_state: &PassesEncoderState<'_>,
+    params: RoundtripParams,
     size: usize,
     quantizer: &Quantizer,
     matrices: &DequantMatrices,
@@ -433,10 +434,10 @@ pub fn quantize_roundtrip_y_block_ac(
     quantized: &mut [i32],
 ) {
     let mut thres_y = [0.58f32, 0.64, 0.64, 0.64];
-    if enc_state.cparams.speed_tier <= SpeedTier::Hare {
+    if params.speed_tier <= SpeedTier::Hare {
         let mut max_quant = 0i32;
         let quant_orig = *quant;
-        let val = [enc_state.x_qm_multiplier, 1.0f32, enc_state.b_qm_multiplier];
+        let val = [params.x_qm_multiplier, 1.0f32, params.b_qm_multiplier];
         for c in [1usize, 0, 2] {
             let mut thres = [0.58f32, 0.64, 0.64, 0.64];
             *quant = quant_orig;
@@ -491,12 +492,157 @@ pub fn quantize_roundtrip_y_block_ac(
     }
 }
 
+/// What QuantizeRoundtripYBlockAC reads of the encoder state.
+#[derive(Clone, Copy)]
+pub struct RoundtripParams {
+    pub speed_tier: SpeedTier,
+    pub x_qm_multiplier: f32,
+    pub b_qm_multiplier: f32,
+}
+
+/// What ComputeCoefficients reads: the part of the encoder state that every
+/// group task shares (port ADR 0003, "Concurrent encoder tasks").
+pub(crate) struct CoefficientInputs<'a> {
+    pub(crate) frame_dim: FrameDimensions,
+    pub(crate) memory_manager: MemoryManagerPtr,
+    pub(crate) params: RoundtripParams,
+    pub(crate) splitter: ProgressiveSplitter,
+    pub(crate) quantizer: &'a Quantizer,
+    pub(crate) matrices: &'a DequantMatrices,
+    pub(crate) ac_strategy: &'a AcStrategyImage,
+    pub(crate) ytox_map: &'a Plane<i8>,
+    pub(crate) ytob_map: &'a Plane<i8>,
+    pub(crate) correlation: ColorCorrelation,
+    /// Read in `rect`'s coordinates.
+    pub(crate) opsin: &'a Image3<f32>,
+    pub(crate) rect: Rect,
+}
+
+/// What ComputeCoefficients writes for one group, and no other group task
+/// touches: its coefficient rows of every pass and its blocks of the raw
+/// quantization field and of the DC image.
+pub(crate) struct GroupOutputs<'a> {
+    pub(crate) coefficients: Vec<[&'a mut [i32]; 3]>,
+    pub(crate) raw_quant_field: PlaneWindow<'a, i32>,
+    pub(crate) dc: [PlaneWindow<'a, f32>; 3],
+}
+
+/// Splits the encoder state and the DC image into the inputs all groups share
+/// and the disjoint outputs of each group, by group index.
+pub(crate) fn split_coefficient_groups<'a>(
+    enc_state: &'a mut PassesEncoderState<'_>,
+    opsin: &'a Image3<f32>,
+    rect: Rect,
+    dc: &'a mut Image3<f32>,
+) -> StatusOr<(CoefficientInputs<'a>, Vec<GroupOutputs<'a>>)> {
+    let splitter = enc_state.progressive_splitter;
+    let num_passes = splitter.get_num_passes();
+    if num_passes == 0 {
+        return Err(StatusCode::GenericError);
+    }
+    let shared = &mut enc_state.shared;
+    let frame_dim = shared.frame_dim;
+    let memory_manager = shared.memory_manager();
+    let num_groups = frame_dim.num_groups;
+    let mut coefficients: Vec<Vec<[&mut [i32]; 3]>> = (0..num_groups)
+        .map(|_| Vec::with_capacity(num_passes))
+        .collect();
+    for coeffs in &enc_state.coeffs[..num_passes] {
+        // TODO(veluca): 16-bit quantized coeffs are not implemented yet.
+        if coeffs
+            .as_deref()
+            .ok_or(StatusCode::GenericError)?
+            .image_type()
+            != AcType::I32
+        {
+            return Err(StatusCode::GenericError);
+        }
+    }
+    // Each pass owns a distinct ACImage, and each group a row of its planes.
+    for image in enc_state.coeffs.iter_mut().take(num_passes).flatten() {
+        let rows = image.split_group_rows();
+        if rows.len() < num_groups {
+            return Err(StatusCode::GenericError);
+        }
+        for (group, rows) in coefficients.iter_mut().zip(rows) {
+            group.push(rows.map(|row| match row {
+                AcPtrMut::I32(row) => row,
+                AcPtrMut::I16(_) => unreachable!("checked above"),
+            }));
+        }
+    }
+    let mut x_cuts: Vec<usize> = (0..frame_dim.xsize_groups)
+        .map(|group| frame_dim.block_group_rect(group).x0())
+        .collect();
+    let mut y_cuts: Vec<usize> = (0..frame_dim.ysize_groups)
+        .map(|row| {
+            frame_dim
+                .block_group_rect(row * frame_dim.xsize_groups)
+                .y0()
+        })
+        .collect();
+    x_cuts.push(frame_dim.xsize_blocks);
+    y_cuts.push(frame_dim.ysize_blocks);
+    let [dc_x, dc_y, dc_b] = dc.planes_mut();
+    let outputs = coefficients
+        .into_iter()
+        .zip(shared.raw_quant_field.split_windows_mut(&x_cuts, &y_cuts))
+        .zip(dc_x.split_windows_mut(&x_cuts, &y_cuts))
+        .zip(dc_y.split_windows_mut(&x_cuts, &y_cuts))
+        .zip(dc_b.split_windows_mut(&x_cuts, &y_cuts))
+        .map(
+            |((((coefficients, raw_quant_field), dc_x), dc_y), dc_b)| GroupOutputs {
+                coefficients,
+                raw_quant_field,
+                dc: [dc_x, dc_y, dc_b],
+            },
+        )
+        .collect();
+    let inputs = CoefficientInputs {
+        frame_dim,
+        memory_manager,
+        params: RoundtripParams {
+            speed_tier: enc_state.cparams.speed_tier,
+            x_qm_multiplier: enc_state.x_qm_multiplier,
+            b_qm_multiplier: enc_state.b_qm_multiplier,
+        },
+        splitter,
+        quantizer: &shared.quantizer,
+        matrices: &shared.matrices,
+        ac_strategy: &shared.ac_strategy,
+        ytox_map: &shared.cmap.ytox_map,
+        ytob_map: &shared.cmap.ytob_map,
+        correlation: shared.cmap.base().clone(),
+        opsin,
+        rect,
+    };
+    Ok((inputs, outputs))
+}
+
+/// The DC values of the largest strategy, 32x32 blocks: DCFromLowestFrequencies
+/// writes here, and its blocks are then copied into the group's own window.
+pub(crate) const DC_BLOCK_DIM: usize = MAX_BLOCK_DIM / BLOCK_DIM;
+
+/// Copies one strategy's `rows` x `cols` DC values to its first block's place.
+pub(crate) fn store_dc_block(
+    block: &[f32],
+    (rows, cols): (usize, usize),
+    dc: &mut PlaneWindow<'_, f32>,
+    (x, y): (usize, usize),
+) {
+    for (row, values) in block
+        .as_chunks::<DC_BLOCK_DIM>()
+        .0
+        .iter()
+        .take(rows)
+        .enumerate()
+    {
+        dc.row_from_mut(x, y + row)[..cols].copy_from_slice(&values[..cols]);
+    }
+}
+
 /// ComputeCoefficients for one group. `opsin` is read in `rect`'s
 /// coordinates; `dc` receives the group's DC values.
-#[expect(
-    clippy::needless_range_loop,
-    reason = "Keep the source pass and channel index loops."
-)]
 pub fn compute_coefficients(
     group_idx: usize,
     enc_state: &mut PassesEncoderState<'_>,
@@ -504,14 +650,34 @@ pub fn compute_coefficients(
     rect: Rect,
     dc: &mut Image3<f32>,
 ) -> Status {
+    let (inputs, groups) = split_coefficient_groups(enc_state, opsin, rect, dc)?;
+    let outputs = groups
+        .into_iter()
+        .nth(group_idx)
+        .ok_or(StatusCode::GenericError)?;
+    compute_group_coefficients(group_idx, &inputs, outputs)
+}
+
+/// ComputeCoefficients for one group task over its split state.
+#[expect(
+    clippy::needless_range_loop,
+    reason = "Keep the source pass and channel index loops."
+)]
+pub(crate) fn compute_group_coefficients(
+    group_idx: usize,
+    inputs: &CoefficientInputs<'_>,
+    mut outputs: GroupOutputs<'_>,
+) -> Status {
     // HWY_DYNAMIC_DISPATCH(ComputeCoefficients): the encoder's own
     // selection, off by default (port ADR 0004, "Encoder path").
     if let Some(target) = super::hwy::encoder_target() {
         return super::enc_group_simd::compute_coefficients_simd(
-            target, group_idx, enc_state, opsin, rect, dc,
+            target, group_idx, inputs, outputs,
         );
     }
-    let frame_dim = enc_state.shared.frame_dim;
+    let frame_dim = inputs.frame_dim;
+    let opsin = inputs.opsin;
+    let rect = inputs.rect;
     let block_group_rect = frame_dim.block_group_rect(group_idx);
     let cmap_rect = Rect::new(
         block_group_rect.x0() / COLOR_TILE_DIM_IN_BLOCKS,
@@ -526,12 +692,11 @@ pub fn compute_coefficients(
     let xsize_blocks = block_group_rect.xsize();
     let ysize_blocks = block_group_rect.ysize();
 
-    let dc_stride = dc.pixels_per_row() as usize;
     let opsin_stride = opsin.pixels_per_row() as usize;
 
     // MaxVectorSize() / sizeof(float) of the scalar target is 1.
     let dct_scratch_size = 3 * MAX_BLOCK_DIM;
-    let memory_manager = enc_state.shared.memory_manager();
+    let memory_manager = inputs.memory_manager;
 
     // TODO(veluca): consider strategies to reduce this memory.
     let mut mem = AlignedMemory::create(memory_manager, 3 * MAX_COEFF_AREA * size_of::<i32>(), 0)?;
@@ -544,46 +709,30 @@ pub fn compute_coefficients(
     let quantized = mem.i32s_mut();
     {
         // Only use error diffusion in Squirrel mode or slower.
-        let error_diffusion = enc_state.cparams.speed_tier <= SpeedTier::Squirrel;
+        let error_diffusion = inputs.params.speed_tier <= SpeedTier::Squirrel;
 
-        let num_passes = enc_state.progressive_splitter.get_num_passes();
-        if num_passes == 0 {
-            return Err(StatusCode::GenericError);
-        }
+        let num_passes = outputs.coefficients.len();
         // Offsets into each pass's group row replace the coeffs[c][i] cursors.
         let mut coeffs = [[0usize; MAX_NUM_PASSES]; 3];
-        for i in 0..num_passes {
-            // TODO(veluca): 16-bit quantized coeffs are not implemented yet.
-            let image = enc_state.coeffs[i]
-                .as_deref()
-                .ok_or(StatusCode::GenericError)?;
-            if image.image_type() != AcType::I32 {
-                return Err(StatusCode::GenericError);
-            }
-            for c in 0..3 {
-                coeffs[c][i] = 0;
-            }
-        }
+        let mut dc_block = [0.0f32; DC_BLOCK_DIM * DC_BLOCK_DIM];
 
         for by in 0..ysize_blocks {
             let ty = by / COLOR_TILE_DIM_IN_BLOCKS;
             for tx in 0..xsize_blocks.div_ceil(COLOR_TILE_DIM_IN_BLOCKS) {
                 let (x_factor, b_factor) = {
-                    let cmap = &enc_state.shared.cmap;
-                    let base = cmap.base();
+                    let base = &inputs.correlation;
                     (
                         base.y_to_x_ratio(i32::from(
-                            cmap.ytox_map.row(cmap_rect.y0() + ty)[cmap_rect.x0() + tx],
+                            inputs.ytox_map.row(cmap_rect.y0() + ty)[cmap_rect.x0() + tx],
                         )),
                         base.y_to_b_ratio(i32::from(
-                            cmap.ytob_map.row(cmap_rect.y0() + ty)[cmap_rect.x0() + tx],
+                            inputs.ytob_map.row(cmap_rect.y0() + ty)[cmap_rect.x0() + tx],
                         )),
                     )
                 };
                 let mut bx = tx * COLOR_TILE_DIM_IN_BLOCKS;
                 while bx < xsize_blocks && bx < (tx + 1) * COLOR_TILE_DIM_IN_BLOCKS {
-                    let acs = enc_state
-                        .shared
+                    let acs = inputs
                         .ac_strategy
                         .const_rect_row(block_group_rect, by)
                         .get(bx);
@@ -600,10 +749,11 @@ pub fn compute_coefficients(
                     let size = DCT_BLOCK_SIZE * xblocks * yblocks;
 
                     // DCT Y channel, roundtrip-quantize it and set DC.
-                    let mut quant_ac = enc_state
-                        .shared
+                    let dc_shape = (acs.covered_blocks_y(), acs.covered_blocks_x());
+                    let block_position = (block_group_rect.x0() + bx, block_group_rect.y0() + by);
+                    let mut quant_ac = outputs
                         .raw_quant_field
-                        .row(block_group_rect.y0() + by)[block_group_rect.x0() + bx];
+                        .row_from(block_position.0, block_position.1)[0];
                     for c in 0..3 {
                         let pixels = opsin.plane(c).pixels().ok_or(StatusCode::GenericError)?;
                         let start = (group_rect.y0() + by * BLOCK_DIM) * opsin_stride
@@ -618,26 +768,21 @@ pub fn compute_coefficients(
                         );
                     }
                     {
-                        let dc_pixels = dc
-                            .plane_mut(1)
-                            .pixels_mut()
-                            .ok_or(StatusCode::GenericError)?;
-                        let start =
-                            (block_group_rect.y0() + by) * dc_stride + block_group_rect.x0() + bx;
                         dc_from_lowest_frequencies(
                             acs.strategy(),
                             &coeffs_in[size..],
-                            &mut dc_pixels[start..],
-                            dc_stride,
+                            &mut dc_block,
+                            DC_BLOCK_DIM,
                             scratch_space,
                         );
+                        store_dc_block(&dc_block, dc_shape, &mut outputs.dc[1], block_position);
                     }
 
                     quantize_roundtrip_y_block_ac(
-                        enc_state,
+                        inputs.params,
                         size,
-                        &enc_state.shared.quantizer,
-                        &enc_state.shared.matrices,
+                        inputs.quantizer,
+                        inputs.matrices,
                         error_diffusion,
                         acs.strategy(),
                         xblocks,
@@ -664,14 +809,14 @@ pub fn compute_coefficients(
                     for c in [0usize, 2] {
                         let mut thres = [0.58f32, 0.62, 0.62, 0.62];
                         quantize_block_ac(
-                            &enc_state.shared.quantizer,
-                            &enc_state.shared.matrices,
+                            inputs.quantizer,
+                            inputs.matrices,
                             error_diffusion,
                             c,
                             if c == 0 {
-                                enc_state.x_qm_multiplier
+                                inputs.params.x_qm_multiplier
                             } else {
-                                enc_state.b_qm_multiplier
+                                inputs.params.b_qm_multiplier
                             },
                             acs.strategy(),
                             xblocks,
@@ -681,42 +826,29 @@ pub fn compute_coefficients(
                             quant_ac,
                             &mut quantized[c * size..],
                         );
-                        let dc_pixels = dc
-                            .plane_mut(c)
-                            .pixels_mut()
-                            .ok_or(StatusCode::GenericError)?;
-                        let start =
-                            (block_group_rect.y0() + by) * dc_stride + block_group_rect.x0() + bx;
                         dc_from_lowest_frequencies(
                             acs.strategy(),
                             &coeffs_in[c * size..],
-                            &mut dc_pixels[start..],
-                            dc_stride,
+                            &mut dc_block,
+                            DC_BLOCK_DIM,
                             scratch_space,
                         );
+                        store_dc_block(&dc_block, dc_shape, &mut outputs.dc[c], block_position);
                     }
-                    enc_state
-                        .shared
+                    outputs
                         .raw_quant_field
-                        .row_mut(block_group_rect.y0() + by)[block_group_rect.x0() + bx] = quant_ac;
+                        .row_from_mut(block_position.0, block_position.1)[0] = quant_ac;
                     for c in 0..3 {
-                        let splitter = enc_state.progressive_splitter;
-                        let mut outputs: Vec<&mut [i32]> = Vec::with_capacity(num_passes);
-                        // Each pass owns a distinct ACImage, so the borrows
-                        // are disjoint.
-                        for (p, image) in enc_state.coeffs.iter_mut().take(num_passes).enumerate() {
-                            let image = image.as_deref_mut().expect("checked above");
-                            let AcPtrMut::I32(row) = image.plane_row_mut(c, group_idx, 0) else {
-                                unreachable!("checked above");
-                            };
-                            outputs.push(&mut row[coeffs[c][p]..]);
+                        let mut pass_outputs: Vec<&mut [i32]> = Vec::with_capacity(num_passes);
+                        for (p, rows) in outputs.coefficients.iter_mut().enumerate() {
+                            pass_outputs.push(&mut rows[c][coeffs[c][p]..]);
                         }
-                        splitter.split_ac_coefficients(
+                        inputs.splitter.split_ac_coefficients(
                             &quantized[c * size..c * size + size],
                             acs,
                             bx,
                             by,
-                            &mut outputs,
+                            &mut pass_outputs,
                         );
                         for p in 0..num_passes {
                             coeffs[c][p] += size;
@@ -730,6 +862,24 @@ pub fn compute_coefficients(
     Ok(())
 }
 
+/// What EncodeGroupTokenizedCoefficients reads of the encoder state, shared by
+/// the section tasks of EncodeGroups.
+#[derive(Clone, Copy)]
+pub(crate) struct TokenizedGroups<'a> {
+    num_histograms: usize,
+    num_ac_contexts: usize,
+    passes: &'a [PassData],
+}
+impl<'a> TokenizedGroups<'a> {
+    pub(crate) fn new(enc_state: &'a PassesEncoderState<'_>) -> Self {
+        Self {
+            num_histograms: enc_state.shared.num_histograms,
+            num_ac_contexts: enc_state.shared.block_ctx_map.num_ac_contexts() as usize,
+            passes: &enc_state.passes,
+        }
+    }
+}
+
 /// EncodeGroupTokenizedCoefficients.
 pub fn encode_group_tokenized_coefficients(
     group_idx: usize,
@@ -737,10 +887,29 @@ pub fn encode_group_tokenized_coefficients(
     histogram_idx: usize,
     enc_state: &PassesEncoderState<'_>,
     writer: &mut BitWriter,
+    aux_out: Option<&mut AuxOut>,
+) -> Status {
+    encode_tokenized_group(
+        group_idx,
+        pass_idx,
+        histogram_idx,
+        TokenizedGroups::new(enc_state),
+        writer,
+        aux_out,
+    )
+}
+
+/// `encode_group_tokenized_coefficients` through the shared view.
+pub(crate) fn encode_tokenized_group(
+    group_idx: usize,
+    pass_idx: usize,
+    histogram_idx: usize,
+    groups: TokenizedGroups<'_>,
+    writer: &mut BitWriter,
     mut aux_out: Option<&mut AuxOut>,
 ) -> Status {
     // Select which histogram to use among those of the current pass.
-    let num_histograms = enc_state.shared.num_histograms;
+    let num_histograms = groups.num_histograms;
     // num_histograms is 0 only for lossless.
     if !(num_histograms == 0 || histogram_idx < num_histograms) {
         return Err(StatusCode::GenericError);
@@ -763,10 +932,10 @@ pub fn encode_group_tokenized_coefficients(
             false,
         )?;
     }
-    let context_offset = histogram_idx * enc_state.shared.block_ctx_map.num_ac_contexts() as usize;
+    let context_offset = histogram_idx * groups.num_ac_contexts;
     write_tokens_with_allotment(
-        &enc_state.passes[pass_idx].ac_tokens[group_idx],
-        &enc_state.passes[pass_idx].codes,
+        &groups.passes[pass_idx].ac_tokens[group_idx],
+        &groups.passes[pass_idx].codes,
         context_offset,
         writer,
         LayerType::AcTokens,

@@ -121,6 +121,16 @@ impl MemoryManagerPtr {
         self != Self::NULL
     }
 
+    /// Whether requests reach callbacks of the caller's own, which can record
+    /// or refuse them. The null, native and default allocators cannot.
+    pub(crate) fn has_caller_callbacks(self) -> bool {
+        match self.0 {
+            // SAFETY: from_raw's caller keeps this manager live and readable.
+            Kind::Manager(manager) => unsafe { !uses_default_alloc(manager.as_ptr()) },
+            Kind::Null | Kind::Native => false,
+        }
+    }
+
     /// The raw source pointer: null for `NULL` and `NATIVE`.
     pub fn as_raw(self) -> *const JxlMemoryManager {
         match self.0 {
