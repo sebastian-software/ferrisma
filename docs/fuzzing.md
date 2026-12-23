@@ -845,7 +845,7 @@ and the AVX2 kernels:
 export MIRIFLAGS=-Zmiri-recursive-validation
 cargo miri test --target x86_64-unknown-linux-gnu -p ferrisma-avif-read --lib \
   uninitialized_stride_padding_is_never_read
-RUSTFLAGS=-Ctarget-feature=+avx2 \
+RUSTFLAGS=-Ctarget-feature=+avx2,+fma \
   cargo miri test --target x86_64-unknown-linux-gnu -p ferrisma-avif-read --lib \
   uninitialized_stride_padding_is_never_read
 ```

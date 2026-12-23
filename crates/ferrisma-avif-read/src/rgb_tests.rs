@@ -98,9 +98,14 @@ fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -
 /// `image` must be a valid image whose planes cover their rows.
 unsafe fn port<T: Sample + Default>(image: &reformat::avifImage, samples: Samples) -> Vec<T> {
     let row = image.width as usize * samples.channels();
-    let mut pixels = vec![T::default(); row * image.height as usize];
+    let len = row * image.height as usize;
+    // Allocate one extra pixel of slack so libavif's RGB/alpha loops (which
+    // advance channel pointers by `pixelBytes` after writing the final pixel)
+    // stay within the allocation instead of stepping past one-past-end.
+    let mut pixels = vec![T::default(); len + samples.channels()];
     // SAFETY: `rgb` is a writable plain C struct, `pixels` covers
-    // `rowBytes * height` bytes, and the caller guarantees `image`.
+    // `rowBytes * height` bytes (plus one pixel of slack), and the caller
+    // guarantees `image`.
     unsafe {
         let mut rgb: reformat::avifRGBImage = std::mem::zeroed();
         api::avifRGBImageSetDefaults((&raw mut rgb).cast(), std::ptr::from_ref(image).cast());
@@ -116,6 +121,7 @@ unsafe fn port<T: Sample + Default>(image: &reformat::avifImage, samples: Sample
             api::AVIF_RESULT_OK
         );
     }
+    pixels.truncate(len);
     pixels
 }
 

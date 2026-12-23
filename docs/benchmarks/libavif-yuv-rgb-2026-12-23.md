@@ -164,6 +164,6 @@ target/release/ferrisma photo-10.avif out.avif 3024 4032 \
   --avif-speed=10 --avif-chroma=444 --transform-threads=1 --encoder-threads=1
 ```
 
-`WIDTH HEIGHT` are required. The default `--fit=inside` leaves these sizes
-unchanged, because they match the aspect ratio. The report line printed at the end
-of each run holds the stage times.
+`WIDTH HEIGHT` are required; the CLI defaults to exact output dimensions
+(`1600x2134` and `3024x4032`, matching the source aspect ratio). The report line
+printed at the end of each run holds the stage times.
