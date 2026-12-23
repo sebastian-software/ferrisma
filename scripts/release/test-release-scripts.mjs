@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, resolve } from "node:path";
 import test from "node:test";
@@ -15,6 +16,7 @@ import {
   parseReleaseTag,
   verifyExactPins,
   verifyGitHubRelease,
+  verifyPublishOrder,
   verifySecondaryLockfiles,
   verifyWorkspaceMetadata,
 } from "./verify-release-source.mjs";
@@ -32,32 +34,13 @@ import {
 const root = resolve(import.meta.dirname, "..", "..");
 const readRoot = (relPath) => readFileSync(resolve(root, relPath), "utf8");
 
-function parseWorkspaceMetadataFromManifests() {
-  const rootManifest = readRoot("Cargo.toml");
-  const membersBlock = rootManifest.match(/^members = \[([\s\S]*?)^\]$/m)?.[1] ?? "";
-  const memberPaths = [...membersBlock.matchAll(/"([^"]+)"/g)]
-    .map((m) => m[1])
-    .filter((m) => m !== ".");
-  const manifestPaths = ["Cargo.toml", ...memberPaths.map((m) => `${m}/Cargo.toml`)];
-  const packages = manifestPaths.map((relPath) => {
-    const text = readRoot(relPath);
-    const pkgStart = text.indexOf("[package]");
-    assert.ok(pkgStart !== -1, `missing [package] in ${relPath}`);
-    const afterPkg = text.slice(pkgStart + "[package]".length);
-    const nextSection = afterPkg.search(/\n\[/);
-    const pkgSection = nextSection === -1 ? afterPkg : afterPkg.slice(0, nextSection);
-    const name = pkgSection.match(/^name = "([^"]+)"$/m)?.[1];
-    const version = pkgSection.match(/^version = "([^"]+)"$/m)?.[1];
-    const publishLine = pkgSection.match(/^publish = (.+)$/m)?.[1]?.trim();
-    let publish = null;
-    if (publishLine === "false") {
-      publish = [];
-    } else if (publishLine?.startsWith("[")) {
-      publish = [...publishLine.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    }
-    return { name, version, publish };
-  });
-  return { packages };
+function loadWorkspaceMetadata() {
+  const raw = execFileSync(
+    "cargo",
+    ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+    { cwd: root, encoding: "utf8" },
+  );
+  return JSON.parse(raw);
 }
 
 function findTrackedCargoLockfiles(dir, out = []) {
@@ -148,7 +131,7 @@ test("verifyGitHubRelease rejects drafts and mismatched tags", () => {
 });
 
 test("workspace manifests, exact pins, secondary lockfiles, release-please config, and publish.yml agree", () => {
-  const metadata = parseWorkspaceMetadataFromManifests();
+  const metadata = loadWorkspaceMetadata();
   const rootPkg = metadata.packages.find((pkg) => pkg.name === "ferrisma");
   assert.ok(rootPkg, "root ferrisma package must exist in workspace manifests");
 
@@ -203,8 +186,8 @@ test("workspace manifests, exact pins, secondary lockfiles, release-please confi
   const manifest = JSON.parse(readRoot(".release-please-manifest.json"));
   assert.match(manifest["."], /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 
-  // `.github/workflows/publish.yml` must package and publish the exact same
-  // ordered 15-crate list as `PUBLISHED_CRATES`.
+  // `.github/workflows/publish.yml` and `scripts/publish-initial-crates.py`
+  // must package and publish the exact same ordered crate list as `PUBLISHED_CRATES`.
   const workflow = readRoot(".github/workflows/publish.yml");
   const packageSection = workflow.match(
     /cargo package --locked --no-verify --registry crates-io([\s\S]*?)\n\s*\n/,
@@ -220,6 +203,109 @@ test("workspace manifests, exact pins, secondary lockfiles, release-please confi
     .split(/\r?\n/)
     .map((line) => line.trim());
   assert.deepEqual(publishedCrates, PUBLISHED_CRATES);
+
+  const initialScript = readRoot("scripts/publish-initial-crates.py");
+  const initialCratesBlock = initialScript.match(/^CRATES = \(([\s\S]*?)^\)$/m)?.[1];
+  assert.ok(initialCratesBlock, "publish-initial-crates.py must declare CRATES tuple");
+  const initialCrates = [...initialCratesBlock.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(initialCrates, PUBLISHED_CRATES);
+
+  // Regression guard against the 0.4.0 bug: reversing ferrisma-libjpeg-turbo and
+  // ferrisma-jpeg-enc must fail against the real workspace manifests.
+  const swapped = [...PUBLISHED_CRATES];
+  const turboIdx = swapped.indexOf("ferrisma-libjpeg-turbo");
+  const jpegEncIdx = swapped.indexOf("ferrisma-jpeg-enc");
+  assert.ok(turboIdx !== -1 && jpegEncIdx !== -1 && turboIdx < jpegEncIdx);
+  [swapped[turboIdx], swapped[jpegEncIdx]] = [swapped[jpegEncIdx], swapped[turboIdx]];
+  assert.throws(
+    () => verifyPublishOrder(metadata.packages, swapped),
+    /publish order violation: ferrisma-jpeg-enc has dev dependency on ferrisma-libjpeg-turbo/,
+  );
+});
+
+test("verifyPublishOrder enforces topological order for normal, build, and versioned dev-dependencies", () => {
+  const packages = [
+    { name: "leaf", dependencies: [] },
+    {
+      name: "codec",
+      dependencies: [
+        { name: "leaf", kind: null, req: "^0.4.0", path: "../leaf" },
+        // Path-only dev-dependency on an unpublished crate is stripped by Cargo on publish.
+        { name: "testkit", kind: "dev", req: "*", path: "../testkit" },
+      ],
+    },
+    {
+      name: "encoder",
+      dependencies: [
+        { name: "leaf", kind: null, req: "^0.4.0", path: "../leaf" },
+        // Versioned dev-dependency is retained in published Cargo.toml and must be published earlier.
+        { name: "codec", kind: "dev", req: "^0.4.0", path: "../codec" },
+        // Registry-only dev-dependency on an already-published version of itself (path: null)
+        // resolves from crates.io and must NOT trigger a self-ordering violation.
+        { name: "encoder", rename: "old_encoder", kind: "dev", req: "=0.3.0", path: null },
+        // Registry-only dependency on a later crate's already-published version (path: null).
+        { name: "build-user", rename: "old_build_user", kind: "dev", req: "=0.3.0", path: null },
+      ],
+    },
+    {
+      name: "build-user",
+      dependencies: [{ name: "leaf", kind: "build", req: "^0.4.0", path: "../leaf" }],
+    },
+    { name: "testkit", dependencies: [] },
+  ];
+
+  // Valid topological order passes (including registry-only self/later dev-deps with path: null).
+  verifyPublishOrder(packages, ["leaf", "codec", "encoder", "build-user"]);
+
+  // Duplicate crate entries in publishOrder must fail closed.
+  assert.throws(
+    () => verifyPublishOrder(packages, ["leaf", "codec", "leaf"]),
+    /duplicate crate leaf in publish order/,
+  );
+
+  // Versioned dev-dependency listed AFTER dependent must fail (the 0.4.0 ferrisma-jpeg-enc regression).
+  assert.throws(
+    () => verifyPublishOrder(packages, ["leaf", "encoder", "codec", "build-user"]),
+    /publish order violation: encoder has dev dependency on codec \(\^0\.4\.0\)/,
+  );
+
+  // Normal dependency listed AFTER dependent must fail.
+  assert.throws(
+    () => verifyPublishOrder(packages, ["codec", "leaf", "encoder", "build-user"]),
+    /publish order violation: codec has normal dependency on leaf \(\^0\.4\.0\)/,
+  );
+
+  // Build dependency listed AFTER dependent must fail.
+  assert.throws(
+    () => verifyPublishOrder(packages, ["build-user", "leaf", "codec", "encoder"]),
+    /publish order violation: build-user has build dependency on leaf \(\^0\.4\.0\)/,
+  );
+
+  // Path normal dependency with req === "*" is NOT skipped and must fail if unpublished/out-of-order.
+  const badNormal = [
+    { name: "leaf", dependencies: [{ name: "testkit", kind: null, req: "*", path: "../testkit" }] },
+    { name: "testkit", dependencies: [] },
+  ];
+  assert.throws(
+    () => verifyPublishOrder(badNormal, ["leaf"]),
+    /publish order violation: leaf has normal dependency on testkit/,
+  );
+
+  // Path build dependency with req === "*" is NOT skipped and must fail if unpublished/out-of-order.
+  const badBuild = [
+    { name: "leaf", dependencies: [{ name: "testkit", kind: "build", req: "*", path: "../testkit" }] },
+    { name: "testkit", dependencies: [] },
+  ];
+  assert.throws(
+    () => verifyPublishOrder(badBuild, ["leaf"]),
+    /publish order violation: leaf has build dependency on testkit/,
+  );
+
+  // Missing dependencies metadata must fail closed.
+  assert.throws(
+    () => verifyPublishOrder([{ name: "leaf" }], ["leaf"]),
+    /missing dependencies list/,
+  );
 });
 
 function fullNightlyJobs() {

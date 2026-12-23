@@ -1,28 +1,56 @@
 # Publishing the crates.io dependency chain
 
-[Ferrisma](https://crates.io/crates/ferrisma) ships all 16 workspace crates
+[Ferrisma](https://crates.io/crates/ferrisma) ships all 18 workspace crates
 under one shared version. The current preview is
+[0.4.0](https://crates.io/crates/ferrisma/0.4.0)
+([`ferrisma-v0.4.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.4.0),
+released December 22, 2026 at
+[commit `bd91d728`](https://github.com/sebastian-software/ferrisma/commit/bd91d728ecf1b57bb7e7c76faa84b2680d497ecb)
+through Release Please and
+[`.github/workflows/publish.yml`](../.github/workflows/publish.yml)).
+Earlier previews:
+[0.3.0](https://crates.io/crates/ferrisma/0.3.0)
+([`ferrisma-v0.3.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.3.0),
+December 20, 2026, 16 crates adding `ferrisma-simd`),
 [0.2.0](https://crates.io/crates/ferrisma/0.2.0)
 ([`ferrisma-v0.2.0`](https://github.com/sebastian-software/ferrisma/releases/tag/ferrisma-v0.2.0),
-published December 8, 2026 through Release Please and
-[`.github/workflows/publish.yml`](../.github/workflows/publish.yml)).
-[Ferrisma 0.1.0](https://crates.io/crates/ferrisma/0.1.0) was the initial manual
-Rust preview, published on November 27, 2026 from
-[commit `2d88b09b`](https://github.com/sebastian-software/ferrisma/commit/2d88b09b776fd3bb2e9e7bfb20babbb05db362ae).
+December 8, 2026, 15 crates, first automated Trusted Publishing release), and
+[0.1.0](https://crates.io/crates/ferrisma/0.1.0) (initial manual Rust preview,
+published November 27, 2026 from
+[commit `2d88b09b`](https://github.com/sebastian-software/ferrisma/commit/2d88b09b776fd3bb2e9e7bfb20babbb05db362ae)).
 For installation, see [Getting started](getting-started.md#install-the-cli).
 The [0.0.0 publication archive](../publishing/ferrisma/README.md) records the
 original Rust and npm name reservations.
 
-## 0.2.0 and active release automation
+## Active release automation (0.2.0–0.4.0)
 
 Release Please ([`release-please-config.json`](../release-please-config.json),
 [`.release-please-manifest.json`](../.release-please-manifest.json)) and
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) have been
 active since December 8, 2026 under configuration A (one shared version across
-all 15 published crates, published to crates.io via Trusted Publishing).
-`ferrisma-v0.2.0` was tagged at
+all published crates — currently 18 — published to crates.io via Trusted
+Publishing). `ferrisma-v0.2.0` was tagged at
 [commit `743922a7`](https://github.com/sebastian-software/ferrisma/commit/743922a7c9bbbb38876cb689f2cabff3cb07b2ad)
-and published on December 8, 2026. Both
+(December 8, 2026, 15 crates), `ferrisma-v0.3.0` at
+[commit `aeb6aedc`](https://github.com/sebastian-software/ferrisma/commit/aeb6aedcd8d6e166b33138f807b750e3dd4e901e)
+(December 20, 2026, 16 crates with `ferrisma-simd`), and `ferrisma-v0.4.0` at
+[commit `bd91d728`](https://github.com/sebastian-software/ferrisma/commit/bd91d728ecf1b57bb7e7c76faa84b2680d497ecb)
+(December 22, 2026, 18 crates adding `ferrisma-png` and `ferrisma-jpeg-enc`).
+The initial `0.4.0` OIDC workflow run
+([`51165856118`](https://github.com/sebastian-software/ferrisma/actions/runs/51165856118))
+stopped at `ferrisma-png` with HTTP 403 because crates.io Trusted Publishing
+cannot create newly added crates (both `ferrisma-png` and `ferrisma-jpeg-enc`
+required first-time manual uploads and Trusted Publishing registration). While
+preparing those manual uploads, `cargo publish --dry-run` separately revealed
+that `ferrisma-jpeg-enc` was ordered ahead of its versioned dev-dependency
+`ferrisma-libjpeg-turbo`. After manual `0.4.0` uploads of `ferrisma-png`,
+`ferrisma-libjpeg-turbo`, and `ferrisma-jpeg-enc`, the OIDC retry run
+([`51197165169`](https://github.com/sebastian-software/ferrisma/actions/runs/51197165169))
+published the remaining crates cleanly. The upload order is now fixed across
+`.github/workflows/publish.yml`,
+`scripts/release/verify-release-source.mjs`, and
+`scripts/publish-initial-crates.py`, and enforced topologically in CI
+(including versioned dev-dependencies). Both
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (on `release-please--*`
 pull requests) and `.github/workflows/publish.yml` enforce full passing
 [Nightly](../.github/workflows/nightly.yml) and
@@ -83,34 +111,38 @@ committed); dev-dependencies are not resolved for consumers.
 
 ## Packages
 
-The table follows the 16-crate `CRATES` upload order in
-[`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)
-and [`.github/workflows/publish.yml`](../.github/workflows/publish.yml)
-(`ferrisma-simd` was prepended after `0.2.0` for #552). On December 17, 2026,
-the maintainer published the `ferrisma-simd` `0.0.0` placeholder and configured
-Trusted Publishing on crates.io (`publish.yml`, environment `crates-release`),
-so the full 16-crate OIDC publish chain is ready for the next automated release
-(see [release automation](release-automation.md)). The archive sizes and Rust
-versions below were recorded from the 0.1.0 crates.io release records.
+The table follows the 18-crate upload order in
+[`.github/workflows/publish.yml`](../.github/workflows/publish.yml),
+[`scripts/release/verify-release-source.mjs`](../scripts/release/verify-release-source.mjs),
+and [`scripts/publish-initial-crates.py`](../scripts/publish-initial-crates.py)
+(`ferrisma-simd` joined in `0.3.0`; `ferrisma-png` and `ferrisma-jpeg-enc`
+joined in `0.4.0`, with `ferrisma-libjpeg-turbo` published ahead of
+`ferrisma-jpeg-enc` because `ferrisma-jpeg-enc` declares a versioned
+dev-dependency on it). All 18 crates are configured for crates.io Trusted
+Publishing (`publish.yml`, environment `crates-release`; see
+[release automation](release-automation.md)). The archive sizes below for the
+original 15 crates were recorded from the 0.1.0 crates.io release records.
 
 | Order | Package | Minimum Rust | License expression | Archive bytes | Role |
 | --- | --- | --- | --- | ---: | --- |
-| 1 | `ferrisma-simd` | 1.93 | MIT OR Apache-2.0 | *(new after 0.2.0)* | Shared checked SIMD load/store helpers and raw CPU feature snapshot |
+| 1 | `ferrisma-simd` | 1.93 | MIT OR Apache-2.0 | *(new in 0.3.0)* | Shared checked SIMD load/store helpers and raw CPU feature snapshot |
 | 2 | `ferrisma-sharpyuv` | 1.88 | BSD-3-Clause | 21,733 | Shared SharpYUV core |
 | 3 | `ferrisma-kernels` | 1.99 | MIT OR Apache-2.0 | 50,230 | Engine SIMD kernels |
-| 4 | `ferrisma-libjpeg-turbo` | 1.93 | IJG AND Zlib | 327,050 | JPEG port |
-| 5 | `ferrisma-libjxl` | 1.94 | BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception) | 970,642 | JPEG XL port |
-| 6 | `ferrisma-libaom` | 1.99 | BSD-2-Clause AND BSD-3-Clause AND MIT | 5,000,931 | AVIF encoder and selectable reference decoder |
-| 7 | `ferrisma-dav1d-kernels` | 1.99 | BSD-2-Clause | 37,916 | SIMD kernels for dav1d |
-| 8 | `ferrisma-dav1d` | 1.99 | BSD-2-Clause | 3,157,348 | Default AVIF decoder |
-| 9 | `ferrisma-libwebp` | 1.95 | BSD-3-Clause | 819,123 | WebP port |
-| 10 | `ferrisma-libavif-sharpyuv` | 1.95 | BSD-3-Clause | 22,828 | SharpYUV ABI for libavif |
-| 11 | `ferrisma-libavif` | 1.99 | BSD-2-Clause AND BSD-3-Clause | 4,852,257 | libavif port |
-| 12 | `ferrisma-avif-read` | 1.99 | MIT OR Apache-2.0 | 18,504 | `avif-read` bridge |
-| 13 | `ferrisma-avif-write` | 1.99 | MIT OR Apache-2.0 | 24,136 | `avif-write` bridge |
-| 14 | `ferrisma-jxl-decoder` | 1.99 | MIT OR Apache-2.0 | 24,272 | `jpeg-xl-read` bridge |
-| 15 | `ferrisma-jxl-encoder` | 1.99 | MIT OR Apache-2.0 | 23,023 | `jpeg-xl-write` bridge |
-| 16 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
+| 4 | `ferrisma-png` | 1.99 | MIT OR Apache-2.0 | *(new in 0.4.0)* | Still PNG decoder and encoder (ADR-0050) |
+| 5 | `ferrisma-libjpeg-turbo` | 1.93 | IJG AND Zlib | 327,050 | JPEG port |
+| 6 | `ferrisma-jpeg-enc` | 1.99 | MIT OR Apache-2.0 | *(new in 0.4.0)* | Pure-Rust JPEG encoder (ADR-0053) |
+| 7 | `ferrisma-libjxl` | 1.94 | BSD-3-Clause AND MIT AND (Apache-2.0 WITH LLVM-exception) | 970,642 | JPEG XL port |
+| 8 | `ferrisma-libaom` | 1.99 | BSD-2-Clause AND BSD-3-Clause AND MIT | 5,000,931 | AVIF encoder and selectable reference decoder |
+| 9 | `ferrisma-dav1d-kernels` | 1.99 | BSD-2-Clause | 37,916 | SIMD kernels for dav1d |
+| 10 | `ferrisma-dav1d` | 1.99 | BSD-2-Clause | 3,157,348 | Default AVIF decoder |
+| 11 | `ferrisma-libwebp` | 1.95 | BSD-3-Clause | 819,123 | WebP port |
+| 12 | `ferrisma-libavif-sharpyuv` | 1.95 | BSD-3-Clause | 22,828 | SharpYUV ABI for libavif |
+| 13 | `ferrisma-libavif` | 1.99 | BSD-2-Clause AND BSD-3-Clause | 4,852,257 | libavif port |
+| 14 | `ferrisma-avif-read` | 1.99 | MIT OR Apache-2.0 | 18,504 | `avif-read` bridge |
+| 15 | `ferrisma-avif-write` | 1.99 | MIT OR Apache-2.0 | 24,136 | `avif-write` bridge |
+| 16 | `ferrisma-jxl-decoder` | 1.99 | MIT OR Apache-2.0 | 24,272 | `jpeg-xl-read` bridge |
+| 17 | `ferrisma-jxl-encoder` | 1.99 | MIT OR Apache-2.0 | 23,023 | `jpeg-xl-write` bridge |
+| 18 | `ferrisma` | 1.99 | MIT OR Apache-2.0 | 372,947 | Engine, facade, and CLI |
 
 All published packages build with stable Rust. Their licenses and vendored
 notices are recorded in the [license audit](license-audit.md). All four
@@ -120,7 +152,7 @@ internal C symbols with `ferrisma_` by default, avoiding duplicate-symbol
 collisions and extra `staticlib`/`cdylib` link artifacts in downstream consumer
 builds; unprefixed C ABI exports remain available behind the non-default `c-abi`
 feature for C oracle and fuzzer harnesses (#497). The compatibility
-adapter `ferrisma-avif-adapter`, the tooling `ferrisma-xtask` and
+adapter `ferrisma-avif-adapter`, the test helper `ferrisma-testkit`, the tooling `ferrisma-xtask` and
 `ferrisma-unsafe-ratchet`, and the WebP and JPEG XL upstream test harness
 crates `ferrisma-libwebp-abi` and `ferrisma-libjxl-abi` are internal workspace
 members with `publish = false`.
@@ -380,11 +412,12 @@ only for opaque storage types passed back to `libc` functions
 
 ### 5. Versions
 
-The workspace uses one shared version (currently `0.2.0`; originally `0.1.0`)
+The workspace uses one shared version (currently `0.4.0`; originally `0.1.0`)
 under the shared-version policy (owner decision O3, 2026-11-15). `ferrisma`
-requires `ferrisma-kernels` and all four internal bridges (`ferrisma-avif-read`,
-`ferrisma-avif-write`, `ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`) at the
-exact shared version (`=0.2.0`, preserved across Release Please bumps by
+requires `ferrisma-kernels`, `ferrisma-png`, `ferrisma-jpeg-enc`, and all four
+internal bridges (`ferrisma-avif-read`, `ferrisma-avif-write`,
+`ferrisma-jxl-decoder`, `ferrisma-jxl-encoder`) at the exact shared version
+(`=0.4.0`, preserved across Release Please bumps by
 [`scripts/release/preserve-exact-pins.mjs`](../scripts/release/preserve-exact-pins.mjs));
 the standalone codec ports stay caret requirements. See configuration A of
 [release automation](release-automation.md).
@@ -511,15 +544,17 @@ toolchain.
 3. Generate and review the [target-specific license bundles](license-audit.md#target-specific-distribution-evidence).
    Keep their source identities with the release artifacts.
 4. Rehearse packaging the dependency chain and building the CLI from those
-   archives. The initial-release script is fixed to 0.1.0 and can rehearse that
-   version. Rehearse Release Please separately before activating it.
+   archives. `scripts/publish-initial-crates.py` defaults to the workspace's
+   current `ferrisma` version (or an explicit `--version <version>`) and
+   verifies the full 18-crate publish chain. Rehearse Release Please separately
+   before changing its configuration or action pin.
 
    ```sh
    python3 scripts/publish-initial-crates.py --dry-run
    ```
 
 5. After publication, verify the CLI install outside the checkout for the
-   released version (for example `0.2.0`). Also run
+   released version (for example `0.4.0`). Also run
    `examples/consumer.rs --self-check` in an external project with
    `ferrisma = "=<version>"`, features `jpeg-read,webp-read,webp-write`, and
    the two fixtures it includes. Exercise AVIF from an external project with

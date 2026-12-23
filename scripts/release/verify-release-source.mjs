@@ -16,8 +16,8 @@ export const PUBLISHED_CRATES = [
   "ferrisma-sharpyuv",
   "ferrisma-kernels",
   "ferrisma-png",
-  "ferrisma-jpeg-enc",
   "ferrisma-libjpeg-turbo",
+  "ferrisma-jpeg-enc",
   "ferrisma-libjxl",
   "ferrisma-libaom",
   "ferrisma-dav1d-kernels",
@@ -67,6 +67,51 @@ export function verifyGitHubRelease(tag, release) {
   }
 }
 
+/**
+ * Verify that `publishOrder` has no duplicates and is a valid topological
+ * order for every workspace `path` dependency that crates.io resolves when
+ * publishing each crate — including normal, build, and versioned
+ * `dev-dependencies`.
+ *
+ * In `cargo metadata --format-version 1`, Cargo emits `req === "*"` when a
+ * path dependency omits `version`. For `kind === "dev"`, Cargo strips
+ * path-only entries without a version during packaging, so `dep.kind === "dev"
+ * && dep.req === "*"` is skipped (crates.io separately rejects an explicit
+ * wildcard `version = "*"`). Normal and build `path` dependencies are never
+ * skipped, even when `req === "*"`. Registry-only dependencies (`!dep.path`),
+ * such as a renamed dev-dependency pinned to an already-published version of
+ * the same crate, are ignored because they resolve against existing crates.io
+ * versions rather than the release being uploaded.
+ */
+export function verifyPublishOrder(packages, publishOrder = PUBLISHED_CRATES) {
+  const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
+  const earlier = new Set();
+
+  for (const name of publishOrder) {
+    if (earlier.has(name)) {
+      throw new Error(`duplicate crate ${name} in publish order`);
+    }
+    const pkg = byName.get(name);
+    if (!pkg) {
+      throw new Error(`missing expected publishable package ${name}`);
+    }
+    if (!Array.isArray(pkg.dependencies)) {
+      throw new Error(`package ${name} metadata is missing dependencies list`);
+    }
+    for (const dep of pkg.dependencies) {
+      if (!dep.path) continue;
+      if (dep.kind === "dev" && dep.req === "*") continue;
+      if (!earlier.has(dep.name)) {
+        const kindLabel = dep.kind ?? "normal";
+        throw new Error(
+          `publish order violation: ${name} has ${kindLabel} dependency on ${dep.name} (${dep.req ?? "*"}), which must appear earlier in PUBLISHED_CRATES`,
+        );
+      }
+    }
+    earlier.add(name);
+  }
+}
+
 export function verifyWorkspaceMetadata(metadata, expectedVersion) {
   const packages = metadata?.packages ?? [];
   const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
@@ -102,6 +147,8 @@ export function verifyWorkspaceMetadata(metadata, expectedVersion) {
       throw new Error(`${name} has publish=${JSON.stringify(pkg.publish)}, expected ["crates-io"]`);
     }
   }
+
+  verifyPublishOrder(packages, PUBLISHED_CRATES);
 }
 
 export function verifyExactPins(rootCargoToml, expectedVersion) {
