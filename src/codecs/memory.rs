@@ -178,7 +178,7 @@ pub(crate) struct EncoderMemoryContext<'a> {
     /// Resolved encoder thread count.
     pub(crate) encoder_threads: usize,
     /// Measured codec-internal working bytes for built-in JPEG XL (computed by
-    /// `JxlSink` from its `PeakModel` plus parallel lossy tile scratch).
+    /// `JxlSink` from its `PeakModel` plus the scratch of parallel workers).
     pub(crate) jxl_codec_internal_bytes: Option<usize>,
 }
 

@@ -1390,10 +1390,12 @@ impl TransformOptions {
         ///   same for every count, and [`ProcessingReport::encoder_threads`]
         ///   says 2. (Until 2026-12-03 WebP output required
         ///   [`Threads::ONE`].)
-        /// - JPEG XL: the encoder can analyze lossy tiles concurrently, up
-        ///   to the number of tiles available in one frame or streaming DC
-        ///   group. Lossless output and single-tile images use one thread.
-        ///   The thread count does not affect the encoded bytes.
+        /// - JPEG XL: the encoder works on tiles and groups concurrently.
+        ///   Lossy output uses at most one thread per 64x64 tile and
+        ///   lossless output (since 2026-12-23) one per 256x256 group of
+        ///   the image or its largest streaming DC group; a smaller image
+        ///   uses one thread. The thread count does not affect the encoded
+        ///   bytes.
         encoder_threads, with_encoder_threads: Threads
     );
     setting!(
