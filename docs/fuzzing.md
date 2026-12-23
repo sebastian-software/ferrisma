@@ -833,6 +833,31 @@ and `brotli_stream_api` directly instead), and suites that read files
 (`skcms_parser`, among others) need `-Zmiri-disable-isolation`; the other
 integration suites were not tried.
 
+### Miri on the AVIF reader's plane views, 2026-12-23
+
+dav1d and libavif allocate planes without zeroing them, so the stride padding
+between rows is uninitialized and no `&[u8]` or `&[u16]` may cover it. One
+synthetic test (8 and 10 bits, 4:4:4, 4:2:2, and 4:2:0, with alpha) checks
+`YuvPlane` and the RGB conversion against such planes. It passes with the scalar
+and the AVX2 kernels:
+
+```sh
+export MIRIFLAGS=-Zmiri-recursive-validation
+cargo miri test --target x86_64-unknown-linux-gnu -p ferrisma-avif-read --lib \
+  uninitialized_stride_padding_is_never_read
+RUSTFLAGS=-Ctarget-feature=+avx2,+fma \
+  cargo miri test --target x86_64-unknown-linux-gnu -p ferrisma-avif-read --lib \
+  uninitialized_stride_padding_is_never_read
+```
+
+The flag is required: without it, Miri does not look at the bytes behind a
+reference. With the former plane view, one `&[u8]` over all rows, the same command
+reports uninitialized memory at the first padding byte. The NEON kernels cannot
+run, because Miri does not support `vminnmq_f32`. The test skips its comparison
+with the port under Miri: `avifReformatAlpha` advances its row pointers past the
+end of the buffers after the last pixel, as the C original does, and Miri rejects
+that. This run is local and not part of CI.
+
 ### Sanitizers and what has not run
 
 The port's tests run under ThreadSanitizer in the nightly tier (`tsan` in

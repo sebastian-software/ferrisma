@@ -20,7 +20,7 @@
 //! decoder request, cancellation and the zero-full-frame contract are the
 //! same as in the reference.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ferrisma_kernels::{KernelError, Kernels, Taps};
@@ -48,7 +48,7 @@ use crate::working_color::{
 /// Pixels processed per stack-buffered chunk in `linearize_row` and
 /// `quantize_row_deep` (64 * 3 = 192 `f32` = 768 bytes, L1-resident with zero
 /// heap allocation).
-const TRANSFER_CHUNK_PIXELS: usize = 64;
+pub(crate) const TRANSFER_CHUNK_PIXELS: usize = 64;
 
 /// Stack chunk size for vertical tap row slices passed to
 /// `Kernels::vertical_rgba` / `Kernels::vertical_rgba_add` with zero heap
@@ -101,7 +101,7 @@ fn refine_srgb_channel(raw: f32, value: f64, alpha: f64) -> f32 {
 /// inside the tie band (plus subnormals) enter `refine_srgb_channel`, which
 /// also skips re-decoding extended-range (`|raw| > 1.0`) channels.
 #[inline]
-fn narrow_srgb_channel(raw: f32, decoded: f64, alpha: f64) -> f32 {
+pub(crate) fn narrow_srgb_channel(raw: f32, decoded: f64, alpha: f64) -> f32 {
     let value = decoded * alpha;
     let bits = value.to_bits();
     #[allow(clippy::cast_possible_truncation)]
@@ -388,6 +388,145 @@ impl Tables {
 pub(crate) fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
     TABLES.get_or_init(Tables::build)
+}
+
+/// `decode_srgb(f64::from(code as f32 / 65535.0))` rounded to `f32`, for every
+/// 16-bit code. Rows of integer sources deeper than 8 bits hold only such
+/// values, whatever the source depth: the AVIF reader converts 10- and 12-bit
+/// YUV to 16-bit RGB, so the matrix can hit any of the 65,536 codes and a
+/// 1,024- or 4,096-entry table would round them.
+pub(crate) type Unorm16Table = [f32; 65_536];
+
+/// A [`Unorm16Table`] that is built at most once, on first use.
+pub(crate) struct Unorm16Cache {
+    table: OnceLock<Box<Unorm16Table>>,
+    /// Held while building, so that concurrent first uses wait for one table
+    /// instead of each building their own.
+    /// (`OnceLock::get_or_try_init` is not stable.)
+    building: Mutex<()>,
+}
+
+impl Unorm16Cache {
+    pub(crate) const fn new() -> Self {
+        Self {
+            table: OnceLock::new(),
+            building: Mutex::new(()),
+        }
+    }
+
+    /// The table, from `build` if there is none yet. After an error the cache
+    /// stays empty and the next call builds again.
+    pub(crate) fn get_or_try_build(
+        &self,
+        build: impl FnOnce() -> Result<Box<Unorm16Table>, Error>,
+    ) -> Result<&Unorm16Table, Error> {
+        if let Some(table) = self.table.get() {
+            return Ok(table);
+        }
+        // The lock guards no data, so a panic in another build left nothing
+        // behind.
+        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(table) = self.table.get() {
+            return Ok(table);
+        }
+        let table = build()?;
+        Ok(self.table.get_or_init(|| table))
+    }
+}
+
+/// The process-wide table (256 KiB).
+fn unorm16_table(kernels: &Kernels) -> Result<&'static Unorm16Table, Error> {
+    static CACHE: Unorm16Cache = Unorm16Cache::new();
+    CACHE.get_or_try_build(|| build_srgb_u16_lut(kernels))
+}
+
+/// Build the table through the same kernel and narrowing it replaces, so that
+/// it equals both the direct path and the `f64` reference at every ISA level.
+/// Allocates the table itself, fallibly, and 3 KiB of stack.
+pub(crate) fn build_srgb_u16_lut(kernels: &Kernels) -> Result<Box<Unorm16Table>, Error> {
+    const CHUNK: u16 = 256;
+    let mut linear = try_vec(1 << 16)?;
+    let mut encoded = [0.0_f32; CHUNK as usize];
+    let mut decoded = [0.0_f64; CHUNK as usize];
+    for chunk in 0..=u16::MAX / CHUNK {
+        for (code, encoded) in (chunk * CHUNK..=u16::MAX).zip(&mut encoded) {
+            *encoded = unorm16(code);
+        }
+        kernels
+            .srgb_to_linear(&encoded, &mut decoded)
+            .map_err(kernel_error)?;
+        linear.extend(
+            encoded
+                .iter()
+                .zip(&decoded)
+                .map(|(&raw, &decoded)| narrow_srgb_channel(raw, decoded, 1.0)),
+        );
+    }
+    // One entry per `u16`, so the length always matches.
+    linear.try_into().map_err(|_| Error::PlanInvariant)
+}
+
+/// The encoded sample of a 16-bit code, as the readers normalize it.
+#[inline]
+fn unorm16(code: u16) -> f32 {
+    f32::from(code) / 65_535.0
+}
+
+/// Find the 16-bit code of every finite sample. Returns `false` unless each
+/// sample has exactly the bits of [`unorm16`] of its code, so negative zero and
+/// samples outside `[0, 1]` never qualify.
+#[inline]
+fn unorm16_codes(encoded: &[f32], codes: &mut [u16]) -> bool {
+    let mut difference = 0_u32;
+    for (&sample, code) in encoded.iter().zip(codes.iter_mut()) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            *code = (sample * 65_535.0 + 0.5) as i32 as u16;
+        }
+        difference |= unorm16(*code).to_bits() ^ sample.to_bits();
+    }
+    difference == 0
+}
+
+/// Looks up opaque sRGB chunks of one row in [`Unorm16Table`].
+struct Unorm16Row {
+    codes: [u16; TRANSFER_CHUNK_PIXELS * 3],
+    /// Cleared by the first chunk that is not made of 16-bit codes: a row of
+    /// arbitrary floats (JPEG XL) then pays for one failed check only, and
+    /// never builds the table. Display P3 starts cleared because its matrix
+    /// needs the `f64` samples.
+    active: bool,
+}
+
+impl Unorm16Row {
+    fn new(primaries: Primaries) -> Self {
+        Self {
+            codes: [0; TRANSFER_CHUNK_PIXELS * 3],
+            active: primaries == Primaries::Srgb,
+        }
+    }
+
+    /// Write the linear pixels of `encoded` RGB with `fourth` as their last
+    /// value, or return `false` without writing.
+    fn linearize(
+        &mut self,
+        encoded: &[f32],
+        fourth: f32,
+        kernels: &Kernels,
+        out: &mut [[f32; 4]],
+    ) -> Result<bool, Error> {
+        let codes = &mut self.codes[..encoded.len()];
+        self.active = self.active && unorm16_codes(encoded, codes);
+        if !self.active {
+            return Ok(false);
+        }
+        let table = unorm16_table(kernels)?;
+        for (code, linear) in codes.as_chunks::<3>().0.iter().zip(out) {
+            let [red, green, blue] = code.map(|code| table[usize::from(code)]);
+            *linear = [red, green, blue, fourth];
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -835,6 +974,7 @@ fn linearize_f32_rgb_row(
     }
     let has_extended = peak > 0x3F80_0000;
     let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+    let mut unorm16_row = Unorm16Row::new(primaries);
     let in_pixels = samples.as_chunks::<3>().0;
     let out_pixels = out.as_chunks_mut::<4>().0;
     for (chunk_in, chunk_out) in in_pixels
@@ -848,6 +988,9 @@ fn linearize_f32_rgb_row(
                     .any(|p| p[0] == 0.0 && p[1] == 0.0 && p[2] != 0.0))
         {
             linearize_p3_direct_chunk_rgb(chunk_in, kernels, &mut linear_buf, chunk_out)?;
+            continue;
+        }
+        if unorm16_row.linearize(chunk_in.as_flattened(), 0.0, kernels, chunk_out)? {
             continue;
         }
         let rgb_len = chunk_in.len() * 3;
@@ -892,6 +1035,7 @@ fn linearize_f32_rgba_row(
 ) -> Result<(), Error> {
     let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
     let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+    let mut unorm16_row = Unorm16Row::new(primaries);
     let in_pixels = samples.as_chunks::<4>().0;
     let out_pixels = out.as_chunks_mut::<4>().0;
     let mut has_extended = false;
@@ -903,6 +1047,7 @@ fn linearize_f32_rgba_row(
         let mut peak_rgb = 0_u32;
         let mut or_bits = 0_u32;
         let mut has_blue_only = false;
+        let mut opaque = true;
         for (i, pixel) in chunk_in.iter().enumerate() {
             let alpha = pixel[3];
             if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
@@ -918,6 +1063,7 @@ fn linearize_f32_rgba_row(
                 return Err(Error::NonFinitePixelSample);
             }
             peak_rgb = peak_rgb.max(p_peak);
+            opaque &= alpha.to_bits() == 1.0_f32.to_bits();
             or_bits |= r_bits | g_bits | b_bits | alpha.to_bits();
             has_blue_only |= pixel[0] == 0.0 && pixel[1] == 0.0 && pixel[2] != 0.0;
             encoded_buf[i * 3] = pixel[0];
@@ -939,6 +1085,11 @@ fn linearize_f32_rgba_row(
                 &mut linear_buf,
                 chunk_out,
             )?;
+            continue;
+        }
+        // Translucent pixels premultiply in `f64` before the one narrowing, which
+        // the table's `f32` values cannot reproduce.
+        if opaque && unorm16_row.linearize(&encoded_buf[..rgb_len], 1.0, kernels, chunk_out)? {
             continue;
         }
         kernels

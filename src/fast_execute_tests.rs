@@ -8,7 +8,8 @@ use crate::decoder::{
 };
 use crate::error::Error;
 use crate::fast_execute::{
-    Primaries, execute_fast, execute_fast_srgb8, linearize_row, quantize_row_deep, tables,
+    Primaries, TRANSFER_CHUNK_PIXELS, Unorm16Cache, Unorm16Table, build_srgb_u16_lut, execute_fast,
+    execute_fast_srgb8, linearize_row, narrow_srgb_channel, quantize_row_deep, tables,
 };
 use crate::geometry::{Rect, Size};
 use crate::graph::{Graph, NodeId};
@@ -17,10 +18,12 @@ use crate::output_depth::{OutputRow, max_code};
 use crate::quality::{Filter, taps};
 use crate::quality_execute::{execute_quality, execute_quality_srgb8};
 use crate::working_color::{
-    decode_straight_to_premultiplied_linear_srgb, decode_to_linear_srgb, encode_linear_srgb,
-    encode_linear_srgb8,
+    decode_srgb, decode_straight_to_premultiplied_linear_srgb, decode_to_linear_srgb,
+    encode_linear_srgb, encode_linear_srgb8,
 };
 use ferrisma_kernels::{IsaLevel, Kernels, Taps};
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SRGB: [u8; 4] = [1, 13, 0, 1];
 const P3: [u8; 4] = [12, 13, 0, 1];
@@ -1533,7 +1536,7 @@ fn parallel_pipeline_is_identical_at_deeper_depths() {
 fn the_encoder_is_one_function_for_every_depth() {
     for code in 0..=255_u16 {
         let encoded = f64::from(code) / 255.0;
-        let linear = crate::working_color::decode_srgb(encoded);
+        let linear = decode_srgb(encoded);
         assert_eq!(encode_linear_srgb(linear, 255).unwrap(), code);
         assert_eq!(u16::from(encode_linear_srgb8(linear).unwrap()), code);
     }
@@ -2500,6 +2503,200 @@ fn assert_linearize_srgb_bit_exact<const C: usize>(row: &[f32], kernels: &Kernel
         );
     }
     expected
+}
+
+/// Every entry of the table each ISA level builds, against the `f64` reference
+/// and against the path the table replaces. Rows cannot show this: they share
+/// one process-wide table, built by whichever level came first.
+#[test]
+fn every_level_builds_the_exact_srgb_u16_lut() {
+    let encoded: Vec<f32> = (0..=u16::MAX)
+        .map(|code| f32::from(code) / 65_535.0)
+        .collect();
+    #[allow(clippy::cast_possible_truncation)]
+    let reference: Vec<u32> = encoded
+        .iter()
+        .map(|&raw| (decode_srgb(f64::from(raw)) as f32).to_bits())
+        .collect();
+    for kernels in Kernels::available() {
+        let table = build_srgb_u16_lut(&kernels).unwrap();
+        let mut direct = Vec::with_capacity(table.len());
+        // The chunk length of `linearize_row`.
+        for raw in encoded.chunks(TRANSFER_CHUNK_PIXELS * 3) {
+            let mut decoded = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+            let decoded = &mut decoded[..raw.len()];
+            kernels.srgb_to_linear(raw, decoded).unwrap();
+            direct.extend(
+                raw.iter()
+                    .zip(decoded)
+                    .map(|(&raw, decoded)| narrow_srgb_channel(raw, *decoded, 1.0).to_bits()),
+            );
+        }
+        assert_eq!((table.len(), direct.len()), (65_536, 65_536));
+        for (code, entry) in table.iter().enumerate() {
+            let level = kernels.level();
+            assert_eq!(entry.to_bits(), reference[code], "{level} code {code}");
+            assert_eq!(entry.to_bits(), direct[code], "{level} code {code} direct");
+        }
+    }
+}
+
+/// Workers that need the table at the same time on a cold cache build it once
+/// and share it.
+#[test]
+fn concurrent_first_use_builds_one_table() {
+    const WORKERS: usize = 8;
+    let kernels = Kernels::best();
+    let cache = Unorm16Cache::new();
+    let builds = AtomicUsize::new(0);
+    let start = Barrier::new(WORKERS);
+    let tables: Vec<&Unorm16Table> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    cache.get_or_try_build(|| {
+                        builds.fetch_add(1, Ordering::SeqCst);
+                        // Every other worker finds the cache empty meanwhile.
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        build_srgb_u16_lut(&kernels)
+                    })
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap().unwrap())
+            .collect()
+    });
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    assert!(tables.iter().all(|table| std::ptr::eq(*table, tables[0])));
+    let direct = build_srgb_u16_lut(&kernels).unwrap();
+    for (shared, direct) in tables[0].iter().zip(direct.iter()) {
+        assert_eq!(shared.to_bits(), direct.to_bits());
+    }
+}
+
+/// A failed build is reported, not cached, and a panicking one does not block
+/// later builds.
+#[test]
+fn a_failed_table_build_can_be_retried() {
+    let kernels = Kernels::best();
+    let cache = Unorm16Cache::new();
+    assert_eq!(
+        cache.get_or_try_build(|| Err(Error::AllocationFailed)),
+        Err(Error::AllocationFailed)
+    );
+    std::thread::scope(|scope| {
+        let panicking = scope.spawn(|| cache.get_or_try_build(|| panic!("expected by the test")));
+        assert!(panicking.join().is_err());
+    });
+    let table = cache
+        .get_or_try_build(|| build_srgb_u16_lut(&kernels))
+        .unwrap();
+    assert_eq!((table[0], table[65_535]), (0.0, 1.0));
+    let again = cache.get_or_try_build(|| Err(Error::AllocationFailed));
+    assert!(std::ptr::eq(again.unwrap(), table));
+}
+
+/// Every 16-bit code, in both layouts and at every ISA level, linearizes through
+/// the table to exactly the `f64` reference. The 10- and 12-bit gray codes that
+/// libavif scales to 16 bits are a subset of these.
+#[test]
+fn unorm16_rows_match_the_reference_for_every_code() {
+    let mut rgb: Vec<f32> = (0..=u16::MAX)
+        .map(|code| f32::from(code) / 65_535.0)
+        .collect();
+    // Complete the last pixel, and leave a partial last chunk.
+    rgb.extend([1.0, 0.0]);
+    let rgba: Vec<f32> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 1.0])
+        .collect();
+    assert_eq!(rgb.len(), 65_538);
+    for kernels in Kernels::available() {
+        assert_linearize_srgb_bit_exact::<3>(&rgb, &kernels);
+        assert_linearize_srgb_bit_exact::<4>(&rgba, &kernels);
+    }
+}
+
+/// Rows that mix 16-bit codes with samples the table must not round: neighbors
+/// of a code by one ULP, negative zero, extended range, 10-bit fractions, and
+/// translucent pixels, at every position relative to the 64-pixel chunks.
+#[test]
+fn rows_off_the_unorm16_grid_match_the_reference() {
+    let code = |value: usize| f32::from(u16::try_from(value * 7919 % 65_536).unwrap()) / 65_535.0;
+    let on_grid = f32::from(30_000_u16) / 65_535.0;
+    let odd_samples = [
+        f32::from_bits(on_grid.to_bits() + 1),
+        f32::from_bits(on_grid.to_bits() - 1),
+        -0.0,
+        -0.25,
+        1.0 + f32::EPSILON,
+        1.5,
+        f32::MIN_POSITIVE,
+        513.0 / 1_023.0,
+        2_049.0 / 4_095.0,
+    ];
+    let pixels = 200;
+    for kernels in Kernels::available() {
+        for odd in odd_samples {
+            for at in [0, 63, 64, 130, 199] {
+                let mut rgb: Vec<f32> = (0..pixels * 3).map(code).collect();
+                rgb[at * 3 + 1] = odd;
+                assert_linearize_srgb_bit_exact::<3>(&rgb, &kernels);
+                let mut rgba: Vec<f32> = (0..pixels * 4)
+                    .map(|i| if i % 4 == 3 { 1.0 } else { code(i) })
+                    .collect();
+                rgba[at * 4 + 1] = odd;
+                assert_linearize_srgb_bit_exact::<4>(&rgba, &kernels);
+                rgba[(pixels - 1 - at) * 4 + 3] = 0.5;
+                assert_linearize_srgb_bit_exact::<4>(&rgba, &kernels);
+            }
+        }
+    }
+}
+
+/// The table is exact for sRGB only: Display P3 rows of 16-bit codes keep the
+/// `f64` matrix path, and non-finite samples are still refused.
+#[test]
+fn unorm16_table_leaves_other_rows_alone() {
+    let kernels = Kernels::best();
+    let row: Vec<f32> = (0..600_u16)
+        .map(|i| f32::from(i * 109) / 65_535.0)
+        .collect();
+    let p3 = [[0.0_f32; 3]; 3];
+    let mut out = vec![0.0_f32; 800];
+    linearize_row::<3>(
+        DecodedRow::F32(&row),
+        Primaries::DisplayP3,
+        &p3,
+        &kernels,
+        &mut out,
+    )
+    .unwrap();
+    for (pixel, linear) in row.as_chunks::<3>().0.iter().zip(out.as_chunks::<4>().0) {
+        let expected = decode_to_linear_srgb(&ColorEncoding::Cicp(P3), pixel.map(f64::from));
+        #[allow(clippy::cast_possible_truncation)]
+        let expected = expected.unwrap().rgb.map(|value| value as f32);
+        assert_eq!(linear[..3], expected);
+    }
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut row = row.clone();
+        row[500] = bad;
+        assert_eq!(
+            linearize_row::<3>(
+                DecodedRow::F32(&row),
+                Primaries::Srgb,
+                &p3,
+                &kernels,
+                &mut out
+            ),
+            Err(Error::NonFinitePixelSample)
+        );
+    }
 }
 
 /// Regression for PR #292 round-4 finding 2: when a polynomial-decoded

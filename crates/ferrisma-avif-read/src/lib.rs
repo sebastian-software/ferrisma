@@ -12,7 +12,10 @@
 use avif::{avif as api, read, reformat};
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
+
+mod rgb;
 
 const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
 
@@ -149,31 +152,46 @@ fn chroma_sample_position_from_raw(raw: read::avifChromaSamplePosition) -> Chrom
 /// Borrowed byte-strided plane of a decoded AVIF `avifImage`.
 ///
 /// For 8-bit images each sample is 1 byte (`u8`). For 10-bit and 12-bit images
-/// each sample is 2 bytes (`u16` in host byte order). Trailing stride padding
-/// after the active samples of the last row is excluded so the slice never
-/// reads past the decoded buffer.
+/// each sample is 2 bytes (`u16` in host byte order).
+///
+/// Only the active samples of each row are readable. The stride padding between
+/// rows is memory the decoder allocated without initializing it, so no `&[u8]`
+/// may cover it. The fields are private because [`YuvPlane::row_slice`] relies
+/// on them: only `build_yuv_plane` creates a plane.
 #[derive(Clone, Copy, Debug)]
 pub struct YuvPlane<'a> {
-    pub bytes: &'a [u8],
-    pub width: u32,
-    pub height: u32,
-    pub row_bytes: usize,
-    pub sample_bytes: usize,
+    /// From the first sample to the last active sample. The first
+    /// `width * sample_bytes` bytes of every `row_bytes` are initialized.
+    bytes: &'a [MaybeUninit<u8>],
+    width: u32,
+    height: u32,
+    row_bytes: usize,
+    sample_bytes: usize,
 }
 
 impl<'a> YuvPlane<'a> {
+    /// Samples per row.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Number of rows.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Bytes per sample: `1` for 8-bit planes, `2` for deeper ones.
+    #[must_use]
+    pub const fn sample_bytes(&self) -> usize {
+        self.sample_bytes
+    }
+
     /// Active sample bytes for row `y` (excluding stride padding).
     #[must_use]
     pub fn row(&self, y: u32) -> Option<&'a [u8]> {
-        if y >= self.height {
-            return None;
-        }
-        let start = usize::try_from(y).ok()?.checked_mul(self.row_bytes)?;
-        let active = usize::try_from(self.width)
-            .ok()?
-            .checked_mul(self.sample_bytes)?;
-        let end = start.checked_add(active)?;
-        self.bytes.get(start..end)
+        self.row_slice(y, 0, self.width)
     }
 
     /// Active sample bytes for row `y`, starting at column `x` for `width`
@@ -190,7 +208,11 @@ impl<'a> YuvPlane<'a> {
             .checked_mul(self.sample_bytes)?;
         let start = row_start.checked_add(col_offset)?;
         let end = start.checked_add(span)?;
-        self.bytes.get(start..end)
+        let active = self.bytes.get(start..end)?;
+        // SAFETY: the range starts in row `y < height` and ends at or before
+        // column `width`, so it holds active samples only, which
+        // `build_yuv_plane`'s caller guaranteed to be initialized.
+        Some(unsafe { active.assume_init_ref() })
     }
 }
 
@@ -799,10 +821,12 @@ impl<'a> Decoder<'a> {
 
     /// Run the decode with up to `threads` threads (clamped to 1..=64).
     ///
-    /// libavif's YUV-to-RGB conversion splits the frame into up to `threads`
-    /// row jobs (libavif caps it at eight and keeps one job where a job would
-    /// depend on its neighbor's rows). Each job owns disjoint output rows, so
-    /// the samples do not depend on the count. This holds for both [`Codec`]s.
+    /// The YUV-to-RGB conversion splits the frame into up to `threads` row
+    /// jobs, at most eight, both in the SIMD kernels (which use fewer for small
+    /// images) and in libavif's own converter (which keeps one job where a job
+    /// would depend on its neighbor's rows). Each job owns disjoint output
+    /// rows, so the samples do not depend on the count. This holds for both
+    /// [`Codec`]s.
     ///
     /// With [`Codec::Dav1d`] the AV1 decode runs on `threads` threads too:
     /// libavif's `maxThreads`, which its dav1d glue passes as `n_threads`
@@ -912,35 +936,59 @@ impl<'a> Decoder<'a> {
         ReadError::Unsupported
     }
 
-    fn rgb(
+    /// Decode and convert to interleaved samples of `T`'s depth: with the
+    /// bit-identical SIMD kernels where they apply (`rgb::ColorPlanes`),
+    /// otherwise with the port's `avifImageYUVToRGB`.
+    fn rgb<T: rgb::Sample>(
         &mut self,
-        pixels: *mut u8,
-        row_bytes: u32,
+        pixels: &mut [T],
         width: u32,
         height: u32,
-        depth: u32,
         samples: Samples,
     ) -> Result<(), ReadError> {
-        let image = self.next_image()?;
+        let row_samples = usize::try_from(width)
+            .ok()
+            .and_then(|n| n.checked_mul(samples.channels()))
+            .ok_or(ReadError::OutputSize)?;
+        let row_bytes = row_samples
+            .checked_mul(size_of::<T>())
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(ReadError::OutputSize)?;
+        if Some(pixels.len()) != row_samples.checked_mul(height as usize) {
+            return Err(ReadError::OutputSize);
+        }
+        let image: *mut reformat::avifImage = self.next_image()?.cast();
         // SAFETY: Both modules reproduce the same repr(C) libavif image ABI.
-        // `pixels` points to a caller-owned buffer with `row_bytes * height`
-        // initialized writable bytes. The decoder outlives the conversion.
+        // The decoder owns the non-null decoded image, whose planes stay valid
+        // and unmodified while `self` is borrowed here.
+        let planes = unsafe {
+            let decoded = &*image;
+            if decoded.width != width || decoded.height != height {
+                return Err(ReadError::OutputSize);
+            }
+            rgb::ColorPlanes::<T>::new(decoded, samples)
+        };
+        if let Some(planes) = planes
+            && planes.convert(pixels, self.threads)?
+        {
+            return Ok(());
+        }
+        // SAFETY: `image` is as above. `pixels` is a caller-owned buffer with
+        // `row_bytes * height` initialized writable bytes, checked above, and
+        // the decoder outlives the conversion.
         unsafe {
             let mut rgb: reformat::avifRGBImage = std::mem::zeroed();
             api::avifRGBImageSetDefaults((&raw mut rgb).cast(), image.cast());
-            if rgb.width != width || rgb.height != height {
-                return Err(ReadError::OutputSize);
-            }
-            rgb.depth = depth;
+            rgb.depth = T::RGB_DEPTH;
             rgb.format = samples.format();
             rgb.alphaPremultiplied = 0;
             rgb.chromaUpsampling = api::AVIF_CHROMA_UPSAMPLING_NEAREST;
             rgb.maxThreads = i32::try_from(self.threads).unwrap_or(1);
-            rgb.pixels = pixels;
+            rgb.pixels = pixels.as_mut_ptr().cast();
             rgb.rowBytes = row_bytes;
-            let result = reformat::avifImageYUVToRGB(image.cast(), &raw mut rgb);
+            let result = reformat::avifImageYUVToRGB(image, &raw mut rgb);
             if result != api::AVIF_RESULT_OK {
-                return Err(Self::classify_reformat_error(image.cast(), &rgb, result));
+                return Err(Self::classify_reformat_error(image, &rgb, result));
             }
         }
         Ok(())
@@ -964,26 +1012,7 @@ impl<'a> Decoder<'a> {
         height: u32,
         samples: Samples,
     ) -> Result<(), ReadError> {
-        let channels = samples.channels();
-        let row_bytes = usize::try_from(width)
-            .ok()
-            .and_then(|n| n.checked_mul(channels))
-            .ok_or(ReadError::OutputSize)?;
-        if pixels.len()
-            != row_bytes
-                .checked_mul(height as usize)
-                .ok_or(ReadError::OutputSize)?
-        {
-            return Err(ReadError::OutputSize);
-        }
-        self.rgb(
-            pixels.as_mut_ptr(),
-            u32::try_from(row_bytes).map_err(|_| ReadError::OutputSize)?,
-            width,
-            height,
-            8,
-            samples,
-        )
+        self.rgb(pixels, width, height, samples)
     }
 
     pub fn decode_u16(
@@ -1004,27 +1033,7 @@ impl<'a> Decoder<'a> {
         height: u32,
         samples: Samples,
     ) -> Result<(), ReadError> {
-        let channels = samples.channels();
-        let row_samples = usize::try_from(width)
-            .ok()
-            .and_then(|n| n.checked_mul(channels))
-            .ok_or(ReadError::OutputSize)?;
-        let row_bytes = row_samples.checked_mul(2).ok_or(ReadError::OutputSize)?;
-        if pixels.len()
-            != row_samples
-                .checked_mul(height as usize)
-                .ok_or(ReadError::OutputSize)?
-        {
-            return Err(ReadError::OutputSize);
-        }
-        self.rgb(
-            pixels.as_mut_ptr().cast(),
-            u32::try_from(row_bytes).map_err(|_| ReadError::OutputSize)?,
-            width,
-            height,
-            16,
-            samples,
-        )
+        self.rgb(pixels, width, height, samples)
     }
 
     /// Decode the primary still image and borrow its native YUV (and optional
@@ -1292,9 +1301,11 @@ unsafe fn inspect_hdr_and_unknown_properties(decoder: &read::avifDecoder) -> (bo
 /// Build a safe borrowed plane view from a decoded `avifImage` plane pointer.
 ///
 /// # Safety
-/// `ptr` (when non-null) must point to at least `(height - 1) * row_bytes +
-/// width * sample_bytes` initialized bytes that remain valid and immutable for
-/// `'a`.
+/// `ptr` (when non-null) must point into one allocation that covers
+/// `(height - 1) * row_bytes + width * sample_bytes` bytes and remains valid and
+/// immutable for `'a`. The first `width * sample_bytes` bytes of each of the
+/// `height` rows must be initialized. The padding between them need not be:
+/// dav1d and libavif allocate planes without zeroing them.
 unsafe fn build_yuv_plane<'a>(
     ptr: *mut u8,
     row_bytes: u32,
@@ -1323,9 +1334,10 @@ unsafe fn build_yuv_plane<'a>(
     if isize::try_from(span).is_err() {
         return Err(ReadError::OutputSize);
     }
-    // SAFETY: Caller guarantees `ptr` is valid for `span` initialized bytes
-    // over lifetime `'a`, and we checked `span <= isize::MAX`.
-    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast_const(), span) };
+    // SAFETY: Caller guarantees `ptr` is valid for `span` bytes over lifetime
+    // `'a`, and we checked `span <= isize::MAX`. `MaybeUninit<u8>` has the
+    // layout of `u8` and may cover the uninitialized stride padding.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr.cast_const().cast(), span) };
     Ok(YuvPlane {
         bytes,
         width,
@@ -1618,7 +1630,7 @@ mod tests {
             assert_eq!(frame.yuv_format, YuvFormat::Yuv420);
             assert_eq!(frame.chroma_sample_position, ChromaSamplePosition::Unknown);
             assert!(!frame.alpha_premultiplied);
-            assert_eq!(frame.y.sample_bytes, 2);
+            assert_eq!(frame.y.sample_bytes(), 2);
             assert_eq!(frame.y.width, info.width);
             assert_eq!(frame.y.height, info.height);
             let u = frame.u.expect("4:2:0 must expose U plane");
@@ -1644,7 +1656,7 @@ mod tests {
         let frame = decoder.decode_yuv().unwrap();
         assert_eq!(frame.depth, 8);
         assert_eq!(frame.yuv_format, YuvFormat::Yuv420);
-        assert_eq!(frame.y.sample_bytes, 1);
+        assert_eq!(frame.y.sample_bytes(), 1);
         assert_eq!(frame.y.width, info.width);
         assert_eq!(frame.y.height, info.height);
         assert!(frame.u.is_some() && frame.v.is_some());
@@ -1657,7 +1669,7 @@ mod tests {
         let frame = decoder.decode_yuv().unwrap();
         assert_eq!(frame.depth, 12);
         assert_eq!(frame.yuv_format, YuvFormat::Yuv444);
-        assert_eq!(frame.y.sample_bytes, 2);
+        assert_eq!(frame.y.sample_bytes(), 2);
         assert_eq!(frame.u.unwrap().width, frame.width);
         assert_eq!(frame.u.unwrap().height, frame.height);
 

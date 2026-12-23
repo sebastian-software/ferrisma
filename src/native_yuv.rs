@@ -824,19 +824,35 @@ fn forward_crop_passthrough(
     Ok(())
 }
 
-/// Read sample `(x, y)` from a borrowed `YuvPlane` as `f64`.
+/// The active samples of one row of a borrowed `YuvPlane`.
 #[cfg(all(feature = "avif-read", feature = "avif-write"))]
-#[inline]
-fn read_plane_sample(plane: &YuvPlane<'_>, y: u32, x: u32) -> f64 {
-    let row_start = y as usize * plane.row_bytes;
-    let offset = row_start + x as usize * plane.sample_bytes;
-    if plane.sample_bytes == 1 {
-        f64::from(plane.bytes[offset])
-    } else {
-        f64::from(u16::from_ne_bytes([
-            plane.bytes[offset],
-            plane.bytes[offset + 1],
-        ]))
+#[derive(Clone, Copy)]
+struct PlaneRow<'a> {
+    bytes: &'a [u8],
+    wide: bool,
+}
+
+#[cfg(all(feature = "avif-read", feature = "avif-write"))]
+impl<'a> PlaneRow<'a> {
+    fn new(plane: &YuvPlane<'a>, y: u32) -> Result<Self, Error> {
+        Ok(Self {
+            bytes: plane.row(y).ok_or(Error::OutOfBounds)?,
+            wide: plane.sample_bytes() == 2,
+        })
+    }
+
+    /// Sample `x` as `f64`.
+    #[inline]
+    fn sample(self, x: u32) -> f64 {
+        let x = x as usize;
+        if self.wide {
+            f64::from(u16::from_ne_bytes([
+                self.bytes[2 * x],
+                self.bytes[2 * x + 1],
+            ]))
+        } else {
+            f64::from(self.bytes[x])
+        }
     }
 }
 
@@ -875,7 +891,7 @@ fn resize_planar_yuv(
     let c_mid = f64::from(1_u32 << (depth - 1));
 
     let luma_h = SitingTapTable::build(
-        y_plane.width,
+        y_plane.width(),
         crop.x,
         crop.width,
         target_size.width,
@@ -885,7 +901,7 @@ fn resize_planar_yuv(
         filter,
     )?;
     let luma_v = SitingTapTable::build(
-        y_plane.height,
+        y_plane.height(),
         crop.y,
         crop.height,
         target_size.height,
@@ -898,7 +914,7 @@ fn resize_planar_yuv(
     let out_chroma_w = target_size.width.div_ceil(sub_x);
     let out_chroma_h = target_size.height.div_ceil(sub_y);
     let chroma_h = SitingTapTable::build(
-        u_plane.width,
+        u_plane.width(),
         crop.x,
         crop.width,
         target_size.width,
@@ -908,7 +924,7 @@ fn resize_planar_yuv(
         filter,
     )?;
     let chroma_v = SitingTapTable::build(
-        u_plane.height,
+        u_plane.height(),
         crop.y,
         crop.height,
         target_size.height,
@@ -1073,13 +1089,14 @@ fn resample_opaque_plane(
             let slot = (src_y as usize) % ring_rows;
             if tags[slot] != src_y {
                 let row_offset = slot * out_w;
+                let row = PlaneRow::new(plane, src_y)?;
                 if let Some(ref mut buf) = ring_f64 {
                     let dst = &mut buf.as_mut_slice()[row_offset..row_offset + out_w];
                     for (ox, out_slot) in dst.iter_mut().enumerate() {
                         let (h_idx, h_w) = h_taps.taps(ox);
                         let mut acc = 0.0_f64;
                         for (&sx, &w) in h_idx.iter().zip(h_w) {
-                            acc += read_plane_sample(plane, src_y, sx) * w;
+                            acc += row.sample(sx) * w;
                         }
                         *out_slot = acc;
                     }
@@ -1091,7 +1108,7 @@ fn resample_opaque_plane(
                         for (&sx, &w) in h_idx.iter().zip(h_w) {
                             #[allow(clippy::cast_possible_truncation)]
                             {
-                                acc += (read_plane_sample(plane, src_y, sx) as f32) * (w as f32);
+                                acc += (row.sample(sx) as f32) * (w as f32);
                             }
                         }
                         *out_slot = acc;
@@ -1262,13 +1279,15 @@ fn resample_luma_with_alpha(
             let slot = (src_y as usize) % ring_rows;
             if tags[slot] != src_y {
                 let row_offset = slot * row_elems;
+                let y_row = PlaneRow::new(y_plane, src_y)?;
+                let alpha_row = PlaneRow::new(alpha_plane, src_y)?;
                 for ox in 0..out_w {
                     let (h_idx, h_w) = h_taps.taps(ox);
                     let mut acc_y = 0.0_f64;
                     let mut acc_a = 0.0_f64;
                     for (&sx, &w) in h_idx.iter().zip(h_w) {
-                        let y_s = read_plane_sample(y_plane, src_y, sx);
-                        let a_s = read_plane_sample(alpha_plane, src_y, sx);
+                        let y_s = y_row.sample(sx);
+                        let a_s = alpha_row.sample(sx);
                         if a_s == 0.0 && (y_s - y_zero).abs() > 0.5 {
                             *hidden_color = true;
                         }
@@ -1355,27 +1374,24 @@ fn resample_luma_with_alpha(
     Ok(())
 }
 
-/// Average the source alpha plane over the `sub_x x sub_y` luma footprint of
-/// chroma sample `(cx, cy)`.
+/// Average the source alpha over the `sub_x x sub_y` luma footprint of chroma
+/// column `cx`. `alpha_rows` holds the one or two luma rows of the chroma row.
 #[cfg(all(feature = "avif-read", feature = "avif-write"))]
 #[inline]
 fn chroma_block_alpha(
-    alpha_plane: &YuvPlane<'_>,
+    alpha_rows: &[PlaneRow<'_>],
+    alpha_width: u32,
     cx: u32,
-    cy: u32,
     sub_x: u32,
-    sub_y: u32,
     inv_max: f64,
 ) -> f64 {
     let lx0 = cx * sub_x;
-    let ly0 = cy * sub_y;
-    let lx1 = (lx0 + sub_x).min(alpha_plane.width);
-    let ly1 = (ly0 + sub_y).min(alpha_plane.height);
+    let lx1 = (lx0 + sub_x).min(alpha_width);
     let mut sum = 0.0_f64;
     let mut count = 0_u32;
-    for ly in ly0..ly1 {
+    for row in alpha_rows {
         for lx in lx0..lx1 {
-            sum += read_plane_sample(alpha_plane, ly, lx);
+            sum += row.sample(lx);
             count += 1;
         }
     }
@@ -1459,16 +1475,32 @@ fn resample_chroma_with_alpha(
             let slot = (src_cy as usize) % ring_rows;
             if tags[slot] != src_cy {
                 let row_offset = slot * row_elems;
+                let u_row = PlaneRow::new(u_plane, src_cy)?;
+                let v_row = PlaneRow::new(v_plane, src_cy)?;
+                // Chroma is subsampled by at most two rows; the last block of an
+                // odd height has one.
+                let first = src_cy * sub_y;
+                let last = (first + sub_y - 1).min(alpha_plane.height() - 1);
+                let alpha_block = [
+                    PlaneRow::new(alpha_plane, first)?,
+                    PlaneRow::new(alpha_plane, last)?,
+                ];
+                let alpha_rows = &alpha_block[..if last > first { 2 } else { 1 }];
                 for ox in 0..out_w {
                     let (h_idx, h_w) = h_taps.taps(ox);
                     let mut acc_u = 0.0_f64;
                     let mut acc_v = 0.0_f64;
                     let mut acc_a = 0.0_f64;
                     for (&src_cx, &w) in h_idx.iter().zip(h_w) {
-                        let u_s = read_plane_sample(u_plane, src_cy, src_cx);
-                        let v_s = read_plane_sample(v_plane, src_cy, src_cx);
-                        let a_c =
-                            chroma_block_alpha(alpha_plane, src_cx, src_cy, sub_x, sub_y, inv_max);
+                        let u_s = u_row.sample(src_cx);
+                        let v_s = v_row.sample(src_cx);
+                        let a_c = chroma_block_alpha(
+                            alpha_rows,
+                            alpha_plane.width(),
+                            src_cx,
+                            sub_x,
+                            inv_max,
+                        );
                         if a_c == 0.0 && ((u_s - c_mid).abs() > 0.5 || (v_s - c_mid).abs() > 0.5) {
                             *hidden_color = true;
                         }

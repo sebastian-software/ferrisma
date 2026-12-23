@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-11
-- **Last reviewed:** 2026-12-08
+- **Last reviewed:** 2026-12-23
 - **Partially supersedes:** [0018](0018-optional-codec-and-cms-dependencies.md), the interim AVIF reader and its toolchain contract; [0024](0024-pluggable-encoders-and-libavif-rs-backend.md) and [0026](0026-codecs-in-one-repository-and-workspace.md), the AVIF reader/encoder link exclusion. [0025](0025-codec-selection-reference-conformance-and-image-scope.md)'s final selection gates remain in force.
 - **Related:** [0015](0015-typed-output-color-signals.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0019](0019-source-side-orientation.md), [0025](0025-codec-selection-reference-conformance-and-image-scope.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [issue 54](https://github.com/sebastian-software/ferrisma/issues/54)
 
@@ -343,3 +343,12 @@ an AVIF feature needs another platform.
   independent test oracle cross-checked against the retained-header metadata
   across the committed AVIF corpus. All ADR-0042 and ADR-0043 refusal kinds,
   reasons, and discarded-item reports are unchanged.
+
+- 2026-12-23 — **SIMD YUV-to-RGB conversion in the reader.** Color images with a
+  coefficient matrix and no alpha or straight alpha are converted by
+  `ferrisma-kernels`, bit-identically to `avifImageYUVToRGB` with
+  nearest-neighbor chroma. Monochrome, gray output, identity and YCgCo matrices,
+  premultiplied alpha, and builds that link libyuv keep the port's converter. A
+  worker thread that cannot be started is still `ReadError::ThreadSpawn`. The
+  conversion borrows the active samples row by row, because the stride padding of
+  decoded planes is uninitialized. See the [record](../benchmarks/libavif-yuv-rgb-2026-12-23.md).
