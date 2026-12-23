@@ -6,6 +6,10 @@ Measurement and optimization record for GitHub issue
 `ferrisma-kernels` if hot"), replacing `#167` (optional `libyuv` backend,
 closed as `wontfix` per [ADR-0025](../adr/0025-codec-selection-reference-conformance-and-image-scope.md)).
 
+> **Superseded in part (2026-12-23):** the conclusion that SIMD for `YUV->RGB` is
+> not warranted no longer holds. See
+> [libavif-yuv-rgb-2026-12-23.md](libavif-yuv-rgb-2026-12-23.md).
+
 ## Summary of findings and action taken
 
 1. **Baseline profile across ARM64 and x86-64 showed a sharp `RGB->YUV` vs `YUV->RGB` asymmetry:**
