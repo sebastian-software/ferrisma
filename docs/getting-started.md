@@ -16,9 +16,28 @@ cargo install --locked --features cli ferrisma
 ferrisma --version
 ```
 
-Rust applications can depend on the crate with the codec features they need.
-For AVIF, follow the [consumer profile requirements](publishing.md#3-consumer-profile-requirements-of-the-avif-packages-209).
-The npm package at 0.0.0 is a name reservation.
+Rust applications get all built-in formats (JPEG, PNG, WebP, AVIF, JPEG XL)
+and ICC color management out of the box with `default = ["full"]`:
+
+```sh
+# Batteries-included default: all formats + ICC
+cargo add ferrisma
+
+# Portable bundle: every format + ICC except AVIF (supports panic = "abort" on targets with 64-bit atomics)
+cargo add ferrisma --no-default-features --features portable
+
+# Minimal codec-free core (only ferrisma-kernels, #![forbid(unsafe_code)])
+cargo add ferrisma --no-default-features
+```
+
+Default builds include AVIF (`avif-read`, `avif-write`), which requires
+`panic = "unwind"` and one of the 6 supported native 64-bit targets (macOS
+ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64
+MSVC). Follow the [consumer profile requirements](publishing.md#3-consumer-profile-requirements-of-the-avif-packages-209)
+when depending on default features or AVIF. For `panic = "abort"`, unsupported
+targets, or smaller dependency trees, opt out with `default-features = false`
+and enable `portable` or individual codec features (`jpeg-read`, `webp-write`,
+etc.). The npm package at 0.0.0 is a name reservation.
 
 ## Build the CLI
 

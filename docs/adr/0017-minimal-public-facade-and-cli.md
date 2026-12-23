@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-05
-- **Last reviewed:** 2026-12-03
+- **Last reviewed:** 2026-12-23
 - **Supersedes:** The "no public fluent API or CLI as initial prerequisites" clause of [ADR-0008](0008-initial-vertical-slice.md), for M1 only
 - **Partially superseded by:** [0030](0030-still-webp-output-and-format-neutral-encoder-result.md), AVIF-only output result and feature gating
 - **Related:** [0008](0008-initial-vertical-slice.md), [0012](0012-codec-source-contract.md), [0016](0016-working-color-space-and-transform-boundaries.md), [M1 plan](https://github.com/sebastian-software/ferrisma/blob/ca3c3b721b5889edfa06906e180bc39e853771ae/docs/milestones/M1-complete-image-pipeline.md) work package 8
@@ -39,7 +39,7 @@ Currently, `pipeline` and `cli` compile without `avif-write`; a built-in
 ## Consequences
 
 + M1 can be exercised end to end by a real consumer without exposing the graph or executor.
-+ Codec and CMS features remain optional; the core crate's only unconditional dependency is the first-party `ferrisma-kernels` (ADR-0020).
++ Codec and CMS features remain individually feature-gated and opt-out (`default-features = false` keeps only `ferrisma-kernels`, ADR-0020); since 2026-12-23 all formats and ICC are enabled by default (`default = ["full"]`, ADR-0018), while the CLI binary stays behind `cli`.
 - Error kinds are deliberately coarse; finer-grained variants (for example which limit or which color signal) are a later, additive change.
 - The facade decodes one image to one AVIF output. WebP and JPEG XL output exist (ADR-0030, ADR-0039). Multi-output DAGs and streaming input are out of scope until ADR-0045 is implemented; decision 6 is replaced by ADR-0040 from 1.0.0 on.
 - EXIF, JPEG XL and AVIF orientation are applied with crops in display coordinates (ADR-0019); AVIF `clap` is still rejected with `ProcessingErrorKind::UnsupportedInput`.
@@ -106,3 +106,4 @@ A first publication is decided; a consumer needs multiple outputs or streaming i
   `processing_control` tests cover early cancellation, expiry, partial
   delivery, cancellation during finish, and batch behavior.
 - 2026-12-03 — `encoder_threads` is the most threads the encoder may run, and each built-in encoder uses what its original can (#232, [ADR-0030](0030-still-webp-output-and-format-neutral-encoder-result.md), amendment of that date): AVIF takes the count; WebP, whose encoder has a switch and not a count, runs one more thread for any count above one and `ProcessingReport::encoder_threads` states 2 (WebP output refused every count but one before); JPEG XL initially required one. Since 2026-12-04 the JPEG XL writer runs lossy tile analysis concurrently and reports the workers it started. Lossless output and single-tile lossy output use one thread ([ADR-0039](0039-jpeg-xl-output-through-the-workspace-encoder.md)). The `--help` text describes the limit beside `--encoder-threads=`.
+- 2026-12-23 — Default Cargo features changed from `default = []` to `default = ["full"]` ([ADR-0018](0018-optional-codec-and-cms-dependencies.md)); the `ferrisma` binary remains behind `cli = ["full"]` (`[[bin]] required-features = ["cli"]`) and the library still builds codec-free with `default-features = false`.

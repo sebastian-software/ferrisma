@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-20
-- **Last reviewed:** 2026-12-20
+- **Last reviewed:** 2026-12-23
 - **Supersedes:** None
 - **Related:** [ADR-0010](0010-dual-licensing.md), [ADR-0015](0015-typed-output-color-signals.md), [ADR-0016](0016-working-color-space-and-transform-boundaries.md), [ADR-0018](0018-optional-codec-and-cms-dependencies.md), [ADR-0019](0019-source-side-orientation.md), [ADR-0020](0020-kernel-crate-and-isa-dispatch.md), [ADR-0021](0021-working-precision-policy.md), [ADR-0025](0025-codec-selection-reference-conformance-and-image-scope.md), [ADR-0026](0026-codecs-in-one-repository-and-workspace.md), [ADR-0040](0040-stable-public-contract-and-compatibility-policy.md), [ADR-0042](0042-no-silent-loss-refuse-or-report.md), [ADR-0043](0043-formats-behave-alike.md), [ADR-0044](0044-no-assembly-acceleration-through-rust-intrinsics.md), [ADR-0045](0045-recipe-api.md), [ADR-0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md), [Issue #664](https://github.com/sebastian-software/ferrisma/issues/664)
 
@@ -41,7 +41,7 @@ The engine crate (`ferrisma`) keeps `#![forbid(unsafe_code)]`. All `core::arch` 
 
 ### 3. Cargo features and public surface
 
-- Add optional features `png-read` and `png-write` to `ferrisma` (both enabled by `dep:ferrisma-png`), add both to `cli` and `[package.metadata.docs.rs]`, and keep `default = []`.
+- Add optional features `png-read` and `png-write` to `ferrisma` (both enabled by `dep:ferrisma-png`), add both to `cli` and `[package.metadata.docs.rs]` (initially kept out of `default = []`; included in `portable` and `default = ["full"]` since 2026-12-23 per [ADR-0018](0018-optional-codec-and-cms-dependencies.md)).
 - Add `ImageFormat::Png`, `OutputFormat::Png`, `OutputSettings::Png(PngOptions)`, `PngOptions`, `PngCompression`, and `PngFilter` following the ADR-0040 `with_*` / getter construction style.
 - Enable `pipeline::inspect` for `ImageFormat::Png` alongside JPEG and WebP (header/chunk inspection without pixel decode).
 - Extend `Recipe` (`Source::path` `.png`, `OutputFormat::Png`, `EncoderOverrides::with_png`, `Quality::resolve_settings` mapping `Lossless` and lossy quality tiers to lossless `PngOptions` because PNG is strictly lossless — document clearly in rustdoc and ADR-0045).
@@ -121,3 +121,4 @@ The engine crate (`ferrisma`) keeps `#![forbid(unsafe_code)]`. All `core::arch` 
 ## Amendment log
 
 - 2026-12-20 — Accepted initial decision for Ferrisma-owned `crates/ferrisma-png` and `png-read` / `png-write` engine integration (Issue #664).
+- 2026-12-23 — Included `png-read` and `png-write` in the new `portable` and `default = ["full"]` Cargo feature bundles ([ADR-0018](0018-optional-codec-and-cms-dependencies.md)).

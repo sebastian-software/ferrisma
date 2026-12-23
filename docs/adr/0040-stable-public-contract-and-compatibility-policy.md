@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (the tiers bind from 1.0.0; owner decisions for #271 recorded on 2026-12-08)
 - **Date:** 2026-11-12
-- **Last reviewed:** 2026-12-08
+- **Last reviewed:** 2026-12-23
 - **Supersedes:** None. It replaces decision 6 ("no stability promise") of [ADR-0017](0017-minimal-public-facade-and-cli.md) for the items it marks stable.
 - **Superseded in part by:** [0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md) (when version 1.0 may be used and release tooling); [0045](0045-recipe-api.md) (the planned recipe call shape and configuration)
 - **Related:** [0010](0010-dual-licensing.md), [0017](0017-minimal-public-facade-and-cli.md), [0018](0018-optional-codec-and-cms-dependencies.md), [0020](0020-kernel-crate-and-isa-dispatch.md), [0024](0024-pluggable-encoders-and-libavif-rs-backend.md), [0026](0026-codecs-in-one-repository-and-workspace.md), [0034](0034-thumbnail-geometry.md), [0037](0037-selectable-workspace-avif-encoder.md), [publishing](../publishing.md), [release automation](../release-automation.md), [compatibility guide](../compatibility.md), tracker #196
@@ -113,11 +113,14 @@ line, not these functions, is the stable CLI contract.
 
 | Feature | Tier (binds from 1.0.0) | Toolchain |
 | --- | --- | --- |
+| `default` (`["full"]`), `full` (`["portable", "avif-read", "avif-write"]`) | Stable as the batteries-included bundle on supported native targets (since 2026-12-23, ADR-0018); opt out with `default-features = false` | Stable 1.99, supported AVIF targets, `panic = "unwind"` |
+| `portable` (`jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `icc`) | Stable as the non-AVIF bundle (since 2026-12-23, ADR-0018; use with `default-features = false`); its `jpeg-xl-write`, `png-*`, and `jpeg-write` members keep their own tiers | Stable 1.99, targets with 64-bit atomics (no AVIF 6-target or `panic = "unwind"` constraint) |
 | `jpeg-read`, `webp-read`, `webp-write`, `icc` | Stable | Stable 1.99 (1.98 before 2026-11-15) |
+| `png-read`, `png-write` (ADR-0050), `jpeg-write` (ADR-0053) | Experimental | Stable 1.99 |
 | `jpeg-xl-read` | Stable as "JPEG XL input"; since 2026-11-15 the workspace libjxl-rs reader, the only one (ADR-0032) | Stable 1.99 (1.98 before 2026-11-15) |
 | `jpeg-xl-write` (in `cli` since 2026-11-12, ADR-0039) | Experimental | Stable 1.99 (1.98 before 2026-11-15) |
-| `avif-read`, `avif-write` | Stable on supported native targets (owner decision 2026-12-08) | Stable 1.99 (pinned nightly before 2026-11-15), native macOS ARM64 and GNU Linux x86-64 |
-| `cli` | Stable as the command-line capability on supported native targets (owner decision 2026-12-08); its compiled JPEG XL writer stays Experimental | Stable 1.99, supported AVIF targets |
+| `avif-read`, `avif-write` | Stable on supported native targets (owner decision 2026-12-08) | Stable 1.99 (pinned nightly before 2026-11-15), supported AVIF targets (macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, Windows x86-64 MSVC) |
+| `cli` (`["full"]`) | Stable as the command-line capability on supported native targets (owner decision 2026-12-08); its compiled JPEG XL writer stays Experimental | Stable 1.99, supported AVIF targets |
 
 ### Command line (`ferrisma` binary, `cli` feature)
 
@@ -989,3 +992,11 @@ cutting 1.0.0.
      external production dependents yet. Do not keep deprecated flags, aliases,
      or parallel legacy interfaces alive before 1.0; design and evolve directly
      to the clean target shape (`Recipe` + `Engine::run`).
+- 2026-12-23 — **Batteries-included default Cargo features** (owner decision,
+  [ADR-0018](0018-optional-codec-and-cms-dependencies.md)): `default` changes
+  from `[]` to `["full"]` (`full = ["portable", "avif-read", "avif-write"]`,
+  `portable` enables all non-AVIF formats + `icc`, `cli = ["full"]`). Pre-1.0
+  default change; consumers that need the codec-free core, `panic = "abort"`,
+  or targets outside AVIF's 6 supported native 64-bit platforms opt out via
+  `default-features = false` (with `features = ["portable"]` or individual
+  features).

@@ -35,7 +35,7 @@ Every ADR contains **Status**, **Date**, **Last reviewed**, **Context**, **Decis
 | [0015](0015-typed-output-color-signals.md) | Inspect CICP and ICC output evidence; describe required conversions | Accepted |
 | [0016](0016-working-color-space-and-transform-boundaries.md) | Region-capable working-color transform and output semantics | Accepted |
 | [0017](0017-minimal-public-facade-and-cli.md) | Minimal `pipeline::transcode` facade and feature-gated CLI; partially supersedes 0008 | Accepted |
-| [0018](0018-optional-codec-and-cms-dependencies.md) | Interim codec/CMS dependencies and port adoption gates; JPEG input-only; MSRV 1.99; committed lockfile | Accepted |
+| [0018](0018-optional-codec-and-cms-dependencies.md) | Feature-gated codec/CMS dependencies, batteries-included `default = ["full"]` with `portable` / `default-features = false` opt-out, port adoption gates, MSRV 1.99, committed lockfile | Accepted |
 | [0019](0019-source-side-orientation.md) | Apply EXIF/AVIF orientation through an explicit, budgeted source-side materialization | Accepted |
 | [0020](0020-kernel-crate-and-isa-dispatch.md) | Separate `ferrisma-kernels` crate, `std::arch` intrinsics behind a safe API, runtime ISA dispatch reported in the plan, scalar/SIMD differential tests | Accepted |
 | [0021](0021-working-precision-policy.md) | Working precision: `f32` filtering with exact 8-bit LUTs, `f64`-lane SIMD transfer kernels for `F32` inputs and deeper outputs, 1:1 sRGB callback-thread identity pass-through, single-pass tap planning and a testable error bound against the `f64` oracle; the Q1.14 path was measured and dropped | Accepted |

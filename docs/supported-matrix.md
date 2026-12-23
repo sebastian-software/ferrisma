@@ -51,24 +51,33 @@ with patches off is the confirmed JPEG XL output default (owner decision
 
 ## Cargo features and builds
 
-`default = []`: without features the engine has no codec. Each feature adds
-one adapter. Since 2026-11-15 every format has one reader and one writer
-(ADR-0043 D5), so no backend follows feature unification any more.
+`default = ["full"]` (since 2026-12-23, [ADR-0018](adr/0018-optional-codec-and-cms-dependencies.md)):
+out of the box, `cargo add ferrisma` enables every built-in format (JPEG, PNG,
+WebP, AVIF, JPEG XL) and ICC color management. Opt out with
+`default-features = false` for the codec-free core (only `ferrisma-kernels`,
+`#![forbid(unsafe_code)]`), or use `default-features = false, features = ["portable"]`
+(or individual features) when targeting `panic = "abort"` or platforms outside
+AVIF's 6 supported native 64-bit targets. Since 2026-11-15 every format has one
+reader and one writer (ADR-0043 D5), so no backend follows feature unification
+any more.
 
 | Feature | Provides | Backend | Default role | Toolchain | Extra prerequisites | Tier (ADR-0040) |
 | --- | --- | --- | --- | --- | --- | --- |
+| `default` | batteries-included library build | `full` (`portable` + `avif-read` + `avif-write`) | enabled unless `default-features = false` | stable 1.99 | `panic = "unwind"` and one of AVIF's 6 supported native 64-bit targets | Stable bundle |
+| `full` | all built-in formats and ICC | `portable`, `avif-read`, `avif-write` | default library bundle | stable 1.99 | `panic = "unwind"` and one of AVIF's 6 supported native 64-bit targets | Stable bundle |
+| `portable` | all non-AVIF formats and ICC | `jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `icc` | opt-in non-AVIF bundle (`default-features = false, features = ["portable"]`); also `[package.metadata.docs.rs]` | stable 1.99 | 64-bit atomics (for `jpeg-xl-read`); no AVIF target or `panic = "unwind"` constraint | Stable bundle (experimental members keep their tiers) |
 | `jpeg-read` | JPEG input | workspace `ferrisma-libjpeg-turbo` | only JPEG reader | stable 1.99 | none | Stable |
-| `jpeg-write` | opt-in still JPEG output (8-bit SDR sRGB, no alpha, Baseline + Progressive) | workspace `ferrisma-jpeg-enc` | only JPEG writer ([ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)); never default | stable 1.99 | none | Experimental |
+| `jpeg-write` | still JPEG output (8-bit SDR sRGB, no alpha, Baseline + Progressive) | workspace `ferrisma-jpeg-enc` | only JPEG writer ([ADR-0053](adr/0053-jpeg-output-and-ferrisma-jpeg-enc.md)); never default output format | stable 1.99 | none | Experimental |
 | `webp-read` | still WebP input | workspace `ferrisma-libwebp` | only WebP reader | stable 1.99 | none | Stable |
 | `webp-write` | still WebP output | workspace `ferrisma-libwebp` | only WebP writer | stable 1.99 | none | Stable |
 | `png-read` | still PNG input (ISO/IEC 15948:2025 3rd Ed.) | workspace `ferrisma-png` | only PNG reader ([ADR-0050](adr/0050-png-codec-and-input-output.md)) | stable 1.99 | none | Experimental |
 | `png-write` | still PNG output (8/16-bit, SDR + HDR `cICP`/`cLLI`/`mDCV`) | workspace `ferrisma-png` | only PNG writer ([ADR-0050](adr/0050-png-codec-and-input-output.md)) | stable 1.99 | none | Experimental |
-| `jpeg-xl-read` | JPEG XL input | workspace `ferrisma-libjxl` via `ferrisma-jxl-decoder` | only JPEG XL reader (since 2026-11-15; this name selected `jxl-oxide` before, and the workspace reader was `jpeg-xl-own-read`) | stable 1.99 | none | Stable as capability |
-| `avif-read` | still AVIF input | workspace libavif via `ferrisma-avif-read`, AV1 by the dav1d port (default since 2026-11-22) or the libaom port (`--avif-decoder=libaom`; the only decoder before) | only AVIF reader | stable 1.99 | native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Experimental |
-| `avif-write` | AVIF output | workspace libavif/AOM via `ferrisma-avif-write` | only AVIF writer (since 2026-11-15; this name selected `rav1e` 0.8 + `avif-serialize` before, and the workspace writer was `avif-own-write`) | stable 1.99 | native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Experimental |
-| `jpeg-xl-write` | JPEG XL output: lossy d1.0 (default) or lossless | workspace `ferrisma-libjxl`: public encoder through `ferrisma-jxl-encoder` (lossy), fixed-profile entry point (lossless) | only JPEG XL writer; in `cli` since 2026-11-12 | stable 1.99 | none | Experimental |
+| `jpeg-xl-read` | JPEG XL input | workspace `ferrisma-libjxl` via `ferrisma-jxl-decoder` | only JPEG XL reader (since 2026-11-15; this name selected `jxl-oxide` before, and the workspace reader was `jpeg-xl-own-read`) | stable 1.99 | 64-bit atomics (`AtomicU64`) | Stable as capability |
+| `avif-read` | still AVIF input | workspace libavif via `ferrisma-avif-read`, AV1 by the dav1d port (default since 2026-11-22) or the libaom port (`--avif-decoder=libaom`; the only decoder before) | only AVIF reader | stable 1.99 | `panic = "unwind"` and native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Stable on supported targets |
+| `avif-write` | AVIF output | workspace libavif/AOM via `ferrisma-avif-write` | only AVIF writer (since 2026-11-15; this name selected `rav1e` 0.8 + `avif-serialize` before, and the workspace writer was `avif-own-write`) | stable 1.99 | `panic = "unwind"` and native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Stable on supported targets |
+| `jpeg-xl-write` | JPEG XL output: lossy d1.0 (default) or lossless | workspace `ferrisma-libjxl`: public encoder through `ferrisma-jxl-encoder` (lossy), fixed-profile entry point (lossless) | only JPEG XL writer; in `portable`, `default`, and `cli` | stable 1.99 | none | Experimental |
 | `icc` | rendered-ICC → sRGB conversion | `moxcms` 0.9 | needed for `UseRenderedIcc` / `--use-rendered-icc` | stable 1.99 | none | Stable |
-| `cli` | the `ferrisma` binary | `jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `avif-read`, `avif-write`, `icc` | — | stable 1.99 | native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Stable command line, experimental backends |
+| `cli` | the `ferrisma` binary | `full` (`jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `avif-read`, `avif-write`, `icc`) | — | stable 1.99 | `panic = "unwind"` and native macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC | Stable command line, experimental backends |
 
 Since 2026-11-15 every feature builds on stable Rust, and the engine's
 minimum is **Rust 1.99 for every feature** (owner decision 2026-11-15,
@@ -82,8 +91,9 @@ features, and before the AVIF translations were rewritten for stable
 `core_intrinsics`, `c_variadic`). The pinned nightly `nightly-2026-09-07`
 from [`rust-toolchain.toml`](../rust-toolchain.toml) remains the workspace's
 development default (rustfmt options, AddressSanitizer, fuzzing), not a
-requirement for users. NASM is no longer needed. Whether the AVIF features
-leave the experimental tier is the owner's decision.
+requirement for users. NASM is no longer needed. On 2026-12-08 the owner
+promoted `avif-read`, `avif-write`, and `cli` to the Stable tier on supported
+native targets ([ADR-0040](adr/0040-stable-public-contract-and-compatibility-policy.md)).
 
 ### Minimum Rust versions
 

@@ -53,9 +53,14 @@ defaults changed on 2026-11-12; the owner confirmed them on 2026-11-13
 AVIF settings are libavif's own, at `avifenc`'s defaults (owner decision of 2026-11-15, [#216](https://github.com/sebastian-software/ferrisma/issues/216)); the fixed default depth of 8 awaits the owner's confirmation.
 **Ferrisma needs Rust 1.99 or later** (`rust-version`), for every feature:
 AVIF is the preferred output format, and the AVIF port's C-variadic functions
-are stable Rust since 1.99. AVIF input and output (`avif-read`, `avif-write`,
-and `cli`) also need a supported native target (macOS ARM64, GNU Linux
-x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC). The pinned nightly in `rust-toolchain.toml` is a development tool
+are stable Rust since 1.99. By default (`default = ["full"]`), `cargo add ferrisma`
+enables all built-in formats (JPEG, PNG, WebP, AVIF, JPEG XL) and ICC color
+management. AVIF input and output (`default`/`full`, `avif-read`, `avif-write`,
+and `cli`) also require `panic = "unwind"` and a supported native 64-bit target
+(macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, or Windows x86-64 MSVC).
+For minimal builds, `panic = "abort"`, or other targets, opt out with
+`default-features = false` (and optionally `features = ["portable"]` for every
+format except AVIF, or individual codec features). The pinned nightly in `rust-toolchain.toml` is a development tool
 for formatting, sanitizers and fuzzing, not a requirement for users. The
 codec ports, published as standalone crates, declare their own lower minimum
 ([supported matrix](docs/supported-matrix.md#minimum-rust-versions)).
@@ -76,10 +81,24 @@ every accepted and rejected input, output option, backend, Cargo feature and
 toolchain, with the test behind each claim. **[Documentation guide](docs/README.md)** maps the
 architecture, development instructions, decisions, and recorded experiments.
 
+## Add Ferrisma to a Rust project
+
+```sh
+# Batteries-included default: JPEG, PNG, WebP, AVIF, JPEG XL + ICC
+cargo add ferrisma
+
+# Portable bundle (everything except AVIF; works with panic = "abort" on targets with 64-bit atomics)
+cargo add ferrisma --no-default-features --features portable
+
+# Codec-free core only (ferrisma-kernels, #![forbid(unsafe_code)])
+cargo add ferrisma --no-default-features
+```
+
 ## Build profile for the AVIF features
 
 Cargo applies profiles only from the root manifest of a build, so a crate
-that depends on `ferrisma` with `avif-read`, `avif-write` or `cli` should copy
+that depends on `ferrisma` with its default features (`full`), `avif-read`,
+`avif-write`, or `cli` should copy
 this block into its own workspace root (owner decision of 2026-11-15,
 [publishing](docs/publishing.md#3-consumer-profile-requirements-of-the-avif-packages-209)):
 

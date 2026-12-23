@@ -28,9 +28,13 @@ Ferrisma is a **pre-1.0** Rust image pipeline and shared codec workspace with pu
 
 ```sh
 cargo fmt --all --check
+cargo test --no-default-features --all-targets
+cargo test --no-default-features --doc
+cargo clippy --no-default-features --all-targets -- -D warnings
+cargo test --no-default-features --features portable --all-targets
 cargo test --all-targets
 cargo test --doc
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --no-deps -- -D warnings
 
 # Full engine feature set (codec adapters, ICC, and CLI; requires a supported native target).
 cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features

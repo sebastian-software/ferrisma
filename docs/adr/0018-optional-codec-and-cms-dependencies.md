@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-05
-- **Last reviewed:** 2026-12-21
+- **Last reviewed:** 2026-12-23
 - **Supersedes:** None
 - **Partially superseded by:** [0031](0031-workspace-libavif-input-experiment.md), experimental AVIF input and its native/nightly toolchain boundary; final adoption gates remain open.
 - **Related:** [libavif-rs](../../codecs/libavif-rs), [libjxl-rs](../../codecs/libjxl-rs), [0005](0005-codec-capabilities-and-pixel-contracts.md), [0010](0010-dual-licensing.md), [0012](0012-codec-source-contract.md), [0015](0015-typed-output-color-signals.md), [0017](0017-minimal-public-facade-and-cli.md), [license audit](../license-audit.md); the research notes of 2026-10-31 and 2026-11-05, folded into [this record](#2026-12-03-rationale-moved-from-the-research-notes) on 2026-12-03 and kept at their last commit: [encoder and CMS research](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-10-31-encoder-and-cms-candidates.md), [codec adapter audit](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/codec-adapter-audit.md), [JPEG and WebP evaluation](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-jpeg-and-webp-codec-evaluation.md), [libwebp port plan](https://github.com/sebastian-software/ferrisma/blob/8e88105c5d9d8bde22ae779688687ac01117c0be/docs/research/2026-11-05-libwebp-port-plan.md)
@@ -27,20 +27,31 @@ Verified facts (2026-11-05, `main` at 9291c33):
 
 ## Decision
 
-Keep every codec and CMS behind its own Cargo feature, off by default:
+Keep every codec and CMS behind its own Cargo feature, **enabled by default
+through `default = ["full"]` since 2026-12-23** (owner decision; originally
+`default = []` off by default), with clean opt-out via
+`default-features = false` for the codec-free core (`ferrisma-kernels` only,
+`#![forbid(unsafe_code)]`) or `default-features = false, features = ["portable"]`
+(or individual features) for `panic = "abort"` and platforms outside AVIF's 6
+supported native 64-bit targets:
 
 | Feature | Crate | Role | Status of the choice |
 | --- | --- | --- | --- |
-| `jpeg-read` | workspace `libjpeg-turbo-rs` 0.1 | JPEG input (safe scanlines and codec crop request) | Adopted for engine input; scaled IDCT remains unused, ADR-0012/0025 |
-| `jpeg-xl-read` | workspace `ferrisma-jxl-decoder` → `libjxl-rs` | JPEG XL input with a full-frame fallback; the only JPEG XL reader since 2026-11-15 (in `cli`; named `jpeg-xl-own-read` until then, when `jpeg-xl-read` selected `jxl-oxide` 0.12) | Through an isolated safe wrapper ([ADR-0032](0032-jpeg-xl-workspace-decoder-input.md)); the owner confirmed it as the default on 2026-11-13 and removed jxl-oxide from the runtime on 2026-11-15; x86-64 conformance remains open. `jxl-oxide` is a test-only dev-dependency |
-| none (adapter crate) | `ferrisma-libavif` → libavif-rs (Rust AOM) | Optional output encoder through `transcode_with`, in an isolated workspace crate (ADR-0024/0026) | **Adopted with gates (a) and (b) waived** by the maintainer: nightly, `unsafe` C ABI isolated in the adapter, no native libraries since libavif-rs `8be367f`; macOS arm64 and x86-64 Linux CI |
-| `avif-read` | workspace `ferrisma-avif-read` → `libavif-rs` / AOM | AVIF input, budgeted full-frame RGB fallback | **Experimental integration** through isolated safe wrapper; pinned nightly and native macOS ARM64/GNU Linux x86-64 ([ADR-0031](0031-workspace-libavif-input-experiment.md)); Argon conformance of the dav1d default is recorded (2026-11-23); the final selection gates remain open |
-| `avif-write` | workspace `ferrisma-avif-write` → `libavif-rs` / AOM | AVIF output; the only AVIF writer since 2026-11-15 (in `cli`; named `avif-own-write` until then, when `avif-write` selected `rav1e` 0.8 / `avif-serialize` 0.8) | **Experimental** through an isolated safe writer bridge ([ADR-0037](0037-selectable-workspace-avif-encoder.md)); pinned nightly and native targets; rav1e removed by owner decision |
+| `default` | `["full"]` | Batteries-included default: all built-in formats (JPEG, PNG, WebP, AVIF, JPEG XL) plus ICC | Owner decision 2026-12-23 (previously `default = []`); opt out with `default-features = false` |
+| `full` | `["portable", "avif-read", "avif-write"]` | Complete built-in format and ICC bundle (requires `panic = "unwind"` and one of AVIF's 6 supported native 64-bit targets) | Added 2026-12-23 |
+| `portable` | `["jpeg-read", "jpeg-write", "webp-read", "webp-write", "png-read", "png-write", "jpeg-xl-read", "jpeg-xl-write", "icc"]` | Every built-in format and ICC feature that does not require `panic = "unwind"` or AVIF's 6-target native constraint; also used for `[package.metadata.docs.rs]` | Added 2026-12-23 |
+| `cli` | `["full"]` | Enables the `ferrisma` binary (`[[bin]] required-features = ["cli"]`) with no extra dependencies beyond `full` | Stable CLI capability on supported AVIF targets |
+| `jpeg-read` | workspace `ferrisma-libjpeg-turbo` | JPEG input (safe scanlines and codec crop request) | Adopted for engine input; scaled IDCT remains opt-in, ADR-0012/0023/0025 |
+| `jpeg-write` | workspace `ferrisma-jpeg-enc` | Still JPEG output (8-bit SDR sRGB, Baseline + Progressive; never default output format) | Adopted 2026-12-21, [ADR-0053](0053-jpeg-output-and-ferrisma-jpeg-enc.md); included in `portable`/`default` since 2026-12-23 |
+| `png-read`, `png-write` | workspace `ferrisma-png` | Still PNG input and output (8/16-bit, SDR + HDR `cICP`/`cLLI`/`mDCV`) | Adopted, [ADR-0050](0050-png-codec-and-input-output.md); included in `portable`/`default` since 2026-12-23 |
+| `jpeg-xl-read` | workspace `ferrisma-jxl-decoder` → `ferrisma-libjxl` | JPEG XL input with a full-frame fallback; the only JPEG XL reader since 2026-11-15 (named `jpeg-xl-own-read` until then, when `jpeg-xl-read` selected `jxl-oxide` 0.12) | Through an isolated safe wrapper ([ADR-0032](0032-jpeg-xl-workspace-decoder-input.md)); the owner confirmed it as the default on 2026-11-13 and removed jxl-oxide from the runtime on 2026-11-15; x86-64 conformance remains open. `jxl-oxide` is a test-only dev-dependency |
+| none (adapter crate) | `ferrisma-avif-adapter` → `ferrisma-libavif` (Rust AOM) | Optional output encoder through `transcode_with`, in an isolated workspace crate (ADR-0024/0026) | **Adopted with gates (a) and (b) waived** by the maintainer: `unsafe` C ABI isolated in the adapter, no native libraries since libavif-rs `8be367f`; stable Rust 1.99+ on supported native targets |
+| `avif-read` | workspace `ferrisma-avif-read` → `ferrisma-libavif` / dav1d (default) + AOM | AVIF input, budgeted full-frame RGB fallback (and opt-in native YUV, ADR-0046) | Isolated safe wrapper; stable Rust 1.99+ on the 6 supported native 64-bit targets ([ADR-0031](0031-workspace-libavif-input-experiment.md)); Argon conformance of the dav1d default is recorded (2026-11-23) |
+| `avif-write` | workspace `ferrisma-avif-write` → `ferrisma-libavif` / AOM | AVIF output; the only AVIF writer since 2026-11-15 (named `avif-own-write` until then, when `avif-write` selected `rav1e` 0.8 / `avif-serialize` 0.8) | Isolated safe writer bridge ([ADR-0037](0037-selectable-workspace-avif-encoder.md)); stable Rust 1.99+ on the 6 supported native 64-bit targets; rav1e removed by owner decision |
 | `icc` | `moxcms` 0.9 | Rendered-ICC → sRGB source adapter | Selected independent LittleCMS fixtures pass (ADR-0023); broader real-image, LUT/intent, and HDR validation remains open |
-| `webp-read` | workspace `libwebp-rs` 0.1 | Still WebP input, lossy and lossless | **Experimental adoption**, [ADR-0029](0029-webp-still-input.md) |
-| `webp-write` | workspace `libwebp-rs` 0.1 | Still WebP output, lossy and lossless | **Experimental adoption**, [ADR-0030](0030-still-webp-output-and-format-neutral-encoder-result.md); ICC fixture has a separate license notice |
-| `jpeg-xl-write` | workspace `libjxl-rs` 0.1: public encoder through the safe `ferrisma-jxl-encoder` bridge (lossy), safe fixed-profile entry point (lossless) | JPEG XL output: lossy VarDCT d0.05 to below 3.0 (default d1.0, pending owner confirmation) or lossless effort 2 | **Experimental**, in `cli` since 2026-11-12, stable 1.98, [ADR-0039](0039-jpeg-xl-output-through-the-workspace-encoder.md); license/NOTICE review (#66) open; `jxl-encoder` stays excluded |
-| JPEG output | none | — | **Not planned**; JPEG stays input-only through `jpeg-read` |
+| `webp-read` | workspace `ferrisma-libwebp` | Still WebP input, lossy and lossless | Adopted, [ADR-0029](0029-webp-still-input.md) |
+| `webp-write` | workspace `ferrisma-libwebp` | Still WebP output, lossy and lossless | Adopted, [ADR-0030](0030-still-webp-output-and-format-neutral-encoder-result.md); ICC fixture has a separate license notice |
+| `jpeg-xl-write` | workspace `ferrisma-libjxl`: public encoder through the safe `ferrisma-jxl-encoder` bridge (lossy), safe fixed-profile entry point (lossless) | JPEG XL output: lossy VarDCT d0.05 to below 3.0 (default d1.0) or lossless effort 2 | **Experimental**, in `portable`, `default`, and `cli`, stable 1.99, [ADR-0039](0039-jpeg-xl-output-through-the-workspace-encoder.md); license/NOTICE review (#66) open; `jxl-encoder` stays excluded |
 
 Rules that apply to all of them:
 
@@ -57,11 +68,13 @@ Rules that apply to all of them:
 
 ## Consequences
 
-+ The default build keeps only the first-party kernel dependency and a safe engine API; each codec can be audited, replaced or dropped independently.
++ `cargo add ferrisma` works out of the box for JPEG, PNG, WebP, AVIF, JPEG XL, and ICC without listing per-codec features, avoiding runtime `FeatureDisabled` friction for standard consumers.
++ Minimal builds remain one flag away: `default-features = false` keeps only the first-party kernel dependency (`ferrisma-kernels`) and a `#![forbid(unsafe_code)]` engine API; `default-features = false, features = ["portable"]` enables every format except AVIF for `panic = "abort"` or non-AVIF targets; each codec can still be audited, replaced, or dropped independently.
 + Color correctness does not depend on a crate's undocumented conversion choices.
 + A committed lockfile makes CI, license inventory and benchmark results reproducible.
-- Library users of the codec-free core still inherit Rust 1.98.
-- AVIF input reaches unsafe generated libavif/AOM code through an isolated safe wrapper and needs the pinned nightly on the port's supported native targets; the engine crate itself still forbids `unsafe`.
+- Default builds pull in AVIF (`avif-read`, `avif-write`), which requires `panic = "unwind"` and one of the 6 supported native 64-bit targets (macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, Windows x86-64 MSVC). Consumers using `panic = "abort"` or other targets must set `default-features = false` (typically with `features = ["portable"]`).
+- Library users of the codec-free core still inherit Rust 1.99.
+- AVIF input and output reach unsafe generated libavif/AOM code through isolated safe wrappers; the engine crate itself still forbids `unsafe`.
 - The former `avif-parse` and `avif-decode` three-pass path is replaced by the independent property check plus libavif's retained selected color samples ([ADR-0031](0031-workspace-libavif-input-experiment.md)).
 - The lockfile needs regular updates (Renovate or manual) to pick up fixes.
 
@@ -80,7 +93,7 @@ Rules that apply to all of them:
 ## Validation
 
 - Feature-gated tests per adapter, including real ravif output with and without `colr`, contradictory `nclx`, PQ/HLG classification and the strict AVIF → AVIF facade path.
-- CI: scoped feature tests and Clippy on their supported toolchains, an MSRV job for the codec-free and non-AVIF engine, fuzz smoke, and the license metadata screen. An engine all-feature build now includes native/nightly `avif-read`; workspace-wide all-features is not the component validation contract.
+- CI: scoped feature tests and Clippy on their supported toolchains (including `--no-default-features`, `portable`, `default = ["full"]`, and `--all-features`), an MSRV job at Rust 1.99.0 covering `cli`, `--no-default-features`, and `portable`, fuzz smoke, and the license metadata screen. Since 2026-11-15 `avif-read` and `avif-write` build on stable Rust 1.99+ on the 6 supported native 64-bit targets (no longer nightly-only); workspace-wide all-features is not the component validation contract.
 
 Before **Accepted**: complete transitive license and NOTICE review for the current graph; review native and unsafe code in the selected codec paths; exercise malformed AVIF/ICC and full AV1 conformance where required; and complete final decoder selection under ADR-0025. Historical MPL obligations apply only to distributions containing the former `avif-parse` graph.
 
@@ -206,3 +219,4 @@ Two cautions from the same notes still apply to any candidate: an iterator or `W
 - 2026-11-26 — Finalized as a living record, owner decision: status Accepted; stale passages corrected in place, dropped decisions marked, open questions limited to open issues.
 - 2026-12-03 — Moved the durable rationale of the research notes into [this record](#2026-12-03-rationale-moved-from-the-research-notes) (issue #52): the WebP alternatives and license boundary, the JPEG encoder candidates, the `zenavif` exclusion and the adapter review checklist. The three capability levels and the anti-patterns of `format-capabilities.md` went to [ADR-0005](0005-codec-capabilities-and-pixel-contracts.md). Corrected the port plan's claim that lossy WebP is full-range BT.601: it is limited range. The notes (`docs/research/2026-10-31-encoder-and-cms-candidates.md`, `codec-adapter-audit.md`, `2026-11-05-jpeg-and-webp-codec-evaluation.md`, `2026-11-05-libwebp-port-plan.md`, `2026-11-05-libwebp-port-workplan.md`, `format-capabilities.md`) are removed; the Related line links their last versions. No decision changes.
 - 2026-12-21 — [ADR-0053](0053-jpeg-output-and-ferrisma-jpeg-enc.md) adds opt-in still JPEG output (`jpeg-write`, never the default format) through the Ferrisma-owned pure-Rust `crates/ferrisma-jpeg-enc` crate (`MIT OR Apache-2.0`, sole runtime dependency `ferrisma-simd`, zero external runtime crates and zero assembly). `zenjpeg` (`AGPL-3.0`) and external third-party runtime JPEG encoder crates remain excluded.
+- 2026-12-23 — **Batteries-included default features (owner decision):** moved from `default = []` (originally chosen on 2026-11-05 while third-party codecs were interim and AVIF required nightly Rust and NASM) to `default = ["full"]`, where `full = ["portable", "avif-read", "avif-write"]` and `portable = ["jpeg-read", "jpeg-write", "webp-read", "webp-write", "png-read", "png-write", "jpeg-xl-read", "jpeg-xl-write", "icc"]`. `cli = ["full"]` keeps the binary behind its feature with no extra dependencies. Rationale: every codec is now first-party, stable Rust 1.99+, zero-assembly, and pure Rust without NASM; `cargo add ferrisma` should work out of the box for all modern formats + ICC rather than surprising callers with `FeatureDisabled` at runtime. Opt-out remains clean and CI-enforced: `default-features = false` preserves the codec-free core (`ferrisma-kernels` only, `#![forbid(unsafe_code)]`), and `default-features = false, features = ["portable"]` gives every format that works with `panic = "abort"` and on targets outside AVIF's 6 supported native 64-bit platforms (also used by `[package.metadata.docs.rs]`). Historical `default = []` rationale is preserved above in Context and earlier log entries.

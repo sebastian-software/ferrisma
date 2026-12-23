@@ -1115,52 +1115,56 @@ fn recipe_and_cli_metadata_policy_parity_and_hash_stability() {
 
     // CLI parity: `--metadata=safe` writes sanitized EXIF & XMP and reports
     // `metadata_policy=safe metadata_preserved=exif,xmp`.
-    let tmp = std::env::temp_dir().join(format!("ferrisma-meta-cli-{}.png", std::process::id()));
-    let bin = env!("CARGO_BIN_EXE_ferrisma");
-    let cmd_out = std::process::Command::new(bin)
-        .args([
-            &format!("{ROOT}/{AVIF_DATA}paris_exif_xmp_icc.jpg"),
-            tmp.to_str().unwrap(),
-            "16",
-            "12",
-            "--use-rendered-icc",
-            "--metadata=safe",
-        ])
-        .output()
-        .expect("run ferrisma cli");
-    assert!(
-        cmd_out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&cmd_out.stderr)
-    );
-    let report = String::from_utf8(cmd_out.stdout).unwrap();
-    assert!(report.contains("metadata_policy=safe"), "{report}");
-    assert!(report.contains("metadata_preserved=exif,xmp"), "{report}");
+    #[cfg(feature = "cli")]
+    {
+        let tmp =
+            std::env::temp_dir().join(format!("ferrisma-meta-cli-{}.png", std::process::id()));
+        let bin = env!("CARGO_BIN_EXE_ferrisma");
+        let cmd_out = std::process::Command::new(bin)
+            .args([
+                &format!("{ROOT}/{AVIF_DATA}paris_exif_xmp_icc.jpg"),
+                tmp.to_str().unwrap(),
+                "16",
+                "12",
+                "--use-rendered-icc",
+                "--metadata=safe",
+            ])
+            .output()
+            .expect("run ferrisma cli");
+        assert!(
+            cmd_out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&cmd_out.stderr)
+        );
+        let report = String::from_utf8(cmd_out.stdout).unwrap();
+        assert!(report.contains("metadata_policy=safe"), "{report}");
+        assert!(report.contains("metadata_preserved=exif,xmp"), "{report}");
 
-    let cli_bytes = std::fs::read(&tmp).unwrap();
-    let _ = std::fs::remove_file(&tmp);
-    let (exif, xmp) = extract_output_metadata(OutputFormat::Png, &cli_bytes);
-    assert!(exif.is_some());
-    assert!(xmp.is_some());
+        let cli_bytes = std::fs::read(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        let (exif, xmp) = extract_output_metadata(OutputFormat::Png, &cli_bytes);
+        assert!(exif.is_some());
+        assert!(xmp.is_some());
 
-    // Duplicate `--metadata=` flag is rejected with exit status 2 before reading input.
-    let dup_out = std::process::Command::new(bin)
-        .args([
-            "nonexistent.jpg",
-            "out.png",
-            "16",
-            "12",
-            "--metadata=drop",
-            "--metadata=safe",
-        ])
-        .output()
-        .expect("run ferrisma cli with duplicate --metadata");
-    assert_eq!(dup_out.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&dup_out.stderr).contains("--metadata"),
-        "stderr: {}",
-        String::from_utf8_lossy(&dup_out.stderr)
-    );
+        // Duplicate `--metadata=` flag is rejected with exit status 2 before reading input.
+        let dup_out = std::process::Command::new(bin)
+            .args([
+                "nonexistent.jpg",
+                "out.png",
+                "16",
+                "12",
+                "--metadata=drop",
+                "--metadata=safe",
+            ])
+            .output()
+            .expect("run ferrisma cli with duplicate --metadata");
+        assert_eq!(dup_out.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&dup_out.stderr).contains("--metadata"),
+            "stderr: {}",
+            String::from_utf8_lossy(&dup_out.stderr)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
