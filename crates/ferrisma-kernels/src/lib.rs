@@ -44,6 +44,9 @@
 //! - [`Kernels::linear_to_pq_u16`] and [`Kernels::linear_to_hlg_u16`]: PQ and
 //!   HLG OETF with half-away-from-zero quantization to `0..=max` (`u16`) and
 //!   exact `f64` half-code tie refinement.
+//! - [`Kernels::yuv_u8_to_rgb_u8`] and [`Kernels::yuv_u16_to_rgb_u16`]: planar
+//!   YUV with optional alpha to packed RGB(A), bit-identical to `libavif`'s
+//!   nearest-neighbor `avifImageYUVToRGB` at every ISA level.
 //!
 //! Equivalence: `axpy`, `vertical_rgba`, `vertical_rgba_add`,
 //! `linear_to_srgb_u16`, `linear_to_pq_u16`, and `linear_to_hlg_u16` are
@@ -81,6 +84,7 @@ mod body;
 mod dispatch;
 mod lanes;
 mod rgb_to_yuv;
+mod yuv_to_rgb;
 
 use std::fmt;
 use std::mem::MaybeUninit;
@@ -304,7 +308,8 @@ impl Taps {
 }
 
 /// Chroma subsampling layout for [`Kernels::rgb_u8_to_yuv_u8`],
-/// [`Kernels::rgb_u8_to_yuv_u16`], and [`Kernels::rgb_u16_to_yuv_u16`].
+/// [`Kernels::rgb_u8_to_yuv_u16`], [`Kernels::rgb_u16_to_yuv_u16`],
+/// [`Kernels::yuv_u8_to_rgb_u8`], and [`Kernels::yuv_u16_to_rgb_u16`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum YuvChroma {
     /// Full-resolution chroma (`width` by `height`).
@@ -388,6 +393,120 @@ pub struct YuvPlanesMut<'a, T> {
     pub v: &'a mut [MaybeUninit<T>],
     /// Distance in samples between consecutive `v` rows (`>= chroma_width`).
     pub v_stride: usize,
+}
+
+/// Matrix and quantization parameters for YUV-to-RGB conversion matching
+/// `libavif`'s `avifReformatState` (`AVIF_REFORMAT_MODE_YUV_COEFFICIENTS`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct YuvToRgbParams {
+    /// Red luma coefficient `Kr`.
+    pub kr: f32,
+    /// Green luma coefficient `Kg = 1.0 - Kr - Kb`.
+    pub kg: f32,
+    /// Blue luma coefficient `Kb`.
+    pub kb: f32,
+    /// Luma quantization range (`219 << (depth - 8)` limited, `(1 << depth) - 1` full).
+    pub range_y: f32,
+    /// Luma quantization bias (`16 << (depth - 8)` limited, `0.0` full).
+    pub bias_y: f32,
+    /// Chroma quantization range (`224 << (depth - 8)` limited, `(1 << depth) - 1` full).
+    pub range_uv: f32,
+    /// Chroma quantization bias (`1 << (depth - 1)`).
+    pub bias_uv: f32,
+    /// Maximum input sample value (`255`, `1023`, or `4095`). Larger color
+    /// codes are clamped to it, as `libavif` does.
+    pub yuv_max: u16,
+    /// Maximum output sample value (`255` or `65535`).
+    pub rgb_max: u16,
+    /// Chroma subsampling layout; subsampled chroma is repeated
+    /// (nearest-neighbor upsampling).
+    pub chroma: YuvChroma,
+    /// Interleaved output channels: `3` (RGB) or `4` (RGBA).
+    pub channels: u8,
+}
+
+/// Borrowed strided Y, U, V, and optional alpha input planes for YUV-to-RGB
+/// conversion.
+#[derive(Clone, Copy, Debug)]
+pub struct YuvPlanes<'a, T> {
+    /// Luma samples, row-major with row stride `y_stride` samples.
+    pub y: &'a [T],
+    /// Distance in samples between consecutive `y` rows (`>= width`).
+    pub y_stride: usize,
+    /// Cb (`U`) samples, row-major with row stride `u_stride` samples.
+    pub u: &'a [T],
+    /// Distance in samples between consecutive `u` rows (`>= chroma_width`).
+    pub u_stride: usize,
+    /// Cr (`V`) samples, row-major with row stride `v_stride` samples.
+    pub v: &'a [T],
+    /// Distance in samples between consecutive `v` rows (`>= chroma_width`).
+    pub v_stride: usize,
+    /// Full-range straight alpha for four-channel output. `None` writes opaque
+    /// alpha. Three-channel output accepts only `None`, so alpha is never
+    /// dropped silently.
+    pub alpha: Option<&'a [T]>,
+    /// Distance in samples between consecutive `alpha` rows (`>= width`).
+    pub alpha_stride: usize,
+    /// Image width in pixels.
+    pub width: usize,
+    /// Image height in pixels.
+    pub height: usize,
+}
+
+/// Mutable strided RGB or RGBA output plane for YUV-to-RGB conversion, with the
+/// dimensions of the [`YuvPlanes`] it is converted from.
+#[derive(Debug)]
+pub struct RgbPlaneMut<'a, T> {
+    /// Interleaved RGB or RGBA samples, row-major with row stride `stride` samples.
+    pub data: &'a mut [T],
+    /// Distance in samples between consecutive rows (`>= width * channels`).
+    pub stride: usize,
+}
+
+fn validate_yuv_to_rgb<T>(
+    params: &YuvToRgbParams,
+    src: &YuvPlanes<'_, T>,
+    dst: &RgbPlaneMut<'_, T>,
+    max_sample: u16,
+) -> Result<(), KernelError> {
+    if !matches!(params.channels, 3 | 4)
+        || params.yuv_max == 0
+        || params.yuv_max > max_sample
+        || params.rgb_max > max_sample
+        || (params.channels == 3 && src.alpha.is_some())
+    {
+        return Err(KernelError::LengthMismatch);
+    }
+    // Bounding every scale keeps all intermediate values finite.
+    let scale = |value: f32| value.is_finite() && value.abs() <= 65_536.0;
+    if !(scale(params.kr)
+        && scale(params.kb)
+        && scale(params.kg)
+        && params.kg.abs() >= f32::EPSILON
+        && scale(params.bias_y)
+        && scale(params.bias_uv)
+        && scale(params.range_y)
+        && params.range_y >= 1.0
+        && scale(params.range_uv)
+        && params.range_uv >= 1.0)
+    {
+        return Err(KernelError::NonFiniteSample);
+    }
+    let Some(min_dst_row) = src.width.checked_mul(usize::from(params.channels)) else {
+        return Err(KernelError::LengthMismatch);
+    };
+    let (cw, ch) = params.chroma.chroma_dimensions(src.width, src.height);
+    if !validate_plane_len(dst.data.len(), dst.stride, min_dst_row, src.height)
+        || !validate_plane_len(src.y.len(), src.y_stride, src.width, src.height)
+        || !validate_plane_len(src.u.len(), src.u_stride, cw, ch)
+        || !validate_plane_len(src.v.len(), src.v_stride, cw, ch)
+        || !src.alpha.is_none_or(|alpha| {
+            validate_plane_len(alpha.len(), src.alpha_stride, src.width, src.height)
+        })
+    {
+        return Err(KernelError::LengthMismatch);
+    }
+    Ok(())
 }
 
 fn validate_plane_len(len: usize, stride: usize, min_row: usize, height: usize) -> bool {
@@ -874,6 +993,61 @@ impl Kernels {
             return Ok(());
         }
         (self.table.rgb_u16_to_yuv_u16)(params, src, dst);
+        Ok(())
+    }
+
+    /// Convert 8-bit planar Y, U, and V samples to packed 8-bit RGB or RGBA, repeating subsampled
+    /// chroma, with `libavif`'s exact IEEE-754 `f32` evaluation order and
+    /// rounding. Bit-identical across `Scalar`, `Neon`, and `Avx2` and to
+    /// `libavif`'s `avifImageYUVToRGB` with
+    /// `AVIF_CHROMA_UPSAMPLING_NEAREST` for `AVIF_REFORMAT_MODE_YUV_COEFFICIENTS`
+    /// matrices and straight alpha.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `params.channels` is not 3 or 4,
+    /// a maximum does not fit the sample type, alpha accompanies
+    /// three-channel output, or any plane slice/stride is too short.
+    /// [`KernelError::NonFiniteSample`] if a coefficient or scale is
+    /// non-finite, out of range, or causes division by zero.
+    pub fn yuv_u8_to_rgb_u8(
+        &self,
+        params: &YuvToRgbParams,
+        src: YuvPlanes<'_, u8>,
+        dst: RgbPlaneMut<'_, u8>,
+    ) -> Result<(), KernelError> {
+        validate_yuv_to_rgb(params, &src, &dst, u8::MAX.into())?;
+        if src.width == 0 || src.height == 0 {
+            return Ok(());
+        }
+        (self.table.yuv_u8_to_rgb_u8)(params, src, dst);
+        Ok(())
+    }
+
+    /// Convert 10- or 12-bit (`u16`) planar Y, U, and V samples to packed RGB or RGBA
+    /// `u16` samples of up to 16 bits, repeating subsampled
+    /// chroma, with `libavif`'s exact IEEE-754 `f32` evaluation order and
+    /// rounding. Bit-identical across `Scalar`, `Neon`, and `Avx2` and to
+    /// `libavif`'s `avifImageYUVToRGB` with
+    /// `AVIF_CHROMA_UPSAMPLING_NEAREST` for `AVIF_REFORMAT_MODE_YUV_COEFFICIENTS`
+    /// matrices and straight alpha.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `params.channels` is not 3 or 4,
+    /// a maximum does not fit the sample type, alpha accompanies
+    /// three-channel output, or any plane slice/stride is too short.
+    /// [`KernelError::NonFiniteSample`] if a coefficient or scale is
+    /// non-finite, out of range, or causes division by zero.
+    pub fn yuv_u16_to_rgb_u16(
+        &self,
+        params: &YuvToRgbParams,
+        src: YuvPlanes<'_, u16>,
+        dst: RgbPlaneMut<'_, u16>,
+    ) -> Result<(), KernelError> {
+        validate_yuv_to_rgb(params, &src, &dst, u16::MAX)?;
+        if src.width == 0 || src.height == 0 {
+            return Ok(());
+        }
+        (self.table.yuv_u16_to_rgb_u16)(params, src, dst);
         Ok(())
     }
 

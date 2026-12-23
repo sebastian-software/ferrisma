@@ -14,6 +14,8 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
+mod rgb;
+
 const MAX_ICC_BYTES: usize = 16 * 1024 * 1024;
 
 thread_local! {
@@ -799,10 +801,12 @@ impl<'a> Decoder<'a> {
 
     /// Run the decode with up to `threads` threads (clamped to 1..=64).
     ///
-    /// libavif's YUV-to-RGB conversion splits the frame into up to `threads`
-    /// row jobs (libavif caps it at eight and keeps one job where a job would
-    /// depend on its neighbor's rows). Each job owns disjoint output rows, so
-    /// the samples do not depend on the count. This holds for both [`Codec`]s.
+    /// The YUV-to-RGB conversion splits the frame into up to `threads` row
+    /// jobs, at most eight, both in the SIMD kernels (which use fewer for small
+    /// images) and in libavif's own converter (which keeps one job where a job
+    /// would depend on its neighbor's rows). Each job owns disjoint output
+    /// rows, so the samples do not depend on the count. This holds for both
+    /// [`Codec`]s.
     ///
     /// With [`Codec::Dav1d`] the AV1 decode runs on `threads` threads too:
     /// libavif's `maxThreads`, which its dav1d glue passes as `n_threads`
@@ -912,35 +916,59 @@ impl<'a> Decoder<'a> {
         ReadError::Unsupported
     }
 
-    fn rgb(
+    /// Decode and convert to interleaved samples of `T`'s depth: with the
+    /// bit-identical SIMD kernels where they apply (`rgb::ColorPlanes`),
+    /// otherwise with the port's `avifImageYUVToRGB`.
+    fn rgb<T: rgb::Sample>(
         &mut self,
-        pixels: *mut u8,
-        row_bytes: u32,
+        pixels: &mut [T],
         width: u32,
         height: u32,
-        depth: u32,
         samples: Samples,
     ) -> Result<(), ReadError> {
-        let image = self.next_image()?;
+        let row_samples = usize::try_from(width)
+            .ok()
+            .and_then(|n| n.checked_mul(samples.channels()))
+            .ok_or(ReadError::OutputSize)?;
+        let row_bytes = row_samples
+            .checked_mul(size_of::<T>())
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(ReadError::OutputSize)?;
+        if Some(pixels.len()) != row_samples.checked_mul(height as usize) {
+            return Err(ReadError::OutputSize);
+        }
+        let image: *mut reformat::avifImage = self.next_image()?.cast();
         // SAFETY: Both modules reproduce the same repr(C) libavif image ABI.
-        // `pixels` points to a caller-owned buffer with `row_bytes * height`
-        // initialized writable bytes. The decoder outlives the conversion.
+        // The decoder owns the non-null decoded image, whose planes stay valid
+        // and unmodified while `self` is borrowed here.
+        let planes = unsafe {
+            let decoded = &*image;
+            if decoded.width != width || decoded.height != height {
+                return Err(ReadError::OutputSize);
+            }
+            rgb::ColorPlanes::<T>::new(decoded, samples)
+        };
+        if let Some(planes) = planes
+            && planes.convert(pixels, self.threads)?
+        {
+            return Ok(());
+        }
+        // SAFETY: `image` is as above. `pixels` is a caller-owned buffer with
+        // `row_bytes * height` initialized writable bytes, checked above, and
+        // the decoder outlives the conversion.
         unsafe {
             let mut rgb: reformat::avifRGBImage = std::mem::zeroed();
             api::avifRGBImageSetDefaults((&raw mut rgb).cast(), image.cast());
-            if rgb.width != width || rgb.height != height {
-                return Err(ReadError::OutputSize);
-            }
-            rgb.depth = depth;
+            rgb.depth = T::RGB_DEPTH;
             rgb.format = samples.format();
             rgb.alphaPremultiplied = 0;
             rgb.chromaUpsampling = api::AVIF_CHROMA_UPSAMPLING_NEAREST;
             rgb.maxThreads = i32::try_from(self.threads).unwrap_or(1);
-            rgb.pixels = pixels;
+            rgb.pixels = pixels.as_mut_ptr().cast();
             rgb.rowBytes = row_bytes;
-            let result = reformat::avifImageYUVToRGB(image.cast(), &raw mut rgb);
+            let result = reformat::avifImageYUVToRGB(image, &raw mut rgb);
             if result != api::AVIF_RESULT_OK {
-                return Err(Self::classify_reformat_error(image.cast(), &rgb, result));
+                return Err(Self::classify_reformat_error(image, &rgb, result));
             }
         }
         Ok(())
@@ -964,26 +992,7 @@ impl<'a> Decoder<'a> {
         height: u32,
         samples: Samples,
     ) -> Result<(), ReadError> {
-        let channels = samples.channels();
-        let row_bytes = usize::try_from(width)
-            .ok()
-            .and_then(|n| n.checked_mul(channels))
-            .ok_or(ReadError::OutputSize)?;
-        if pixels.len()
-            != row_bytes
-                .checked_mul(height as usize)
-                .ok_or(ReadError::OutputSize)?
-        {
-            return Err(ReadError::OutputSize);
-        }
-        self.rgb(
-            pixels.as_mut_ptr(),
-            u32::try_from(row_bytes).map_err(|_| ReadError::OutputSize)?,
-            width,
-            height,
-            8,
-            samples,
-        )
+        self.rgb(pixels, width, height, samples)
     }
 
     pub fn decode_u16(
@@ -1004,27 +1013,7 @@ impl<'a> Decoder<'a> {
         height: u32,
         samples: Samples,
     ) -> Result<(), ReadError> {
-        let channels = samples.channels();
-        let row_samples = usize::try_from(width)
-            .ok()
-            .and_then(|n| n.checked_mul(channels))
-            .ok_or(ReadError::OutputSize)?;
-        let row_bytes = row_samples.checked_mul(2).ok_or(ReadError::OutputSize)?;
-        if pixels.len()
-            != row_samples
-                .checked_mul(height as usize)
-                .ok_or(ReadError::OutputSize)?
-        {
-            return Err(ReadError::OutputSize);
-        }
-        self.rgb(
-            pixels.as_mut_ptr().cast(),
-            u32::try_from(row_bytes).map_err(|_| ReadError::OutputSize)?,
-            width,
-            height,
-            16,
-            samples,
-        )
+        self.rgb(pixels, width, height, samples)
     }
 
     /// Decode the primary still image and borrow its native YUV (and optional

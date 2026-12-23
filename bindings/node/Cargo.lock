@@ -100,6 +100,7 @@ dependencies = [
 name = "ferrisma-avif-read"
 version = "0.4.0"
 dependencies = [
+ "ferrisma-kernels",
  "ferrisma-libavif",
 ]
 
