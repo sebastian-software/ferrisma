@@ -2502,6 +2502,106 @@ fn assert_linearize_srgb_bit_exact<const C: usize>(row: &[f32], kernels: &Kernel
     expected
 }
 
+/// Every 16-bit code, in both layouts and at every ISA level, linearizes through
+/// the table to exactly the `f64` reference. The 10- and 12-bit gray codes that
+/// libavif scales to 16 bits are a subset of these.
+#[test]
+fn unorm16_rows_match_the_reference_for_every_code() {
+    let mut rgb: Vec<f32> = (0..=u16::MAX)
+        .map(|code| f32::from(code) / 65_535.0)
+        .collect();
+    // Complete the last pixel, and leave a partial last chunk.
+    rgb.extend([1.0, 0.0]);
+    let rgba: Vec<f32> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 1.0])
+        .collect();
+    assert_eq!(rgb.len(), 65_538);
+    for kernels in Kernels::available() {
+        assert_linearize_srgb_bit_exact::<3>(&rgb, &kernels);
+        assert_linearize_srgb_bit_exact::<4>(&rgba, &kernels);
+    }
+}
+
+/// Rows that mix 16-bit codes with samples the table must not round: neighbors
+/// of a code by one ULP, negative zero, extended range, 10-bit fractions, and
+/// translucent pixels, at every position relative to the 64-pixel chunks.
+#[test]
+fn rows_off_the_unorm16_grid_match_the_reference() {
+    let code = |value: usize| f32::from(u16::try_from(value * 7919 % 65_536).unwrap()) / 65_535.0;
+    let on_grid = f32::from(30_000_u16) / 65_535.0;
+    let odd_samples = [
+        f32::from_bits(on_grid.to_bits() + 1),
+        f32::from_bits(on_grid.to_bits() - 1),
+        -0.0,
+        -0.25,
+        1.0 + f32::EPSILON,
+        1.5,
+        f32::MIN_POSITIVE,
+        513.0 / 1_023.0,
+        2_049.0 / 4_095.0,
+    ];
+    let pixels = 200;
+    for kernels in Kernels::available() {
+        for odd in odd_samples {
+            for at in [0, 63, 64, 130, 199] {
+                let mut rgb: Vec<f32> = (0..pixels * 3).map(code).collect();
+                rgb[at * 3 + 1] = odd;
+                assert_linearize_srgb_bit_exact::<3>(&rgb, &kernels);
+                let mut rgba: Vec<f32> = (0..pixels * 4)
+                    .map(|i| if i % 4 == 3 { 1.0 } else { code(i) })
+                    .collect();
+                rgba[at * 4 + 1] = odd;
+                assert_linearize_srgb_bit_exact::<4>(&rgba, &kernels);
+                rgba[(pixels - 1 - at) * 4 + 3] = 0.5;
+                assert_linearize_srgb_bit_exact::<4>(&rgba, &kernels);
+            }
+        }
+    }
+}
+
+/// The table is exact for sRGB only: Display P3 rows of 16-bit codes keep the
+/// `f64` matrix path, and non-finite samples are still refused.
+#[test]
+fn unorm16_table_leaves_other_rows_alone() {
+    let kernels = Kernels::best();
+    let row: Vec<f32> = (0..600_u16)
+        .map(|i| f32::from(i * 109) / 65_535.0)
+        .collect();
+    let p3 = [[0.0_f32; 3]; 3];
+    let mut out = vec![0.0_f32; 800];
+    linearize_row::<3>(
+        DecodedRow::F32(&row),
+        Primaries::DisplayP3,
+        &p3,
+        &kernels,
+        &mut out,
+    )
+    .unwrap();
+    for (pixel, linear) in row.as_chunks::<3>().0.iter().zip(out.as_chunks::<4>().0) {
+        let expected = decode_to_linear_srgb(&ColorEncoding::Cicp(P3), pixel.map(f64::from));
+        #[allow(clippy::cast_possible_truncation)]
+        let expected = expected.unwrap().rgb.map(|value| value as f32);
+        assert_eq!(linear[..3], expected);
+    }
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut row = row.clone();
+        row[500] = bad;
+        assert_eq!(
+            linearize_row::<3>(
+                DecodedRow::F32(&row),
+                Primaries::Srgb,
+                &p3,
+                &kernels,
+                &mut out
+            ),
+            Err(Error::NonFinitePixelSample)
+        );
+    }
+}
+
 /// Regression for PR #292 round-4 finding 2: when a polynomial-decoded
 /// premultiplied value lies near an `f32` rounding boundary, division by a
 /// small nonzero filtered alpha can amplify a 1-ULP rounding flip past

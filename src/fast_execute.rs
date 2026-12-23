@@ -390,6 +390,99 @@ pub(crate) fn tables() -> &'static Tables {
     TABLES.get_or_init(Tables::build)
 }
 
+/// `decode_srgb(f64::from(code as f32 / 65535.0))` rounded to `f32`, for every
+/// 16-bit code. Rows of integer sources deeper than 8 bits hold only such
+/// values, whatever the source depth: the AVIF reader converts 10- and 12-bit
+/// YUV to 16-bit RGB, so the matrix can hit any of the 65,536 codes and a
+/// 1,024- or 4,096-entry table would round them.
+type Unorm16Table = [f32; 65_536];
+
+/// The process-wide table (256 KiB), built on first use through the same kernel
+/// and narrowing it replaces, and therefore equal to both the direct path and
+/// the `f64` reference.
+fn unorm16_table(kernels: &Kernels) -> Result<&'static Unorm16Table, Error> {
+    static TABLE: OnceLock<Box<Unorm16Table>> = OnceLock::new();
+    if let Some(table) = TABLE.get() {
+        return Ok(table);
+    }
+    let encoded: Vec<f32> = (0..=u16::MAX).map(unorm16).collect();
+    let mut decoded = vec![0.0_f64; encoded.len()];
+    kernels
+        .srgb_to_linear(&encoded, &mut decoded)
+        .map_err(kernel_error)?;
+    let linear: Box<[f32]> = encoded
+        .iter()
+        .zip(&decoded)
+        .map(|(&raw, &decoded)| narrow_srgb_channel(raw, decoded, 1.0))
+        .collect();
+    // One entry per `u16`, so the length always matches.
+    let linear = Box::<Unorm16Table>::try_from(linear).map_err(|_| Error::AllocationFailed)?;
+    Ok(TABLE.get_or_init(|| linear))
+}
+
+/// The encoded sample of a 16-bit code, as the readers normalize it.
+#[inline]
+fn unorm16(code: u16) -> f32 {
+    f32::from(code) / 65_535.0
+}
+
+/// Find the 16-bit code of every finite sample. Returns `false` unless each
+/// sample has exactly the bits of [`unorm16`] of its code, so negative zero and
+/// samples outside `[0, 1]` never qualify.
+#[inline]
+fn unorm16_codes(encoded: &[f32], codes: &mut [u16]) -> bool {
+    let mut difference = 0_u32;
+    for (&sample, code) in encoded.iter().zip(codes.iter_mut()) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            *code = (sample * 65_535.0 + 0.5) as i32 as u16;
+        }
+        difference |= unorm16(*code).to_bits() ^ sample.to_bits();
+    }
+    difference == 0
+}
+
+/// Looks up opaque sRGB chunks of one row in [`Unorm16Table`].
+struct Unorm16Row {
+    codes: [u16; TRANSFER_CHUNK_PIXELS * 3],
+    /// Cleared by the first chunk that is not made of 16-bit codes: a row of
+    /// arbitrary floats (JPEG XL) then pays for one failed check only, and
+    /// never builds the table. Display P3 starts cleared because its matrix
+    /// needs the `f64` samples.
+    active: bool,
+}
+
+impl Unorm16Row {
+    fn new(primaries: Primaries) -> Self {
+        Self {
+            codes: [0; TRANSFER_CHUNK_PIXELS * 3],
+            active: primaries == Primaries::Srgb,
+        }
+    }
+
+    /// Write the linear pixels of `encoded` RGB with `fourth` as their last
+    /// value, or return `false` without writing.
+    fn linearize(
+        &mut self,
+        encoded: &[f32],
+        fourth: f32,
+        kernels: &Kernels,
+        out: &mut [[f32; 4]],
+    ) -> Result<bool, Error> {
+        let codes = &mut self.codes[..encoded.len()];
+        self.active = self.active && unorm16_codes(encoded, codes);
+        if !self.active {
+            return Ok(false);
+        }
+        let table = unorm16_table(kernels)?;
+        for (code, linear) in codes.as_chunks::<3>().0.iter().zip(out) {
+            let [red, green, blue] = code.map(|code| table[usize::from(code)]);
+            *linear = [red, green, blue, fourth];
+        }
+        Ok(true)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Primaries {
     Srgb,
@@ -835,6 +928,7 @@ fn linearize_f32_rgb_row(
     }
     let has_extended = peak > 0x3F80_0000;
     let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+    let mut unorm16_row = Unorm16Row::new(primaries);
     let in_pixels = samples.as_chunks::<3>().0;
     let out_pixels = out.as_chunks_mut::<4>().0;
     for (chunk_in, chunk_out) in in_pixels
@@ -848,6 +942,9 @@ fn linearize_f32_rgb_row(
                     .any(|p| p[0] == 0.0 && p[1] == 0.0 && p[2] != 0.0))
         {
             linearize_p3_direct_chunk_rgb(chunk_in, kernels, &mut linear_buf, chunk_out)?;
+            continue;
+        }
+        if unorm16_row.linearize(chunk_in.as_flattened(), 0.0, kernels, chunk_out)? {
             continue;
         }
         let rgb_len = chunk_in.len() * 3;
@@ -892,6 +989,7 @@ fn linearize_f32_rgba_row(
 ) -> Result<(), Error> {
     let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
     let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+    let mut unorm16_row = Unorm16Row::new(primaries);
     let in_pixels = samples.as_chunks::<4>().0;
     let out_pixels = out.as_chunks_mut::<4>().0;
     let mut has_extended = false;
@@ -903,6 +1001,7 @@ fn linearize_f32_rgba_row(
         let mut peak_rgb = 0_u32;
         let mut or_bits = 0_u32;
         let mut has_blue_only = false;
+        let mut opaque = true;
         for (i, pixel) in chunk_in.iter().enumerate() {
             let alpha = pixel[3];
             if !alpha.is_finite() || !(0.0..=1.0).contains(&alpha) {
@@ -918,6 +1017,7 @@ fn linearize_f32_rgba_row(
                 return Err(Error::NonFinitePixelSample);
             }
             peak_rgb = peak_rgb.max(p_peak);
+            opaque &= alpha.to_bits() == 1.0_f32.to_bits();
             or_bits |= r_bits | g_bits | b_bits | alpha.to_bits();
             has_blue_only |= pixel[0] == 0.0 && pixel[1] == 0.0 && pixel[2] != 0.0;
             encoded_buf[i * 3] = pixel[0];
@@ -939,6 +1039,11 @@ fn linearize_f32_rgba_row(
                 &mut linear_buf,
                 chunk_out,
             )?;
+            continue;
+        }
+        // Translucent pixels premultiply in `f64` before the one narrowing, which
+        // the table's `f32` values cannot reproduce.
+        if opaque && unorm16_row.linearize(&encoded_buf[..rgb_len], 1.0, kernels, chunk_out)? {
             continue;
         }
         kernels
