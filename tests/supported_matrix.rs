@@ -9,10 +9,11 @@
 //! Header inspection alone is never taken as proof here.
 //!
 //! Run it with every adapter (`cargo test -p ferrisma --features cli --test
-//! supported_matrix`). Without the AVIF features, the JPEG, WebP, PNG, and
-//! JPEG XL cases still run (for example on x86-64 macOS under Rosetta 2) with
+//! supported_matrix`). Without the AVIF features, the JPEG, WebP, and JPEG XL
+//! cases still run (for example on x86-64 macOS under Rosetta 2) with
 //! `--no-default-features --features portable` (or
 //! `--no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc`).
+//! PNG coverage lives in `tests/png_codec.rs`.
 #![cfg(all(
     feature = "jpeg-read",
     feature = "webp-read",
