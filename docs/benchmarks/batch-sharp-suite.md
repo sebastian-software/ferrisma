@@ -14,7 +14,11 @@ The earlier Sharp comparison (`scripts/bench/compare-sharp.py batch`) measured o
 
 ## 2. Canonical Batch Scenarios
 
-Every scenario is implemented identically in the native Rust harness ([`examples/batch_bench.rs`](../../examples/batch_bench.rs)), the experimental Node.js N-API comparator ([`scripts/bench/ferrisma-node-batch-suite.cjs`](../../scripts/bench/ferrisma-node-batch-suite.cjs) using [`bindings/node`](../../bindings/node/README.md)), and the Sharp comparator ([`scripts/bench/sharp-batch-suite.cjs`](../../scripts/bench/sharp-batch-suite.cjs)), driven by [`scripts/bench/bench-batch-vs-sharp.py`](../../scripts/bench/bench-batch-vs-sharp.py).
+Every scenario is implemented identically in the native Rust harness ([`examples/batch_bench.rs`](../../examples/batch_bench.rs)), the experimental Node.js N-API comparator ([`scripts/bench/ferrisma-node-batch-suite.cjs`](../../scripts/bench/ferrisma-node-batch-suite.cjs) using [`bindings/node`](../../bindings/node/README.md)), the Sharp comparator ([`scripts/bench/sharp-batch-suite.cjs`](../../scripts/bench/sharp-batch-suite.cjs)), and three optional ecosystem comparators driven by [`scripts/bench/bench-batch-vs-sharp.py`](../../scripts/bench/bench-batch-vs-sharp.py):
+
+- **`@napi-rs/image`** ([`scripts/bench/napi-rs-image-batch-suite.cjs`](../../scripts/bench/napi-rs-image-batch-suite.cjs), `--include-napi-rs-image`): Rust-backed Node.js N-API alternative using `fastResize(Lanczos3)`, `libwebp`, and `rav1e`. Resizes in gamma-encoded sRGB without ICC conversion (`gamma` context).
+- **Rust DIY (`image` + `fast_image_resize` + `rayon`)** ([`scripts/bench/rust-diy-bench/`](../../scripts/bench/rust-diy-bench/Cargo.toml), `--include-rust-diy`): standalone hand-rolled Rust stack (`image 0.25` + `avif-decode 3.0` + `moxcms 0.9` + `fast_image_resize 5.x` linear-light SIMD Lanczos3 + `webp` + `ravif` + `rayon`), decoding once and reusing resized intermediates on `responsive-fanout` (`parity` track).
+- **ImageMagick 7 (`@imagemagick/magick-wasm`)** ([`scripts/bench/magick-wasm-batch-suite.cjs`](../../scripts/bench/magick-wasm-batch-suite.cjs), `--include-magick-wasm`): multi-worker (`worker_threads`) ImageMagick 7 in Node.js with linear-light `ColorSpace.RGB` Lanczos resizing and single-decode `.clone()` on `responsive-fanout` (`linear` track; no built-in ICC profile conversion).
 
 | Scenario | Classic Use Case | Transform & Output | Scheduling Path |
 | --- | --- | --- | --- |

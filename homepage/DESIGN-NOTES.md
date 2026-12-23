@@ -4,12 +4,12 @@ The homepage follows the Foundry Homepage Playbook in the Ferramenta repository
 (`docs/foundry-homepage-playbook.md`). Only `/` is dark. This section replaces the
 responsive photo edition below wherever the two differ.
 
-- **Ferrisma vs. Sharp (`/vs-sharp`)**: dedicated paper explainer page comparing
-  when to reach for Ferrisma vs. Sharp (libvips), interleaved cross-platform
-  batch and responsive fan-out benchmarks (Rust, Node N-API, Sharp linear parity
-  and Sharp defaults) backed by a committed record in `docs/benchmarks/`, and an
-  honest `MonoComparisonTable` feature matrix. Linked from the homepage race
-  chapter and the Guide navigation.
+- **Ferrisma vs. Sharp & alternatives (`/vs-sharp`)**: dedicated paper explainer
+  page comparing when to reach for Ferrisma vs. Sharp (libvips), `@napi-rs/image`,
+  a DIY Rust stack (`image` + `fast_image_resize`), and ImageMagick 7 (`magick-wasm`),
+  with interleaved 5-engine cross-platform batch benchmarks backed by a committed
+  record in `docs/benchmarks/` and a 5-way `MonoComparisonTable`. Linked from
+  the homepage race chapter and the Guide navigation.
 - **0.4.0 updates**: `PORTS` reflects the published `ferrisma-lib*` crates while
   keeping the 4 translated-port structure intact; the homepage layer stack names
   PNG, JPEG output, and the 0.4.0 pipeline ops; `/quality-calibration` includes

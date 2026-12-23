@@ -43,6 +43,10 @@ on:
         description: "Also benchmark the Ferrisma Node.js (napi-rs) binding"
         type: boolean
         default: true
+      include_alternatives:
+        description: "Also benchmark @napi-rs/image, Rust DIY (image + fast_image_resize), and @imagemagick/magick-wasm"
+        type: boolean
+        default: true
       mirror_base_url:
         description: "Optional mirror base URL (e.g. GitHub Release asset URL) for external corpus downloads"
         type: string
@@ -60,6 +64,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   SHARP_VERSION: "0.35.6"
+  NAPI_RS_IMAGE_VERSION: "1.16.1"
+  MAGICK_WASM_VERSION: "0.0.47"
 
 jobs:
   batch-benchmark:
@@ -68,7 +74,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -87,11 +93,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Install GNU time on Linux
+      - name: Install GNU time and NASM on Linux
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends time
+          sudo apt-get install -y --no-install-recommends time nasm
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -106,9 +112,10 @@ jobs:
             ~/.cargo/git/db
             target/release
             bindings/node/target/release
-          key: batch-bench-cargo-v2-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'bindings/node/Cargo.lock') }}
+            scripts/bench/rust-diy-bench/target/release
+          key: batch-bench-cargo-v3-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'bindings/node/Cargo.lock', 'scripts/bench/rust-diy-bench/Cargo.lock') }}
           restore-keys: |
-            batch-bench-cargo-v2-${{ matrix.runner }}-
+            batch-bench-cargo-v3-${{ matrix.runner }}-
 
       - name: Cache external high-MP benchmark corpus
         if: ${{ (inputs.corpus_profile || 'assets-repo') == 'external-highmp' }}
@@ -124,19 +131,25 @@ jobs:
             --cache-dir "${{ runner.temp }}/ferrisma-bench-corpus" \
             --mirror-base-url "${{ inputs.mirror_base_url }}"
 
-      - name: Install pinned Sharp
+      - name: Install pinned Sharp and Node.js comparators
         run: |
-          npm install --prefix "${{ runner.temp }}/bench-sharp" --no-audit --no-fund --save-exact "sharp@${SHARP_VERSION}"
+          PKGS=("sharp@${SHARP_VERSION}")
+          if [[ "${{ inputs.include_alternatives }}" != "false" ]]; then
+            PKGS+=("@napi-rs/image@${NAPI_RS_IMAGE_VERSION}" "@imagemagick/magick-wasm@${MAGICK_WASM_VERSION}")
+          fi
+          npm install --prefix "${{ runner.temp }}/bench-sharp" --no-audit --no-fund --save-exact "${PKGS[@]}"
 
       - name: Run batch harness unit tests
         run: |
           python3 -I scripts/bench/test_bench_batch_vs_sharp.py
           node --check scripts/bench/sharp-batch-suite.cjs
           node --check scripts/bench/ferrisma-node-batch-suite.cjs
+          node --check scripts/bench/napi-rs-image-batch-suite.cjs
+          node --check scripts/bench/magick-wasm-batch-suite.cjs
           node bindings/node/scripts/sync-npm-packages.cjs --check
 
       - name: Build and smoke-test Ferrisma Node.js binding
-        if: ${{ inputs.include_node != false }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.include_node != false }}
         run: |
           node bindings/node/scripts/build.cjs --features full
           node --test bindings/node/test/smoke.test.cjs
@@ -152,6 +165,9 @@ jobs:
           elif [[ "$PROFILE" == "external-highmp" ]]; then
             PREP_FLAGS=(--external-corpus-dir "${{ runner.temp }}/ferrisma-bench-corpus")
           fi
+          if [[ "${{ inputs.include_alternatives }}" != "false" ]]; then
+            PREP_FLAGS+=(--include-rust-diy)
+          fi
           python3 -I scripts/bench/bench-batch-vs-sharp.py prepare "${{ runner.temp }}/batch-out" \
             --batch-count "${{ inputs.batch_count || '24' }}" \
             --fanout-count 4 \
@@ -165,6 +181,9 @@ jobs:
           EXTRA_FLAGS=()
           if [[ "${{ inputs.include_node }}" != "false" ]]; then
             EXTRA_FLAGS+=(--include-node)
+          fi
+          if [[ "${{ inputs.include_alternatives }}" != "false" ]]; then
+            EXTRA_FLAGS+=(--include-napi-rs-image --include-rust-diy --include-magick-wasm)
           fi
           if [[ "$PROFILE" == "assets-repo" ]]; then
             EXTRA_FLAGS+=(

@@ -39,8 +39,19 @@ test("BATCH_SHARP traces to its committed benchmark record with zero failures or
     assert.ok(record.includes(platform.runner), `record must include runner ${platform.runner}`);
     for (const scenario of BATCH_SHARP.scenarios) {
       const run = platform.scenarios[scenario.id];
-      assert.ok(run.chartRows.length >= 3, `${platform.id}/${scenario.id} needs chart rows`);
-      assert.equal(run.chartRows[0]?.id, "ferrisma-rust");
+      assert.equal(run.chartRows.length, 7, `${platform.id}/${scenario.id} needs 7 chart rows`);
+      assert.deepEqual(
+        run.chartRows.map((r) => r.id),
+        [
+          "ferrisma-rust",
+          "ferrisma-node",
+          "sharp-parity",
+          "sharp-defaults",
+          "rust-diy",
+          "napi-rs-image",
+          "magick-wasm",
+        ],
+      );
       assert.equal(run.chartRows[0]?.ratio, 1);
       const minFerrismaWall = Math.min(
         ...run.allRows.filter((r) => r.tool === "ferrisma").map((r) => r.wallSeconds),
