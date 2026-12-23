@@ -38,12 +38,13 @@ Publishing). `ferrisma-v0.2.0` was tagged at
 (December 22, 2026, 18 crates adding `ferrisma-png` and `ferrisma-jpeg-enc`).
 The initial `0.4.0` OIDC workflow run
 ([`51165856118`](https://github.com/sebastian-software/ferrisma/actions/runs/51165856118))
-failed at `ferrisma-jpeg-enc` because `ferrisma-jpeg-enc` was ordered ahead of
-its versioned dev-dependency `ferrisma-libjpeg-turbo` (and the newly added
-crates `ferrisma-png` and `ferrisma-jpeg-enc` required first-time manual
-uploads before Trusted Publishing could publish them). After manual `0.4.0`
-uploads of `ferrisma-png`, `ferrisma-libjpeg-turbo`, and `ferrisma-jpeg-enc`,
-the OIDC retry run
+stopped at `ferrisma-png` with HTTP 403 because crates.io Trusted Publishing
+cannot create newly added crates (both `ferrisma-png` and `ferrisma-jpeg-enc`
+required first-time manual uploads and Trusted Publishing registration). While
+preparing those manual uploads, `cargo publish --dry-run` separately revealed
+that `ferrisma-jpeg-enc` was ordered ahead of its versioned dev-dependency
+`ferrisma-libjpeg-turbo`. After manual `0.4.0` uploads of `ferrisma-png`,
+`ferrisma-libjpeg-turbo`, and `ferrisma-jpeg-enc`, the OIDC retry run
 ([`51197165169`](https://github.com/sebastian-software/ferrisma/actions/runs/51197165169))
 published the remaining crates cleanly. The upload order is now fixed across
 `.github/workflows/publish.yml`,
