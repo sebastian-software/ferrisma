@@ -113,16 +113,37 @@ include = [
 ]
 publish = ["crates-io"]
 
-# docs.rs builds with its own nightly; keep the generated AVIF code (pinned
-# nightly, native targets only) out of the documentation build.
+# docs.rs builds with its own nightly; keep the generated AVIF code
+# (supported native targets and `panic = "unwind"` only) out of the
+# documentation build.
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["jpeg-read", "jpeg-write", "webp-read", "webp-write", "png-read", "png-write", "jpeg-xl-read", "icc"]
+features = ["portable"]
 
 [features]
-default = []
+# Batteries-included by default (ADR-0018, 2026-12-23): every built-in
+# format (JPEG, PNG, WebP, AVIF, JPEG XL) plus ICC color management.
+# Opt out with `default-features = false` for the codec-free core, or
+# select `portable` / individual features when targeting `panic = "abort"`
+# or platforms outside AVIF's 6 supported native 64-bit targets.
+default = ["full"]
+# All built-in formats (JPEG, PNG, WebP, AVIF, JPEG XL) and ICC.
+full = ["portable", "avif-read", "avif-write"]
+# Every format and ICC feature that does not require AVIF's
+# `panic = "unwind"` or 6-target native constraint.
+portable = [
+    "jpeg-read",
+    "jpeg-write",
+    "webp-read",
+    "webp-write",
+    "png-read",
+    "png-write",
+    "jpeg-xl-read",
+    "jpeg-xl-write",
+    "icc",
+]
 jpeg-read = ["dep:ferrisma-libjpeg-turbo"]
-# Opt-in still JPEG output through the Ferrisma-owned `ferrisma-jpeg-enc` crate (ADR-0053).
+# Still JPEG output through the Ferrisma-owned `ferrisma-jpeg-enc` crate (ADR-0053; never the default output format).
 jpeg-write = ["dep:ferrisma-jpeg-enc"]
 webp-read = ["dep:ferrisma-libwebp"]
 webp-write = ["dep:ferrisma-libwebp"]
@@ -137,7 +158,7 @@ jpeg-xl-read = ["dep:ferrisma-jxl-decoder"]
 # Experimental JPEG XL output through the workspace libjxl-rs encoder's
 # admitted profiles (ADR-0039): lossless through the port's safe fixed-profile
 # entry point, lossy through the `ferrisma-jxl-encoder` safe bridge. Part of
-# `cli`; distributing a binary still requires the license review (#66).
+# `portable`, `full`, and `cli`; distributing a binary still requires the license review (#66).
 jpeg-xl-write = ["dep:ferrisma-libjxl", "dep:ferrisma-jxl-encoder"]
 avif-read = ["dep:ferrisma-avif-read"]
 # The AVIF writer: the workspace libavif/AOM port, the only one (ADR-0037).
@@ -145,7 +166,7 @@ avif-read = ["dep:ferrisma-avif-read"]
 # (working decision 2026-11-15, delegated, revisable by the owner).
 avif-write = ["dep:ferrisma-avif-write"]
 icc = ["dep:moxcms"]
-cli = ["jpeg-read", "jpeg-write", "webp-read", "png-read", "jpeg-xl-read", "avif-read", "avif-write", "webp-write", "png-write", "jpeg-xl-write", "icc"]
+cli = ["full"]
 
 
 [dependencies]

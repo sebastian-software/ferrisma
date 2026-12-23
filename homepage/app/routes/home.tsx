@@ -396,10 +396,12 @@ export default function Home() {
               {
                 label: "Rust",
                 value: "rust",
-                command: `cargo add ferrisma@=${RELEASE} --features jpeg-read,webp-write,avif-write,icc`,
+                command: `cargo add ferrisma@=${RELEASE}`,
                 note: (
                   <>
-                    Features for the recipe above. For AVIF, check the{" "}
+                    All built-in formats and ICC are enabled by default (opt out with{" "}
+                    <code>--no-default-features</code> or <code>--features portable</code>). For
+                    AVIF, check the{" "}
                     <a
                       href={
                         blob("docs/publishing.md") +

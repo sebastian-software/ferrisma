@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-21
-- **Last reviewed:** 2026-12-22
+- **Last reviewed:** 2026-12-23
 - **Supersedes:** None (records a scoped exception to [ADR-0025](0025-codec-selection-reference-conformance-and-image-scope.md) Rule 1 and amends [ADR-0018](0018-optional-codec-and-cms-dependencies.md) JPEG input-only posture for opt-in legacy compatibility output)
 - **Related:** [ADR-0010](0010-dual-licensing.md), [ADR-0015](0015-typed-output-color-signals.md), [ADR-0016](0016-working-color-space-and-transform-boundaries.md), [ADR-0018](0018-optional-codec-and-cms-dependencies.md), [ADR-0020](0020-kernel-crate-and-isa-dispatch.md), [ADR-0021](0021-working-precision-policy.md), [ADR-0025](0025-codec-selection-reference-conformance-and-image-scope.md), [ADR-0040](0040-stable-public-contract-and-compatibility-policy.md), [ADR-0041](0041-v1-quality-gate-equivalence-with-the-ported-original.md), [ADR-0042](0042-no-silent-loss-refuse-or-report.md), [ADR-0043](0043-formats-behave-alike.md), [ADR-0044](0044-no-assembly-acceleration-through-rust-intrinsics.md), [ADR-0045](0045-recipe-api.md), [ADR-0047](0047-hdr-pq-hlg-tone-mapping-and-reference-white.md), [ADR-0050](0050-png-codec-and-input-output.md), [ADR-0052](0052-selective-metadata-preservation.md), [Issue #667](https://github.com/sebastian-software/ferrisma/issues/667)
 
@@ -35,7 +35,7 @@ Implement a clean-room, Ferrisma-owned pure-Rust ITU-T.81 / JFIF 1.01 still JPEG
 
 ### 2. Cargo feature, non-default posture, and public API
 
-- Add opt-in Cargo feature `jpeg-write = ["dep:ferrisma-jpeg-enc"]` (off in `default = []`, enabled in `cli` and `[package.metadata.docs.rs]`).
+- Add Cargo feature `jpeg-write = ["dep:ferrisma-jpeg-enc"]` (initially off in `default = []`; included in `portable`, `default = ["full"]`, `cli`, and `[package.metadata.docs.rs]` since 2026-12-23 per [ADR-0018](0018-optional-codec-and-cms-dependencies.md)).
 - Keep `OutputFormat::Avif` as `#[default]`; `Recipe` never chooses `OutputFormat::Jpeg` unless the caller explicitly lists it.
 - Add `OutputFormat::Jpeg`, `OutputSettings::Jpeg(JpegOptions)`, `JpegOptions` (IJG quality `1..=100`, default `85`; `ChromaSubsampling`, default `Yuv420`; `JpegScanMode`, default `Baseline`), `EncoderOverrides::with_jpeg` / `jpeg`, and CLI `.jpg`/`.jpeg` output support with `--jpeg-quality=`, `--jpeg-chroma=420|422|444`, `--jpeg-baseline`, and `--jpeg-progressive` (mutually exclusive; foreign flags refused before decoding per ADR-0043 D4).
 
@@ -92,3 +92,4 @@ Implement a clean-room, Ferrisma-owned pure-Rust ITU-T.81 / JFIF 1.01 still JPEG
 
 - 2026-12-21 — Accepted initial decision for Ferrisma-owned `crates/ferrisma-jpeg-enc` and opt-in `jpeg-write` engine integration (Issue #667).
 - 2026-12-22 — Completed SSIMULACRA 2 calibration for `Recipe` JPEG `Quality` tiers and densities ([record](../benchmarks/quality-calibration-jpeg-2026-12-22.md)), replacing the provisional JPEG table in `src/recipe/mod.rs`.
+- 2026-12-23 — Included `jpeg-write` in the new `portable` and `default = ["full"]` Cargo feature bundles ([ADR-0018](0018-optional-codec-and-cms-dependencies.md)). `OutputFormat::Avif` remains the default output format and `Recipe` never selects JPEG output unless explicitly requested.

@@ -34,18 +34,8 @@ overflow-checks = false
 
 [features]
 default = ["full"]
-full = ["ferrisma/cli"]
-no-avif = [
-    "ferrisma/jpeg-read",
-    "ferrisma/jpeg-write",
-    "ferrisma/webp-read",
-    "ferrisma/webp-write",
-    "ferrisma/png-read",
-    "ferrisma/png-write",
-    "ferrisma/jpeg-xl-read",
-    "ferrisma/jpeg-xl-write",
-    "ferrisma/icc",
-]
+full = ["ferrisma/full"]
+no-avif = ["ferrisma/portable"]
 
 [dependencies]
 ferrisma = { path = "../..", default-features = false }

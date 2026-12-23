@@ -74,6 +74,13 @@ jobs:
           python3 -I scripts/bench/test_compare_sharp.py
           node --test scripts/bench/corpus.test.cjs
           node --test scripts/release/test-release-scripts.mjs
+      # Codec-free opt-out core (`default-features = false`, ADR-0018).
+      - run: cargo test -p ferrisma -p ferrisma-kernels --no-default-features --all-targets
+      - run: cargo test --doc -p ferrisma -p ferrisma-kernels --no-default-features
+      - run: cargo clippy -p ferrisma -p ferrisma-kernels --no-default-features --all-targets --no-deps -- -D warnings
+      # Portable bundle (all formats + ICC except AVIF; matches `[package.metadata.docs.rs]`).
+      - run: cargo test -p ferrisma --no-default-features --features portable --all-targets
+      # Default batteries-included build (`default = ["full"]`: all formats + ICC).
       - run: cargo test -p ferrisma -p ferrisma-kernels --all-targets
       - run: cargo test --doc -p ferrisma -p ferrisma-kernels
       - run: cargo test -p ferrisma --lib --no-default-features --features jpeg-read backend_only_tests
@@ -88,14 +95,14 @@ jobs:
       - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-jpeg-enc -p ferrisma-simd -p ferrisma-testkit --all-targets --no-deps -- -D warnings
       - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-jpeg-enc --all-targets --all-features --no-deps -- -D warnings
       # Match `[package.metadata.docs.rs]` so writer builds without AVIF stay warning-free.
-      - run: cargo clippy -p ferrisma --all-targets --no-default-features --features jpeg-read,jpeg-write,webp-read,webp-write,png-read,png-write,jpeg-xl-read,icc --no-deps -- -D warnings
+      - run: cargo clippy -p ferrisma --all-targets --no-default-features --features portable --no-deps -- -D warnings
       # Match `[package.metadata.docs.rs]` so broken rustdoc links or warnings fail before docs.rs builds.
       - env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps -p ferrisma --no-default-features --features jpeg-read,jpeg-write,webp-read,webp-write,png-read,png-write,jpeg-xl-read,icc
+        run: cargo doc --no-deps -p ferrisma --no-default-features --features portable
       - run: cargo clippy -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write --all-targets --no-deps --locked -- -D warnings
       - run: |
-          for feature in jpeg-read jpeg-write webp-read webp-write png-read png-write jpeg-xl-read jpeg-xl-write avif-read avif-write icc cli; do
+          for feature in portable full jpeg-read jpeg-write webp-read webp-write png-read png-write jpeg-xl-read jpeg-xl-write avif-read avif-write icc cli; do
             cargo check --no-default-features --features "$feature"
           done
       - name: Check license inventory contracts and dependency metadata
@@ -134,7 +141,8 @@ jobs:
           toolchain: "1.99.0"
       - run: cargo +1.99.0 fetch --locked
       - run: cargo +1.99.0 check -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-jpeg-enc --all-targets --features cli --locked
-      - run: cargo +1.99.0 check -p ferrisma --all-targets --no-default-features --features jpeg-read,jpeg-write,webp-read,webp-write,png-read,png-write,jpeg-xl-read,jpeg-xl-write,icc --locked
+      - run: cargo +1.99.0 check -p ferrisma --all-targets --no-default-features --locked
+      - run: cargo +1.99.0 check -p ferrisma --all-targets --no-default-features --features portable --locked
       - run: cargo +1.99.0 check -p ferrisma-jxl-decoder -p ferrisma-jxl-encoder -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-xtask --all-targets --locked
       - run: cargo +1.99.0 test -p ferrisma -p ferrisma-kernels -p ferrisma-png -p ferrisma-jpeg-enc --all-targets --features cli --locked
   kernels-arm:
@@ -153,7 +161,7 @@ jobs:
             core-kernels-arm-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-
       - run: cargo fetch --locked
       - run: cargo run -p ferrisma-kernels --example detect
-      - run: cargo test -p ferrisma -p ferrisma-kernels --all-targets
+      - run: cargo test -p ferrisma -p ferrisma-kernels --no-default-features --all-targets
       - run: cargo test -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets --all-features --locked
       - run: cargo clippy -p ferrisma -p ferrisma-kernels -p ferrisma-avif-read -p ferrisma-avif-write -p ferrisma-avif-adapter --all-targets --all-features --no-deps --locked -- -D warnings
       - name: Verify concurrent SharpYUV cold initialization on Linux ARM64

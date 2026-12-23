@@ -4,8 +4,13 @@
 //! (ADR-0045): declare one source, one or more variants (crops), and one or more
 //! output targets, and let the engine decode once and produce every target. The
 //! single-image [`pipeline`] facade (`transcode`, `inspect`,
-//! `Engine::transcode_batch`) remains available during 0.x previews, with codec
-//! adapters behind Cargo features.
+//! `Engine::transcode_batch`) remains available during 0.x previews.
+//!
+//! By default, all built-in formats (JPEG, PNG, WebP, AVIF, JPEG XL) and ICC
+//! color management are enabled (`default = ["full"]`). Use
+//! `default-features = false` for the codec-free core, or select `portable`
+//! (every format except AVIF) or individual codec features when targeting
+//! `panic = "abort"` or platforms outside AVIF's supported native targets.
 //!
 //! ```no_run
 //! use ferrisma::pipeline::{Engine, InputProfilePolicy, OutputFormat, Threads};

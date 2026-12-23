@@ -8,15 +8,21 @@ release candidate needs.
 ## Local checks
 
 From the repository root, the default members are the engine and kernels
-(`default = []` enables none of the optional codec or ICC features):
+(`default = ["full"]` enables all built-in formats and ICC; pass
+`--no-default-features` to test the codec-free core or
+`--no-default-features --features portable` for the non-AVIF bundle):
 
 ```sh
 cargo fmt --all --check
 cargo xtask assembly
 cargo xtask unsafe-kernels
+cargo test --no-default-features --all-targets
+cargo test --no-default-features --doc
+cargo clippy --no-default-features --all-targets -- -D warnings
+cargo test --no-default-features --features portable --all-targets
 cargo test --all-targets
 cargo test --doc
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --no-deps -- -D warnings
 
 # Full engine feature set (codec adapters, ICC, and CLI; requires a supported native target).
 cargo test -p ferrisma -p ferrisma-kernels --all-targets --all-features
