@@ -19,7 +19,7 @@ import {
 } from "ferramenta-family/monografie";
 
 import { CALIBRATION_DATA } from "../calibration-data.generated";
-import { REPOSITORY, blob, path } from "../ferrisma";
+import { JPEG_CALIBRATION, REPOSITORY, blob, path } from "../ferrisma";
 
 export const handle = { layout: "bare" };
 export const meta: ArdoMetaFunction = () => [
@@ -27,7 +27,7 @@ export const meta: ArdoMetaFunction = () => [
   {
     name: "description",
     content:
-      "Compare Ferrisma's calibrated AVIF, WebP, and JPEG XL quality modes alongside classical JPEG across five 1200×800 specimens with a zoomable split slider and SSIMULACRA 2 measurements.",
+      "Compare Ferrisma's calibrated AVIF, WebP, JPEG XL, and JPEG quality modes across five 1200×800 specimens with a zoomable split slider and SSIMULACRA 2 measurements.",
   },
 ];
 
@@ -902,13 +902,13 @@ export default function QualityCalibrationPage() {
         <h1 id="fx-cal-title">
           One perceptual quality scale
           <span className="mono-second">
-            Calibrating AVIF, WebP, and JPEG XL against SSIMULACRA 2 and display density
+            Calibrating AVIF, WebP, JPEG XL, and JPEG against SSIMULACRA 2 and display density
           </span>
         </h1>
         <p className="mono-standfirst">
-          Raw encoder numbers cannot be compared across codecs: WebP 75, AVIF 60, and JPEG XL
-          distance 1.0 live on unrelated scales. Ferrisma measures all three encoders on one
-          perceptual metric so one <code>Quality</code> level yields consistent visual fidelity
+          Raw encoder numbers cannot be compared across codecs: WebP 75, AVIF 60, JPEG 71, and JPEG
+          XL distance 1.0 live on unrelated scales. Ferrisma measures all four lossy encoders on
+          one perceptual metric so one <code>Quality</code> level yields consistent visual fidelity
           everywhere.
         </p>
         <nav className="fx-contents" aria-label="On this page">
@@ -1007,8 +1007,11 @@ export default function QualityCalibrationPage() {
         <div className="fx-table-wrap">
           <table className="fx-speed">
             <caption>
-              Median encoder setting needed to reach each SSIMULACRA 2 target across the corpus
-              (min–max spread across images that crossed the threshold in the sweep).
+              Median encoder setting needed to reach each SSIMULACRA 2 target across the 9-image
+              corpus (min–max spread across images that crossed the threshold in the sweep). JPEG
+              columns measure Ferrisma's own <code>ferrisma-jpeg-enc</code> Baseline encoder (
+              {JPEG_CALIBRATION.measuredDate}); the five visual explorer specimens above retain{" "}
+              <code>libjpeg-turbo</code> progressive 4:2:0 as their classical baseline.
             </caption>
             <thead>
               <tr>
@@ -1017,6 +1020,8 @@ export default function QualityCalibrationPage() {
                 <th>AVIF 4:4:4</th>
                 <th>WebP</th>
                 <th>JPEG XL</th>
+                <th>JPEG 4:2:0</th>
+                <th>JPEG 4:4:4</th>
               </tr>
             </thead>
             <tbody>
@@ -1026,6 +1031,10 @@ export default function QualityCalibrationPage() {
                   return row.median_knob === null
                     ? "above floor"
                     : `${row.median_knob} (${row.min_knob}–${row.max_knob})`;
+                };
+                const jpegCell = (enc: keyof typeof JPEG_CALIBRATION.summary1x) => {
+                  const row = JPEG_CALIBRATION.summary1x[enc][band];
+                  return `${row.median_knob} (${row.min_knob}–${row.max_knob})`;
                 };
                 return (
                   <tr key={band}>
@@ -1037,6 +1046,8 @@ export default function QualityCalibrationPage() {
                     <td>{cell("avif_444")}</td>
                     <td>{cell("webp")}</td>
                     <td>{cell("jxl")}</td>
+                    <td>{jpegCell("jpeg_420")}</td>
+                    <td>{jpegCell("jpeg_444")}</td>
                   </tr>
                 );
               })}
@@ -1120,6 +1131,46 @@ export default function QualityCalibrationPage() {
                   );
                 }),
               )}
+              {(
+                [
+                  {
+                    key: "jpeg-420-medium",
+                    label: "JPEG 4:2:0 · Medium",
+                    target: LEVEL_META.medium.target,
+                    row: JPEG_CALIBRATION.density.jpeg_420.medium,
+                  },
+                  {
+                    key: "jpeg-444-high",
+                    label: "JPEG 4:4:4 · High",
+                    target: LEVEL_META.high.target,
+                    row: JPEG_CALIBRATION.density.jpeg_444.high,
+                  },
+                ] as const
+              ).map(({ key, label, target, row }) => {
+                const fmtJpegCell = (d: {
+                  median_knob: number;
+                  median_bytes: number;
+                  vs_1x_ratio?: number;
+                  savings_vs_naive_pct?: number;
+                }) => {
+                  const extra =
+                    d.vs_1x_ratio !== undefined && d.savings_vs_naive_pct !== undefined
+                      ? ` (${d.vs_1x_ratio.toFixed(2)}× vs 1×, −${d.savings_vs_naive_pct.toFixed(1)}% vs naive)`
+                      : "";
+                  return `q=${Math.round(d.median_knob)} · ${fmtKb(d.median_bytes)}${extra}`;
+                };
+                return (
+                  <tr key={key}>
+                    <th>
+                      {label}
+                      <small>{target}</small>
+                    </th>
+                    <td>{fmtJpegCell(row["1x"])}</td>
+                    <td>{fmtJpegCell(row["2x"])}</td>
+                    <td>{fmtJpegCell(row["3x"])}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1135,8 +1186,9 @@ export default function QualityCalibrationPage() {
         <div className="fx-table-wrap">
           <table className="fx-speed">
             <caption>
-              Committed mapping compiled into <code>src/recipe/mod.rs</code> (measured{" "}
-              {CALIBRATION_DATA.measuredDate}).
+              Committed mapping compiled into <code>src/recipe/mod.rs</code> (AVIF, WebP, and JPEG
+              XL measured {CALIBRATION_DATA.measuredDate}; JPEG measured{" "}
+              {JPEG_CALIBRATION.measuredDate}).
             </caption>
             <thead>
               <tr>
@@ -1144,29 +1196,36 @@ export default function QualityCalibrationPage() {
                 <th>AVIF (1× / 2× / 3×)</th>
                 <th>WebP (1× / 2× / 3×)</th>
                 <th>JPEG XL (1× / 2× / 3×)</th>
+                <th>JPEG (1× / 2× / 3×)</th>
               </tr>
             </thead>
             <tbody>
-              {(["low", "medium", "high"] as const).map((band) => (
-                <tr key={band}>
-                  <th>
-                    <code>Quality::{LEVEL_META[band].label}</code>
-                    <small>{LEVEL_META[band].target}</small>
-                  </th>
-                  <td>
-                    q={t.avif[band]["1x"]} / {t.avif[band]["2x"]} / {t.avif[band]["3x"]} (
-                    {t.avif[band].chroma}, speed {t.avif[band].speed})
-                  </td>
-                  <td>
-                    q={t.webp[band]["1x"]} / {t.webp[band]["2x"]} / {t.webp[band]["3x"]} (method{" "}
-                    {t.webp[band].method})
-                  </td>
-                  <td>
-                    d={t.jxl[band]["1x"].toFixed(2)} / {t.jxl[band]["2x"].toFixed(2)} /{" "}
-                    {t.jxl[band]["3x"].toFixed(2)}
-                  </td>
-                </tr>
-              ))}
+              {(["low", "medium", "high"] as const).map((band) => {
+                const j = JPEG_CALIBRATION.recommendedTable[band];
+                return (
+                  <tr key={band}>
+                    <th>
+                      <code>Quality::{LEVEL_META[band].label}</code>
+                      <small>{LEVEL_META[band].target}</small>
+                    </th>
+                    <td>
+                      q={t.avif[band]["1x"]} / {t.avif[band]["2x"]} / {t.avif[band]["3x"]} (
+                      {t.avif[band].chroma}, speed {t.avif[band].speed})
+                    </td>
+                    <td>
+                      q={t.webp[band]["1x"]} / {t.webp[band]["2x"]} / {t.webp[band]["3x"]} (method{" "}
+                      {t.webp[band].method})
+                    </td>
+                    <td>
+                      d={t.jxl[band]["1x"].toFixed(2)} / {t.jxl[band]["2x"].toFixed(2)} /{" "}
+                      {t.jxl[band]["3x"].toFixed(2)}
+                    </td>
+                    <td>
+                      q={j["1x"]} / {j["2x"]} / {j["3x"]} ({j.chroma}, Baseline)
+                    </td>
+                  </tr>
+                );
+              })}
               <tr>
                 <th>
                   <code>Quality::Lossless</code>
@@ -1175,6 +1234,7 @@ export default function QualityCalibrationPage() {
                 <td>q=100 (4:4:4, speed 6)</td>
                 <td>VP8L lossless (level {t.webp.lossless.level})</td>
                 <td>Modular lossless (effort {t.jxl.lossless.effort})</td>
+                <td data-gap="">Refused (no standard web lossless JPEG)</td>
               </tr>
             </tbody>
           </table>
@@ -1203,7 +1263,10 @@ let outputs = engine.run(Source::path("hero.jpg"), &recipe)?;`}
         <p className="fx-section-link">
           <a href={path("guide/formats")}>Image formats: lineage, mechanisms, and trade-offs</a>
           <a href={blob("docs/benchmarks/quality-calibration-2026-12-08.md")}>
-            Full calibration report (Markdown &amp; JSON)
+            AVIF/WebP/JXL calibration report (2026-12-08)
+          </a>
+          <a href={JPEG_CALIBRATION.recordHref}>
+            JPEG calibration report (2026-12-22)
           </a>
           <a href={blob("docs/adr/0045-recipe-api.md")}>ADR-0045: Recipe API</a>
         </p>

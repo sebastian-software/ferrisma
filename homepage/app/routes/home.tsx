@@ -39,7 +39,7 @@ export const meta: ArdoMetaFunction = () => [
   {
     name: "description",
     content:
-      "Decode a photo once and write every crop, width and format from its original pixels, in linear light. Rust ports of libjpeg-turbo, libwebp, libjxl and libavif, with a report for every conversion.",
+      "Decode a photo once and write every crop, width and format from its original pixels, in linear light. Rust ports of libjpeg-turbo, libwebp, libjxl and libavif, plus native PNG and JPEG encoders, with a report for every conversion.",
   },
 ];
 
@@ -80,7 +80,7 @@ const CAPABILITIES = [
   {
     tag: "Quality",
     title: "Set quality once",
-    summary: "Low, Medium, High and Lossless mean the same for WebP, AVIF and JPEG XL.",
+    summary: "Low, Medium, High and Lossless align WebP, AVIF, JPEG XL and JPEG on one scale.",
     meta: "Compare the formats",
     href: "#quality",
   },
@@ -104,10 +104,10 @@ const LAYERS: MonoLayerItem[] = [
   {
     code: "L1",
     role: "Codecs",
-    title: "Four Rust codec ports",
+    title: "Four Rust codec ports, plus PNG and JPEG output",
     metric: `${PORTS.length} ports`,
     status: "Pinned originals",
-    chips: ["libjpeg-turbo", "libwebp", "libjxl", "libavif + libaom + dav1d"],
+    chips: ["libjpeg-turbo", "libwebp", "libjxl", "libavif + libaom + dav1d", "PNG & JPEG enc"],
     tone: "core",
   },
   {
@@ -125,7 +125,12 @@ const LAYERS: MonoLayerItem[] = [
     title: "One decode, then each resize in linear light",
     metric: `${run.requests} decode`,
     status: `${run.files.length} files`,
-    chips: ["Crops and focus", "Lanczos3 or area", "32-bit float", "Shared resizes"],
+    chips: [
+      "Crops, focus & rotate",
+      "Linear light & sharpen",
+      "Flatten, extend & composite",
+      "Shared resizes",
+    ],
     tone: "optional",
   },
   {
@@ -134,7 +139,7 @@ const LAYERS: MonoLayerItem[] = [
     title: "Encoders with an account of every buffer",
     metric: "2 GiB",
     status: "Default budget",
-    chips: ["WebP", "AVIF", "JPEG XL", "PNG", "JPEG (experimental)"],
+    chips: ["WebP", "AVIF", "JPEG XL", "PNG", "JPEG"],
     tone: "ecosystem",
   },
 ];
@@ -471,7 +476,9 @@ export default function Home() {
             </p>
             <p>
               The numbers are from Ferrisma 0.2.0 on one Mac that was also running other work, so
-              treat them as indicative. Every tool resized in linear light.
+              treat them as indicative. Every tool resized in linear light. For cross-platform batch
+              workloads, Node N-API bindings and when Sharp is the better fit, see{" "}
+              <a href={path("vs-sharp")}>Ferrisma vs. Sharp</a>.
             </p>
           </>
         }

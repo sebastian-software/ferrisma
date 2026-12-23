@@ -30,11 +30,9 @@ export const path = (route: string) => {
 export const blob = (file: string) => `${REPOSITORY}/blob/main/${file}`;
 
 /*
- * The four codec ports. The prose names the originals; today's crate names
- * are kept only here (`crate`), because they are going to change: the ports
- * will be published as `ferrisma-libjpeg-turbo`, `ferrisma-libwebp`,
- * `ferrisma-libjxl` and `ferrisma-libavif` (`plannedCrate`). Switch `crate`
- * over when they are renamed in the repository.
+ * The four translated C/C++ codec ports (held to the v1.0 bit-identical gate
+ * against their originals; PNG and JPEG output live in Ferrisma-owned Rust
+ * crates `ferrisma-png` and `ferrisma-jpeg-enc`).
  *
  * Sources: the ports' READMEs (versions; libavif's from
  * codecs/libavif-rs/UPSTREAM.json), libjxl's revision from
@@ -55,7 +53,6 @@ export type Port = {
   /** What the engine uses it for today (docs/status.md). */
   role: string;
   crate: string;
-  plannedCrate: string;
   docs: string;
 };
 
@@ -67,9 +64,8 @@ export const PORTS: Port[] = [
     reference: "libjpeg-turbo 3.2.1",
     originalIs: "the SIMD-accelerated descendant of the Independent JPEG Group's libjpeg",
     bridge: "safe scanline API",
-    role: "reads JPEG",
-    crate: "libjpeg-turbo-rs",
-    plannedCrate: "ferrisma-libjpeg-turbo",
+    role: "reads JPEG (still JPEG output lives in ferrisma-jpeg-enc)",
+    crate: "ferrisma-libjpeg-turbo",
     docs: "codecs/jpeg",
   },
   {
@@ -80,8 +76,7 @@ export const PORTS: Port[] = [
     originalIs: "the WebP reference implementation",
     bridge: "safe decode and encode API",
     role: "reads and writes still WebP",
-    crate: "libwebp-rs",
-    plannedCrate: "ferrisma-libwebp",
+    crate: "ferrisma-libwebp",
     docs: "codecs/webp",
   },
   {
@@ -92,8 +87,7 @@ export const PORTS: Port[] = [
     originalIs: "the JPEG XL reference implementation",
     bridge: "safe decoder and encoder wrappers",
     role: "reads and writes JPEG XL",
-    crate: "libjxl-rs",
-    plannedCrate: "ferrisma-libjxl",
+    crate: "ferrisma-libjxl",
     docs: "codecs/jpeg-xl",
   },
   {
@@ -105,8 +99,7 @@ export const PORTS: Port[] = [
       "the AVIF library, the AV1 codec it encodes with, and the AV1 decoder it decodes with (libaom stays selectable as the reference decoder)",
     bridge: "safe read and write wrappers",
     role: "reads and writes AVIF",
-    crate: "libavif-rs",
-    plannedCrate: "ferrisma-libavif",
+    crate: "ferrisma-libavif",
     docs: "codecs/avif",
   },
 ];
@@ -260,6 +253,13 @@ export const RACE: RacePhoto[] = [
     ],
   },
 ];
+
+import { JPEG_CALIBRATION as JPEG_CALIBRATION_DATA } from "./jpeg-calibration";
+
+export const JPEG_CALIBRATION = {
+  ...JPEG_CALIBRATION_DATA,
+  recordHref: blob(JPEG_CALIBRATION_DATA.recordPath),
+} as const;
 
 export const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
 export const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
