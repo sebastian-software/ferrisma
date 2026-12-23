@@ -13,7 +13,7 @@ the 12 MP decode stage in it.
 ## Results
 
 Host: Apple M1 Ultra (20 cores), macOS, `rustc 1.100.0-nightly (5a2be9f5f
-2026-09-06)`, NEON. The workstation was shared: load average 16 to 29 during
+2026-09-06)`, NEON. The workstation was shared: load average 6 to 11 during
 the end-to-end runs. The binaries were run interleaved, so both saw the same
 load.
 
@@ -26,16 +26,17 @@ emulated 256-bit speed says nothing about hardware.
 
 | Depth | Chroma | Alpha | 1 thread before | 1 thread after | 4 threads before | 4 threads after |
 | ---: | --- | --- | ---: | ---: | ---: | ---: |
-| 8 | 4:2:0 | no | 45.30 | 11.66 | 17.33 | 3.20 |
-| 8 | 4:2:0 | yes | 48.44 | 11.58 | 20.70 | 3.68 |
-| 8 | 4:2:2 | no | 45.01 | 11.49 | 20.05 | 3.66 |
-| 8 | 4:4:4 | no | 45.85 | 12.78 | 19.05 | 3.58 |
-| 10 | 4:2:0 | no | 42.17 | 11.53 | 19.20 | 3.62 |
-| 10 | 4:2:0 | yes | 46.23 | 12.00 | 19.36 | 3.42 |
-| 10 | 4:2:2 | no | 42.34 | 11.51 | 16.31 | 3.16 |
-| 10 | 4:4:4 | no | 45.78 | 12.77 | 16.30 | 3.44 |
-| 12 | 4:2:0 | no | 43.89 | 11.51 | 17.83 | 3.06 |
-| 12 | 4:4:4 | no | 44.15 | 12.35 | 14.56 | 3.37 |
+| 8 | 4:2:0 | no | 44.25 | 12.00 | 11.31 | 3.06 |
+| 8 | 4:2:0 | yes | 48.01 | 11.44 | 12.37 | 3.07 |
+| 8 | 4:2:2 | no | 43.28 | 11.58 | 11.24 | 3.05 |
+| 8 | 4:4:4 | no | 43.81 | 12.77 | 11.52 | 3.40 |
+| 10 | 4:2:0 | no | 41.17 | 11.52 | 10.72 | 3.04 |
+| 10 | 4:2:0 | yes | 45.50 | 12.09 | 11.97 | 3.12 |
+| 10 | 4:2:2 | no | 41.15 | 11.49 | 10.71 | 3.06 |
+| 10 | 4:4:4 | no | 41.73 | 12.63 | 10.83 | 3.39 |
+| 12 | 4:2:0 | no | 41.43 | 11.38 | 10.64 | 3.02 |
+| 12 | 4:2:2 | no | 41.57 | 11.32 | 10.64 | 3.07 |
+| 12 | 4:4:4 | no | 42.20 | 12.47 | 10.88 | 3.35 |
 
 The two binaries of this table ran one after the other, not interleaved.
 
@@ -43,28 +44,35 @@ The two binaries of this table ran one after the other, not interleaved.
 
 Stage medians in ms from the CLI report. `t` is `--transform-threads` and `e`
 is `--encoder-threads`. Output files were byte-identical before and after in
-every case. The first four rows are medians of 11 runs, the rest of 7.
+every case. The first four rows are medians of 9 runs, the rest of 7.
 
 | Case | Decode | Transform | Encode | Total | Peak managed MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 8-bit 4:2:0 AVIF to 1600 px JPEG, t1 | 249.5 → 215.1 | 70.3 → 70.4 | 42.2 → 42.1 | 365.2 → 330.5 | 62.4 → 62.4 |
-| 10-bit 4:4:4 AVIF to 1600 px JPEG, t1 | 302.6 → 273.2 | 145.6 → 85.5 | 42.4 → 42.2 | 493.0 → 403.7 | 97.4 → 97.4 |
-| 8-bit 4:2:0 AVIF to 1600 px JPEG, t4 | 66.8 → 58.5 | 15.3 → 15.3 | 42.3 → 42.3 | 127.1 → 119.3 | 66.5 → 66.3 |
-| 10-bit 4:4:4 AVIF to 1600 px JPEG, t4 | 89.0 → 81.9 | 13.3 → 11.7 | 42.8 → 42.6 | 148.1 → 139.0 | 102.8 → 102.5 |
-| 8-bit AVIF to AVIF, same size, t1 e1 | 249.4 → 214.2 | 1.2 → 1.2 | 323.7 → 312.7 | 573.5 → 529.8 | 52.4 → 52.4 |
-| 8-bit AVIF to AVIF, same size, t1 e4 | 249.1 → 216.1 | 1.1 → 1.1 | 106.8 → 107.5 | 356.0 → 325.1 | 54.6 → 54.6 |
-| 10-bit AVIF to AVIF, same size, t1 e1 | 304.5 → 279.6 | 32.2 → 32.2 | 477.2 → 467.2 | 813.4 → 784.5 | 139.6 → 139.6 |
-| 10-bit AVIF to AVIF, same size, t1 e4 | 305.0 → 274.8 | 31.9 → 32.0 | 172.1 → 170.2 | 509.1 → 474.3 | 144.0 → 144.0 |
+| 8-bit 4:2:0 AVIF to 1600 px JPEG, t1 e1 | 232.6 → 203.2 | 65.0 → 64.9 | 39.6 → 39.6 | 339.8 → 310.1 | 62.4 → 62.4 |
+| 10-bit 4:4:4 AVIF to 1600 px JPEG, t1 e1 | 283.5 → 257.9 | 135.8 → 79.6 | 39.8 → 39.8 | 461.9 → 380.0 | 97.4 → 97.4 |
+| 8-bit 4:2:0 AVIF to 1600 px JPEG, t4 e4 | 65.0 → 56.9 | 13.4 → 13.7 | 40.3 → 40.2 | 121.5 → 113.6 | 66.1 → 66.2 |
+| 10-bit 4:4:4 AVIF to 1600 px JPEG, t4 e4 | 85.9 → 78.4 | 12.5 → 10.6 | 41.1 → 40.5 | 142.3 → 132.4 | 102.1 → 102.2 |
+| 8-bit AVIF to AVIF, same size, t1 e1 | 245.6 → 214.9 | 1.2 → 1.2 | 310.5 → 312.0 | 555.6 → 528.1 | 52.4 → 52.4 |
+| 8-bit AVIF to AVIF, same size, t1 e4 | 246.6 → 213.0 | 1.0 → 1.0 | 102.6 → 101.9 | 350.7 → 316.7 | 54.6 → 54.6 |
+| 10-bit AVIF to AVIF, same size, t1 e1 | 298.2 → 272.6 | 31.9 → 31.7 | 454.1 → 455.4 | 784.3 → 759.9 | 139.6 → 139.6 |
+| 10-bit AVIF to AVIF, same size, t1 e4 | 298.5 → 272.1 | 31.7 → 31.5 | 163.4 → 167.4 | 493.5 → 471.5 | 144.0 → 144.0 |
 
 ## 1. YUV to RGB
 
-`Kernels::yuv_u8_to_rgb_u8` and `yuv_u16_to_rgb_u16` keep the original's `f32`
-evaluation order, without FMA. `ferrisma-avif-read` uses them for color images
+`Kernels::yuv_u8_to_rgb_u8_row` and `yuv_u16_to_rgb_u16_row` keep the original's
+`f32` evaluation order, without FMA. `ferrisma-avif-read` uses them for color images
 with a coefficient matrix, nearest-neighbor chroma, and no alpha or straight
 alpha. Every other image still goes through `avifImageYUVToRGB`.
 
-Bands run on at most eight threads. A band has at least 524,288 pixels: on the
-loaded host, two to eight threads converted a 1024x512 image no faster than one
+The kernels convert one row per call. dav1d allocates planes without
+initializing them, so the stride padding between rows must never be part of a
+`&[u8]` or `&[u16]`. A first version passed whole strided planes. Against it, the
+row calls cost 0.5 ms or less in most single-thread cases of the first table and
+at most 0.9 ms, and end-to-end times did not change measurably.
+
+Bands run on at most eight threads. The number of bands is limited so that they
+have at least 524,288 pixels on average. A band has an even number of rows,
+rounded up, so the last one can be smaller. On the loaded host, two to eight threads converted a 1024x512 image no faster than one
 (438 to 504 µs against 499 µs), and gained from about 1024x1024 upwards.
 
 Bit identity is checked by:
@@ -72,9 +80,10 @@ Bit identity is checked by:
 - `crates/ferrisma-kernels/tests/yuv_to_rgb.rs`: every available level against
   an independent scalar reference (NEON natively, AVX2 under Rosetta 2);
 - `crates/ferrisma-avif-read/src/rgb_tests.rs`: the kernels against the port on
-  8, 10, and 12 bits, three chroma layouts, eight matrices, both ranges, RGB and
+  planes with uninitialized stride padding in 8, 10, and 12 bits, three chroma layouts, eight matrices, both ranges, RGB and
   RGBA, odd and even dimensions, and 1 to 64 threads, and the public decode
-  calls against the port on every committed AVIF file.
+  calls against the port on every committed AVIF file. A file that one side
+  refuses must be refused by the other with the same error.
 
 ## 2. 16-bit sRGB decode table
 
@@ -82,11 +91,15 @@ The first proposal was a table with 1,024 or 4,096 entries for 10- and 12-bit
 AVIF. It would have changed pixels. The reader converts YUV to 16-bit RGB, and
 the color matrix can produce any of the 65,536 codes.
 
-The adopted table has 65,536 `f32` entries (256 KiB), built on first use. It
+The adopted table has 65,536 `f32` entries (256 KiB). The first row that needs it
+builds it; threads that arrive meanwhile wait for that one table. The build
+allocates only the table, reports a failed allocation as an error, and works in
+256-entry chunks on the stack. It
 serves opaque sRGB float rows in chunks whose samples all have exactly the bits
 of `code / 65535`. All other samples, translucent pixels, Display P3, ICC, HDR,
-and `WorkingPrecision::F64Reference` keep their previous path. Tests compare
-all 65,536 codes with the `f64` reference bit for bit.
+and `WorkingPrecision::F64Reference` keep their previous path. Tests build
+the table at every available ISA level and compare all 65,536 entries bit for bit
+with the `f64` reference and with the path the table replaces.
 
 Lossy JPEG XL rows hold floats that are not 16-bit codes and pay one failed
 check per row. Their transform time did not change measurably: 178.3 against
@@ -130,9 +143,27 @@ the frame would avoid the repeated starts; it was not built or measured.
 
 ```sh
 cargo run --locked --release --features cli --example avif_rgb_yuv_bench
-ferrisma <photo>.avif out.jpg --transform-threads=1
+
+cargo build --locked --release --features cli --bin ferrisma
+photo=codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg
+
+# Inputs: 3024x4032, 1,695,124 and 1,846,773 bytes.
+target/release/ferrisma "$photo" photo-8.avif 3024 4032 --use-rendered-icc \
+  --avif-quality=75 --avif-speed=9 --avif-depth=8 --avif-chroma=420 --encoder-threads=4
+target/release/ferrisma "$photo" photo-10.avif 3024 4032 --use-rendered-icc \
+  --avif-quality=75 --avif-speed=9 --avif-depth=10 --avif-chroma=444 --encoder-threads=4
+
+# AVIF to 1600 px JPEG, t1 e1; use 4 for t4 e4.
+target/release/ferrisma photo-8.avif out.jpg 1600 2134 --transform-threads=1 --encoder-threads=1
+target/release/ferrisma photo-10.avif out.jpg 1600 2134 --transform-threads=1 --encoder-threads=1
+
+# AVIF to AVIF, same size, t1 e1; use --encoder-threads=4 for t1 e4.
+target/release/ferrisma photo-8.avif out.avif 3024 4032 \
+  --avif-speed=10 --avif-chroma=420 --transform-threads=1 --encoder-threads=1
+target/release/ferrisma photo-10.avif out.avif 3024 4032 \
+  --avif-speed=10 --avif-chroma=444 --transform-threads=1 --encoder-threads=1
 ```
 
-The photograph is
-`codecs/libavif-rs/upstream/libavif/tests/data/dog_exif_extended_xmp_icc.jpg`,
-converted to 8-bit 4:2:0 and 10-bit 4:4:4 AVIF with `--use-rendered-icc`.
+`WIDTH HEIGHT` are required. The default `--fit=inside` leaves these sizes
+unchanged, because they match the aspect ratio. The report line printed at the end
+of each run holds the stage times.
