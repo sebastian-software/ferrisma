@@ -31,9 +31,9 @@ Keep every codec and CMS behind its own Cargo feature, **enabled by default
 through `default = ["full"]` since 2026-12-23** (owner decision; originally
 `default = []` off by default), with clean opt-out via
 `default-features = false` for the codec-free core (`ferrisma-kernels` only,
-`#![forbid(unsafe_code)]`) or via `portable` / individual features for
-`panic = "abort"` and platforms outside AVIF's 6 supported native 64-bit
-targets:
+`#![forbid(unsafe_code)]`) or `default-features = false, features = ["portable"]`
+(or individual features) for `panic = "abort"` and platforms outside AVIF's 6
+supported native 64-bit targets:
 
 | Feature | Crate | Role | Status of the choice |
 | --- | --- | --- | --- |
@@ -93,7 +93,7 @@ Rules that apply to all of them:
 ## Validation
 
 - Feature-gated tests per adapter, including real ravif output with and without `colr`, contradictory `nclx`, PQ/HLG classification and the strict AVIF → AVIF facade path.
-- CI: scoped feature tests and Clippy on their supported toolchains, an MSRV job for the codec-free and non-AVIF engine, fuzz smoke, and the license metadata screen. An engine all-feature build now includes native/nightly `avif-read`; workspace-wide all-features is not the component validation contract.
+- CI: scoped feature tests and Clippy on their supported toolchains (including `--no-default-features`, `portable`, `default = ["full"]`, and `--all-features`), an MSRV job at Rust 1.99.0 covering `cli`, `--no-default-features`, and `portable`, fuzz smoke, and the license metadata screen. Since 2026-11-15 `avif-read` and `avif-write` build on stable Rust 1.99+ on the 6 supported native 64-bit targets (no longer nightly-only); workspace-wide all-features is not the component validation contract.
 
 Before **Accepted**: complete transitive license and NOTICE review for the current graph; review native and unsafe code in the selected codec paths; exercise malformed AVIF/ICC and full AV1 conformance where required; and complete final decoder selection under ADR-0025. Historical MPL obligations apply only to distributions containing the former `avif-parse` graph.
 

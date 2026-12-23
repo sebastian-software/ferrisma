@@ -42,8 +42,9 @@ select rav1e, and the workspace writer was `avif-own-write`, which is gone;
 `AvifEncoder`, `TransformOptions::avif_encoder` and `--avif-encoder=` are
 removed, and the depth was `TransformOptions::avif_depth` (`--avif-depth=`)
 until the native options below.
-AVIF input and output build only on native macOS ARM64 and GNU Linux
-x86-64. When the switch was made, they also needed the pinned nightly; since
+AVIF input and output build on the 6 supported native 64-bit targets (macOS
+ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, and Windows x86-64
+MSVC). When the switch was made, they also needed the pinned nightly; since
 the same day they build on stable Rust 1.99 (libavif-rs ADR 0060, the
 toolchain table below). On 2026-12-08 the owner promoted `avif-read`,
 `avif-write`, and `cli` to the Stable tier on those supported native targets
@@ -248,7 +249,7 @@ What this does not promise:
 
 | Feature set | Toolchain | Targets |
 | --- | --- | --- |
-| `--no-default-features`, `portable`, or any of `jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `icc` | Stable Rust 1.99 or newer (`rust-version`) | Any target these crates build for (works with `panic = "abort"`); CI covers macOS ARM64, GNU/musl Linux x86-64/ARM64, and Windows x86-64 MSVC |
+| `--no-default-features`, `--no-default-features --features portable`, or any of `jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `icc` | Stable Rust 1.99 or newer (`rust-version`) | Any target these crates build for (64-bit atomics for `jpeg-xl-read`; works with `panic = "abort"`); CI covers macOS ARM64, GNU/musl Linux x86-64/ARM64, and Windows x86-64 MSVC |
 | `default` (`full`), `avif-read`, `avif-write`, `cli` | Stable Rust 1.99 or newer (`rust-version`; the pinned nightly before 2026-11-15) | `panic = "unwind"` on supported native 64-bit targets (macOS ARM64, GNU Linux x86-64/ARM64, Linux musl x86-64/ARM64, Windows x86-64 MSVC) |
 
 The minimum is one number for the whole engine (owner decision 2026-11-15,

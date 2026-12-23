@@ -142,7 +142,7 @@ jobs:
             # ADR-0026: libavif/AOM native profiles support macOS ARM64 and GNU
             # Linux x86-64 only; Linux ARM64 uses cli_subset without AVIF.
             cargo build --release --locked -p ferrisma --example cli_subset \
-              --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc
+              --no-default-features --features jpeg-read,webp-read,webp-write,jpeg-xl-read,jpeg-xl-write,icc
             echo "CLI_BIN=$PWD/target/release/examples/cli_subset" >> "$GITHUB_ENV"
           fi
 

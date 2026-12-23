@@ -8,9 +8,10 @@
 //!
 //! By default, all built-in formats (JPEG, PNG, WebP, AVIF, JPEG XL) and ICC
 //! color management are enabled (`default = ["full"]`). Use
-//! `default-features = false` for the codec-free core, or select `portable`
-//! (every format except AVIF) or individual codec features when targeting
-//! `panic = "abort"` or platforms outside AVIF's supported native targets.
+//! `default-features = false` for the codec-free core, or
+//! `default-features = false` with `features = ["portable"]` (every format
+//! except AVIF) or individual codec features when targeting `panic = "abort"`
+//! or platforms outside AVIF's supported native targets.
 //!
 //! ```no_run
 //! use ferrisma::pipeline::{Engine, InputProfilePolicy, OutputFormat, Threads};

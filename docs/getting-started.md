@@ -23,7 +23,7 @@ and ICC color management out of the box with `default = ["full"]`:
 # Batteries-included default: all formats + ICC
 cargo add ferrisma
 
-# Portable bundle: every format + ICC except AVIF (supports panic = "abort" and any target)
+# Portable bundle: every format + ICC except AVIF (supports panic = "abort" on targets with 64-bit atomics)
 cargo add ferrisma --no-default-features --features portable
 
 # Minimal codec-free core (only ferrisma-kernels, #![forbid(unsafe_code)])

@@ -114,7 +114,7 @@ line, not these functions, is the stable CLI contract.
 | Feature | Tier (binds from 1.0.0) | Toolchain |
 | --- | --- | --- |
 | `default` (`["full"]`), `full` (`["portable", "avif-read", "avif-write"]`) | Stable as the batteries-included bundle on supported native targets (since 2026-12-23, ADR-0018); opt out with `default-features = false` | Stable 1.99, supported AVIF targets, `panic = "unwind"` |
-| `portable` (`jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `icc`) | Stable as the non-AVIF bundle (since 2026-12-23, ADR-0018); its `jpeg-xl-write`, `png-*`, and `jpeg-write` members keep their own tiers | Stable 1.99, any target |
+| `portable` (`jpeg-read`, `jpeg-write`, `webp-read`, `webp-write`, `png-read`, `png-write`, `jpeg-xl-read`, `jpeg-xl-write`, `icc`) | Stable as the non-AVIF bundle (since 2026-12-23, ADR-0018; use with `default-features = false`); its `jpeg-xl-write`, `png-*`, and `jpeg-write` members keep their own tiers | Stable 1.99, targets with 64-bit atomics (no AVIF 6-target or `panic = "unwind"` constraint) |
 | `jpeg-read`, `webp-read`, `webp-write`, `icc` | Stable | Stable 1.99 (1.98 before 2026-11-15) |
 | `png-read`, `png-write` (ADR-0050), `jpeg-write` (ADR-0053) | Experimental | Stable 1.99 |
 | `jpeg-xl-read` | Stable as "JPEG XL input"; since 2026-11-15 the workspace libjxl-rs reader, the only one (ADR-0032) | Stable 1.99 (1.98 before 2026-11-15) |

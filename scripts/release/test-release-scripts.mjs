@@ -975,7 +975,7 @@ test("CI hygiene contracts: commit checks, Renovate overrides, smoke permissions
   assert.match(nightlyWorkflow, /cargo audit --deny warnings/);
   assert.match(
     nightlyWorkflow,
-    /cargo test --release --locked -p ferrisma --lib --features icc -- --ignored --exact cms::tests::channel_table_exhaustive_deviation/,
+    /cargo test --release --locked -p ferrisma --lib --no-default-features --features icc -- --ignored --exact cms::tests::channel_table_exhaustive_deviation/,
   );
   assert.match(nightlyWorkflow, /AUDIT: \$\{\{ needs\.advisory-audit\.result \}\}/);
   assert.match(nightlyWorkflow, /ICC: \$\{\{ needs\.icc-exhaustive\.result \}\}/);

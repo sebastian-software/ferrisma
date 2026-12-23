@@ -93,7 +93,7 @@ architecture, development instructions, decisions, and recorded experiments.
 # Batteries-included default: JPEG, PNG, WebP, AVIF, JPEG XL + ICC
 cargo add ferrisma
 
-# Portable bundle (everything except AVIF; works with panic = "abort" and any target)
+# Portable bundle (everything except AVIF; works with panic = "abort" on targets with 64-bit atomics)
 cargo add ferrisma --no-default-features --features portable
 
 # Codec-free core only (ferrisma-kernels, #![forbid(unsafe_code)])

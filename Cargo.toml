@@ -123,9 +123,10 @@ features = ["portable"]
 [features]
 # Batteries-included by default (ADR-0018, 2026-12-23): every built-in
 # format (JPEG, PNG, WebP, AVIF, JPEG XL) plus ICC color management.
-# Opt out with `default-features = false` for the codec-free core, or
-# select `portable` / individual features when targeting `panic = "abort"`
-# or platforms outside AVIF's 6 supported native 64-bit targets.
+# Opt out with `default-features = false` for the codec-free core, or use
+# `default-features = false, features = ["portable"]` (or individual features)
+# when targeting `panic = "abort"` or platforms outside AVIF's 6 supported
+# native 64-bit targets.
 default = ["full"]
 # All built-in formats (JPEG, PNG, WebP, AVIF, JPEG XL) and ICC.
 full = ["portable", "avif-read", "avif-write"]
