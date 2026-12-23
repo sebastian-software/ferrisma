@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -131,20 +132,23 @@ checksum = "def"
             (root / "actual").write_text("same bytes")
             self.assertEqual(BUNDLE.bundle_file(root, "actual"), root / "actual")
 
-    def test_first_party_dual_license_set_covers_all_owned_subcrates(self):
-        self.assertTrue(
-            {
-                "ferrisma-simd",
-                "ferrisma-kernels",
-                "ferrisma-png",
-                "ferrisma-jpeg-enc",
-                "ferrisma-avif-read",
-                "ferrisma-avif-write",
-                "ferrisma-jxl-decoder",
-                "ferrisma-jxl-encoder",
-            }
-            <= BUNDLE.FIRST_PARTY_DUAL_LICENSE_CRATES
+    def test_first_party_dual_license_set_matches_workspace_metadata(self):
+        output = subprocess.run(
+            ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"],
+            cwd=BUNDLE.ROOT,
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+        metadata = json.loads(output)
+        expected = frozenset(
+            pkg["name"]
+            for pkg in metadata["packages"]
+            if pkg["name"] != "ferrisma"
+            and pkg.get("publish") == ["crates-io"]
+            and pkg.get("license") == "MIT OR Apache-2.0"
         )
+        self.assertEqual(BUNDLE.FIRST_PARTY_DUAL_LICENSE_CRATES, expected)
 
     def test_notice_collection_includes_nested_patents(self):
         with tempfile.TemporaryDirectory() as temp:

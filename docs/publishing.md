@@ -36,9 +36,17 @@ Publishing). `ferrisma-v0.2.0` was tagged at
 (December 20, 2026, 16 crates with `ferrisma-simd`), and `ferrisma-v0.4.0` at
 [commit `bd91d728`](https://github.com/sebastian-software/ferrisma/commit/bd91d728ecf1b57bb7e7c76faa84b2680d497ecb)
 (December 22, 2026, 18 crates adding `ferrisma-png` and `ferrisma-jpeg-enc`).
-During the `0.4.0` upload, `ferrisma-jpeg-enc` was ordered ahead of its
-versioned dev-dependency `ferrisma-libjpeg-turbo`; the upload order is now
-fixed across `.github/workflows/publish.yml`,
+The initial `0.4.0` OIDC workflow run
+([`51165856118`](https://github.com/sebastian-software/ferrisma/actions/runs/51165856118))
+failed at `ferrisma-jpeg-enc` because `ferrisma-jpeg-enc` was ordered ahead of
+its versioned dev-dependency `ferrisma-libjpeg-turbo` (and the newly added
+crates `ferrisma-png` and `ferrisma-jpeg-enc` required first-time manual
+uploads before Trusted Publishing could publish them). After manual `0.4.0`
+uploads of `ferrisma-png`, `ferrisma-libjpeg-turbo`, and `ferrisma-jpeg-enc`,
+the OIDC retry run
+([`51197165169`](https://github.com/sebastian-software/ferrisma/actions/runs/51197165169))
+published the remaining crates cleanly. The upload order is now fixed across
+`.github/workflows/publish.yml`,
 `scripts/release/verify-release-source.mjs`, and
 `scripts/publish-initial-crates.py`, and enforced topologically in CI
 (including versioned dev-dependencies). Both
@@ -535,8 +543,10 @@ toolchain.
 3. Generate and review the [target-specific license bundles](license-audit.md#target-specific-distribution-evidence).
    Keep their source identities with the release artifacts.
 4. Rehearse packaging the dependency chain and building the CLI from those
-   archives. The initial-release script is fixed to 0.1.0 and can rehearse that
-   version. Rehearse Release Please separately before activating it.
+   archives. `scripts/publish-initial-crates.py` defaults to the workspace's
+   current `ferrisma` version (or an explicit `--version <version>`) and
+   verifies the full 18-crate publish chain. Rehearse Release Please separately
+   before changing its configuration or action pin.
 
    ```sh
    python3 scripts/publish-initial-crates.py --dry-run

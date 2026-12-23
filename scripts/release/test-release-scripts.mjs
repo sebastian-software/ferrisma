@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, posix, relative, resolve } from "node:path";
 import test from "node:test";
@@ -33,116 +34,13 @@ import {
 const root = resolve(import.meta.dirname, "..", "..");
 const readRoot = (relPath) => readFileSync(resolve(root, relPath), "utf8");
 
-function dependencyKindForSection(sectionName) {
-  if (sectionName === "dependencies" || /^target\..+\.dependencies$/.test(sectionName)) {
-    return null;
-  }
-  if (sectionName === "dev-dependencies" || /^target\..+\.dev-dependencies$/.test(sectionName)) {
-    return "dev";
-  }
-  if (sectionName === "build-dependencies" || /^target\..+\.build-dependencies$/.test(sectionName)) {
-    return "build";
-  }
-  return undefined;
-}
-
-function dependencySubtableForSection(sectionName) {
-  const match = sectionName.match(/^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$/);
-  if (!match) return null;
-  const kind = match[1] === "dependencies" ? null : match[1] === "dev-dependencies" ? "dev" : "build";
-  return { kind, key: match[2] };
-}
-
-function parseManifestDependencies(text) {
-  const dependencies = [];
-  let section = "";
-  let subtableDep = null;
-
-  const flushSubtable = () => {
-    if (!subtableDep) return;
-    dependencies.push({
-      name: subtableDep.packageName ?? subtableDep.key,
-      kind: subtableDep.kind,
-      req: subtableDep.version ?? "*",
-      path: subtableDep.path ?? null,
-    });
-    subtableDep = null;
-  };
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-
-    const headerMatch = line.match(/^\[([^\]]+)\]$/);
-    if (headerMatch) {
-      flushSubtable();
-      section = headerMatch[1].trim();
-      const subtable = dependencySubtableForSection(section);
-      if (subtable) {
-        subtableDep = { ...subtable, packageName: null, version: null, path: null };
-      }
-      continue;
-    }
-
-    if (subtableDep) {
-      const versionMatch = line.match(/^version\s*=\s*"([^"]+)"/);
-      if (versionMatch) subtableDep.version = versionMatch[1];
-      const pathMatch = line.match(/^path\s*=\s*"([^"]+)"/);
-      if (pathMatch) subtableDep.path = pathMatch[1];
-      const pkgMatch = line.match(/^package\s*=\s*"([^"]+)"/);
-      if (pkgMatch) subtableDep.packageName = pkgMatch[1];
-      continue;
-    }
-
-    const kind = dependencyKindForSection(section);
-    if (kind === undefined) continue;
-
-    const inlineMatch = line.match(/^([A-Za-z0-9_-]+)\s*=\s*\{(.+)\}/);
-    if (inlineMatch) {
-      const [, key, body] = inlineMatch;
-      const packageName = body.match(/\bpackage\s*=\s*"([^"]+)"/)?.[1] ?? key;
-      const version = body.match(/\bversion\s*=\s*"([^"]+)"/)?.[1] ?? "*";
-      const path = body.match(/\bpath\s*=\s*"([^"]+)"/)?.[1] ?? null;
-      dependencies.push({ name: packageName, kind, req: version, path });
-      continue;
-    }
-
-    const simpleMatch = line.match(/^([A-Za-z0-9_-]+)\s*=\s*"([^"]+)"/);
-    if (simpleMatch) {
-      dependencies.push({ name: simpleMatch[1], kind, req: simpleMatch[2], path: null });
-    }
-  }
-  flushSubtable();
-  return dependencies;
-}
-
-function parseWorkspaceMetadataFromManifests() {
-  const rootManifest = readRoot("Cargo.toml");
-  const membersBlock = rootManifest.match(/^members = \[([\s\S]*?)^\]$/m)?.[1] ?? "";
-  const memberPaths = [...membersBlock.matchAll(/"([^"]+)"/g)]
-    .map((m) => m[1])
-    .filter((m) => m !== ".");
-  const manifestPaths = ["Cargo.toml", ...memberPaths.map((m) => `${m}/Cargo.toml`)];
-  const packages = manifestPaths.map((relPath) => {
-    const text = readRoot(relPath);
-    const pkgStart = text.indexOf("[package]");
-    assert.ok(pkgStart !== -1, `missing [package] in ${relPath}`);
-    const afterPkg = text.slice(pkgStart + "[package]".length);
-    const nextSection = afterPkg.search(/\n\[/);
-    const pkgSection = nextSection === -1 ? afterPkg : afterPkg.slice(0, nextSection);
-    const name = pkgSection.match(/^name = "([^"]+)"$/m)?.[1];
-    const version = pkgSection.match(/^version = "([^"]+)"$/m)?.[1];
-    const publishLine = pkgSection.match(/^publish = (.+)$/m)?.[1]?.trim();
-    let publish = null;
-    if (publishLine === "false") {
-      publish = [];
-    } else if (publishLine?.startsWith("[")) {
-      publish = [...publishLine.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-    }
-    const dependencies = parseManifestDependencies(text);
-    return { name, version, publish, dependencies };
-  });
-  return { packages };
+function loadWorkspaceMetadata() {
+  const raw = execFileSync(
+    "cargo",
+    ["metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"],
+    { cwd: root, encoding: "utf8" },
+  );
+  return JSON.parse(raw);
 }
 
 function findTrackedCargoLockfiles(dir, out = []) {
@@ -233,7 +131,7 @@ test("verifyGitHubRelease rejects drafts and mismatched tags", () => {
 });
 
 test("workspace manifests, exact pins, secondary lockfiles, release-please config, and publish.yml agree", () => {
-  const metadata = parseWorkspaceMetadataFromManifests();
+  const metadata = loadWorkspaceMetadata();
   const rootPkg = metadata.packages.find((pkg) => pkg.name === "ferrisma");
   assert.ok(rootPkg, "root ferrisma package must exist in workspace manifests");
 
@@ -342,6 +240,11 @@ test("verifyPublishOrder enforces topological order for normal, build, and versi
         { name: "leaf", kind: null, req: "^0.4.0", path: "../leaf" },
         // Versioned dev-dependency is retained in published Cargo.toml and must be published earlier.
         { name: "codec", kind: "dev", req: "^0.4.0", path: "../codec" },
+        // Registry-only dev-dependency on an already-published version of itself (path: null)
+        // resolves from crates.io and must NOT trigger a self-ordering violation.
+        { name: "encoder", rename: "old_encoder", kind: "dev", req: "=0.3.0", path: null },
+        // Registry-only dependency on a later crate's already-published version (path: null).
+        { name: "build-user", rename: "old_build_user", kind: "dev", req: "=0.3.0", path: null },
       ],
     },
     {
@@ -351,8 +254,14 @@ test("verifyPublishOrder enforces topological order for normal, build, and versi
     { name: "testkit", dependencies: [] },
   ];
 
-  // Valid topological order passes.
+  // Valid topological order passes (including registry-only self/later dev-deps with path: null).
   verifyPublishOrder(packages, ["leaf", "codec", "encoder", "build-user"]);
+
+  // Duplicate crate entries in publishOrder must fail closed.
+  assert.throws(
+    () => verifyPublishOrder(packages, ["leaf", "codec", "leaf"]),
+    /duplicate crate leaf in publish order/,
+  );
 
   // Versioned dev-dependency listed AFTER dependent must fail (the 0.4.0 ferrisma-jpeg-enc regression).
   assert.throws(
@@ -372,7 +281,7 @@ test("verifyPublishOrder enforces topological order for normal, build, and versi
     /publish order violation: build-user has build dependency on leaf \(\^0\.4\.0\)/,
   );
 
-  // Normal dependency on an unpublished workspace crate must fail.
+  // Path normal dependency with req === "*" is NOT skipped and must fail if unpublished/out-of-order.
   const badNormal = [
     { name: "leaf", dependencies: [{ name: "testkit", kind: null, req: "*", path: "../testkit" }] },
     { name: "testkit", dependencies: [] },
@@ -380,6 +289,16 @@ test("verifyPublishOrder enforces topological order for normal, build, and versi
   assert.throws(
     () => verifyPublishOrder(badNormal, ["leaf"]),
     /publish order violation: leaf has normal dependency on testkit/,
+  );
+
+  // Path build dependency with req === "*" is NOT skipped and must fail if unpublished/out-of-order.
+  const badBuild = [
+    { name: "leaf", dependencies: [{ name: "testkit", kind: "build", req: "*", path: "../testkit" }] },
+    { name: "testkit", dependencies: [] },
+  ];
+  assert.throws(
+    () => verifyPublishOrder(badBuild, ["leaf"]),
+    /publish order violation: leaf has build dependency on testkit/,
   );
 
   // Missing dependencies metadata must fail closed.

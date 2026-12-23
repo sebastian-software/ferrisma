@@ -68,17 +68,29 @@ export function verifyGitHubRelease(tag, release) {
 }
 
 /**
- * Verify that `publishOrder` is a valid topological order for every workspace
- * dependency that crates.io resolves when publishing each crate — including
- * normal, build, and versioned `dev-dependencies` (Cargo strips path-only
- * `dev-dependencies` with `req === "*"` during packaging, but retains
- * versioned ones).
+ * Verify that `publishOrder` has no duplicates and is a valid topological
+ * order for every workspace `path` dependency that crates.io resolves when
+ * publishing each crate — including normal, build, and versioned
+ * `dev-dependencies`.
+ *
+ * In `cargo metadata --format-version 1`, Cargo emits `req === "*"` when a
+ * path dependency omits `version`. For `kind === "dev"`, Cargo strips
+ * path-only entries without a version during packaging, so `dep.kind === "dev"
+ * && dep.req === "*"` is skipped (crates.io separately rejects an explicit
+ * wildcard `version = "*"`). Normal and build `path` dependencies are never
+ * skipped, even when `req === "*"`. Registry-only dependencies (`!dep.path`),
+ * such as a renamed dev-dependency pinned to an already-published version of
+ * the same crate, are ignored because they resolve against existing crates.io
+ * versions rather than the release being uploaded.
  */
 export function verifyPublishOrder(packages, publishOrder = PUBLISHED_CRATES) {
   const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
   const earlier = new Set();
 
   for (const name of publishOrder) {
+    if (earlier.has(name)) {
+      throw new Error(`duplicate crate ${name} in publish order`);
+    }
     const pkg = byName.get(name);
     if (!pkg) {
       throw new Error(`missing expected publishable package ${name}`);
@@ -87,8 +99,7 @@ export function verifyPublishOrder(packages, publishOrder = PUBLISHED_CRATES) {
       throw new Error(`package ${name} metadata is missing dependencies list`);
     }
     for (const dep of pkg.dependencies) {
-      const isWorkspaceDep = Boolean(dep.path) || byName.has(dep.name);
-      if (!isWorkspaceDep) continue;
+      if (!dep.path) continue;
       if (dep.kind === "dev" && dep.req === "*") continue;
       if (!earlier.has(dep.name)) {
         const kindLabel = dep.kind ?? "normal";
