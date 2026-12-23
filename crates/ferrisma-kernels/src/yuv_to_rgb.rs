@@ -17,7 +17,7 @@
 //! sample, so they are evaluated once per chroma sample and then duplicated.
 
 use crate::lanes::LanesF32;
-use crate::{RgbPlaneMut, YuvChroma, YuvPlanes, YuvToRgbParams};
+use crate::{YuvChroma, YuvRow, YuvToRgbParams};
 
 /// Pixels quantized into planar scratch before they are interleaved: a multiple
 /// of every level's block (`4 * WIDTH`), small enough to stay in the L1 cache.
@@ -257,31 +257,29 @@ fn interleave<D: DstSample, const CH: usize>(strip: &Strip<D>, out: &mut [D]) {
     }
 }
 
-/// The source samples of one output row, without stride padding.
-#[derive(Clone, Copy)]
-struct Rows<'a, S> {
-    y: &'a [S],
-    u: &'a [S],
-    v: &'a [S],
-    alpha: Option<&'a [S]>,
-}
-
 /// One output row: `SHIFT_X` is the horizontal chroma shift, `CH` the channel
 /// count of the interleaved output (`3` or `4`).
 #[inline(always)]
 fn convert_row<L: LanesF32, S: SrcSample, D: DstSample, const SHIFT_X: usize, const CH: usize>(
-    sc: &Consts<f32>,
-    vc: &Consts<L::V>,
-    rows: Rows<'_, S>,
-    strip: &mut Strip<D>,
+    params: &YuvToRgbParams,
+    src: YuvRow<'_, S>,
     out: &mut [D],
 ) {
-    let Rows {
+    const { assert!(STRIP.is_multiple_of(4 * L::WIDTH)) };
+    let sc = Consts::from_params(params);
+    let vc = Consts::splat::<L>(&sc);
+    let mut strip = Strip {
+        red: [D::default(); STRIP],
+        green: [D::default(); STRIP],
+        blue: [D::default(); STRIP],
+        alpha: [sc.opaque(); STRIP],
+    };
+    let YuvRow {
         y: y_row,
         u: u_row,
         v: v_row,
         alpha: alpha_row,
-    } = rows;
+    } = src;
     let width = y_row.len();
     let half = 2 * L::WIDTH;
     let block = 2 * half;
@@ -348,7 +346,7 @@ fn convert_row<L: LanesF32, S: SrcSample, D: DstSample, const SHIFT_X: usize, co
                 x += half;
             }
         }
-        interleave::<D, CH>(strip, &mut out[strip_start * CH..strip_end * CH]);
+        interleave::<D, CH>(&strip, &mut out[strip_start * CH..strip_end * CH]);
     }
     while x < width {
         let c = sc.chroma(u_row[x >> SHIFT_X], v_row[x >> SHIFT_X]);
@@ -368,75 +366,33 @@ fn convert_row<L: LanesF32, S: SrcSample, D: DstSample, const SHIFT_X: usize, co
 }
 
 #[inline(always)]
-fn convert_image<L: LanesF32, S: SrcSample, D: DstSample, const SHIFT_X: usize, const CH: usize>(
-    params: &YuvToRgbParams,
-    src: YuvPlanes<'_, S>,
-    dst: RgbPlaneMut<'_, D>,
-) {
-    const { assert!(STRIP.is_multiple_of(4 * L::WIDTH)) };
-    let sc = Consts::from_params(params);
-    let vc = Consts::splat::<L>(&sc);
-    let shift_y = usize::from(params.chroma == YuvChroma::Yuv420);
-    let (width, height) = (src.width, src.height);
-    let RgbPlaneMut { data, stride } = dst;
-    let chroma_width = width.div_ceil(1 << SHIFT_X);
-    let mut strip = Strip {
-        red: [D::default(); STRIP],
-        green: [D::default(); STRIP],
-        blue: [D::default(); STRIP],
-        alpha: [sc.opaque(); STRIP],
-    };
-    for row in 0..height {
-        let y_at = row * src.y_stride;
-        let u_at = (row >> shift_y) * src.u_stride;
-        let v_at = (row >> shift_y) * src.v_stride;
-        let out_at = row * stride;
-        convert_row::<L, S, D, SHIFT_X, CH>(
-            &sc,
-            &vc,
-            Rows {
-                y: &src.y[y_at..y_at + width],
-                u: &src.u[u_at..u_at + chroma_width],
-                v: &src.v[v_at..v_at + chroma_width],
-                alpha: src.alpha.map(|alpha| {
-                    let at = row * src.alpha_stride;
-                    &alpha[at..at + width]
-                }),
-            },
-            &mut strip,
-            &mut data[out_at..out_at + width * CH],
-        );
-    }
-}
-
-#[inline(always)]
 fn dispatch<L: LanesF32, S: SrcSample, D: DstSample>(
     params: &YuvToRgbParams,
-    src: YuvPlanes<'_, S>,
-    dst: RgbPlaneMut<'_, D>,
+    src: YuvRow<'_, S>,
+    out: &mut [D],
 ) {
     match (params.chroma, params.channels) {
-        (YuvChroma::Yuv444, 4) => convert_image::<L, S, D, 0, 4>(params, src, dst),
-        (YuvChroma::Yuv444, _) => convert_image::<L, S, D, 0, 3>(params, src, dst),
-        (_, 4) => convert_image::<L, S, D, 1, 4>(params, src, dst),
-        (_, _) => convert_image::<L, S, D, 1, 3>(params, src, dst),
+        (YuvChroma::Yuv444, 4) => convert_row::<L, S, D, 0, 4>(params, src, out),
+        (YuvChroma::Yuv444, _) => convert_row::<L, S, D, 0, 3>(params, src, out),
+        (_, 4) => convert_row::<L, S, D, 1, 4>(params, src, out),
+        (_, _) => convert_row::<L, S, D, 1, 3>(params, src, out),
     }
 }
 
 #[inline(always)]
-pub(crate) fn yuv_u8_to_rgb_u8<L: LanesF32>(
+pub(crate) fn yuv_u8_to_rgb_u8_row<L: LanesF32>(
     params: &YuvToRgbParams,
-    src: YuvPlanes<'_, u8>,
-    dst: RgbPlaneMut<'_, u8>,
+    src: YuvRow<'_, u8>,
+    out: &mut [u8],
 ) {
-    dispatch::<L, u8, u8>(params, src, dst);
+    dispatch::<L, u8, u8>(params, src, out);
 }
 
 #[inline(always)]
-pub(crate) fn yuv_u16_to_rgb_u16<L: LanesF32>(
+pub(crate) fn yuv_u16_to_rgb_u16_row<L: LanesF32>(
     params: &YuvToRgbParams,
-    src: YuvPlanes<'_, u16>,
-    dst: RgbPlaneMut<'_, u16>,
+    src: YuvRow<'_, u16>,
+    out: &mut [u16],
 ) {
-    dispatch::<L, u16, u16>(params, src, dst);
+    dispatch::<L, u16, u16>(params, src, out);
 }

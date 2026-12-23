@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-08
-- **Last reviewed:** 2026-12-08
+- **Last reviewed:** 2026-12-23
 - **Supersedes:** None (extends [ADR-0011](0011-borrowed-planar-surface-contract.md) and resolves [ADR-0023](0023-decode-side-work-and-scaling-policy.md) decision 4 for AVIF native layouts)
 - **Related:** [0004](0004-buffer-ownership-and-budget.md), [0011](0011-borrowed-planar-surface-contract.md), [0014](0014-linear-srgb-straight-alpha.md), [0015](0015-typed-output-color-signals.md), [0016](0016-working-color-space-and-transform-boundaries.md), [0023](0023-decode-side-work-and-scaling-policy.md), [0031](0031-workspace-libavif-input-experiment.md), [0037](0037-selectable-workspace-avif-encoder.md), [0042](0042-no-silent-loss-refuse-or-report.md), [0043](0043-formats-behave-alike.md), [0044](0044-no-assembly-acceleration-through-rust-intrinsics.md), [native AVIF YUV measurements](../benchmarks/native-avif-yuv-2026-12-08.md), issue #57
 
@@ -223,3 +223,11 @@ key).
 - 2026-12-08 — Initial accepted record defining the opt-in chroma-aware native
   AVIF YUV pipeline, adapter boundary, phase-correct crop and siting-aligned
   resize rules, report observability, and benchmark evidence (issue #57).
+- 2026-12-23 — **`YuvPlane` exposes rows only.** Its `bytes` slice covered the
+  stride padding, which dav1d and libavif leave uninitialized. That is undefined
+  behavior for a `&[u8]`, whether or not the padding is read. The plane now keeps
+  `MaybeUninit<u8>` storage, its fields are private, and `row` and `row_slice`
+  borrow active samples only; `width`, `height`, and `sample_bytes` are methods.
+  Zeroing the planes at allocation was rejected because it costs every decode a
+  write over the full planes. The native resize reads whole rows instead of single
+  samples from the plane; its arithmetic is unchanged.

@@ -4,8 +4,10 @@
 
 use super::{ColorPlanes, MIN_PIXELS_PER_BAND, Sample, band_rows};
 use crate::codec_identity_tests::corpus;
-use crate::{Decoder, ReadError, Samples, api, reformat};
+use crate::{Decoder, ReadError, Samples, api, build_yuv_plane, reformat};
 use std::fmt::Debug;
+use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// BT.709, FCC, BT.470BG, BT.601, SMPTE 240M, BT.2020 NCL, unspecified, and
 /// chromaticity-derived NCL.
@@ -16,10 +18,11 @@ const FORMATS: [api::avifPixelFormat; 3] = [
     api::AVIF_PIXEL_FORMAT_YUV420,
 ];
 
-/// Owned planes and an `avifImage` header that points into them.
+/// Owned planes and an `avifImage` header that points into them. As in dav1d's
+/// pictures, the stride padding is never initialized.
 struct Image<T> {
     header: reformat::avifImage,
-    _planes: [Vec<T>; 4],
+    planes: [Vec<MaybeUninit<T>>; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,13 +39,16 @@ struct Shape {
 fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -> Image<T> {
     let mut state = seed | 1;
     let codes = 1_u64 << shape.depth;
-    let mut plane = |stride: u32, rows: u32| -> Vec<T> {
+    let mut plane = |stride: u32, width: u32, rows: u32| -> Vec<MaybeUninit<T>> {
         (0..stride * rows)
-            .map(|_| {
+            .map(|at| {
+                if at % stride >= width {
+                    return MaybeUninit::uninit();
+                }
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                T::try_from((state >> 9) % codes).unwrap()
+                MaybeUninit::new(T::try_from((state >> 9) % codes).unwrap())
             })
             .collect()
     };
@@ -59,10 +65,10 @@ fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -
     let strides = [shape.width + 3, chroma_width + 1, chroma_width + 2];
     let alpha_stride = shape.width + 5;
     let mut planes = [
-        plane(strides[0], shape.height),
-        plane(strides[1], chroma_height),
-        plane(strides[2], chroma_height),
-        plane(alpha_stride, shape.height),
+        plane(strides[0], shape.width, shape.height),
+        plane(strides[1], chroma_width, chroma_height),
+        plane(strides[2], chroma_width, chroma_height),
+        plane(alpha_stride, shape.width, shape.height),
     ];
     let bytes = u32::try_from(size_of::<T>()).unwrap();
     // SAFETY: an all-zero `avifImage` is a valid value of the C struct:
@@ -83,10 +89,7 @@ fn synthesize<T: Sample + TryFrom<u64, Error: Debug>>(shape: Shape, seed: u64) -
         header.alphaPlane = planes[3].as_mut_ptr().cast();
         header.alphaRowBytes = alpha_stride * bytes;
     }
-    Image {
-        header,
-        _planes: planes,
-    }
+    Image { header, planes }
 }
 
 /// `avifImageYUVToRGB` with the reader's settings, on one thread.
@@ -195,6 +198,72 @@ fn simd_conversion_matches_the_port_on_every_layout() {
     }
 }
 
+/// The stride padding of a decoded picture is uninitialized memory. Neither the
+/// conversion nor a borrowed plane may cover it with a slice of samples. Miri
+/// reports a violation (docs/fuzzing.md); natively this checks the values.
+#[test]
+fn uninitialized_stride_padding_is_never_read() {
+    fn planes_and_pixels<T>(depth: u32, format: api::avifPixelFormat)
+    where
+        T: Sample + Default + PartialEq + Debug + TryFrom<u64, Error: Debug>,
+    {
+        let (width, height) = (37, 3);
+        let shape = Shape {
+            width,
+            height,
+            depth,
+            format,
+            matrix: 6,
+            full_range: false,
+            alpha: true,
+        };
+        let image = synthesize::<T>(shape, 0x5EED);
+        let header = &image.header;
+        // SAFETY: `synthesize` points the header at planes it owns and
+        // initializes their active samples.
+        let actual = unsafe { simd::<T>(header, Samples::Rgba, 1) }.unwrap();
+        // Miri rejects the port's pointer steps past the end of a buffer.
+        if !cfg!(miri) {
+            // SAFETY: as above.
+            assert_eq!(actual, unsafe { port::<T>(header, Samples::Rgba) });
+        }
+
+        let row_bytes = header.yuvRowBytes[0];
+        // SAFETY: as above; the luma plane outlives `plane`.
+        let plane = unsafe {
+            build_yuv_plane(
+                header.yuvPlanes[0],
+                row_bytes,
+                width,
+                height,
+                size_of::<T>(),
+            )
+        }
+        .unwrap();
+        assert!(row_bytes as usize > width as usize * size_of::<T>());
+        for y in 0..height {
+            let row = plane.row(y).unwrap();
+            assert_eq!(row.len(), width as usize * size_of::<T>());
+            let start = (y * (width + 3)) as usize;
+            for (x, bytes) in row.chunks_exact(size_of::<T>()).enumerate() {
+                // SAFETY: `x < width`, so the sample is initialized.
+                let sample = unsafe { image.planes[0][start + x].assume_init() };
+                assert_eq!(T::samples(bytes), Some([sample].as_slice()));
+            }
+            let tail = plane.row_slice(y, width - 2, 2).unwrap();
+            assert_eq!(tail, &row[row.len() - 2 * size_of::<T>()..]);
+            // Nothing past the last active column can be borrowed.
+            assert_eq!(plane.row_slice(y, width - 1, 2), None);
+            assert_eq!(plane.row_slice(y, width, 1), None);
+        }
+        assert_eq!(plane.row(height), None);
+    }
+    for format in FORMATS {
+        planes_and_pixels::<u8>(8, format);
+        planes_and_pixels::<u16>(10, format);
+    }
+}
+
 #[test]
 fn row_bands_match_the_port() {
     // Odd dimensions, and enough pixels for four bands.
@@ -275,47 +344,101 @@ fn other_images_are_left_to_the_port() {
     assert!(!accepts(&image, Samples::Rgba));
 }
 
+/// Decode `bytes` like the public calls do, but always convert with the port.
+fn reference_decode<T: Sample + Default>(bytes: &[u8]) -> Result<Vec<T>, ReadError> {
+    let (mut decoder, info) = Decoder::parse(bytes, 100_000_000)?;
+    let image = decoder.next_image()?.cast_const().cast();
+    // SAFETY: the decoder owns the decoded image and outlives the call.
+    Ok(unsafe { port::<T>(&*image, Samples::rgb(info.alpha)) })
+}
+
+/// The public decode path, and whether the kernels take the image.
+fn candidate_decode<T: Sample + Default>(bytes: &[u8]) -> Result<(Vec<T>, bool), ReadError> {
+    let (mut decoder, info) = Decoder::parse(bytes, 100_000_000)?;
+    let samples = Samples::rgb(info.alpha);
+    let len = info.width as usize * info.height as usize * samples.channels();
+    let mut pixels = vec![T::default(); len];
+    decoder.set_threads(4);
+    decoder.rgb(&mut pixels, info.width, info.height, samples)?;
+    let image = decoder.next_image()?.cast_const().cast();
+    // SAFETY: the decoder owns the decoded image and outlives the call.
+    let planes = unsafe { ColorPlanes::<T>::new(&*image, samples) };
+    Ok((pixels, planes.is_some()))
+}
+
 /// Every file of the corpus through the public decode calls, whichever path
-/// they take, against the port's converter.
+/// they take, against the port's converter: both succeed with the same samples,
+/// or both fail with the same error.
 #[test]
 fn the_corpus_decodes_to_the_ports_samples() {
-    fn decode<T: Sample + Default + PartialEq>(bytes: &[u8], name: &str) -> Option<bool> {
-        let (mut decoder, info) = Decoder::parse(bytes, 100_000_000).ok()?;
-        let samples = Samples::rgb(info.alpha);
-        let mut pixels =
-            vec![T::default(); info.width as usize * info.height as usize * samples.channels()];
-        decoder.set_threads(4);
-        decoder
-            .rgb(&mut pixels, info.width, info.height, samples)
-            .ok()?;
-        let image = decoder.next_image().unwrap().cast_const().cast();
-        // SAFETY: the decoder owns the decoded image and outlives both calls.
-        let (expected, planes) = unsafe {
-            let image: &reformat::avifImage = &*image;
-            (
-                port::<T>(image, samples),
-                ColorPlanes::<T>::new(image, samples).is_some(),
-            )
-        };
-        assert!(pixels == expected, "{name}");
-        Some(planes)
+    #[derive(Default)]
+    struct Outcomes {
+        kernels: u32,
+        port: u32,
+        failed: Vec<String>,
     }
-    let (mut converted, mut left) = (0, 0);
-    for path in corpus() {
-        let bytes = std::fs::read(&path).unwrap();
-        let name = path.display().to_string();
-        let results = [decode::<u8>(&bytes, &name), decode::<u16>(&bytes, &name)];
-        for simd in results.into_iter().flatten() {
-            if simd {
-                converted += 1;
-            } else {
-                left += 1;
+    fn compare<T>(bytes: &[u8], name: &str, outcomes: &mut Outcomes)
+    where
+        T: Sample + Default + PartialEq,
+    {
+        match (reference_decode::<T>(bytes), candidate_decode::<T>(bytes)) {
+            (Ok(expected), Ok((actual, by_kernels))) => {
+                assert!(actual == expected, "{name} ({} bits)", T::RGB_DEPTH);
+                if by_kernels {
+                    outcomes.kernels += 1;
+                } else {
+                    outcomes.port += 1;
+                }
             }
+            (Err(expected), Err(actual)) => {
+                assert_eq!(actual, expected, "{name} ({} bits)", T::RGB_DEPTH);
+                outcomes.failed.push(format!("{name}: {actual:?}"));
+            }
+            (expected, actual) => panic!(
+                "{name} ({} bits): the port returned {:?}, the decode call {:?}",
+                T::RGB_DEPTH,
+                expected.map(|pixels| pixels.len()),
+                actual.map(|(pixels, _)| pixels.len()),
+            ),
         }
     }
-    println!("{converted} conversions by the kernels, {left} by the port");
-    assert!(converted >= 20, "only {converted} files used the kernels");
-    assert!(left >= 20, "only {left} files used the port");
+    let files = corpus();
+    let next = AtomicUsize::new(0);
+    let compare_files = || {
+        let mut outcomes = Outcomes::default();
+        while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let bytes = std::fs::read(path).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy();
+            compare::<u8>(&bytes, &name, &mut outcomes);
+            compare::<u16>(&bytes, &name, &mut outcomes);
+        }
+        outcomes
+    };
+    let Outcomes {
+        kernels,
+        port,
+        mut failed,
+    } = std::thread::scope(|scope| {
+        let workers = [(); 4].map(|()| scope.spawn(compare_files));
+        workers
+            .into_iter()
+            .fold(Outcomes::default(), |mut all, worker| {
+                let part = worker.join().expect("every file compares equal");
+                all.kernels += part.kernels;
+                all.port += part.port;
+                all.failed.extend(part.failed);
+                all
+            })
+    });
+    failed.sort();
+    println!("{kernels} conversions by the kernels, {port} by the port, failed: {failed:#?}");
+    assert_eq!(
+        (kernels + port) as usize + failed.len(),
+        2 * files.len(),
+        "every file is counted"
+    );
+    assert!(kernels >= 20, "only {kernels} conversions by the kernels");
+    assert!(port >= 20, "only {port} conversions by the port");
 }
 
 #[test]

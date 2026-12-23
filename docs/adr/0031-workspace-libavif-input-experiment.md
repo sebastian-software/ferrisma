@@ -349,5 +349,6 @@ an AVIF feature needs another platform.
   `ferrisma-kernels`, bit-identically to `avifImageYUVToRGB` with
   nearest-neighbor chroma. Monochrome, gray output, identity and YCgCo matrices,
   premultiplied alpha, and builds that link libyuv keep the port's converter. A
-  worker thread that cannot be started is still `ReadError::ThreadSpawn`. See
-  the [record](../benchmarks/libavif-yuv-rgb-2026-12-23.md).
+  worker thread that cannot be started is still `ReadError::ThreadSpawn`. The
+  conversion borrows the active samples row by row, because the stride padding of
+  decoded planes is uninitialized. See the [record](../benchmarks/libavif-yuv-rgb-2026-12-23.md).

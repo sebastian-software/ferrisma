@@ -7,11 +7,12 @@
 
 use crate::{ReadError, Samples, YuvPlane, build_yuv_plane};
 use avif::{avif as api, reformat, reformat_libyuv};
-use ferrisma_kernels::{KernelError, Kernels, RgbPlaneMut, YuvChroma, YuvPlanes, YuvToRgbParams};
+use ferrisma_kernels::{KernelError, Kernels, YuvChroma, YuvRow, YuvToRgbParams};
+use std::marker::PhantomData;
 
 /// At most this many row bands, the cap of libavif's own row jobs.
 const MAX_BANDS: usize = 8;
-/// Fewer pixels per band do not repay starting a thread
+/// Fewer pixels per band, on average, do not repay starting a thread
 /// (docs/benchmarks/libavif-yuv-rgb-2026-12-23.md).
 const MIN_PIXELS_PER_BAND: usize = 524_288;
 
@@ -19,13 +20,13 @@ const MIN_PIXELS_PER_BAND: usize = 524_288;
 pub(crate) trait Sample: Copy + Send + Sync {
     /// Depth of the RGB output.
     const RGB_DEPTH: u32;
-    /// The plane's samples, or `None` if the bytes are not a whole number of
+    /// The samples of one row, or `None` if the bytes are not a whole number of
     /// aligned samples.
     fn samples(bytes: &[u8]) -> Option<&[Self]>;
-    fn convert(
+    fn convert_row(
         params: &YuvToRgbParams,
-        src: YuvPlanes<'_, Self>,
-        dst: RgbPlaneMut<'_, Self>,
+        src: YuvRow<'_, Self>,
+        out: &mut [Self],
     ) -> Result<(), KernelError>;
 }
 
@@ -34,12 +35,12 @@ impl Sample for u8 {
     fn samples(bytes: &[u8]) -> Option<&[u8]> {
         Some(bytes)
     }
-    fn convert(
+    fn convert_row(
         params: &YuvToRgbParams,
-        src: YuvPlanes<'_, u8>,
-        dst: RgbPlaneMut<'_, u8>,
+        src: YuvRow<'_, u8>,
+        out: &mut [u8],
     ) -> Result<(), KernelError> {
-        Kernels::best().yuv_u8_to_rgb_u8(params, src, dst)
+        Kernels::best().yuv_u8_to_rgb_u8_row(params, src, out)
     }
 }
 
@@ -51,19 +52,23 @@ impl Sample for u16 {
         let (head, samples, tail) = unsafe { bytes.align_to::<u16>() };
         (head.is_empty() && tail.is_empty()).then_some(samples)
     }
-    fn convert(
+    fn convert_row(
         params: &YuvToRgbParams,
-        src: YuvPlanes<'_, u16>,
-        dst: RgbPlaneMut<'_, u16>,
+        src: YuvRow<'_, u16>,
+        out: &mut [u16],
     ) -> Result<(), KernelError> {
-        Kernels::best().yuv_u16_to_rgb_u16(params, src, dst)
+        Kernels::best().yuv_u16_to_rgb_u16_row(params, src, out)
     }
 }
 
 /// Decoded planes the kernels convert exactly as libavif does.
 pub(crate) struct ColorPlanes<'a, T> {
-    planes: YuvPlanes<'a, T>,
+    y: YuvPlane<'a>,
+    u: YuvPlane<'a>,
+    v: YuvPlane<'a>,
+    alpha: Option<YuvPlane<'a>>,
     params: YuvToRgbParams,
+    sample: PhantomData<T>,
 }
 
 impl<'a, T: Sample> ColorPlanes<'a, T> {
@@ -149,41 +154,36 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
             // SAFETY: the caller guarantees that non-null planes cover their
             // rows for `'a`; `build_yuv_plane` refuses null pointers.
             let plane = unsafe { build_yuv_plane(pointer, row_bytes, width, height, sample_bytes) };
-            plane.ok().and_then(strided)
+            // Every row starts on a whole sample if the first one and the stride do.
+            plane.ok().filter(|plane| {
+                plane.row_bytes.is_multiple_of(sample_bytes) && row::<T>(plane, 0).is_some()
+            })
         };
-        let (y, y_stride) = plane(image.yuvPlanes[0], image.yuvRowBytes[0], width, height)?;
-        let (u, u_stride) = plane(
+        let y = plane(image.yuvPlanes[0], image.yuvRowBytes[0], width, height)?;
+        let u = plane(
             image.yuvPlanes[1],
             image.yuvRowBytes[1],
             chroma_width,
             chroma_height,
         )?;
-        let (v, v_stride) = plane(
+        let v = plane(
             image.yuvPlanes[2],
             image.yuvRowBytes[2],
             chroma_width,
             chroma_height,
         )?;
-        let (alpha, alpha_stride) = if has_alpha {
-            let (alpha, stride) = plane(image.alphaPlane, image.alphaRowBytes, width, height)?;
-            (Some(alpha), stride)
+        let alpha = if has_alpha {
+            Some(plane(image.alphaPlane, image.alphaRowBytes, width, height)?)
         } else {
-            (None, 0)
+            None
         };
         Some(Self {
-            planes: YuvPlanes {
-                y,
-                y_stride,
-                u,
-                u_stride,
-                v,
-                v_stride,
-                alpha,
-                alpha_stride,
-                width: usize::try_from(width).ok()?,
-                height: usize::try_from(height).ok()?,
-            },
+            y,
+            u,
+            v,
+            alpha,
             params,
+            sample: PhantomData,
         })
     }
 
@@ -191,7 +191,8 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
     /// Returns `false` if the kernels refuse the parameters; the caller then
     /// converts with the port, which overwrites every sample.
     pub(crate) fn convert(&self, pixels: &mut [T], threads: u32) -> Result<bool, ReadError> {
-        let (width, height) = (self.planes.width, self.planes.height);
+        let width = usize::try_from(self.y.width).map_err(|_| ReadError::OutputSize)?;
+        let height = usize::try_from(self.y.height).map_err(|_| ReadError::OutputSize)?;
         let stride = width * usize::from(self.params.channels);
         let rows = band_rows(width, height, threads);
         std::thread::scope(|scope| {
@@ -205,10 +206,10 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
                 workers.push(worker);
             }
             let mut converted =
-                own.is_none_or(|(_, band)| self.convert_band(0, stride, band).is_ok());
+                own.is_none_or(|(_, band)| self.convert_band(0, stride, band).is_some());
             for worker in workers {
                 match worker.join() {
-                    Ok(result) => converted &= result.is_ok(),
+                    Ok(result) => converted &= result.is_some(),
                     Err(panic) => std::panic::resume_unwind(panic),
                 }
             }
@@ -216,34 +217,35 @@ impl<'a, T: Sample> ColorPlanes<'a, T> {
         })
     }
 
-    /// Convert the rows from `first`, an even row, that fill `band`.
-    fn convert_band(&self, first: usize, stride: usize, band: &mut [T]) -> Result<(), KernelError> {
-        let all = &self.planes;
-        let chroma_first = first >> usize::from(self.params.chroma == YuvChroma::Yuv420);
-        let planes = YuvPlanes {
-            y: &all.y[first * all.y_stride..],
-            u: &all.u[chroma_first * all.u_stride..],
-            v: &all.v[chroma_first * all.v_stride..],
-            alpha: all.alpha.map(|alpha| &alpha[first * all.alpha_stride..]),
-            height: band.len() / stride,
-            ..*all
-        };
-        T::convert(&self.params, planes, RgbPlaneMut { data: band, stride })
+    /// Convert the rows from `first` that fill `band`. `None` if a row is
+    /// missing or the kernels refuse the parameters.
+    fn convert_band(&self, first: usize, stride: usize, band: &mut [T]) -> Option<()> {
+        let shift_y = u32::from(self.params.chroma == YuvChroma::Yuv420);
+        for (y, out) in (u32::try_from(first).ok()?..).zip(band.chunks_exact_mut(stride)) {
+            let src = YuvRow {
+                y: row(&self.y, y)?,
+                u: row(&self.u, y >> shift_y)?,
+                v: row(&self.v, y >> shift_y)?,
+                alpha: match &self.alpha {
+                    Some(alpha) => Some(row(alpha, y)?),
+                    None => None,
+                },
+            };
+            T::convert_row(&self.params, src, out).ok()?;
+        }
+        Some(())
     }
 }
 
-/// Samples and stride of a plane, or `None` if its rows do not start on whole
-/// samples.
-fn strided<T: Sample>(plane: YuvPlane<'_>) -> Option<(&[T], usize)> {
-    let size = size_of::<T>();
-    if plane.sample_bytes != size || !plane.row_bytes.is_multiple_of(size) {
-        return None;
-    }
-    Some((T::samples(plane.bytes)?, plane.row_bytes / size))
+/// The active samples of row `y`, without the stride padding, which may be
+/// uninitialized. `None` if the row does not start on a whole sample.
+fn row<'a, T: Sample>(plane: &YuvPlane<'a>, y: u32) -> Option<&'a [T]> {
+    T::samples(plane.row(y)?)
 }
 
-/// Rows per band: an even number, so that every 4:2:0 band starts on a chroma
-/// row, and enough of them to keep the bands above [`MIN_PIXELS_PER_BAND`].
+/// Rows per band: an even number, so that no two 4:2:0 bands share a chroma row,
+/// and enough of them for [`MIN_PIXELS_PER_BAND`] on average. The last band takes
+/// the remaining rows and can be smaller.
 fn band_rows(width: usize, height: usize, threads: u32) -> usize {
     let bands = usize::try_from(threads)
         .unwrap_or(MAX_BANDS)

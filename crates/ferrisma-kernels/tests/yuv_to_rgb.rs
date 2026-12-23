@@ -1,5 +1,5 @@
-//! Differential and boundary tests for `Kernels::yuv_u8_to_rgb_u8` and
-//! `yuv_u16_to_rgb_u16` across every available ISA level (`Scalar`, `Neon`,
+//! Differential and boundary tests for `Kernels::yuv_u8_to_rgb_u8_row` and
+//! `yuv_u16_to_rgb_u16_row` across every available ISA level (`Scalar`, `Neon`,
 //! `Avx2`, `Avx512`). `ferrisma-avif-read` compares the same kernels with the
 //! libavif port itself.
 
@@ -11,9 +11,7 @@
     clippy::similar_names
 )]
 
-use ferrisma_kernels::{
-    IsaLevel, KernelError, Kernels, RgbPlaneMut, YuvChroma, YuvPlanes, YuvToRgbParams,
-};
+use ferrisma_kernels::{IsaLevel, KernelError, Kernels, YuvChroma, YuvRow, YuvToRgbParams};
 
 const CHROMAS: [YuvChroma; 3] = [YuvChroma::Yuv444, YuvChroma::Yuv422, YuvChroma::Yuv420];
 /// `(Kr, Kb)` of BT.601, BT.709, BT.2020 NCL, FCC, and SMPTE 240M.
@@ -155,6 +153,27 @@ impl Planes {
     }
 }
 
+/// The active samples of one row of `planes`.
+fn row_of<'a, T>(
+    p: &YuvToRgbParams,
+    planes: &Planes,
+    [y, u, v, alpha]: [&'a [T]; 4],
+    with_alpha: bool,
+    row: usize,
+) -> YuvRow<'a, T> {
+    let width = planes.width;
+    let chroma_width = width.div_ceil(if p.chroma == YuvChroma::Yuv444 { 1 } else { 2 });
+    let luma_at = row * planes.y_stride;
+    let chroma_at = (row >> usize::from(p.chroma == YuvChroma::Yuv420)) * planes.c_stride;
+    let alpha_at = row * planes.alpha_stride;
+    YuvRow {
+        y: &y[luma_at..luma_at + width],
+        u: &u[chroma_at..chroma_at + chroma_width],
+        v: &v[chroma_at..chroma_at + chroma_width],
+        alpha: with_alpha.then(|| &alpha[alpha_at..alpha_at + width]),
+    }
+}
+
 fn convert(
     kernels: &Kernels,
     p: &YuvToRgbParams,
@@ -164,59 +183,26 @@ fn convert(
     pad: u16,
 ) -> Vec<u16> {
     let mut out = vec![pad; stride * planes.height];
+    let active = planes.width * usize::from(p.channels);
     if p.yuv_max == 255 {
         let narrow = |v: &[u16]| v.iter().map(|&s| s as u8).collect::<Vec<u8>>();
-        let (y, u, v, a) = (
-            narrow(&planes.y),
-            narrow(&planes.u),
-            narrow(&planes.v),
-            narrow(&planes.alpha),
-        );
+        let [y, u, v, a] = [&planes.y, &planes.u, &planes.v, &planes.alpha].map(|p| narrow(p));
         let mut bytes = narrow(&out);
-        kernels
-            .yuv_u8_to_rgb_u8(
-                p,
-                YuvPlanes {
-                    y: &y,
-                    y_stride: planes.y_stride,
-                    u: &u,
-                    u_stride: planes.c_stride,
-                    v: &v,
-                    v_stride: planes.c_stride,
-                    alpha: with_alpha.then_some(&a),
-                    alpha_stride: planes.alpha_stride,
-                    width: planes.width,
-                    height: planes.height,
-                },
-                RgbPlaneMut {
-                    data: &mut bytes,
-                    stride,
-                },
-            )
-            .unwrap();
+        for (row, out) in bytes.chunks_exact_mut(stride).enumerate() {
+            let src = row_of(p, planes, [&y, &u, &v, &a], with_alpha, row);
+            kernels
+                .yuv_u8_to_rgb_u8_row(p, src, &mut out[..active])
+                .unwrap();
+        }
         out = bytes.into_iter().map(u16::from).collect();
     } else {
-        kernels
-            .yuv_u16_to_rgb_u16(
-                p,
-                YuvPlanes {
-                    y: &planes.y,
-                    y_stride: planes.y_stride,
-                    u: &planes.u,
-                    u_stride: planes.c_stride,
-                    v: &planes.v,
-                    v_stride: planes.c_stride,
-                    alpha: with_alpha.then_some(&planes.alpha),
-                    alpha_stride: planes.alpha_stride,
-                    width: planes.width,
-                    height: planes.height,
-                },
-                RgbPlaneMut {
-                    data: &mut out,
-                    stride,
-                },
-            )
-            .unwrap();
+        let samples = [&planes.y, &planes.u, &planes.v, &planes.alpha].map(Vec::as_slice);
+        for (row, out) in out.chunks_exact_mut(stride).enumerate() {
+            let src = row_of(p, planes, samples, with_alpha, row);
+            kernels
+                .yuv_u16_to_rgb_u16_row(p, src, &mut out[..active])
+                .unwrap();
+        }
     }
     out
 }
@@ -341,39 +327,38 @@ fn invalid_shapes_and_params_are_rejected() {
     let kernels = Kernels::with_ceiling(IsaLevel::Avx512);
     let good = params_for(MATRICES[1], 8, false, YuvChroma::Yuv420, 3);
     let plane = [128_u8; 64];
-    let run = |p: &YuvToRgbParams, chroma_len: usize, alpha: bool, out: usize, stride: usize| {
-        let mut data = vec![0_u8; out];
-        kernels.yuv_u8_to_rgb_u8(
-            p,
-            YuvPlanes {
-                y: &plane[..15],
-                y_stride: 5,
-                u: &plane[..chroma_len],
-                u_stride: 3,
-                v: &plane[..6],
-                v_stride: 3,
-                alpha: alpha.then_some(&plane[..15]),
-                alpha_stride: 5,
-                width: 5,
-                height: 3,
-            },
-            RgbPlaneMut {
-                data: &mut data,
-                stride,
-            },
-        )
+    let run = |p: &YuvToRgbParams, [y, u, v]: [usize; 3], alpha: Option<usize>, out: usize| {
+        let src = YuvRow {
+            y: &plane[..y],
+            u: &plane[..u],
+            v: &plane[..v],
+            alpha: alpha.map(|len| &plane[..len]),
+        };
+        kernels.yuv_u8_to_rgb_u8_row(p, src, &mut vec![0_u8; out])
     };
-    assert_eq!(run(&good, 6, false, 45, 15), Ok(()));
-    for (chroma_len, alpha, out, stride) in [
-        (5, false, 45, 15),
-        (6, false, 44, 15),
-        (6, false, 45, 14),
+    assert_eq!(run(&good, [5, 3, 3], None, 15), Ok(()));
+    let rgba = YuvToRgbParams {
+        channels: 4,
+        ..good
+    };
+    assert_eq!(run(&rgba, [5, 3, 3], Some(5), 20), Ok(()));
+    for (p, planes, alpha, out) in [
+        (&good, [5, 2, 3], None, 15),
+        (&good, [5, 3, 2], None, 15),
+        (&good, [5, 4, 3], None, 15),
+        (&good, [5, 3, 5], None, 15),
+        (&good, [6, 3, 3], None, 15),
+        (&good, [5, 3, 3], None, 14),
+        (&good, [5, 3, 3], None, 16),
+        (&rgba, [5, 3, 3], Some(4), 20),
+        (&rgba, [5, 3, 3], Some(6), 20),
         // Three-channel output must not drop an alpha plane silently.
-        (6, true, 45, 15),
+        (&good, [5, 3, 3], Some(5), 15),
     ] {
         assert_eq!(
-            run(&good, chroma_len, alpha, out, stride),
-            Err(KernelError::LengthMismatch)
+            run(p, planes, alpha, out),
+            Err(KernelError::LengthMismatch),
+            "{planes:?} {alpha:?} {out}"
         );
     }
     for bad in [
@@ -382,6 +367,12 @@ fn invalid_shapes_and_params_are_rejected() {
             ..good
         },
         YuvToRgbParams { yuv_max: 0, ..good },
+        // `u8` samples are not clamped, so a smaller maximum is refused.
+        YuvToRgbParams { yuv_max: 1, ..good },
+        YuvToRgbParams {
+            yuv_max: 254,
+            ..good
+        },
         YuvToRgbParams {
             yuv_max: 256,
             ..good
@@ -392,7 +383,7 @@ fn invalid_shapes_and_params_are_rejected() {
         },
     ] {
         assert_eq!(
-            run(&bad, 6, false, 45, 15),
+            run(&bad, [5, 3, 3], None, 15),
             Err(KernelError::LengthMismatch)
         );
     }
@@ -420,36 +411,59 @@ fn invalid_shapes_and_params_are_rejected() {
         },
     ] {
         assert_eq!(
-            run(&bad, 6, false, 45, 15),
+            run(&bad, [5, 3, 3], None, 15),
             Err(KernelError::NonFiniteSample)
         );
     }
 }
 
+/// The `u16` kernel honors any nonzero maximum, also below 255.
 #[test]
-fn empty_images_are_accepted() {
-    let p = params_for(MATRICES[0], 10, true, YuvChroma::Yuv420, 4);
-    for (width, height) in [(0, 4), (4, 0), (0, 0)] {
+fn sixteen_bit_maxima_clamp_codes() {
+    let mut rng = Rng(0xA076_1D64_78BD_642F);
+    for kernels in Kernels::available() {
+        for yuv_max in [1_u16, 200, 254, 1023, u16::MAX] {
+            let p = YuvToRgbParams {
+                yuv_max,
+                ..params_for(MATRICES[1], 10, true, YuvChroma::Yuv422, 4)
+            };
+            let planes = Planes::random(&mut rng, p.chroma, 77, 3, u16::MAX);
+            assert!(
+                convert(&kernels, &p, &planes, true, 77 * 4, 0)
+                    == planes.reference(&p, true, 77 * 4, 0),
+                "{} {yuv_max}",
+                kernels.level()
+            );
+        }
+    }
+    let p = YuvToRgbParams {
+        yuv_max: 0,
+        ..params_for(MATRICES[1], 10, true, YuvChroma::Yuv444, 3)
+    };
+    let row = YuvRow {
+        y: &[0],
+        u: &[0],
+        v: &[0],
+        alpha: None,
+    };
+    assert_eq!(
+        Kernels::best().yuv_u16_to_rgb_u16_row(&p, row, &mut [0; 3]),
+        Err(KernelError::LengthMismatch)
+    );
+}
+
+#[test]
+fn empty_rows_are_accepted() {
+    for chroma in CHROMAS {
+        let p = params_for(MATRICES[0], 10, true, chroma, 4);
+        let row = YuvRow {
+            y: &[],
+            u: &[],
+            v: &[],
+            alpha: None,
+        };
         Kernels::best()
-            .yuv_u16_to_rgb_u16(
-                &p,
-                YuvPlanes {
-                    y: &[],
-                    y_stride: width,
-                    u: &[],
-                    u_stride: width,
-                    v: &[],
-                    v_stride: width,
-                    alpha: None,
-                    alpha_stride: 0,
-                    width,
-                    height,
-                },
-                RgbPlaneMut {
-                    data: &mut [],
-                    stride: width * 4,
-                },
-            )
+            .yuv_u16_to_rgb_u16_row(&p, row, &mut [])
             .unwrap();
     }
 }
