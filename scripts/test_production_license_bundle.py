@@ -131,6 +131,21 @@ checksum = "def"
             (root / "actual").write_text("same bytes")
             self.assertEqual(BUNDLE.bundle_file(root, "actual"), root / "actual")
 
+    def test_first_party_dual_license_set_covers_all_owned_subcrates(self):
+        self.assertTrue(
+            {
+                "ferrisma-simd",
+                "ferrisma-kernels",
+                "ferrisma-png",
+                "ferrisma-jpeg-enc",
+                "ferrisma-avif-read",
+                "ferrisma-avif-write",
+                "ferrisma-jxl-decoder",
+                "ferrisma-jxl-encoder",
+            }
+            <= BUNDLE.FIRST_PARTY_DUAL_LICENSE_CRATES
+        )
+
     def test_notice_collection_includes_nested_patents(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

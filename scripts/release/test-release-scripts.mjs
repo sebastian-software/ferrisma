@@ -15,6 +15,7 @@ import {
   parseReleaseTag,
   verifyExactPins,
   verifyGitHubRelease,
+  verifyPublishOrder,
   verifySecondaryLockfiles,
   verifyWorkspaceMetadata,
 } from "./verify-release-source.mjs";
@@ -31,6 +32,89 @@ import {
 
 const root = resolve(import.meta.dirname, "..", "..");
 const readRoot = (relPath) => readFileSync(resolve(root, relPath), "utf8");
+
+function dependencyKindForSection(sectionName) {
+  if (sectionName === "dependencies" || /^target\..+\.dependencies$/.test(sectionName)) {
+    return null;
+  }
+  if (sectionName === "dev-dependencies" || /^target\..+\.dev-dependencies$/.test(sectionName)) {
+    return "dev";
+  }
+  if (sectionName === "build-dependencies" || /^target\..+\.build-dependencies$/.test(sectionName)) {
+    return "build";
+  }
+  return undefined;
+}
+
+function dependencySubtableForSection(sectionName) {
+  const match = sectionName.match(/^(?:target\..+\.)?(dependencies|dev-dependencies|build-dependencies)\.([A-Za-z0-9_-]+)$/);
+  if (!match) return null;
+  const kind = match[1] === "dependencies" ? null : match[1] === "dev-dependencies" ? "dev" : "build";
+  return { kind, key: match[2] };
+}
+
+function parseManifestDependencies(text) {
+  const dependencies = [];
+  let section = "";
+  let subtableDep = null;
+
+  const flushSubtable = () => {
+    if (!subtableDep) return;
+    dependencies.push({
+      name: subtableDep.packageName ?? subtableDep.key,
+      kind: subtableDep.kind,
+      req: subtableDep.version ?? "*",
+      path: subtableDep.path ?? null,
+    });
+    subtableDep = null;
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+
+    const headerMatch = line.match(/^\[([^\]]+)\]$/);
+    if (headerMatch) {
+      flushSubtable();
+      section = headerMatch[1].trim();
+      const subtable = dependencySubtableForSection(section);
+      if (subtable) {
+        subtableDep = { ...subtable, packageName: null, version: null, path: null };
+      }
+      continue;
+    }
+
+    if (subtableDep) {
+      const versionMatch = line.match(/^version\s*=\s*"([^"]+)"/);
+      if (versionMatch) subtableDep.version = versionMatch[1];
+      const pathMatch = line.match(/^path\s*=\s*"([^"]+)"/);
+      if (pathMatch) subtableDep.path = pathMatch[1];
+      const pkgMatch = line.match(/^package\s*=\s*"([^"]+)"/);
+      if (pkgMatch) subtableDep.packageName = pkgMatch[1];
+      continue;
+    }
+
+    const kind = dependencyKindForSection(section);
+    if (kind === undefined) continue;
+
+    const inlineMatch = line.match(/^([A-Za-z0-9_-]+)\s*=\s*\{(.+)\}/);
+    if (inlineMatch) {
+      const [, key, body] = inlineMatch;
+      const packageName = body.match(/\bpackage\s*=\s*"([^"]+)"/)?.[1] ?? key;
+      const version = body.match(/\bversion\s*=\s*"([^"]+)"/)?.[1] ?? "*";
+      const path = body.match(/\bpath\s*=\s*"([^"]+)"/)?.[1] ?? null;
+      dependencies.push({ name: packageName, kind, req: version, path });
+      continue;
+    }
+
+    const simpleMatch = line.match(/^([A-Za-z0-9_-]+)\s*=\s*"([^"]+)"/);
+    if (simpleMatch) {
+      dependencies.push({ name: simpleMatch[1], kind, req: simpleMatch[2], path: null });
+    }
+  }
+  flushSubtable();
+  return dependencies;
+}
 
 function parseWorkspaceMetadataFromManifests() {
   const rootManifest = readRoot("Cargo.toml");
@@ -55,7 +139,8 @@ function parseWorkspaceMetadataFromManifests() {
     } else if (publishLine?.startsWith("[")) {
       publish = [...publishLine.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     }
-    return { name, version, publish };
+    const dependencies = parseManifestDependencies(text);
+    return { name, version, publish, dependencies };
   });
   return { packages };
 }
@@ -203,8 +288,8 @@ test("workspace manifests, exact pins, secondary lockfiles, release-please confi
   const manifest = JSON.parse(readRoot(".release-please-manifest.json"));
   assert.match(manifest["."], /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 
-  // `.github/workflows/publish.yml` must package and publish the exact same
-  // ordered 15-crate list as `PUBLISHED_CRATES`.
+  // `.github/workflows/publish.yml` and `scripts/publish-initial-crates.py`
+  // must package and publish the exact same ordered crate list as `PUBLISHED_CRATES`.
   const workflow = readRoot(".github/workflows/publish.yml");
   const packageSection = workflow.match(
     /cargo package --locked --no-verify --registry crates-io([\s\S]*?)\n\s*\n/,
@@ -220,6 +305,88 @@ test("workspace manifests, exact pins, secondary lockfiles, release-please confi
     .split(/\r?\n/)
     .map((line) => line.trim());
   assert.deepEqual(publishedCrates, PUBLISHED_CRATES);
+
+  const initialScript = readRoot("scripts/publish-initial-crates.py");
+  const initialCratesBlock = initialScript.match(/^CRATES = \(([\s\S]*?)^\)$/m)?.[1];
+  assert.ok(initialCratesBlock, "publish-initial-crates.py must declare CRATES tuple");
+  const initialCrates = [...initialCratesBlock.matchAll(/"([a-z0-9-]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(initialCrates, PUBLISHED_CRATES);
+
+  // Regression guard against the 0.4.0 bug: reversing ferrisma-libjpeg-turbo and
+  // ferrisma-jpeg-enc must fail against the real workspace manifests.
+  const swapped = [...PUBLISHED_CRATES];
+  const turboIdx = swapped.indexOf("ferrisma-libjpeg-turbo");
+  const jpegEncIdx = swapped.indexOf("ferrisma-jpeg-enc");
+  assert.ok(turboIdx !== -1 && jpegEncIdx !== -1 && turboIdx < jpegEncIdx);
+  [swapped[turboIdx], swapped[jpegEncIdx]] = [swapped[jpegEncIdx], swapped[turboIdx]];
+  assert.throws(
+    () => verifyPublishOrder(metadata.packages, swapped),
+    /publish order violation: ferrisma-jpeg-enc has dev dependency on ferrisma-libjpeg-turbo/,
+  );
+});
+
+test("verifyPublishOrder enforces topological order for normal, build, and versioned dev-dependencies", () => {
+  const packages = [
+    { name: "leaf", dependencies: [] },
+    {
+      name: "codec",
+      dependencies: [
+        { name: "leaf", kind: null, req: "^0.4.0", path: "../leaf" },
+        // Path-only dev-dependency on an unpublished crate is stripped by Cargo on publish.
+        { name: "testkit", kind: "dev", req: "*", path: "../testkit" },
+      ],
+    },
+    {
+      name: "encoder",
+      dependencies: [
+        { name: "leaf", kind: null, req: "^0.4.0", path: "../leaf" },
+        // Versioned dev-dependency is retained in published Cargo.toml and must be published earlier.
+        { name: "codec", kind: "dev", req: "^0.4.0", path: "../codec" },
+      ],
+    },
+    {
+      name: "build-user",
+      dependencies: [{ name: "leaf", kind: "build", req: "^0.4.0", path: "../leaf" }],
+    },
+    { name: "testkit", dependencies: [] },
+  ];
+
+  // Valid topological order passes.
+  verifyPublishOrder(packages, ["leaf", "codec", "encoder", "build-user"]);
+
+  // Versioned dev-dependency listed AFTER dependent must fail (the 0.4.0 ferrisma-jpeg-enc regression).
+  assert.throws(
+    () => verifyPublishOrder(packages, ["leaf", "encoder", "codec", "build-user"]),
+    /publish order violation: encoder has dev dependency on codec \(\^0\.4\.0\)/,
+  );
+
+  // Normal dependency listed AFTER dependent must fail.
+  assert.throws(
+    () => verifyPublishOrder(packages, ["codec", "leaf", "encoder", "build-user"]),
+    /publish order violation: codec has normal dependency on leaf \(\^0\.4\.0\)/,
+  );
+
+  // Build dependency listed AFTER dependent must fail.
+  assert.throws(
+    () => verifyPublishOrder(packages, ["build-user", "leaf", "codec", "encoder"]),
+    /publish order violation: build-user has build dependency on leaf \(\^0\.4\.0\)/,
+  );
+
+  // Normal dependency on an unpublished workspace crate must fail.
+  const badNormal = [
+    { name: "leaf", dependencies: [{ name: "testkit", kind: null, req: "*", path: "../testkit" }] },
+    { name: "testkit", dependencies: [] },
+  ];
+  assert.throws(
+    () => verifyPublishOrder(badNormal, ["leaf"]),
+    /publish order violation: leaf has normal dependency on testkit/,
+  );
+
+  // Missing dependencies metadata must fail closed.
+  assert.throws(
+    () => verifyPublishOrder([{ name: "leaf" }], ["leaf"]),
+    /missing dependencies list/,
+  );
 });
 
 function fullNightlyJobs() {

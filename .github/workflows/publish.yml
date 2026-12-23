@@ -1,5 +1,5 @@
 # Release automation and crates.io publication (ADR-0041 D10, #137).
-# Activated on 2026-12-08 (configuration A: one shared version across all 16
+# Activated on 2026-12-08 (configuration A: one shared version across all 18
 # published crates; see docs/release-automation.md and docs/publishing.md).
 #
 # One release signal. Every push to `main` runs `release-gate` followed by
@@ -217,12 +217,12 @@ jobs:
         with:
           toolchain: stable
 
-      # Catch packaging or lockfile errors across all 16 crates before
+      # Catch packaging or lockfile errors across all 18 crates before
       # uploading the first crate to crates.io.
       - name: Package the whole chain before uploading
         run: |
           cargo package --locked --no-verify --registry crates-io \
-            -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-kernels -p ferrisma-png -p ferrisma-jpeg-enc -p ferrisma-libjpeg-turbo \
+            -p ferrisma-simd -p ferrisma-sharpyuv -p ferrisma-kernels -p ferrisma-png -p ferrisma-libjpeg-turbo -p ferrisma-jpeg-enc \
             -p ferrisma-libjxl -p ferrisma-libaom -p ferrisma-dav1d-kernels -p ferrisma-dav1d \
             -p ferrisma-libwebp \
             -p ferrisma-libavif-sharpyuv -p ferrisma-libavif -p ferrisma-avif-read \
@@ -239,8 +239,8 @@ jobs:
             ferrisma-sharpyuv
             ferrisma-kernels
             ferrisma-png
-            ferrisma-jpeg-enc
             ferrisma-libjpeg-turbo
+            ferrisma-jpeg-enc
             ferrisma-libjxl
             ferrisma-libaom
             ferrisma-dav1d-kernels

@@ -28,6 +28,16 @@ EXTRA = {
     "ferrisma": ["THIRD-PARTY-NOTICES.md", "assets/icc/README.md", "assets/icc/sRGB2014.icc"],
     "ferrisma-libjpeg-turbo": ["README.ijg", "src/jdcolext_neon.rs", "src/jsimdcpu.rs"],
 }
+FIRST_PARTY_DUAL_LICENSE_CRATES = frozenset({
+    "ferrisma-simd",
+    "ferrisma-kernels",
+    "ferrisma-png",
+    "ferrisma-jpeg-enc",
+    "ferrisma-avif-read",
+    "ferrisma-avif-write",
+    "ferrisma-jxl-decoder",
+    "ferrisma-jxl-encoder",
+})
 
 
 def command(args: list[str]) -> str:
@@ -170,9 +180,9 @@ def build(target: str, features: str, output: Path) -> int:
         if not source_hash:
             raise ValueError(f"Missing source checksum: {package['name']} {package['version']}")
         selected = notices(directory, recursive=not workspace)
-        if workspace and package["name"] in {"ferrisma-kernels", "ferrisma-avif-read", "ferrisma-avif-write", "ferrisma-jxl-decoder", "ferrisma-jxl-encoder"}:
+        if workspace and package["name"] in FIRST_PARTY_DUAL_LICENSE_CRATES:
             # The project-owned workspace crates use the root's dual license;
-            # packaged crates carry linked copies of the same texts.
+            # packaged crates carry local or linked copies of the same texts.
             selected.extend(ROOT / name for name in ("LICENSE-MIT", "LICENSE-APACHE")
                             if not (directory / name).is_file())
         if workspace and directory != ROOT:

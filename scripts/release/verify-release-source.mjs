@@ -16,8 +16,8 @@ export const PUBLISHED_CRATES = [
   "ferrisma-sharpyuv",
   "ferrisma-kernels",
   "ferrisma-png",
-  "ferrisma-jpeg-enc",
   "ferrisma-libjpeg-turbo",
+  "ferrisma-jpeg-enc",
   "ferrisma-libjxl",
   "ferrisma-libaom",
   "ferrisma-dav1d-kernels",
@@ -67,6 +67,40 @@ export function verifyGitHubRelease(tag, release) {
   }
 }
 
+/**
+ * Verify that `publishOrder` is a valid topological order for every workspace
+ * dependency that crates.io resolves when publishing each crate — including
+ * normal, build, and versioned `dev-dependencies` (Cargo strips path-only
+ * `dev-dependencies` with `req === "*"` during packaging, but retains
+ * versioned ones).
+ */
+export function verifyPublishOrder(packages, publishOrder = PUBLISHED_CRATES) {
+  const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
+  const earlier = new Set();
+
+  for (const name of publishOrder) {
+    const pkg = byName.get(name);
+    if (!pkg) {
+      throw new Error(`missing expected publishable package ${name}`);
+    }
+    if (!Array.isArray(pkg.dependencies)) {
+      throw new Error(`package ${name} metadata is missing dependencies list`);
+    }
+    for (const dep of pkg.dependencies) {
+      const isWorkspaceDep = Boolean(dep.path) || byName.has(dep.name);
+      if (!isWorkspaceDep) continue;
+      if (dep.kind === "dev" && dep.req === "*") continue;
+      if (!earlier.has(dep.name)) {
+        const kindLabel = dep.kind ?? "normal";
+        throw new Error(
+          `publish order violation: ${name} has ${kindLabel} dependency on ${dep.name} (${dep.req ?? "*"}), which must appear earlier in PUBLISHED_CRATES`,
+        );
+      }
+    }
+    earlier.add(name);
+  }
+}
+
 export function verifyWorkspaceMetadata(metadata, expectedVersion) {
   const packages = metadata?.packages ?? [];
   const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
@@ -102,6 +136,8 @@ export function verifyWorkspaceMetadata(metadata, expectedVersion) {
       throw new Error(`${name} has publish=${JSON.stringify(pkg.publish)}, expected ["crates-io"]`);
     }
   }
+
+  verifyPublishOrder(packages, PUBLISHED_CRATES);
 }
 
 export function verifyExactPins(rootCargoToml, expectedVersion) {
