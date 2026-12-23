@@ -4,7 +4,7 @@ The homepage follows the Foundry Homepage Playbook in the Ferramenta repository
 (`docs/foundry-homepage-playbook.md`). Only `/` is dark. This section replaces the
 responsive photo edition below wherever the two differ.
 
-- **Ferrisma vs. Sharp & alternatives (`/vs-sharp`)**: dedicated paper explainer
+- **Compare engines (`/compare`)**: dedicated paper explainer
   page comparing when to reach for Ferrisma vs. Sharp (libvips), `@napi-rs/image`,
   a DIY Rust stack (`image` + `fast_image_resize`), and ImageMagick 7 (`magick-wasm`),
   with interleaved 5-engine cross-platform batch benchmarks backed by a committed

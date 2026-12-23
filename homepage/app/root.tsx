@@ -24,7 +24,7 @@ const sections: MonoDocsSection[] = [
       ["Getting started", "/guide/getting-started"],
       ["How Ferrisma is built", "/how-it-is-built"],
       ["How a port is made", "/how-a-port-is-made"],
-      ["Ferrisma vs. Sharp & alternatives", "/vs-sharp"],
+      ["Compare engines", "/compare"],
       ["Quality calibration", "/quality-calibration"],
       ["Image formats", "/guide/formats"],
       ["Status", "/guide/status"],
@@ -82,7 +82,7 @@ const landingPages = new Set([
   "/",
   "/how-it-is-built/",
   "/how-a-port-is-made/",
-  "/vs-sharp/",
+  "/compare/",
   "/quality-calibration/",
 ]);
 
