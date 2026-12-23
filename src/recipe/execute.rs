@@ -5785,7 +5785,7 @@ mod tests {
                 true,
                 vec![target(half, 8)],
                 F32,
-                true,
+                false,
             ),
             (
                 "deep alpha",

@@ -1567,13 +1567,15 @@ fn primaries_from_color(color: &ColorEncoding) -> Result<Primaries, Error> {
 
 /// Whether an output is rendered from rows without the source's own encoding
 /// step, if the source offers them. That step is an approximation (libjxl's is
-/// within `5e-7`), which the reference executor sees and linear rows do not
-/// contain. At 16 bits it changes more than 0.2 % of the codes by one, above
-/// ADR-0021's bound for that depth. With alpha, the division by a small
-/// filtered alpha multiplies it: where Lanczos lobes cancel, 10- and 12-bit
-/// outputs differ by more than one code, so only 8-bit ones qualify.
+/// within about `5e-7`, up to `5.3e-7` on `[-1, 1]`), which the reference
+/// executor sees and linear rows do not contain. At 16 bits it changes more
+/// than 0.2 % of the codes by one, above ADR-0021's bound for that depth. With
+/// alpha, unpremultiplication by a small filtered alpha multiplies that
+/// difference: where two-dimensional Lanczos lobes cancel to an alpha of one
+/// code, even 8-bit outputs can differ by two codes, so only opaque outputs up
+/// to 12 bits qualify.
 pub(crate) const fn reads_linear_rows(depth: u8, has_alpha: bool) -> bool {
-    depth <= if has_alpha { 8 } else { 12 }
+    !has_alpha && depth <= 12
 }
 
 /// Let a source of sRGB-encoded rows skip its encoding step when this

@@ -347,8 +347,8 @@ linear samples instead (`DecodeSource::emit_linear_srgb`), through libjxl's
 
 **When.** Only the `f32` executor asks, after the 1:1 identity pass-through was
 ruled out, when the source's color is plain sRGB and no color conversion
-follows, and only for an output of at most 12 bits, or at most 8 bits when the
-source has alpha (`fast_execute::reads_linear_rows`). The JPEG XL source agrees
+follows, and only for an opaque output of at most 12 bits
+(`fast_execute::reads_linear_rows`). The JPEG XL source agrees
 only for an image that is coded in XYB, signals enumerated sRGB (no embedded
 ICC profile, no Display P3, PQ or HLG), has no associated alpha and blends no
 frame: libjxl un-premultiplies in the output encoding, and it refuses to blend
@@ -360,7 +360,8 @@ codes themselves; nothing is encoded and undone there, and it keeps its path.
 `WorkingPrecision::F64Reference` never asks.
 
 **Samples beyond `[-1, 1]`.** libjxl's encoding step is a rational
-approximation, within `5e-7` of the sRGB function up to 1. Beyond 1 its error
+approximation, within about `5e-7` (up to `5.3e-7`) of the sRGB function on
+`[-1, 1]`. Beyond `[-1, 1]` its error
 grows with the value, and XYB files do hold such samples (highlights, colors
 outside the sRGB gamut). The reference executor reads encoded rows and carries
 that error into the picture: without it, `extended-d16.jxl` was up to 2, 9 and
@@ -380,20 +381,24 @@ alpha (`jxl_linear_tests`, committed XYB fixtures at distance 1.0), measured
 | `d10-2049x40-a0-d1`, opaque | 99.9988 % | 99.9945 % | 99.9729 % | (99.6173 %) |
 | `d16-37x19-a0-d1`, opaque | 100 % | 100 % | 100 % | (99.6606 %) |
 | `extended-d16`, opaque | 100 % | 100 % | 99.9435 % | (99.7174 %) |
-| `d12-37x19-a1-d1`, alpha | 100 % | (100 %) | (99.9321 %) | (99.5587 %) |
-| `low-alpha-d12`, alpha | 100 % | (99.9819 %) | (99.9646 %) | (99.6553 %) |
+| `d12-37x19-a1-d1`, alpha | (100 %) | (100 %) | (99.9321 %) | (99.5587 %) |
+| `low-alpha-d12`, alpha | (100 %) | (99.9819 %) | (99.9646 %) | (99.6553 %) |
 
 At 16 bits the shares fall below the 99.8 % of that depth's rule. The error is
 still far smaller than a code: one normalized 16-bit code is about `1.53e-5`,
 some 30 times `5e-7`. But a sample changes its code whenever the difference
 carries it across a rounding boundary, and the share of samples that close to a
-boundary grows with the number of codes: `5e-7` is 0.03 code at 16 bits and
-0.002 code at 12 bits. Outputs above 12 bits keep the encoded rows.
+boundary grows with the number of codes: `5e-7` is roughly 0.03 code at 16 bits
+and 0.002 code at 12 bits. Outputs above 12 bits keep the encoded rows.
 
 With alpha, the division by the filtered alpha multiplies the difference.
-Where Lanczos lobes cancel to an alpha of about one code, constructed rows
-(20,000 per depth) were up to 1, 2 and 34 codes away at 8, 10 and 12 bits, so
-only 8-bit outputs qualify. The same rows show a limit of the `f32` executor
+Where one-dimensional Lanczos lobes cancel to an alpha of about one code,
+constructed rows (20,000 per depth) were up to 1, 2 and 34 codes away at 8, 10
+and 12 bits; under two-dimensional Lanczos3 cancellation (`4×4 → 5×5`), even
+8-bit linear rows can differ by 2 codes (`(6, 6, 6, 1)` against `(8, 8, 8, 1)`
+on both encoded `f32` and the `f64` reference). Straight-alpha inputs therefore
+keep encoded rows at every depth. The one-dimensional rows also show a limit of
+the `f32` executor
 itself: from encoded rows it stays within one code at 8 and 10 bits but is up
 to 9 codes away at 12 bits, and 2 codes for a pixel of alpha 3/65535 in
 `d16-2049x40-a1-lossless.jxl` at 16 bits. Rule A does not hold for such deep

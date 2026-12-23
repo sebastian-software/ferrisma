@@ -270,9 +270,10 @@ fn unit_numbers() -> impl FnMut() -> f64 {
 
 /// Lanczos lobes that cancel to an alpha of about one code, over colors that
 /// cancel with them: the division by that alpha multiplies every difference
-/// of the rows by thousands. Only 8-bit outputs may read linear rows here.
+/// of the rows by thousands, so straight-alpha inputs keep encoded rows at
+/// every depth.
 #[test]
-fn cancelling_alpha_reads_linear_rows_at_8_bits_only() {
+fn cancelling_alpha_keeps_encoded_rows() {
     const WIDTH: u32 = 24;
     let source = Size::new(WIDTH, 1).unwrap();
     let target = Size::new(5, 1).unwrap();
@@ -309,7 +310,7 @@ fn cancelling_alpha_reads_linear_rows_at_8_bits_only() {
             }
             let mut rows = Rows::new(linear, source, AlphaMode::Straight);
             let got = render_source(&mut rows, target, Filter::Lanczos3, Some(1), depth).unwrap();
-            assert_eq!(rows.asked, depth == 8, "{depth}");
+            assert!(!rows.asked, "{depth}");
             rows.asked = false;
             // The `f32` executor on encoded rows is itself up to 9 codes from
             // the reference at 12 bits here, with every source.
@@ -320,6 +321,47 @@ fn cancelling_alpha_reads_linear_rows_at_8_bits_only() {
         }
         assert!(depth == 12 || tally.samples > 1000, "{}", tally.samples);
     }
+}
+
+/// Two-dimensional Lanczos3 lobe cancellation at 8 bits: linear rows would
+/// yield RGBA `(6, 6, 6, 1)` at the center pixel while both encoded `f32` and
+/// the `f64` reference yield `(8, 8, 8, 1)` (2 codes off). Straight-alpha
+/// inputs therefore keep encoded rows at 8 bits as well.
+#[test]
+fn two_dimensional_cancelling_alpha_keeps_encoded_rows() {
+    let source = Size::new(4, 4).unwrap();
+    let target = Size::new(5, 5).unwrap();
+    let x_taps = crate::quality::taps(source.width, target.width, 2, Filter::Lanczos3).unwrap();
+    let y_taps = crate::quality::taps(source.height, target.height, 2, Filter::Lanczos3).unwrap();
+    let mut x_weights = [0.0_f64; 4];
+    let mut y_weights = [0.0_f64; 4];
+    for tap in &x_taps {
+        x_weights[tap.index as usize] = tap.weight;
+    }
+    for tap in &y_taps {
+        y_weights[tap.index as usize] = tap.weight;
+    }
+    let mut linear = vec![0.0_f32; 4 * 4 * 4];
+    for (y, &wy) in y_weights.iter().enumerate() {
+        for (x, &wx) in x_weights.iter().enumerate() {
+            let (rgb, alpha) = if wx * wy >= 0.0 {
+                (0.937_85_f32, 27_823.0_f32 / 65_535.0)
+            } else {
+                (0.940_366_74_f32, 65_517.0_f32 / 65_535.0)
+            };
+            let pixel = &mut linear[(y * 4 + x) * 4..][..4];
+            pixel.copy_from_slice(&[rgb, rgb, rgb, alpha]);
+        }
+    }
+    let mut rows = Rows::new(linear, source, AlphaMode::Straight);
+    let got = render_source(&mut rows, target, Filter::Lanczos3, Some(1), 8).unwrap();
+    assert!(!rows.asked, "8-bit alpha must keep encoded rows");
+    rows.asked = false;
+    let want = render_source(&mut rows, target, Filter::Lanczos3, None, 8).unwrap();
+    let center = (2 * 5 + 2) * 4;
+    assert_eq!(&want[center..center + 4], &[8, 8, 8, 1]);
+    assert_eq!(&got[center..center + 4], &[8, 8, 8, 1]);
+    Tally::default().add(&want, &got, "8-bit 2D Lanczos3 cancellation");
 }
 
 /// Samples far beyond `[0, 1]`, where libjxl's sRGB curve leaves the sRGB
@@ -355,7 +397,7 @@ fn extended_samples_keep_the_encoding_step_of_the_source() {
                 };
                 let (want, _) = render(None);
                 let (got, asked) = render(Some(1));
-                assert_eq!(asked, channels == 3 || depth == 8);
+                assert_eq!(asked, channels == 3);
                 assert_eq!(got, render(Some(4)).0);
                 let context = format!("{depth}-bit {filter:?} {channels} channels");
                 Tally::default().add(&want, &got, &context);
