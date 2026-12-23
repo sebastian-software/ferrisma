@@ -174,7 +174,7 @@ export function Race() {
             {button("figures", "All figures")}
             {button("method", "How this was measured")}
             {button("originals", "Rust ports against C")}
-            <a className={monoGhostButton} href={path("vs-sharp")}>
+            <a className={monoGhostButton} href={path("compare")}>
               5-engine batch comparison
             </a>
           </>

@@ -478,7 +478,7 @@ export default function Home() {
               The numbers are from Ferrisma 0.2.0 on one Mac that was also running other work, so
               treat them as indicative. Every tool resized in linear light. For cross-platform
               5-engine batch benchmarks (Sharp, <code>@napi-rs/image</code>, a Rust DIY stack, and
-              ImageMagick 7), see <a href={path("vs-sharp")}>Ferrisma vs. Sharp &amp; alternatives</a>.
+              ImageMagick 7), see <a href={path("compare")}>Compare engines</a>.
             </p>
           </>
         }

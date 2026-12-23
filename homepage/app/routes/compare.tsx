@@ -354,7 +354,7 @@ function BatchExplorer() {
   );
 }
 
-export default function VsSharp() {
+export default function Compare() {
   return (
     <div className="fx-home fx-explainer">
       <section className="mono-opening fx-explainer-opening" aria-labelledby="fx-vs-title">
