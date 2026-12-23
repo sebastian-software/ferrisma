@@ -8,7 +8,8 @@ use crate::decoder::{
 };
 use crate::error::Error;
 use crate::fast_execute::{
-    Primaries, execute_fast, execute_fast_srgb8, linearize_row, quantize_row_deep, tables,
+    Primaries, TRANSFER_CHUNK_PIXELS, Unorm16Cache, Unorm16Table, build_srgb_u16_lut, execute_fast,
+    execute_fast_srgb8, linearize_row, narrow_srgb_channel, quantize_row_deep, tables,
 };
 use crate::geometry::{Rect, Size};
 use crate::graph::{Graph, NodeId};
@@ -17,10 +18,12 @@ use crate::output_depth::{OutputRow, max_code};
 use crate::quality::{Filter, taps};
 use crate::quality_execute::{execute_quality, execute_quality_srgb8};
 use crate::working_color::{
-    decode_straight_to_premultiplied_linear_srgb, decode_to_linear_srgb, encode_linear_srgb,
-    encode_linear_srgb8,
+    decode_srgb, decode_straight_to_premultiplied_linear_srgb, decode_to_linear_srgb,
+    encode_linear_srgb, encode_linear_srgb8,
 };
 use ferrisma_kernels::{IsaLevel, Kernels, Taps};
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SRGB: [u8; 4] = [1, 13, 0, 1];
 const P3: [u8; 4] = [12, 13, 0, 1];
@@ -1533,7 +1536,7 @@ fn parallel_pipeline_is_identical_at_deeper_depths() {
 fn the_encoder_is_one_function_for_every_depth() {
     for code in 0..=255_u16 {
         let encoded = f64::from(code) / 255.0;
-        let linear = crate::working_color::decode_srgb(encoded);
+        let linear = decode_srgb(encoded);
         assert_eq!(encode_linear_srgb(linear, 255).unwrap(), code);
         assert_eq!(u16::from(encode_linear_srgb8(linear).unwrap()), code);
     }
@@ -2500,6 +2503,100 @@ fn assert_linearize_srgb_bit_exact<const C: usize>(row: &[f32], kernels: &Kernel
         );
     }
     expected
+}
+
+/// Every entry of the table each ISA level builds, against the `f64` reference
+/// and against the path the table replaces. Rows cannot show this: they share
+/// one process-wide table, built by whichever level came first.
+#[test]
+fn every_level_builds_the_exact_srgb_u16_lut() {
+    let encoded: Vec<f32> = (0..=u16::MAX)
+        .map(|code| f32::from(code) / 65_535.0)
+        .collect();
+    #[allow(clippy::cast_possible_truncation)]
+    let reference: Vec<u32> = encoded
+        .iter()
+        .map(|&raw| (decode_srgb(f64::from(raw)) as f32).to_bits())
+        .collect();
+    for kernels in Kernels::available() {
+        let table = build_srgb_u16_lut(&kernels).unwrap();
+        let mut direct = Vec::with_capacity(table.len());
+        // The chunk length of `linearize_row`.
+        for raw in encoded.chunks(TRANSFER_CHUNK_PIXELS * 3) {
+            let mut decoded = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+            let decoded = &mut decoded[..raw.len()];
+            kernels.srgb_to_linear(raw, decoded).unwrap();
+            direct.extend(
+                raw.iter()
+                    .zip(decoded)
+                    .map(|(&raw, decoded)| narrow_srgb_channel(raw, *decoded, 1.0).to_bits()),
+            );
+        }
+        assert_eq!((table.len(), direct.len()), (65_536, 65_536));
+        for (code, entry) in table.iter().enumerate() {
+            let level = kernels.level();
+            assert_eq!(entry.to_bits(), reference[code], "{level} code {code}");
+            assert_eq!(entry.to_bits(), direct[code], "{level} code {code} direct");
+        }
+    }
+}
+
+/// Workers that need the table at the same time on a cold cache build it once
+/// and share it.
+#[test]
+fn concurrent_first_use_builds_one_table() {
+    const WORKERS: usize = 8;
+    let kernels = Kernels::best();
+    let cache = Unorm16Cache::new();
+    let builds = AtomicUsize::new(0);
+    let start = Barrier::new(WORKERS);
+    let tables: Vec<&Unorm16Table> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    cache.get_or_try_build(|| {
+                        builds.fetch_add(1, Ordering::SeqCst);
+                        // Every other worker finds the cache empty meanwhile.
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        build_srgb_u16_lut(&kernels)
+                    })
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap().unwrap())
+            .collect()
+    });
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+    assert!(tables.iter().all(|table| std::ptr::eq(*table, tables[0])));
+    let direct = build_srgb_u16_lut(&kernels).unwrap();
+    for (shared, direct) in tables[0].iter().zip(direct.iter()) {
+        assert_eq!(shared.to_bits(), direct.to_bits());
+    }
+}
+
+/// A failed build is reported, not cached, and a panicking one does not block
+/// later builds.
+#[test]
+fn a_failed_table_build_can_be_retried() {
+    let kernels = Kernels::best();
+    let cache = Unorm16Cache::new();
+    assert_eq!(
+        cache.get_or_try_build(|| Err(Error::AllocationFailed)),
+        Err(Error::AllocationFailed)
+    );
+    std::thread::scope(|scope| {
+        let panicking = scope.spawn(|| cache.get_or_try_build(|| panic!("expected by the test")));
+        assert!(panicking.join().is_err());
+    });
+    let table = cache
+        .get_or_try_build(|| build_srgb_u16_lut(&kernels))
+        .unwrap();
+    assert_eq!((table[0], table[65_535]), (0.0, 1.0));
+    let again = cache.get_or_try_build(|| Err(Error::AllocationFailed));
+    assert!(std::ptr::eq(again.unwrap(), table));
 }
 
 /// Every 16-bit code, in both layouts and at every ISA level, linearizes through

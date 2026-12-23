@@ -20,7 +20,7 @@
 //! decoder request, cancellation and the zero-full-frame contract are the
 //! same as in the reference.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use ferrisma_kernels::{KernelError, Kernels, Taps};
@@ -48,7 +48,7 @@ use crate::working_color::{
 /// Pixels processed per stack-buffered chunk in `linearize_row` and
 /// `quantize_row_deep` (64 * 3 = 192 `f32` = 768 bytes, L1-resident with zero
 /// heap allocation).
-const TRANSFER_CHUNK_PIXELS: usize = 64;
+pub(crate) const TRANSFER_CHUNK_PIXELS: usize = 64;
 
 /// Stack chunk size for vertical tap row slices passed to
 /// `Kernels::vertical_rgba` / `Kernels::vertical_rgba_add` with zero heap
@@ -101,7 +101,7 @@ fn refine_srgb_channel(raw: f32, value: f64, alpha: f64) -> f32 {
 /// inside the tie band (plus subnormals) enter `refine_srgb_channel`, which
 /// also skips re-decoding extended-range (`|raw| > 1.0`) channels.
 #[inline]
-fn narrow_srgb_channel(raw: f32, decoded: f64, alpha: f64) -> f32 {
+pub(crate) fn narrow_srgb_channel(raw: f32, decoded: f64, alpha: f64) -> f32 {
     let value = decoded * alpha;
     let bits = value.to_bits();
     #[allow(clippy::cast_possible_truncation)]
@@ -395,29 +395,75 @@ pub(crate) fn tables() -> &'static Tables {
 /// values, whatever the source depth: the AVIF reader converts 10- and 12-bit
 /// YUV to 16-bit RGB, so the matrix can hit any of the 65,536 codes and a
 /// 1,024- or 4,096-entry table would round them.
-type Unorm16Table = [f32; 65_536];
+pub(crate) type Unorm16Table = [f32; 65_536];
 
-/// The process-wide table (256 KiB), built on first use through the same kernel
-/// and narrowing it replaces, and therefore equal to both the direct path and
-/// the `f64` reference.
-fn unorm16_table(kernels: &Kernels) -> Result<&'static Unorm16Table, Error> {
-    static TABLE: OnceLock<Box<Unorm16Table>> = OnceLock::new();
-    if let Some(table) = TABLE.get() {
-        return Ok(table);
+/// A [`Unorm16Table`] that is built at most once, on first use.
+pub(crate) struct Unorm16Cache {
+    table: OnceLock<Box<Unorm16Table>>,
+    /// Held while building, so that concurrent first uses wait for one table
+    /// instead of each building their own.
+    /// (`OnceLock::get_or_try_init` is not stable.)
+    building: Mutex<()>,
+}
+
+impl Unorm16Cache {
+    pub(crate) const fn new() -> Self {
+        Self {
+            table: OnceLock::new(),
+            building: Mutex::new(()),
+        }
     }
-    let encoded: Vec<f32> = (0..=u16::MAX).map(unorm16).collect();
-    let mut decoded = vec![0.0_f64; encoded.len()];
-    kernels
-        .srgb_to_linear(&encoded, &mut decoded)
-        .map_err(kernel_error)?;
-    let linear: Box<[f32]> = encoded
-        .iter()
-        .zip(&decoded)
-        .map(|(&raw, &decoded)| narrow_srgb_channel(raw, decoded, 1.0))
-        .collect();
+
+    /// The table, from `build` if there is none yet. After an error the cache
+    /// stays empty and the next call builds again.
+    pub(crate) fn get_or_try_build(
+        &self,
+        build: impl FnOnce() -> Result<Box<Unorm16Table>, Error>,
+    ) -> Result<&Unorm16Table, Error> {
+        if let Some(table) = self.table.get() {
+            return Ok(table);
+        }
+        // The lock guards no data, so a panic in another build left nothing
+        // behind.
+        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(table) = self.table.get() {
+            return Ok(table);
+        }
+        let table = build()?;
+        Ok(self.table.get_or_init(|| table))
+    }
+}
+
+/// The process-wide table (256 KiB).
+fn unorm16_table(kernels: &Kernels) -> Result<&'static Unorm16Table, Error> {
+    static CACHE: Unorm16Cache = Unorm16Cache::new();
+    CACHE.get_or_try_build(|| build_srgb_u16_lut(kernels))
+}
+
+/// Build the table through the same kernel and narrowing it replaces, so that
+/// it equals both the direct path and the `f64` reference at every ISA level.
+/// Allocates the table itself, fallibly, and 3 KiB of stack.
+pub(crate) fn build_srgb_u16_lut(kernels: &Kernels) -> Result<Box<Unorm16Table>, Error> {
+    const CHUNK: u16 = 256;
+    let mut linear = try_vec(1 << 16)?;
+    let mut encoded = [0.0_f32; CHUNK as usize];
+    let mut decoded = [0.0_f64; CHUNK as usize];
+    for chunk in 0..=u16::MAX / CHUNK {
+        for (code, encoded) in (chunk * CHUNK..=u16::MAX).zip(&mut encoded) {
+            *encoded = unorm16(code);
+        }
+        kernels
+            .srgb_to_linear(&encoded, &mut decoded)
+            .map_err(kernel_error)?;
+        linear.extend(
+            encoded
+                .iter()
+                .zip(&decoded)
+                .map(|(&raw, &decoded)| narrow_srgb_channel(raw, decoded, 1.0)),
+        );
+    }
     // One entry per `u16`, so the length always matches.
-    let linear = Box::<Unorm16Table>::try_from(linear).map_err(|_| Error::AllocationFailed)?;
-    Ok(TABLE.get_or_init(|| linear))
+    linear.try_into().map_err(|_| Error::PlanInvariant)
 }
 
 /// The encoded sample of a 16-bit code, as the readers normalize it.
