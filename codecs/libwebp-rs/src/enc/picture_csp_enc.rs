@@ -34,6 +34,9 @@
 //!    views. The Rust code makes copies in native byte order (`to_ne_bytes`,
 //!    `from_ne_bytes`), converts, and copies the words back where it writes.
 //!    The values are the same; the copies cost one temporary of the plane size.
+//! 2. **`AccumulateRGB`** evaluates `SUM4` on slices of the two rows, with the
+//!    lazily built gamma tables resolved once per call instead of once per
+//!    sample. The arithmetic is that of `GammaToLinear` and `LinearToGamma`.
 //!
 //! # Excluded undefined behavior
 //!
@@ -649,15 +652,42 @@ fn accumulate_rgb(
     dst: &mut [u16],
     width: i32,
 ) {
-    let mut j = 0_i64;
-    let mut d = 0_usize;
-    for _ in 0..(width >> 1) {
-        dst[d] = sum4(src, offset_by(r_ptr, j), step, rgb_stride) as u16;
-        dst[d + 1] = sum4(src, offset_by(g_ptr, j), step, rgb_stride) as u16;
-        dst[d + 2] = sum4(src, offset_by(b_ptr, j), step, rgb_stride) as u16;
-        j += 2 * i64::from(step);
-        d += 4;
+    let gamma_to_linear: &[u16; 256] = &GAMMA_TO_LINEAR_TAB;
+    let linear_to_gamma: &[i32; (GAMMA_TAB_SIZE + 1) as usize] = &LINEAR_TO_GAMMA_TAB;
+    let pairs = index(width >> 1);
+    let step_bytes = index(step);
+    // The channels of a pixel lie within `step` bytes from `first`.
+    let first = r_ptr.min(g_ptr).min(b_ptr);
+    let channels = [r_ptr - first, g_ptr - first, b_ptr - first];
+    let pixel = channels[0].max(channels[1]).max(channels[2]) + 1;
+    let top = src[first..].chunks(2 * step_bytes);
+    let bottom = src[offset_by(first, i64::from(rgb_stride))..].chunks(2 * step_bytes);
+    for ((out, top), bottom) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(top)
+        .zip(bottom)
+        .take(pairs)
+    {
+        let (top_right, bottom_right) =
+            (&top[step_bytes..][..pixel], &bottom[step_bytes..][..pixel]);
+        let (top, bottom) = (&top[..pixel], &bottom[..pixel]);
+        for (out, &c) in out.iter_mut().zip(&channels) {
+            // SUM4 with the tables resolved once per row pair.
+            let sum: u32 = [top[c], top_right[c], bottom[c], bottom_right[c]]
+                .iter()
+                .map(|&v| u32::from(gamma_to_linear[usize::from(v)]))
+                .sum();
+            let position = (sum >> (GAMMA_TAB_FIX + 2)) as usize; // integer part
+            let x = sum.cast_signed() & ((GAMMA_TAB_SCALE << 2) - 1); // fractional part
+            let y = linear_to_gamma[position + 1] * x
+                + linear_to_gamma[position] * ((GAMMA_TAB_SCALE << 2) - x);
+            *out = ((y + GAMMA_TAB_ROUNDER) >> GAMMA_TAB_FIX) as u16;
+        }
     }
+    let j = i64::from(width >> 1) * 2 * i64::from(step);
+    let d = 4 * pairs;
     if (width & 1) != 0 {
         dst[d] = sum2(src, offset_by(r_ptr, j), rgb_stride) as u16;
         dst[d + 1] = sum2(src, offset_by(g_ptr, j), rgb_stride) as u16;

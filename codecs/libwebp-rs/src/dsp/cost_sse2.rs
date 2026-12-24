@@ -36,6 +36,10 @@
 //!    `GetResidualCost_SSE2` slice the 16 coefficients once (`&coeffs[..16]`)
 //!    before the two SSE2 loads so both loads fold into one check. A short
 //!    buffer then panics before either load; the results are unchanged.
+//! 5. **Table positions instead of a row pointer.** `GetResidualCost_SSE2`
+//!    computes the 16 positions in the cost table in vectors and adds the
+//!    entries (`residual_cost_at` in `src/dsp/cost.rs`), as
+//!    `cost_neon.rs`, deviation 3. The sum has the same terms.
 //!
 //! # Excluded undefined behavior
 //!
@@ -52,12 +56,13 @@ use core::arch::x86 as arch;
 use core::arch::x86_64 as arch;
 
 use arch::{
-    _mm_cmpeq_epi8, _mm_max_epi16, _mm_min_epu8, _mm_movemask_epi8, _mm_packs_epi16, _mm_set1_epi8,
-    _mm_setzero_si128, _mm_sub_epi16,
+    _mm_add_epi16, _mm_cmpeq_epi8, _mm_max_epi16, _mm_min_epu8, _mm_movemask_epi8, _mm_mullo_epi16,
+    _mm_packs_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_slli_si128,
+    _mm_sub_epi16, _mm_unpackhi_epi8, _mm_unpacklo_epi8,
 };
 
 use crate::dsp::common_sse2::{loadu_si128, storeu_si128};
-use crate::dsp::cost::{VP8_ENC_BANDS, VP8_LEVEL_FIXED_COSTS};
+use crate::dsp::cost::{COST_BAND_OFFSETS, COST_ROW, residual_cost_at};
 use crate::enc::cost_enc::{VP8Residual, vp8_bit_cost};
 use crate::enc::vp8i_enc::MAX_VARIABLE_LEVEL;
 use crate::utils::utils::bits_log2_floor;
@@ -100,73 +105,44 @@ pub(crate) fn set_residual_coeffs<'a>(coeffs: &'a [i16], res: &mut VP8Residual<'
     clippy::cast_sign_loss,
     reason = "MAX_VARIABLE_LEVEL is 67, and the positions and contexts are non-negative indexes"
 )]
-#[expect(non_snake_case, reason = "the C names D0 to H, and the kCst constants")]
-#[expect(clippy::similar_names, reason = "the C names ctx0 and ctxs")]
+#[expect(
+    non_snake_case,
+    reason = "the C names E0 to H, and P, R0 to L1 beside them"
+)]
 fn get_residual_cost_sse2(ctx0: i32, res: &VP8Residual<'_>) -> i32 {
-    let mut levels = [0_u8; 16];
-    let mut ctxs = [0_u8; 16];
-    let mut abs_levels = [0_u16; 16];
-    let mut n = res.first;
-    // should be prob[VP8EncBands[n]], but it's equivalent for n=0 or 1
-    let p0 = res.prob[n as usize][ctx0 as usize][0];
-    let costs = res.costs;
-    let mut t = costs.row(n as usize, ctx0 as usize);
-    // bit_cost(1, p0) is already incorporated in t[] tables, but only if ctx != 0
-    // (as required by the syntax). For ctx0 == 0, we need to add it here or it'll
-    // be missing during the loop.
-    let mut cost = if ctx0 == 0 { vp8_bit_cost(true, p0) } else { 0 };
-
     if res.last < 0 {
-        return vp8_bit_cost(false, p0);
+        // should be prob[VP8EncBands[n]], but it's equivalent for n=0 or 1
+        return vp8_bit_cost(false, res.prob[res.first as usize][ctx0 as usize][0]);
     }
-
-    {
-        // precompute clamped levels and contexts, packed to 8b.
-        let zero = _mm_setzero_si128();
-        let kCst2 = _mm_set1_epi8(2);
-        let kCst67 = _mm_set1_epi8(MAX_VARIABLE_LEVEL as i8);
-        let coeffs = &res.coeffs[..16];
-        let c0 = loadu_si128(&coeffs[0..8]);
-        let c1 = loadu_si128(&coeffs[8..16]);
-        let D0 = _mm_sub_epi16(zero, c0);
-        let D1 = _mm_sub_epi16(zero, c1);
-        let E0 = _mm_max_epi16(c0, D0); // abs(v), 16b
-        let E1 = _mm_max_epi16(c1, D1);
-        let F = _mm_packs_epi16(E0, E1);
-        let G = _mm_min_epu8(F, kCst2); // context = 0,1,2
-        let H = _mm_min_epu8(F, kCst67); // clamp_level in [0..67]
-
-        storeu_si128(&mut ctxs, G);
-        storeu_si128(&mut levels, H);
-
-        storeu_si128(&mut abs_levels, E0);
-        storeu_si128(&mut abs_levels[8..], E1);
-    }
-    while n < res.last {
-        let ctx = ctxs[n as usize];
-        let level = levels[n as usize];
-        let flevel = abs_levels[n as usize]; // full level
-        // simplified VP8LevelCost()
-        cost += i32::from(VP8_LEVEL_FIXED_COSTS[usize::from(flevel)])
-            + i32::from(t[usize::from(level)]);
-        t = costs.row(n as usize + 1, usize::from(ctx));
-        n += 1;
-    }
-    // Last coefficient is always non-zero
-    {
-        let level = levels[n as usize];
-        let flevel = abs_levels[n as usize];
-        debug_assert!(flevel != 0);
-        cost += i32::from(VP8_LEVEL_FIXED_COSTS[usize::from(flevel)])
-            + i32::from(t[usize::from(level)]);
-        if n < 15 {
-            let b = VP8_ENC_BANDS[n as usize + 1];
-            let ctx = ctxs[n as usize];
-            let last_p0 = res.prob[usize::from(b)][usize::from(ctx)][0];
-            cost += vp8_bit_cost(false, last_p0);
-        }
-    }
-    cost
+    let mut positions = [0_u16; 16];
+    let mut abs_levels = [0_u16; 16];
+    let zero = _mm_setzero_si128();
+    let coeffs = &res.coeffs[..16];
+    let c0 = loadu_si128(&coeffs[0..8]);
+    let c1 = loadu_si128(&coeffs[8..16]);
+    let E0 = _mm_max_epi16(c0, _mm_sub_epi16(zero, c0)); // abs(v), 16b
+    let E1 = _mm_max_epi16(c1, _mm_sub_epi16(zero, c1));
+    let F = _mm_packs_epi16(E0, E1);
+    let G = _mm_min_epu8(F, _mm_set1_epi8(2)); // context = 0,1,2
+    let H = _mm_min_epu8(F, _mm_set1_epi8(MAX_VARIABLE_LEVEL as i8)); // clamp_level in [0..67]
+    // the context of position n is that of the level before it
+    let P = _mm_slli_si128::<1>(G);
+    let row = _mm_set1_epi16(COST_ROW.cast_signed());
+    let R0 = _mm_mullo_epi16(_mm_unpacklo_epi8(P, zero), row);
+    let R1 = _mm_mullo_epi16(_mm_unpackhi_epi8(P, zero), row);
+    let L0 = _mm_add_epi16(
+        loadu_si128(&COST_BAND_OFFSETS[..8]),
+        _mm_unpacklo_epi8(H, zero),
+    );
+    let L1 = _mm_add_epi16(
+        loadu_si128(&COST_BAND_OFFSETS[8..]),
+        _mm_unpackhi_epi8(H, zero),
+    );
+    storeu_si128(&mut positions, _mm_add_epi16(L0, R0));
+    storeu_si128(&mut positions[8..], _mm_add_epi16(L1, R1));
+    storeu_si128(&mut abs_levels, E0);
+    storeu_si128(&mut abs_levels[8..], E1);
+    residual_cost_at(ctx0, res, &mut positions, &abs_levels)
 }
 
 /// Entry point of `GetResidualCost_SSE2` for `VP8GetResidualCost`.

@@ -99,6 +99,9 @@ probe now copies the same bytes into aligned rows (2026-11-13).
 The [AArch64 WebP encode measurement](../../../docs/benchmarks/webp-aarch64-encoder-2026-12-04.md)
 records the remaining encoder helper change from #226. Both measured photos
 encode faster and produce identical bytes to the before build and pinned C.
+The [lossy encoder measurement of 2026-12-24](../../../docs/benchmarks/webp-lossy-encoder-2026-12-24.md)
+compares the port with libwebp's SIMD build after the bit writer, the residual
+cost and the RGB import were rewritten; all outputs are identical.
 
 `abi/tests/wp13_tools.rs` runs in every gate mode, so in each `release-simd` mode
 it compares the Rust-linked `cwebp` (the port's SIMD build) with libwebp's

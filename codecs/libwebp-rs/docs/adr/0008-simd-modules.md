@@ -2,7 +2,7 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-11-09
-- Updated: 2026-12-09
+- Updated: 2026-12-24
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** Parity rule 1 (Rust SIMD against the `_C` translation) no longer admits a variant by itself: the gate is equality with libwebp's own SIMD build on the same target, so the `release-simd` comparison of rule 4 becomes required and runs on AArch64 and x86-64. The ruling under "Upstream's own divergences" changes for valid inputs: where upstream's SIMD differs from its C, the port follows upstream's SIMD and matches its SIMD build. In particular the NEON rescaler export rows (`vqrdmulhq_s32` by `scale >> 1`, #79, #80) are translated and selected as upstream selects them on AArch64, instead of keeping the C translation. Mechanics change in separate work.
 
@@ -330,3 +330,22 @@ Ferrisma's measurements ask for tuning beyond the mechanical port.
     evaluation (`fast_s_log2_u16_branchless`); AVX2 is within 4.4% of C on
     `dsp_bench`'s dense synthetic input while preserving the zero-chunk skip
     advantage on sparse real-world lossless histograms.
+- 2026-12-24 — Encoder tuning beyond the mechanical port, the last review
+  trigger above. The outputs stay identical; every change is a listed
+  deviation of its module:
+  - **`GetResidualCost` (NEON, SSE2):** the variants compute the 16 positions
+    in the cost table in vectors and add the entries
+    (`residual_cost_at`, `src/dsp/cost.rs`), instead of following a row
+    pointer that depends on the previous level. They assume
+    the row mapping of `VP8CalculateLevelCosts`, so callers outside the crate
+    can no longer write `remapped_costs`.
+  - **`VP8PutBit` in `VP8EmitTokens`:** `BitRun`
+    (`src/utils/bit_writer_utils.rs`) holds the coder state in locals and
+    selects the interval without a branch.
+  - **`AccumulateRGB`:** slices and one lookup of the lazily built gamma tables
+    per row pair.
+  - **Alternative:** keep the mechanical form. It took as long as C on a
+    hosted AArch64 runner and 1.23 times as long on x86-64; see the
+    [measurement](../../../../docs/benchmarks/webp-lossy-encoder-2026-12-24.md).
+  - **Re-evaluation trigger:** a libwebp update that changes one of the three
+    functions, or a hosted measurement in which the port is slower than C again.

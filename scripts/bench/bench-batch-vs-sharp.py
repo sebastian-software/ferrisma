@@ -61,6 +61,19 @@ def resolve_target_dir() -> Path:
     return (REPO_ROOT / "target").resolve()
 
 
+# The build of both native Rust harnesses, Ferrisma's and the Rust DIY stack's:
+# the same settings for both, so that neither gains an advantage from the build
+# (docs/benchmarks/batch-sharp-suite.md, section 3).
+RELEASE_PROFILE_ENV = {
+    "CARGO_PROFILE_RELEASE_LTO": "fat",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1",
+}
+
+
+def release_build_env() -> dict[str, str]:
+    return {**os.environ, **RELEASE_PROFILE_ENV}
+
+
 def ferrisma_binary() -> Path:
     return resolve_target_dir() / "release" / "examples" / "batch_bench"
 
@@ -71,6 +84,10 @@ def rust_diy_binary() -> Path:
         if platform.system() == "Windows"
         else "ferrisma-rust-diy-bench"
     )
+    # Cargo builds a separate workspace into its own `target` directory unless
+    # `CARGO_TARGET_DIR` names one for both builds.
+    if os.environ.get("CARGO_TARGET_DIR"):
+        return resolve_target_dir() / "release" / exe
     return BENCH_DIR / "rust-diy-bench" / "target" / "release" / exe
 
 
@@ -517,6 +534,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                 "batch_bench",
             ],
             cwd=REPO_ROOT,
+            env=release_build_env(),
             check=True,
         )
         print(f"Built: {ferrisma_binary()}")
@@ -532,6 +550,7 @@ def cmd_prepare(args: argparse.Namespace) -> None:
                     str(RUST_DIY_MANIFEST),
                 ],
                 cwd=REPO_ROOT,
+                env=release_build_env(),
                 check=True,
             )
             print(f"Built: {rust_diy_binary()}")

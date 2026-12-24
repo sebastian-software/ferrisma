@@ -358,7 +358,9 @@ impl Tables {
                 #[allow(clippy::cast_precision_loss)]
                 reference(bucket as f32 / ENCODER_BUCKETS as f32)
             })
-            .collect();
+            .collect::<Vec<u8>>();
+        // `encode` compares with one threshold per bucket.
+        assert!(bucket_code.windows(2).all(|pair| pair[1] - pair[0] <= 1));
         Self {
             decode_u8,
             bucket_code,
@@ -377,10 +379,10 @@ impl Tables {
             clippy::cast_precision_loss
         )]
         let bucket = ((value * ENCODER_BUCKETS as f32) as usize).min(ENCODER_BUCKETS);
+        // At most one threshold lies inside a bucket (asserted in `build`), so
+        // one comparison finishes the search without a data-dependent branch.
         let mut code = usize::from(self.bucket_code[bucket]);
-        while value >= self.threshold[code + 1] {
-            code += 1;
-        }
+        code += usize::from(value >= self.threshold[code + 1]);
         u8::try_from(code).unwrap_or(u8::MAX)
     }
 }

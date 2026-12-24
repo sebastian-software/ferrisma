@@ -55,6 +55,11 @@
 //!    elsewhere, as C's `WEBP_AARCH64 && BPS == 32` decides. `Default` gives
 //!    zeroed buffers where C declares an uninitialized iterator.
 //!
+//! 3. **Row mapping.** `remapped_costs` is readable but not writable outside the
+//!    crate, and it starts with the mapping that `VP8CalculateLevelCosts`
+//!    writes instead of `NULL` pointers. The SIMD variants of
+//!    `GetResidualCost` rely on that mapping (`src/dsp/cost.rs`).
+//!
 //! # Checks not applicable
 //!
 //! These checks do not apply, or cannot be made, with the reason:
@@ -67,6 +72,7 @@
 use crate::dec::common_dec::{
     MAX_NUM_PARTITIONS, NUM_BANDS, NUM_CTX, NUM_MB_SEGMENTS, NUM_PROBAS, NUM_TYPES,
 };
+use crate::dsp::cost::VP8_ENC_BANDS;
 use crate::dsp::dsp::BPS;
 use crate::enc::alpha_enc::VP8EncAlphaJob;
 use crate::utils::bit_writer_utils::VP8BitWriter;
@@ -252,6 +258,17 @@ pub type CostArray = [[u16; MAX_VARIABLE_LEVEL as usize + 1]; NUM_CTX as usize];
 /// which is the position the pointer stands for (ADR 0003, pointers).
 pub type CostArrayMap = [[u8; NUM_CTX as usize]; 16];
 
+/// The only mapping: position `n` uses band `VP8EncBands[n]` in every context.
+pub(crate) const COST_ARRAY_MAP: CostArrayMap = {
+    let mut map = [[0; NUM_CTX as usize]; 16];
+    let mut n = 0;
+    while n < 16 {
+        map[n] = [VP8_ENC_BANDS[n]; NUM_CTX as usize];
+        n += 1;
+    }
+    map
+};
+
 // upstream: src/enc/vp8i_enc.h CostArrayPtr
 /// The cost rows of one coefficient type, indexed as C indexes its
 /// `CostArrayPtr` (`costs[n][ctx]`): the cost tables of the type and their
@@ -260,8 +277,9 @@ pub type CostArrayMap = [[u8; NUM_CTX as usize]; 16];
 pub struct CostArrayPtr<'a> {
     /// The level costs of the coefficient type (C: `level_cost[type]`).
     pub level_cost: &'a [CostArray; NUM_BANDS as usize],
-    /// The band of each remapped row (C: `remapped_costs[type]`).
-    pub remapped: &'a CostArrayMap,
+    /// The band of each remapped row (C: `remapped_costs[type]`), always
+    /// `COST_ARRAY_MAP`.
+    pub(crate) remapped: &'a CostArrayMap,
 }
 
 impl<'a> CostArrayPtr<'a> {
@@ -307,7 +325,7 @@ pub struct VP8EncProba {
     /// 13056 bytes.
     pub level_cost: [[CostArray; NUM_BANDS as usize]; NUM_TYPES as usize],
     /// 1536 bytes in C, as pointers (see [`CostArrayMap`]).
-    pub remapped_costs: [CostArrayMap; NUM_TYPES as usize],
+    pub(crate) remapped_costs: [CostArrayMap; NUM_TYPES as usize],
     /// If true, need to call `VP8CalculateLevelCosts()`.
     pub dirty: bool,
     /// Note: we always use `skip_proba` for now.
@@ -327,7 +345,7 @@ impl Default for VP8EncProba {
                 NUM_TYPES as usize],
             level_cost: [[[[0; MAX_VARIABLE_LEVEL as usize + 1]; NUM_CTX as usize];
                 NUM_BANDS as usize]; NUM_TYPES as usize],
-            remapped_costs: [[[0; NUM_CTX as usize]; 16]; NUM_TYPES as usize],
+            remapped_costs: [COST_ARRAY_MAP; NUM_TYPES as usize],
             dirty: false,
             use_skip_proba: false,
             nb_skip: 0,
@@ -336,6 +354,12 @@ impl Default for VP8EncProba {
 }
 
 impl VP8EncProba {
+    /// The row mapping of each coefficient type.
+    #[must_use]
+    pub const fn remapped_costs(&self) -> &[CostArrayMap; NUM_TYPES as usize] {
+        &self.remapped_costs
+    }
+
     /// The level costs of `coeff_type`, remapped by coefficient position (C: the
     /// `CostArrayPtr` cast of `remapped_costs[coeff_type]`).
     #[must_use]

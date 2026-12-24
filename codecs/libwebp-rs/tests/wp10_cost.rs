@@ -145,7 +145,7 @@ fn run(script: &Script) -> Fields {
     );
     let remapped = enc
         .proba
-        .remapped_costs
+        .remapped_costs()
         .as_flattened()
         .as_flattened()
         .iter()
