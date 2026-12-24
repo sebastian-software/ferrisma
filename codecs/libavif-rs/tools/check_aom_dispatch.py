@@ -216,10 +216,16 @@ def header_setup(header):
     return caps, assignments
 
 
-def dispatched_kernels(platform):
-    """Every kernel the generated headers of a target assign, scalar versions included."""
-    return {kernel for name in RTCD_UNITS
-            for _, _, kernel in header_setup((REFERENCE / platform / f'dispatch/config/{name}.h').read_text())[1]}
+def dispatch_symbols(platform):
+    """The C functions the generated headers of a target use: every kernel, and the CPU detection of Arm.
+
+    The x86 detection is a `static` function of a header, which each unit has as its own.
+    """
+    symbols = set()
+    for name in RTCD_UNITS:
+        caps, entries = header_setup((REFERENCE / platform / f'dispatch/config/{name}.h').read_text())
+        symbols |= {kernel for _, _, kernel in entries} | ({caps} - {'x86_simd_caps'})
+    return symbols
 
 
 def rust_setup(source, label):

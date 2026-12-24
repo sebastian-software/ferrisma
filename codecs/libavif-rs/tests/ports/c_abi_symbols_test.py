@@ -147,9 +147,10 @@ class CAbiSymbolsTest(unittest.TestCase):
             if path.is_relative_to(ROOT / 'crates/aom/src/libaom'):
                 self.assertEqual([name for name in public.findall(blank(source)) if name not in names], [], path.name)
         for platform in dispatch.TARGETS:
-            kernels = dispatch.dispatched_kernels(platform)
-            self.assertGreater(len(kernels), 900)
-            self.assertEqual(sorted(kernels - exported), [], platform)
+            symbols = dispatch.dispatch_symbols(platform)
+            self.assertGreater(len(symbols), 900)
+            self.assertEqual('aom_arm_cpu_caps' in symbols, platform == 'macos')
+            self.assertEqual(sorted(symbols - exported), [], platform)
 
     def test_exports_of_functions_and_macros_are_found(self):
         plain = '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
