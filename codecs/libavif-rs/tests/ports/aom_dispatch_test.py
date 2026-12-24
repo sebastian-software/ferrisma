@@ -57,6 +57,18 @@ class AomDispatchTest(unittest.TestCase):
         except SystemExit as error:
             return [str(error)]
 
+    def check_with(self, changed_file, change):
+        """The message of the complete check when one file of the tree is changed."""
+        read_text = Path.read_text
+
+        def changed(path, *args, **kwargs):
+            text = read_text(path, *args, **kwargs)
+            return change(text) if path == ROOT / changed_file else text
+
+        with mock.patch.object(Path, 'read_text', changed), self.assertRaises(SystemExit) as failure:
+            dispatch.check()
+        return str(failure.exception)
+
     def test_owned_tree_matches_the_generated_headers(self):
         self.assertEqual(dispatch.check(), {'aarch64': (631, 1262), 'x86_64': (420, 962)})
 
@@ -123,18 +135,34 @@ class AomDispatchTest(unittest.TestCase):
             self.assertFalse(dispatch.flags_are_shared(unit + local + '\n'), local)
 
     def test_a_local_cpu_flag_fails_in_any_unit(self):
-        read_text = Path.read_text
         # The first has no guarded assignment on x86-64, only the CPU detection; the second dispatches nothing.
         for name in ('aom_scale/aom_scale_rtcd.rs', 'av1/encoder/encoder.rs'):
-            unit = ROOT / 'crates/aom/src/libaom' / name
+            message = self.check_with(f'crates/aom/src/libaom/{name}', lambda text: text + 'pub const HAS_AVX2: i32 = 0x4;\n')
+            self.assertIn(f'{name} (x86_64): the CPU flags do not all come from types.rs', message)
 
-            def changed(path, *args, **kwargs):
-                text = read_text(path, *args, **kwargs)
-                return text + 'pub const HAS_AVX2: i32 = 0x4;\n' if path == unit else text
+    def test_a_wrong_shared_cpu_flag_fails(self):
+        # Only the CPU detection uses HAS_AVX, no guard does.
+        types, detection = 'crates/aom/src/libaom/types.rs', dispatch.ARM_DETECTION
+        for module, arch, old, new in (
+            (types, 'x86_64', 'HAS_AVX: i32 = 0x40;', 'HAS_AVX: core::ffi::c_int = 0x80;'),
+            (types, 'x86_64', 'HAS_AVX: i32 = 0x40;', 'HAS_AVX: u8 = 0x80;'),
+            (detection, 'aarch64', 'HAS_SVE: c_int = 1 << 4;', 'HAS_SVE: c_int = 1 << 3;'),
+        ):
+            def change(text):
+                self.assertEqual(text.count(old), 1)
+                return text.replace(old, new)
 
-            with mock.patch.object(Path, 'read_text', changed), self.assertRaises(SystemExit) as failure:
-                dispatch.check()
-            self.assertIn(f'{name} (x86_64): the CPU flags do not all come from types.rs', str(failure.exception))
+            self.assertIn(f'{module} ({arch}): the CPU flags differ', self.check_with(module, change))
+
+    def test_flag_definitions_are_read_completely(self):
+        module = 'pub const HAS_AVX: i32 = 0x40;\npub const HAS_NEON: c_int = 1 << 0;\nfn f() { flags |= HAS_AVX as u32; }\n'
+        self.assertEqual(dispatch.defined_flags(module, {'HAS_NEON'}), {'HAS_AVX': 0x40, 'HAS_NEON': 1})
+        self.assertIsNone(dispatch.defined_flags(module, {'HAS_AVX2'}))
+        for other in ('pub(crate) const HAS_AVX2: i32 = 0x80;', 'pub static HAS_AVX2: i32 = 0x80;', 'pub const HAS_AVX2: u8 = 0x80;',
+                      'pub const HAS_AVX2: i32 = 0x40 | 0x80;', 'pub const HAS_AVX2: i32 = 0x80 as i32;',
+                      'pub const HAS_AVX: i32 = 0x40;', 'pub use other::HAS_AVX2;', 'fn f() { flags |= HAS_AVX2; }',
+                      '// pub const HAS_AVX2: i32 = 0x80;\nfn f() { flags |= HAS_AVX2; }'):
+            self.assertIsNone(dispatch.defined_flags(module + other + '\n'), other)
 
     def test_direct_scalar_use_needs_a_counterpart_in_the_original(self):
         declaration = 'extern "C-unwind" {\n    fn foo_c(n: i32) -> i32;\n}\n'

@@ -70,7 +70,9 @@ POINTER = re.compile(r'(?m)^(?:pub )?static mut (\w+)\s*:')
 EMPTY_POINTER = re.compile(r'(?m)^pub static mut (\w+):\s*Option<\s*(unsafe extern "C-unwind" fn\([^;={}]*)>\s*=\s*None;$')
 DEFINITION = re.compile(r'(?m)^pub (?:unsafe )?extern "C-unwind" fn (\w+)_c\(([^{;]*?)\)\s*(->[^{;]*?)?\s*\{')
 C_FLAG = re.compile(r'(?m)^#define (HAS_\w+) (.+)$')
-RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): i32 = ([^;]+);')
+RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): (?:i32|c_int|core::ffi::c_int) = (0x[0-9a-f]+|\d+ << \d+);')
+# The hand-written Arm CPU detection has the flags of all extensions it knows.
+ARM_DETECTION = 'crates/aom/src/simd/aom_ports/aarch64_cpudetect.rs'
 # Any other way to give a flag a value or a source: a binding of any kind or visibility, or a named import.
 FLAG_BINDING = re.compile(r'\b(?:const|static|let|mut|ref|as|fn)\s+HAS_\w+|\bHAS_\w+\s*:(?!:)|\buse\b[^;]*\bHAS_\w+')
 FLAG = re.compile(r'\bHAS_\w+')
@@ -108,6 +110,16 @@ def cpu_flags(definitions):
         base, _, shift = re.sub(r'[()\s]', '', value).partition('<<')
         flags[name] = int(base, 0) << int(shift or '0', 0)
     return flags
+
+
+def defined_flags(source, used=()):
+    """{flag: value} of a projected module, or `None` if it defines one in another form or twice, or lacks a used one."""
+    source = blank(source)
+    definitions = RUST_FLAG.findall(source)
+    flags = cpu_flags(definitions)
+    if len(FLAG_BINDING.findall(RUST_FLAG.sub('', source))) or len(flags) != len(definitions):
+        return None
+    return flags if flags.keys() >= {*used, *FLAG.findall(source)} else None
 
 
 def flags_are_shared(source):
@@ -235,9 +247,12 @@ def check():
             if DEFINITION.search(text):
                 types.update(scalar_types(blank(project(text, arch))))
         flags = cpu_flags(C_FLAG.findall((ROOT / FLAG_HEADERS[platform]).read_text()))
-        actual = cpu_flags(RUST_FLAG.findall(blank(project((ROOT / tree / 'types.rs').read_text(), arch))))
-        if any(flags.get(name) != value for name, value in actual.items()):
-            problems.append(f'types.rs ({arch}): the CPU flags differ from {FLAG_HEADERS[platform]}')
+        # Every flag that a unit uses, in a guard or in the CPU detection.
+        used = {flag for text in texts.values() if 'HAS_' in text for flag in FLAG.findall(blank(project(text, arch)))}
+        for module, names in ((f'{tree}/types.rs', used), *(((ARM_DETECTION, ()),) if arch == 'aarch64' else ())):
+            actual = defined_flags(project((ROOT / module).read_text(), arch), names)
+            if actual is None or any(flags.get(name) != value for name, value in actual.items()):
+                problems.append(f'{module} ({arch}): the CPU flags differ from {FLAG_HEADERS[platform]}')
         for name, (unit, _) in RTCD_UNITS.items():
             content = (reference / f'dispatch/config/{name}.h').read_bytes()
             if content != generated_header(name, platform):
@@ -245,9 +260,6 @@ def check():
             digests[f'config/{name}.h'] = hashlib.sha256(content).hexdigest()
             header = content.decode()
             source = project(texts[f'{tree}/{unit}'], arch)
-            guards = {guard for guard, _, _ in header_setup(header)[1] if guard}
-            if not guards <= actual.keys():
-                problems.append(f'{unit} ({arch}): types.rs lacks CPU flags of the header')
             problems += setup_problems(source, header, f'{unit} ({arch})', types)
             entries = header_setup(header)[1]
             dispatched |= {function for _, function, _ in entries}

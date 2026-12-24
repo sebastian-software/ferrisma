@@ -99,7 +99,8 @@ class AomRawApiTest(unittest.TestCase):
                 'aom_ext_part_funcs_t *': '*mut aom_ext_part_funcs_t', 'aom_rc_funcs_t *': '*mut aom_rc_funcs_t'}
         original = {name: rust.get(' '.join(kind.split()))
                     for name, kind in re.findall(r'(?m)^AOM_CTRL_USE_TYPE\(\s*(\w+)\s*,\s*([^)]*?)\s*\)', header)}
-        aliases = re.findall(r'pub type aom_codec_control_type_(\w+) = ([^;]+);', (PORT_ROOT / 'crates/aom/src/api.rs').read_text())
+        aliases = re.findall(r'pub type aom_codec_control_type_(\w+) = ([^;]+);',
+                             audit_aom_header_roles.strip_c_comments((PORT_ROOT / 'crates/aom/src/api.rs').read_text()))
         self.assertEqual(len(aliases), 140)
         self.assertEqual(len(UNNAMED_CONTROLS), 24)
         self.assertEqual({name: kind for name, kind in original.items() if name not in UNNAMED_CONTROLS}, dict(aliases))
