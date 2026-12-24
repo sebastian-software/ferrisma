@@ -6319,74 +6319,6 @@ static mut plane_rd_mult: [[core::ffi::c_int; 2]; 2] = [
     [17 as core::ffi::c_int, 20 as core::ffi::c_int],
     [16 as core::ffi::c_int, 20 as core::ffi::c_int],
 ];
-static mut golomb_bits_cost: [core::ffi::c_int; 32] = [
-    0 as core::ffi::c_int,
-    512 as core::ffi::c_int,
-    512 as core::ffi::c_int * 3 as core::ffi::c_int,
-    512 as core::ffi::c_int * 3 as core::ffi::c_int,
-    512 as core::ffi::c_int * 5 as core::ffi::c_int,
-    512 as core::ffi::c_int * 5 as core::ffi::c_int,
-    512 as core::ffi::c_int * 5 as core::ffi::c_int,
-    512 as core::ffi::c_int * 5 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 7 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-    512 as core::ffi::c_int * 9 as core::ffi::c_int,
-];
-static mut golomb_cost_diff: [core::ffi::c_int; 32] = [
-    0 as core::ffi::c_int,
-    512 as core::ffi::c_int,
-    512 as core::ffi::c_int * 2 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    512 as core::ffi::c_int * 2 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    512 as core::ffi::c_int * 2 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    512 as core::ffi::c_int * 2 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-    0 as core::ffi::c_int,
-];
 static mut costLUT: [core::ffi::c_int; 15] = [
     -(1143 as core::ffi::c_int),
     53 as core::ffi::c_int,
@@ -6508,104 +6440,6 @@ unsafe extern "C-unwind" fn get_br_cost(
     };
     return *coeff_lps.offset(base_range as isize)
         + get_golomb_cost(level as core::ffi::c_int);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_br_cost_with_diff(
-    mut level: tran_low_t,
-    mut coeff_lps: *const core::ffi::c_int,
-    mut diff: *mut core::ffi::c_int,
-) -> core::ffi::c_int {
-    let base_range: core::ffi::c_int = if (level - 1 as tran_low_t - 2 as tran_low_t)
-        < 4 as tran_low_t * (4 as tran_low_t - 1 as tran_low_t)
-    {
-        level as core::ffi::c_int - 1 as core::ffi::c_int - 2 as core::ffi::c_int
-    } else {
-        4 as core::ffi::c_int * (4 as core::ffi::c_int - 1 as core::ffi::c_int)
-    };
-    let mut golomb_bits: core::ffi::c_int = 0 as core::ffi::c_int;
-    if level
-        <= COEFF_BASE_RANGE as tran_low_t + 1 as tran_low_t
-            + NUM_BASE_LEVELS as tran_low_t
-    {
-        *diff
-            += *coeff_lps
-                .offset(
-                    (base_range + COEFF_BASE_RANGE + 1 as core::ffi::c_int) as isize,
-                );
-    }
-    if level
-        >= COEFF_BASE_RANGE as tran_low_t + 1 as tran_low_t
-            + NUM_BASE_LEVELS as tran_low_t
-    {
-        let mut r: core::ffi::c_int = level as core::ffi::c_int - COEFF_BASE_RANGE
-            - NUM_BASE_LEVELS;
-        if r < 32 as core::ffi::c_int {
-            golomb_bits = golomb_bits_cost[r as usize];
-            *diff += golomb_cost_diff[r as usize];
-        } else {
-            golomb_bits = get_golomb_cost(level as core::ffi::c_int);
-            *diff
-                += if r & r - 1 as core::ffi::c_int == 0 as core::ffi::c_int {
-                    1024 as core::ffi::c_int
-                } else {
-                    0 as core::ffi::c_int
-                };
-        }
-    }
-    return *coeff_lps.offset(base_range as isize) + golomb_bits;
-}
-#[inline(always)]
-unsafe extern "C-unwind" fn get_two_coeff_cost_simple(
-    mut ci: core::ffi::c_int,
-    mut abs_qc: tran_low_t,
-    mut coeff_ctx: core::ffi::c_int,
-    mut txb_costs: *const LV_MAP_COEFF_COST,
-    mut bhl: core::ffi::c_int,
-    mut tx_class: TX_CLASS,
-    mut levels: *const uint8_t,
-    mut cost_low: *mut core::ffi::c_int,
-) -> core::ffi::c_int {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(ci > 0 as core::ffi::c_int)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ci > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            126 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"get_two_coeff_cost_simple\0"))
-                .as_ptr(),
-        );
-    } else {};
-    let mut cost: core::ffi::c_int = (*txb_costs)
-        .base_cost[coeff_ctx
-        as usize][(if abs_qc < 3 as tran_low_t { abs_qc } else { 3 as tran_low_t })
-        as usize];
-    let mut diff: core::ffi::c_int = 0 as core::ffi::c_int;
-    if abs_qc <= 3 as tran_low_t {
-        diff = (*txb_costs)
-            .base_cost[coeff_ctx as usize][(abs_qc + 4 as tran_low_t) as usize];
-    }
-    if abs_qc != 0 {
-        cost += 1 as core::ffi::c_int * ((1 as core::ffi::c_int) << AV1_PROB_COST_SHIFT);
-        if abs_qc > NUM_BASE_LEVELS as tran_low_t {
-            let br_ctx: core::ffi::c_int = get_br_ctx(levels, ci, bhl, tx_class)
-                as core::ffi::c_int;
-            let mut brcost_diff: core::ffi::c_int = 0 as core::ffi::c_int;
-            cost
-                += get_br_cost_with_diff(
-                    abs_qc,
-                    ((*txb_costs).lps_cost[br_ctx as usize]).as_ptr(),
-                    &raw mut brcost_diff,
-                );
-            diff += brcost_diff;
-        }
-    }
-    *cost_low = cost - diff;
-    return cost;
 }
 #[inline]
 unsafe extern "C-unwind" fn get_coeff_cost_eob(
@@ -6929,219 +6763,6 @@ unsafe extern "C-unwind" fn update_coeff_general(
         } else {
             *accu_rate += rate;
             *accu_dist += dist_diff_0;
-        }
-    };
-}
-#[inline(always)]
-unsafe extern "C-unwind" fn update_coeff_simple(
-    mut accu_rate: *mut core::ffi::c_int,
-    mut si: core::ffi::c_int,
-    mut eob: core::ffi::c_int,
-    mut tx_size: TX_SIZE,
-    mut tx_class: TX_CLASS,
-    mut bhl: core::ffi::c_int,
-    mut rdmult: int64_t,
-    mut shift: core::ffi::c_int,
-    mut dequant: *const int16_t,
-    mut scan: *const int16_t,
-    mut txb_costs: *const LV_MAP_COEFF_COST,
-    mut tcoeff: *const tran_low_t,
-    mut qcoeff: *mut tran_low_t,
-    mut dqcoeff: *mut tran_low_t,
-    mut levels: *mut uint8_t,
-    mut sharpness: core::ffi::c_int,
-    mut iqmatrix: *const qm_val_t,
-    mut qmatrix: *const qm_val_t,
-) {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(si != eob - 1 as core::ffi::c_int)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"si != eob - 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8
-                as *const core::ffi::c_char,
-            98 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 20],
-                [core::ffi::c_char; 20],
-            >(*b"update_coeff_simple\0"))
-                .as_ptr(),
-        );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(si > 0 as core::ffi::c_int)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"si > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8
-                as *const core::ffi::c_char,
-            99 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 20],
-                [core::ffi::c_char; 20],
-            >(*b"update_coeff_simple\0"))
-                .as_ptr(),
-        );
-    } else {};
-    let ci: core::ffi::c_int = *scan.offset(si as isize) as core::ffi::c_int;
-    let qc: tran_low_t = *qcoeff.offset(ci as isize);
-    let coeff_ctx: core::ffi::c_int = get_lower_levels_ctx(
-        levels,
-        ci,
-        bhl,
-        tx_size,
-        tx_class,
-    ) as core::ffi::c_int;
-    if qc == 0 as tran_low_t {
-        *accu_rate
-            += (*txb_costs)
-                .base_cost[coeff_ctx as usize][0 as core::ffi::c_int as usize];
-    } else {
-        let abs_qc: tran_low_t = abs(qc as core::ffi::c_int) as tran_low_t;
-        let abs_tqc: tran_low_t = abs(*tcoeff.offset(ci as isize)) as tran_low_t;
-        let abs_dqc: tran_low_t = abs(*dqcoeff.offset(ci as isize)) as tran_low_t;
-        if abs_qc == 1 as tran_low_t {
-            let mut base_cost: *const core::ffi::c_int = ((*txb_costs)
-                .base_cost[coeff_ctx as usize])
-                .as_ptr();
-            let rate: core::ffi::c_int = *base_cost
-                .offset(1 as core::ffi::c_int as isize)
-                + 1 as core::ffi::c_int
-                    * ((1 as core::ffi::c_int) << AV1_PROB_COST_SHIFT);
-            if abs_dqc < abs_tqc {
-                *accu_rate += rate;
-                return;
-            }
-            let allow_lower_qc: core::ffi::c_int = if sharpness != 0 {
-                0 as core::ffi::c_int
-            } else {
-                1 as core::ffi::c_int
-            };
-            if allow_lower_qc != 0 {
-                let mut dist_diff_0: int64_t = 0;
-                if qmatrix.is_null() {
-                    dist_diff_0 = abs_dqc as int64_t
-                        * (abs_dqc as int64_t - abs_tqc as int64_t * 2 as int64_t)
-                        * ((1 as int64_t) << 2 as core::ffi::c_int * shift);
-                } else {
-                    let dist0: int64_t = get_coeff_dist(
-                        abs_tqc,
-                        0 as tran_low_t,
-                        shift,
-                        qmatrix,
-                        ci,
-                    ) as int64_t;
-                    dist_diff_0 = get_coeff_dist(abs_tqc, abs_dqc, shift, qmatrix, ci)
-                        - dist0;
-                }
-                let rate_low: core::ffi::c_int = rate
-                    - *base_cost.offset(5 as core::ffi::c_int as isize);
-                let rd: int64_t = (rate as int64_t * rdmult
-                    + ((1 as core::ffi::c_int) << 9 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as int64_t >> 9 as core::ffi::c_int)
-                    + dist_diff_0 * ((1 as core::ffi::c_int) << RDDIV_BITS) as int64_t;
-                let rd_low: int64_t = (rate_low as int64_t * rdmult
-                    + ((1 as core::ffi::c_int) << 9 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as int64_t >> 9 as core::ffi::c_int)
-                    + (0 as core::ffi::c_int * ((1 as core::ffi::c_int) << RDDIV_BITS))
-                        as int64_t;
-                if rd_low < rd {
-                    *qcoeff.offset(ci as isize) = 0 as core::ffi::c_int as tran_low_t;
-                    *dqcoeff.offset(ci as isize) = 0 as core::ffi::c_int as tran_low_t;
-                    *levels.offset(get_padded_idx(ci, bhl) as isize) = 0 as uint8_t;
-                    *accu_rate += rate_low;
-                    return;
-                }
-            }
-            *accu_rate += rate;
-        } else {
-            let mut rate_low_0: core::ffi::c_int = 0 as core::ffi::c_int;
-            let rate_0: core::ffi::c_int = get_two_coeff_cost_simple(
-                ci,
-                abs_qc,
-                coeff_ctx,
-                txb_costs,
-                bhl,
-                tx_class,
-                levels,
-                &raw mut rate_low_0,
-            ) as core::ffi::c_int;
-            if abs_dqc < abs_tqc {
-                *accu_rate += rate_0;
-                return;
-            }
-            let allow_lower_qc_0: core::ffi::c_int = if sharpness != 0 {
-                (abs_qc > 1 as tran_low_t) as core::ffi::c_int
-            } else {
-                1 as core::ffi::c_int
-            };
-            if allow_lower_qc_0 != 0 {
-                let dqv: core::ffi::c_int = get_dqv(
-                    dequant,
-                    *scan.offset(si as isize) as core::ffi::c_int,
-                    iqmatrix,
-                ) as core::ffi::c_int;
-                let abs_qc_low: tran_low_t = abs_qc - 1 as tran_low_t;
-                let abs_dqc_low: tran_low_t = abs_qc_low * dqv as tran_low_t >> shift;
-                let mut dist_diff_0_0: int64_t = 0;
-                let mut dist_diff_low_0: int64_t = 0;
-                if qmatrix.is_null() {
-                    let abs_tqc2: int64_t = (abs_tqc as int64_t)
-                        << 1 as core::ffi::c_int;
-                    dist_diff_0_0 = abs_dqc as int64_t * (abs_dqc as int64_t - abs_tqc2)
-                        * ((1 as int64_t) << 2 as core::ffi::c_int * shift);
-                    dist_diff_low_0 = abs_dqc_low as int64_t
-                        * (abs_dqc_low as int64_t - abs_tqc2)
-                        * ((1 as int64_t) << 2 as core::ffi::c_int * shift);
-                } else {
-                    let dist0_0: int64_t = get_coeff_dist(
-                        abs_tqc,
-                        0 as tran_low_t,
-                        shift,
-                        qmatrix,
-                        ci,
-                    ) as int64_t;
-                    dist_diff_0_0 = get_coeff_dist(abs_tqc, abs_dqc, shift, qmatrix, ci)
-                        - dist0_0;
-                    dist_diff_low_0 = get_coeff_dist(
-                        abs_tqc,
-                        abs_dqc_low,
-                        shift,
-                        qmatrix,
-                        ci,
-                    ) - dist0_0;
-                }
-                let rd_0: int64_t = (rate_0 as int64_t * rdmult
-                    + ((1 as core::ffi::c_int) << 9 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as int64_t >> 9 as core::ffi::c_int)
-                    + dist_diff_0_0 * ((1 as core::ffi::c_int) << RDDIV_BITS) as int64_t;
-                let rd_low_0: int64_t = (rate_low_0 as int64_t * rdmult
-                    + ((1 as core::ffi::c_int) << 9 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as int64_t >> 9 as core::ffi::c_int)
-                    + dist_diff_low_0
-                        * ((1 as core::ffi::c_int) << RDDIV_BITS) as int64_t;
-                if rd_low_0 < rd_0 {
-                    let sign: core::ffi::c_int = if qc < 0 as tran_low_t {
-                        1 as core::ffi::c_int
-                    } else {
-                        0 as core::ffi::c_int
-                    };
-                    *qcoeff.offset(ci as isize) = (-(sign as tran_low_t) ^ abs_qc_low)
-                        + sign as tran_low_t;
-                    *dqcoeff.offset(ci as isize) = (-(sign as tran_low_t) ^ abs_dqc_low)
-                        + sign as tran_low_t;
-                    *levels.offset(get_padded_idx(ci, bhl) as isize) = (if abs_qc_low
-                        < 127 as tran_low_t
-                    {
-                        abs_qc_low
-                    } else {
-                        127 as tran_low_t
-                    }) as uint8_t;
-                    *accu_rate += rate_low_0;
-                    return;
-                }
-            }
-            *accu_rate += rate_0;
         }
     };
 }
@@ -7531,50 +7152,66 @@ unsafe extern "C-unwind" fn update_coeff_eob_facade(
         *si -= 1;
     }
 }
+/// The walk of `update_coeff_simple` over the scan positions `si..=1`, split
+/// into the decisions and the rates (`crate::trellis`).
 #[inline(always)]
-unsafe extern "C-unwind" fn update_coeff_simple_facade(
-    mut accu_rate: *mut core::ffi::c_int,
-    mut si: *mut core::ffi::c_int,
-    mut eob: core::ffi::c_int,
-    mut tx_size: TX_SIZE,
-    mut tx_class: TX_CLASS,
-    mut bhl: core::ffi::c_int,
-    mut rdmult: int64_t,
-    mut shift: core::ffi::c_int,
-    mut dequant: *const int16_t,
-    mut scan: *const int16_t,
-    mut txb_costs: *const LV_MAP_COEFF_COST,
-    mut tcoeff: *const tran_low_t,
-    mut qcoeff: *mut tran_low_t,
-    mut dqcoeff: *mut tran_low_t,
-    mut levels: *mut uint8_t,
-    mut sharpness: core::ffi::c_int,
-    mut iqmatrix: *const qm_val_t,
-    mut qmatrix: *const qm_val_t,
+unsafe extern "C-unwind" fn update_coeff_simple_facade<const CLASS: u8>(
+    accu_rate: *mut core::ffi::c_int,
+    si: *mut core::ffi::c_int,
+    settled: &[core::ffi::c_int],
+    tx_size: TX_SIZE,
+    bhl: core::ffi::c_int,
+    rdmult: int64_t,
+    shift: core::ffi::c_int,
+    dequant: *const int16_t,
+    scan: *const int16_t,
+    txb_costs: *const LV_MAP_COEFF_COST,
+    tcoeff: *const tran_low_t,
+    qcoeff: *mut tran_low_t,
+    dqcoeff: *mut tran_low_t,
+    levels: *mut uint8_t,
+    sharpness: core::ffi::c_int,
+    iqmatrix: *const qm_val_t,
+    qmatrix: *const qm_val_t,
 ) {
-    while *si >= 1 as core::ffi::c_int {
-        update_coeff_simple(
-            accu_rate,
-            *si,
-            eob,
-            tx_size,
-            tx_class,
-            bhl,
-            rdmult,
-            shift,
-            dequant,
-            scan,
-            txb_costs,
-            tcoeff,
-            qcoeff,
-            dqcoeff,
-            levels,
-            sharpness,
-            iqmatrix,
-            qmatrix,
-        );
-        *si -= 1;
+    use crate::trellis;
+    let last = *si;
+    if last < 1 {
+        return;
     }
+    *si = 0;
+    let last = last as usize;
+    let width = get_txb_wide(tx_size) as usize;
+    let height = 1_usize << bhl;
+    let count = width * height;
+    // The buffers of the block do not overlap, hold `count` coefficients, and
+    // are initialized; `av1_txb_init_levels` wrote the levels with their
+    // padding. The matrices hold one weight per coefficient.
+    let matrix = |m: *const qm_val_t| {
+        (!m.is_null()).then(|| core::slice::from_raw_parts(m, count))
+    };
+    let mut block = trellis::Block {
+        scan: core::slice::from_raw_parts(scan.add(1), last),
+        tcoeff: core::slice::from_raw_parts(tcoeff, count),
+        qcoeff: core::slice::from_raw_parts_mut(qcoeff, count),
+        dqcoeff: core::slice::from_raw_parts_mut(dqcoeff, count),
+        levels: core::slice::from_raw_parts_mut(levels, (width + 4) * (height + 4)),
+        bhl: bhl as u32,
+    };
+    let costs = trellis::Costs {
+        base: &(*txb_costs).base_cost,
+        lps: &(*txb_costs).lps_cost,
+        offsets: core::slice::from_raw_parts(av1_nz_map_ctx_offset[tx_size as usize], count),
+    };
+    let quantizer = trellis::Quantizer {
+        dequant: *dequant.add(1),
+        iqmatrix: matrix(iqmatrix),
+        qmatrix: matrix(qmatrix),
+        shift: shift as u32,
+        rdmult,
+        sharpness,
+    };
+    *accu_rate += trellis::walk::<CLASS>(&mut block, &costs, &quantizer, settled);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_optimize_txb")]
@@ -7911,12 +7548,11 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
     }
     match tx_class as core::ffi::c_int {
         0 => {
-            update_coeff_simple_facade(
+            update_coeff_simple_facade::<{ crate::trellis::CLASS_2D }>(
                 &raw mut accu_rate,
                 &raw mut si,
-                eob,
+                &nz_ci[..nz_num as usize],
                 tx_size,
-                TX_CLASS_2D as core::ffi::c_int as TX_CLASS,
                 bhl,
                 rdmult,
                 shift,
@@ -7933,12 +7569,11 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
             );
         }
         1 => {
-            update_coeff_simple_facade(
+            update_coeff_simple_facade::<{ crate::trellis::CLASS_HORIZ }>(
                 &raw mut accu_rate,
                 &raw mut si,
-                eob,
+                &nz_ci[..nz_num as usize],
                 tx_size,
-                TX_CLASS_HORIZ as core::ffi::c_int as TX_CLASS,
                 bhl,
                 rdmult,
                 shift,
@@ -7955,12 +7590,11 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
             );
         }
         2 => {
-            update_coeff_simple_facade(
+            update_coeff_simple_facade::<{ crate::trellis::CLASS_VERT }>(
                 &raw mut accu_rate,
                 &raw mut si,
-                eob,
+                &nz_ci[..nz_num as usize],
                 tx_size,
-                TX_CLASS_VERT as core::ffi::c_int as TX_CLASS,
                 bhl,
                 rdmult,
                 shift,

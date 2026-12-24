@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 0.80 % |
-| Function-body lines | 516,086 |
-| Safe function-body lines | 4,154 |
-| `unsafe` function-body lines | 511,932 |
-| `unsafe` regions | 10,840 |
-| Regions without a `SAFETY:` comment | 10,828 |
-| Modules | 304 |
-| Modules without an `unsafe` region | 8 |
-| Modules under `#![forbid(unsafe_code)]` | 2 |
+| Safe share of function-body lines | 0.85 % |
+| Function-body lines | 516,073 |
+| Safe function-body lines | 4,403 |
+| `unsafe` function-body lines | 511,670 |
+| `unsafe` regions | 10,837 |
+| Regions without a `SAFETY:` comment | 10,825 |
+| Modules | 305 |
+| Modules without an `unsafe` region | 9 |
+| Modules under `#![forbid(unsafe_code)]` | 3 |
 
 ## Categories
 
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 7 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 26 | 23 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,963 | 2,961 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 7,844 | 7,844 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 7,841 | 7,841 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -227,7 +227,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/tokenize.rs` | 19 | 19 | 24 | 1,148 | translated C |
 | `libaom/av1/encoder/tpl_model.rs` | 110 | 110 | 24 | 5,649 | translated C |
 | `libaom/av1/encoder/tx_search.rs` | 153 | 153 | 24 | 10,309 | translated C |
-| `libaom/av1/encoder/txb_rdopt.rs` | 45 | 45 | 24 | 1,975 | translated C |
+| `libaom/av1/encoder/txb_rdopt.rs` | 42 | 42 | 24 | 1,713 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 66 | 66 | 24 | 3,530 | translated C |
 | `libaom/av1/encoder/wedge_utils.rs` | 4 | 4 | 0 | 43 | translated C |
 | `libaom/common/args_helper.rs` | 8 | 8 | 0 | 411 | translated C |
@@ -383,3 +383,4 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/common_data.rs` | 0 | no |
 | `modules.rs` | 0 | no |
 | `simd/mod.rs` | 0 | no |
+| `trellis.rs` | 249 | yes |

@@ -1096,6 +1096,12 @@ Resolved:
   `pull_request` trigger on `.github/workflows/avif-aom-golden-c.yml`, and
   aligned the tier table and docstrings with the nightly placement of
   `avif-aom-simd-linux.yml` (since `8e253d58`, 2026-11-10).
+- 2026-12-24 — `update_coeff_simple`, the second phase of `av1_optimize_txb`
+  (the largest encoder hotspot), moved from the translated unit into
+  `crates/aom/src/trellis.rs` under `#![forbid(unsafe_code)]`. It decides the
+  coefficients from a bit mask of those that can be lowered and adds the rates
+  from contexts computed per column. `src/trellis_tests.rs` compares it with
+  the original loop; the 68 golden outputs do not change.
 - 2026-12-19 — Issue #625: added `#![forbid(unsafe_code)]` bit-identical NEON/AVX2 qmatrix quantization and zero-division Sobel + HOG fast paths (`crates/aom/src/fast_paths.rs`, `tests/fast_paths_parity.rs`), raising the crate safe share from `0.38%` to `0.80%` with zero new `unsafe` regions and improving golden-corpus paired encode speed by `-6.20%` (x86-64 AVX2) and `-5.23%` (ARM64 NEON) in run `50493174930` ([record](../../../../docs/benchmarks/avif-libaom-throughput-2026-12-19.md)).
 - 2026-12-09 — Issue #132: audited the three live hosted `ubuntu-24.04`
   null-change PR runs (`48126964755` on AMD EPYC 9V74, `48142578018` and
