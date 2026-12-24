@@ -14,7 +14,7 @@
 //!   safe value-based NEON (`aarch64`) and AVX2 (`x86_64`) intrinsics.
 //! - Superblock Sobel + HOG gradient computation (`compute_gradient_info_sb_u8`,
 //!   `compute_gradient_info_sb_u16`), replacing the per-pixel 32-bit integer
-//!   division `(dy << 16) / dx` with an exact zero-division 5-step binary search.
+//!   division `(dy << 16) / dx` with an exact, branch-free threshold count.
 //! - Transform-domain distortion with quantization matrices (`block_error_qm`),
 //!   a scalar 64-bit loop upstream, in 32-bit products that vectorize.
 //!
@@ -2830,106 +2830,100 @@ pub(crate) fn highbd_quantize_b_qmatrix(
 }
 
 // ============================================================================
-// Superblock Sobel + HOG gradient computation (zero-division binary search)
+// Superblock Sobel + HOG gradient computation (zero-division, branch-free)
 // ============================================================================
 
-const HOG_NEG_THRESHOLDS: [i32; 16] = [
-    -1_334_015, -441_798, -261_605, -183_158, -138_560, -109_331, -88_359, -72_303, -59_392,
-    -48_579, -39_272, -30_982, -23_445, -16_400, -9_715, -3_194,
+/// Magnitudes of the negative bin thresholds of `get_hist_bin_idx` that have a
+/// positive counterpart, which is `HOG_POSITIVE_BIAS - 1` more. The remaining
+/// two are below.
+const HOG_THRESHOLDS: [i32; 14] = [
+    441_798, 261_605, 183_158, 138_560, 109_331, 88_359, 72_303, 59_392, 39_272, 30_982, 23_445,
+    16_400, 9_715, 3_194,
 ];
+const HOG_POSITIVE_BIAS: i32 = 34;
+/// Its positive counterpart is one less than the bias says.
+const HOG_UNEVEN_THRESHOLD: i32 = 48_579;
+/// It has no positive counterpart.
+const HOG_LOWEST_THRESHOLD: i32 = 1_334_015;
 
-/// Positive thresholds + 1 (bins 16..30). For `b > 0` and `T >= 0`,
-/// `trunc(a / b) > T` iff `a >= (T + 1) * b`.
-const HOG_POS_THRESHOLDS_PLUS_ONE: [i32; 15] = [
-    3_228, 9_749, 16_434, 23_479, 31_016, 39_306, 48_612, 59_426, 72_337, 88_393, 109_365, 138_594,
-    183_192, 261_639, 441_832,
-];
-
-/// Exact zero-division replacement for `get_hist_bin_idx(dx, dy)` on 8-bit Sobel
-/// gradients (`|dx| <= 1020`, `|dy| <= 1020`), where every `threshold * |dx|`
-/// fits in `i32` (`<= 1,360,695,300 < i32::MAX`).
+/// `get_hist_bin_idx(dx, dy)` of `N` pixels, for `dx != 0`.
+///
+/// The bin is the number of thresholds below `trunc((dy << 16) / dx)`. Instead
+/// of the division, this counts the thresholds `t` with
+/// `|dy| << 16 < t * |dx|`. All of them are compared, as a search mispredicts
+/// most of its branches on a photo and the fixed work vectorizes.
+///
+/// 8-bit gradients (`|dx|, |dy| <= 1020`) keep the products in `i32`. `HBD`
+/// takes gradients of any 16-bit samples (`<= 262140`), as the caller can turn
+/// the range check of the input off: it splits the thresholds into the integer
+/// part and two bytes of the fraction.
 #[inline(always)]
-fn hist_bin_idx_u8(dx: i32, dy: i32) -> i8 {
-    let mask = dx >> 31;
-    let b = (dx ^ mask) - mask;
-    let a = ((dy << 16) ^ mask) - mask;
-    if a <= HOG_NEG_THRESHOLDS[15] * b {
-        let mut idx = 0usize;
-        if a > HOG_NEG_THRESHOLDS[idx + 7] * b {
-            idx += 8;
+fn hist_bins<const N: usize, const HBD: bool>(dx: &[i32; N], dy: &[i32; N]) -> [i32; N] {
+    let width = dx.map(i32::abs);
+    let height = dy.map(|dy| if HBD { dy.abs() } else { dy.abs() << 16 });
+    // All ones for a negative ratio. `dy == 0` is in bin 16 either way.
+    let negative: [i32; N] = core::array::from_fn(|i| (dx[i] ^ dy[i]) >> 31);
+    let below = |i: usize, threshold: i32, bias: i32| {
+        i32::from(if HBD {
+            let low = (threshold & 0xff) * width[i] + bias - 1;
+            let middle = (threshold >> 8 & 0xff) * width[i] + (low >> 8);
+            height[i] <= (threshold >> 16) * width[i] + (middle >> 8)
+        } else {
+            height[i] < threshold * width[i] + bias
+        })
+    };
+    let bias: [i32; N] = core::array::from_fn(|i| (HOG_POSITIVE_BIAS * width[i]) & !negative[i]);
+    let mut count = [0; N];
+    for threshold in HOG_THRESHOLDS {
+        for i in 0..N {
+            count[i] += below(i, threshold, bias[i]);
         }
-        if a > HOG_NEG_THRESHOLDS[idx + 3] * b {
-            idx += 4;
-        }
-        if a > HOG_NEG_THRESHOLDS[idx + 1] * b {
-            idx += 2;
-        }
-        if a > HOG_NEG_THRESHOLDS[idx] * b {
-            idx += 1;
-        }
-        idx as i8
-    } else {
-        let mut idx = 0usize;
-        if a >= HOG_POS_THRESHOLDS_PLUS_ONE[idx + 7] * b {
-            idx += 8;
-        }
-        if a >= HOG_POS_THRESHOLDS_PLUS_ONE[idx + 3] * b {
-            idx += 4;
-        }
-        if a >= HOG_POS_THRESHOLDS_PLUS_ONE[idx + 1] * b {
-            idx += 2;
-        }
-        if idx < 15 && a >= HOG_POS_THRESHOLDS_PLUS_ONE[idx] * b {
-            idx += 1;
-        }
-        (16 + idx) as i8
+    }
+    for i in 0..N {
+        count[i] += below(i, HOG_UNEVEN_THRESHOLD, bias[i] - (width[i] & !negative[i]));
+        let lowest = below(i, HOG_LOWEST_THRESHOLD, 0);
+        count[i] = if negative[i] != 0 {
+            count[i] + lowest
+        } else {
+            31 - count[i]
+        };
+    }
+    count
+}
+
+/// Gradients of the `N` pixels from `at + 1` on, of the row between `above` and
+/// `below`.
+#[inline(always)]
+fn gradient_info<T: Copy + Into<i32>, const N: usize, const HBD: bool>(
+    [above, row, below]: [&[T]; 3],
+    at: usize,
+    out: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
+) {
+    let load = |row: &[T], at: usize| -> [i32; N] {
+        let row = &row[at..at + N];
+        core::array::from_fn(|i| row[i].into())
+    };
+    let (a0, a1, a2) = (load(above, at), load(above, at + 1), load(above, at + 2));
+    let (r0, r2) = (load(row, at), load(row, at + 2));
+    let (b0, b1, b2) = (load(below, at), load(below, at + 1), load(below, at + 2));
+    let dx: [i32; N] =
+        core::array::from_fn(|i| (a2[i] + 2 * r2[i] + b2[i]) - (a0[i] + 2 * r0[i] + b0[i]));
+    let dy: [i32; N] =
+        core::array::from_fn(|i| (b0[i] + 2 * b1[i] + b2[i]) - (a0[i] + 2 * a1[i] + a2[i]));
+    let bins = hist_bins::<N, HBD>(&dx, &dy);
+    for (i, out) in out[at + 1..at + 1 + N].iter_mut().enumerate() {
+        out.write(crate::av1::encoder::types::PixelLevelGradientInfo {
+            abs_dx_abs_dy_sum: (dx[i].abs() + dy[i].abs()) as u16,
+            hist_bin_idx: if dx[i] != 0 { bins[i] as i8 } else { -1 },
+            is_dx_zero: dx[i] == 0,
+        });
     }
 }
 
-/// Exact zero-division replacement for `get_hist_bin_idx(dx, dy)` on 10/12-bit
-/// Sobel gradients (`|dx| <= 16380`, `|dy| <= 16380`) using `i64` products.
+/// `N` is four vectors of the target, which is what the compiler schedules best.
 #[inline(always)]
-fn hist_bin_idx_hbd(dx: i32, dy: i32) -> i8 {
-    let mask = dx >> 31;
-    let mask64 = i64::from(mask);
-    let b = i64::from((dx ^ mask).wrapping_sub(mask));
-    let a = ((i64::from(dy) << 16) ^ mask64).wrapping_sub(mask64);
-    if a <= i64::from(HOG_NEG_THRESHOLDS[15]) * b {
-        let mut idx = 0usize;
-        if a > i64::from(HOG_NEG_THRESHOLDS[idx + 7]) * b {
-            idx += 8;
-        }
-        if a > i64::from(HOG_NEG_THRESHOLDS[idx + 3]) * b {
-            idx += 4;
-        }
-        if a > i64::from(HOG_NEG_THRESHOLDS[idx + 1]) * b {
-            idx += 2;
-        }
-        if a > i64::from(HOG_NEG_THRESHOLDS[idx]) * b {
-            idx += 1;
-        }
-        idx as i8
-    } else {
-        let mut idx = 0usize;
-        if a >= i64::from(HOG_POS_THRESHOLDS_PLUS_ONE[idx + 7]) * b {
-            idx += 8;
-        }
-        if a >= i64::from(HOG_POS_THRESHOLDS_PLUS_ONE[idx + 3]) * b {
-            idx += 4;
-        }
-        if a >= i64::from(HOG_POS_THRESHOLDS_PLUS_ONE[idx + 1]) * b {
-            idx += 2;
-        }
-        if idx < 15 && a >= i64::from(HOG_POS_THRESHOLDS_PLUS_ONE[idx]) * b {
-            idx += 1;
-        }
-        (16 + idx) as i8
-    }
-}
-
-#[inline(always)]
-fn compute_gradient_info_sb_u8_impl(
-    src: &[u8],
+fn compute_gradient_info_sb_impl<T: Copy + Into<i32>, const N: usize, const HBD: bool>(
+    src: &[T],
     stride: usize,
     sb_width: usize,
     sb_height: usize,
@@ -2940,37 +2934,17 @@ fn compute_gradient_info_sb_u8_impl(
     }
     let inner_w = sb_width - 2;
     for r in 1..(sb_height - 1) {
-        let prev = &src[(r - 1) * stride..(r - 1) * stride + sb_width];
-        let curr = &src[r * stride..r * stride + sb_width];
-        let next = &src[(r + 1) * stride..(r + 1) * stride + sb_width];
-        let out_inner = &mut grad_info[r * sb_width + 1..r * sb_width + 1 + inner_w];
-
-        let p_l = &prev[..inner_w];
-        let p_m = &prev[1..1 + inner_w];
-        let p_r = &prev[2..2 + inner_w];
-        let c_l = &curr[..inner_w];
-        let c_r = &curr[2..2 + inner_w];
-        let n_l = &next[..inner_w];
-        let n_m = &next[1..1 + inner_w];
-        let n_r = &next[2..2 + inner_w];
-
-        for i in 0..inner_w {
-            let pl = i32::from(p_l[i]);
-            let pm = i32::from(p_m[i]);
-            let pr = i32::from(p_r[i]);
-            let cl = i32::from(c_l[i]);
-            let cr = i32::from(c_r[i]);
-            let nl = i32::from(n_l[i]);
-            let nm = i32::from(n_m[i]);
-            let nr = i32::from(n_r[i]);
-
-            let dx = (pr + 2 * cr + nr) - (pl + 2 * cl + nl);
-            let dy = (nl + 2 * nm + nr) - (pl + 2 * pm + pr);
-            out_inner[i].write(crate::av1::encoder::types::PixelLevelGradientInfo {
-                abs_dx_abs_dy_sum: (dx.abs() + dy.abs()) as u16,
-                hist_bin_idx: if dx != 0 { hist_bin_idx_u8(dx, dy) } else { -1 },
-                is_dx_zero: dx == 0,
-            });
+        let rows = [r - 1, r, r + 1].map(|r| &src[r * stride..r * stride + sb_width]);
+        let out = &mut grad_info[r * sb_width..(r + 1) * sb_width];
+        if inner_w < N {
+            for at in 0..inner_w {
+                gradient_info::<T, 1, HBD>(rows, at, out);
+            }
+            continue;
+        }
+        for at in (0..inner_w).step_by(N) {
+            // The last block overlaps the one before it.
+            gradient_info::<T, N, HBD>(rows, at.min(inner_w - N), out);
         }
     }
 }
@@ -2984,7 +2958,7 @@ pub(crate) fn compute_gradient_info_sb_u8_avx2(
     sb_height: usize,
     grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
-    compute_gradient_info_sb_u8_impl(src, stride, sb_width, sb_height, grad_info);
+    compute_gradient_info_sb_impl::<u8, 32, false>(src, stride, sb_width, sb_height, grad_info);
 }
 
 pub(crate) fn compute_gradient_info_sb_u8(
@@ -2994,59 +2968,7 @@ pub(crate) fn compute_gradient_info_sb_u8(
     sb_height: usize,
     grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
-    compute_gradient_info_sb_u8_impl(src, stride, sb_width, sb_height, grad_info);
-}
-
-#[inline(always)]
-fn compute_gradient_info_sb_u16_impl(
-    src: &[u16],
-    stride: usize,
-    sb_width: usize,
-    sb_height: usize,
-    grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
-) {
-    if sb_width < 3 || sb_height < 3 {
-        return;
-    }
-    let inner_w = sb_width - 2;
-    for r in 1..(sb_height - 1) {
-        let prev = &src[(r - 1) * stride..(r - 1) * stride + sb_width];
-        let curr = &src[r * stride..r * stride + sb_width];
-        let next = &src[(r + 1) * stride..(r + 1) * stride + sb_width];
-        let out_inner = &mut grad_info[r * sb_width + 1..r * sb_width + 1 + inner_w];
-
-        let p_l = &prev[..inner_w];
-        let p_m = &prev[1..1 + inner_w];
-        let p_r = &prev[2..2 + inner_w];
-        let c_l = &curr[..inner_w];
-        let c_r = &curr[2..2 + inner_w];
-        let n_l = &next[..inner_w];
-        let n_m = &next[1..1 + inner_w];
-        let n_r = &next[2..2 + inner_w];
-
-        for i in 0..inner_w {
-            let pl = i32::from(p_l[i]);
-            let pm = i32::from(p_m[i]);
-            let pr = i32::from(p_r[i]);
-            let cl = i32::from(c_l[i]);
-            let cr = i32::from(c_r[i]);
-            let nl = i32::from(n_l[i]);
-            let nm = i32::from(n_m[i]);
-            let nr = i32::from(n_r[i]);
-
-            let dx = (pr + 2 * cr + nr) - (pl + 2 * cl + nl);
-            let dy = (nl + 2 * nm + nr) - (pl + 2 * pm + pr);
-            out_inner[i].write(crate::av1::encoder::types::PixelLevelGradientInfo {
-                abs_dx_abs_dy_sum: (dx.abs() + dy.abs()) as u16,
-                hist_bin_idx: if dx != 0 {
-                    hist_bin_idx_hbd(dx, dy)
-                } else {
-                    -1
-                },
-                is_dx_zero: dx == 0,
-            });
-        }
-    }
+    compute_gradient_info_sb_impl::<u8, 16, false>(src, stride, sb_width, sb_height, grad_info);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3058,7 +2980,7 @@ pub(crate) fn compute_gradient_info_sb_u16_avx2(
     sb_height: usize,
     grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
-    compute_gradient_info_sb_u16_impl(src, stride, sb_width, sb_height, grad_info);
+    compute_gradient_info_sb_impl::<u16, 32, true>(src, stride, sb_width, sb_height, grad_info);
 }
 
 pub(crate) fn compute_gradient_info_sb_u16(
@@ -3068,7 +2990,7 @@ pub(crate) fn compute_gradient_info_sb_u16(
     sb_height: usize,
     grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
-    compute_gradient_info_sb_u16_impl(src, stride, sb_width, sb_height, grad_info);
+    compute_gradient_info_sb_impl::<u16, 16, true>(src, stride, sb_width, sb_height, grad_info);
 }
 
 /// `av1_block_error_qm()` before its bit-depth shift: the weighted squared
@@ -3193,12 +3115,13 @@ mod tests {
             16_433, 23_478, 31_015, 39_305, 48_611, 59_425, 72_336, 88_392, 109_364, 138_593,
             183_191, 261_638, 441_831,
         ];
-        let ratio = (dy << 16) / dx;
+        // In 64 bits, as 16-bit samples have gradients beyond the source's range.
+        let ratio = (i64::from(dy) << 16) / i64::from(dx);
         let mut lo = 0usize;
         let mut hi = 31usize;
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if ratio > THRESHOLDS[mid] {
+            if ratio > i64::from(THRESHOLDS[mid]) {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -3271,6 +3194,8 @@ mod tests {
 
     #[test]
     fn hist_bin_idx_matches_division_exhaustively_for_8bit_and_hbd_edges() {
+        let hist_bin_idx_u8 = |dx, dy| hist_bins::<1, false>(&[dx], &[dy])[0] as i8;
+        let hist_bin_idx_hbd = |dx, dy| hist_bins::<1, true>(&[dx], &[dy])[0] as i8;
         // Exhaustive over all 4,163,640 valid 8-bit Sobel (dx != 0, dy) pairs.
         for dx in -1020..=1020 {
             if dx == 0 {
@@ -3288,6 +3213,25 @@ mod tests {
             for dy in (-16380..=16380).step_by(37) {
                 let expected = ref_hist_bin_idx(dx, dy);
                 assert_eq!(hist_bin_idx_hbd(dx, dy), expected, "hbd dx={dx} dy={dy}");
+            }
+        }
+        // Samples of 16 bits, which the encoder takes without its range check.
+        for dx in [-262_140, -131_071, -33_001, 1, 40_000, 65_536, 262_139] {
+            for dy in (-262_140..=262_140).step_by(61) {
+                let expected = ref_hist_bin_idx(dx, dy);
+                assert_eq!(hist_bin_idx_hbd(dx, dy), expected, "hbd dx={dx} dy={dy}");
+            }
+        }
+        // Ratios around each threshold.
+        for dx in [-262_140, -100_003, -4_097, 4_097, 100_003, 262_140] {
+            for ratio in HOG_THRESHOLDS {
+                for ratio in [-ratio, ratio + HOG_POSITIVE_BIAS] {
+                    let near = (i64::from(ratio) * i64::from(dx) >> 16) as i32;
+                    for dy in (near - 3..=near + 3).filter(|dy| dy.abs() <= 262_140) {
+                        let expected = ref_hist_bin_idx(dx, dy);
+                        assert_eq!(hist_bin_idx_hbd(dx, dy), expected, "hbd dx={dx} dy={dy}");
+                    }
+                }
             }
         }
     }
