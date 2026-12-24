@@ -12629,37 +12629,6 @@ unsafe extern "C-unwind" fn sort_rd(rds: *mut i64, txk: *mut i32, len: i32) {
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_block_error_qm(
-    coeff: *const tran_low_t,
-    dqcoeff: *const tran_low_t,
-    block_size: isize,
-    qmatrix: *const qm_val_t,
-    scan: *const i16,
-    ssz: *mut i64,
-    bd: i32,
-) -> i64 {
-    let mut i: i32 = 0;
-    let mut error: i64 = 0 as i64;
-    let mut sqcoeff: i64 = 0 as i64;
-    let shift: i32 = 2 * (bd - 8);
-    let rounding: i32 = 1 << shift >> 1;
-    i = 0;
-    while (i as isize) < block_size {
-        let weight: i64 = *qmatrix.offset(*scan.offset(i as isize) as isize) as i64;
-        let mut dd: i64 = (*coeff.offset(i as isize) - *dqcoeff.offset(i as isize)) as i64;
-        dd *= weight;
-        let mut cc: i64 = *coeff.offset(i as isize) as i64;
-        cc *= weight;
-        error += dd * dd + (1 << 2 * AOM_QM_BITS - 1) as i64 >> 2 * AOM_QM_BITS;
-        sqcoeff += cc * cc + (1 << 2 * AOM_QM_BITS - 1) as i64 >> 2 * AOM_QM_BITS;
-        i += 1;
-    }
-    error = error + rounding as i64 >> shift;
-    sqcoeff = sqcoeff + rounding as i64 >> shift;
-    *ssz = sqcoeff;
-    return error;
-}
-#[inline]
 unsafe extern "C-unwind" fn dist_block_tx_domain(
     x: *mut MACROBLOCK,
     plane: i32,
@@ -12679,42 +12648,32 @@ unsafe extern "C-unwind" fn dist_block_tx_domain(
     let coeff: *mut tran_low_t = ((*p).coeff).offset(block_offset as isize);
     let dqcoeff: *mut tran_low_t = ((*p).dqcoeff).offset(block_offset as isize);
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    if is_cur_buf_hbd(xd) != 0 {
-        if qmatrix.is_null() || (*x).txfm_search_params.use_qm_dist_metric == 0 {
-            *out_dist = av1_highbd_block_error.expect("non-null function pointer")(
-                coeff,
-                dqcoeff,
-                buffer_length as isize,
-                &raw mut this_sse,
-                (*xd).bd,
-            );
-        } else {
-            *out_dist = av1_block_error_qm(
-                coeff,
-                dqcoeff,
-                buffer_length as isize,
-                qmatrix,
-                scan,
-                &raw mut this_sse,
-                (*xd).bd,
-            );
-        }
-    } else if qmatrix.is_null() || (*x).txfm_search_params.use_qm_dist_metric == 0 {
+    if !qmatrix.is_null() && (*x).txfm_search_params.use_qm_dist_metric != 0 {
+        let n: usize = buffer_length as usize;
+        let (dist, sse) = crate::fast_paths::block_error_qm(
+            core::slice::from_raw_parts(coeff, n),
+            core::slice::from_raw_parts(dqcoeff, n),
+            core::slice::from_raw_parts(qmatrix, n),
+            core::slice::from_raw_parts(scan, n),
+        );
+        let shift: i32 = 2 * ((*xd).bd - 8);
+        let rounding: i64 = (1 << shift >> 1) as i64;
+        *out_dist = dist + rounding >> shift;
+        this_sse = sse + rounding >> shift;
+    } else if is_cur_buf_hbd(xd) != 0 {
+        *out_dist = av1_highbd_block_error.expect("non-null function pointer")(
+            coeff,
+            dqcoeff,
+            buffer_length as isize,
+            &raw mut this_sse,
+            (*xd).bd,
+        );
+    } else {
         *out_dist = av1_block_error.expect("non-null function pointer")(
             coeff,
             dqcoeff,
             buffer_length as isize,
             &raw mut this_sse,
-        );
-    } else {
-        *out_dist = av1_block_error_qm(
-            coeff,
-            dqcoeff,
-            buffer_length as isize,
-            qmatrix,
-            scan,
-            &raw mut this_sse,
-            8,
         );
     }
     *out_dist = if shift < 0 {

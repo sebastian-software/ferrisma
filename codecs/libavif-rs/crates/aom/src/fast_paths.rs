@@ -15,6 +15,8 @@
 //! - Superblock Sobel + HOG gradient computation (`compute_gradient_info_sb_u8`,
 //!   `compute_gradient_info_sb_u16`), replacing the per-pixel 32-bit integer
 //!   division `(dy << 16) / dx` with an exact zero-division 5-step binary search.
+//! - Transform-domain distortion with quantization matrices (`block_error_qm`),
+//!   a scalar 64-bit loop upstream, in 32-bit products that vectorize.
 //!
 //! Output buffers use `&mut [MaybeUninit<T>]` so callers may soundly pass
 //! freshly `malloc`-allocated or uninitialized stack scratch buffers.
@@ -3069,9 +3071,120 @@ pub(crate) fn compute_gradient_info_sb_u16(
     compute_gradient_info_sb_u16_impl(src, stride, sb_width, sb_height, grad_info);
 }
 
+/// `av1_block_error_qm()` before its bit-depth shift: the weighted squared
+/// error and the weighted squared coefficients, both summed over all of `coeff`.
+///
+/// As in libaom, the weight of coefficient `i` is `qmatrix[scan[i]]`.
+pub(crate) fn block_error_qm(
+    coeff: &[i32],
+    dqcoeff: &[i32],
+    qmatrix: &[u8],
+    scan: &[i16],
+) -> (i64, i64) {
+    let sums = match coeff.len() {
+        16 => block_error_qm_narrow::<16>(coeff, dqcoeff, qmatrix, scan),
+        32 => block_error_qm_narrow::<32>(coeff, dqcoeff, qmatrix, scan),
+        64 => block_error_qm_narrow::<64>(coeff, dqcoeff, qmatrix, scan),
+        128 => block_error_qm_narrow::<128>(coeff, dqcoeff, qmatrix, scan),
+        256 => block_error_qm_narrow::<256>(coeff, dqcoeff, qmatrix, scan),
+        512 => block_error_qm_narrow::<512>(coeff, dqcoeff, qmatrix, scan),
+        1024 => block_error_qm_narrow::<1024>(coeff, dqcoeff, qmatrix, scan),
+        _ => None,
+    };
+    sums.unwrap_or_else(|| block_error_qm_wide(coeff, dqcoeff, qmatrix, scan))
+}
+
+/// `block_error_qm` of `LEN` coefficients with 32-bit weighted values, or `None`
+/// if one does not fit. `LEN` is a power of two, so that masking a scan position
+/// changes nothing and shows the compiler that it is in bounds.
+fn block_error_qm_narrow<const LEN: usize>(
+    coeff: &[i32],
+    dqcoeff: &[i32],
+    qmatrix: &[u8],
+    scan: &[i16],
+) -> Option<(i64, i64)> {
+    const N: usize = 16;
+    // Below this a weighted value fits 31 bits, and its square 62.
+    const LIMIT: u32 = 1 << 23;
+    const { assert!(LEN.is_power_of_two() && LEN >= N) };
+    let qmatrix: &[u8; LEN] = qmatrix.try_into().ok()?;
+    let (coeffs, _) = coeff.as_chunks::<N>();
+    let (dqcoeffs, _) = dqcoeff.as_chunks::<N>();
+    let (scans, _) = scan.as_chunks::<N>();
+    let square = |v: u32, w: u32| {
+        let v = u64::from(v.wrapping_mul(w));
+        (v * v + (1 << (2 * AOM_QM_BITS - 1))) >> (2 * AOM_QM_BITS)
+    };
+    let mut error = 0u64;
+    let mut sqcoeff = 0u64;
+    for ((c, dq), s) in coeffs.iter().zip(dqcoeffs).zip(scans) {
+        let weight = s.map(|pos| u32::from(qmatrix[pos as usize & (LEN - 1)]));
+        let mut magnitudes = 0u32;
+        for ((&c, &dq), &w) in c.iter().zip(dq).zip(&weight) {
+            let abs_c = c.unsigned_abs();
+            let abs_d = c.wrapping_sub(dq).unsigned_abs();
+            magnitudes |= abs_c | abs_d;
+            sqcoeff = sqcoeff.wrapping_add(square(abs_c, w));
+            error = error.wrapping_add(square(abs_d, w));
+        }
+        if magnitudes >= LIMIT {
+            return None;
+        }
+    }
+    Some((error as i64, sqcoeff as i64))
+}
+
+/// `block_error_qm` in libaom's 64-bit arithmetic, for any coefficients.
+#[cold]
+fn block_error_qm_wide(coeff: &[i32], dqcoeff: &[i32], qmatrix: &[u8], scan: &[i16]) -> (i64, i64) {
+    let weighted_square = |v: i32, weight: i64| {
+        let v = i64::from(v).wrapping_mul(weight);
+        v.wrapping_mul(v).wrapping_add(1 << (2 * AOM_QM_BITS - 1)) >> (2 * AOM_QM_BITS)
+    };
+    let mut error = 0i64;
+    let mut sqcoeff = 0i64;
+    for ((&c, &dq), &pos) in coeff.iter().zip(dqcoeff).zip(scan) {
+        let weight = i64::from(qmatrix[pos as usize]);
+        error = error.wrapping_add(weighted_square(c.wrapping_sub(dq), weight));
+        sqcoeff = sqcoeff.wrapping_add(weighted_square(c, weight));
+    }
+    (error, sqcoeff)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_error_qm_matches_the_wide_loop() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for n in [16usize, 32, 64, 128, 256, 512, 1024] {
+            // The largest values lie on both sides of the 32-bit limit.
+            for bits in [4u32, 12, 20, 22, 23, 24, 31, 32] {
+                let mut value = || (next() as u32 as i32) >> (32 - bits);
+                let coeff: Vec<i32> = (0..n).map(|_| value()).collect();
+                let dqcoeff: Vec<i32> = (0..n)
+                    .map(|i| if i % 3 == 0 { value() } else { 0 })
+                    .collect();
+                let qmatrix: Vec<u8> = (0..n).map(|_| next() as u8).collect();
+                let mut scan: Vec<i16> = (0..n as i16).collect();
+                for i in (1..n).rev() {
+                    scan.swap(i, next() as usize % (i + 1));
+                }
+                assert_eq!(
+                    block_error_qm(&coeff, &dqcoeff, &qmatrix, &scan),
+                    block_error_qm_wide(&coeff, &dqcoeff, &qmatrix, &scan),
+                    "n={n} bits={bits}"
+                );
+            }
+        }
+    }
 
     fn ref_hist_bin_idx(dx: i32, dy: i32) -> i8 {
         const THRESHOLDS: [i32; 31] = [
