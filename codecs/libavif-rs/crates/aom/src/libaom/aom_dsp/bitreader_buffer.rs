@@ -9,267 +9,219 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/bitreader_buffer.c.
+// Ported from upstream/aom/aom_dsp/bitreader_buffer.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type int16_t = i16;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type size_t = usize;
-pub type aom_rb_error_handler = Option<
-    unsafe extern "C-unwind" fn(*mut core::ffi::c_void) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_read_bit_buffer {
-    pub bit_buffer: *const uint8_t,
-    pub bit_buffer_end: *const uint8_t,
-    pub bit_offset: uint32_t,
-    pub error_handler_data: *mut core::ffi::c_void,
-    pub error_handler: aom_rb_error_handler,
-}
-pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
+
+use crate::types::*;
+
 #[inline]
-unsafe extern "C-unwind" fn inv_recenter_nonneg(mut r: uint16_t, mut v: uint16_t) -> uint16_t {
-    if v as core::ffi::c_int > (r as core::ffi::c_int) << 1 as core::ffi::c_int {
-        return v
-    } else if v as core::ffi::c_int & 1 as core::ffi::c_int == 0 as core::ffi::c_int {
-        return ((v as core::ffi::c_int >> 1 as core::ffi::c_int) + r as core::ffi::c_int)
-            as uint16_t
+extern "C-unwind" fn inv_recenter_nonneg(r: u16, v: u16) -> u16 {
+    if v as i32 > (r as i32) << 1 {
+        return v;
+    } else if v as i32 & 1 == 0 {
+        return ((v as i32 >> 1) + r as i32) as u16;
     } else {
-        return (r as core::ffi::c_int
-            - (v as core::ffi::c_int + 1 as core::ffi::c_int >> 1 as core::ffi::c_int))
-            as uint16_t
+        return (r as i32 - (v as i32 + 1 >> 1)) as u16;
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn inv_recenter_finite_nonneg(
-    mut n: uint16_t,
-    mut r: uint16_t,
-    mut v: uint16_t,
-) -> uint16_t {
-    if (r as core::ffi::c_int) << 1 as core::ffi::c_int <= n as core::ffi::c_int {
-        return inv_recenter_nonneg(r, v)
+extern "C-unwind" fn inv_recenter_finite_nonneg(n: u16, r: u16, v: u16) -> u16 {
+    if (r as i32) << 1 <= n as i32 {
+        return inv_recenter_nonneg(r, v);
     } else {
-        return (n as core::ffi::c_int - 1 as core::ffi::c_int
-            - inv_recenter_nonneg(
-                (n as core::ffi::c_int - 1 as core::ffi::c_int - r as core::ffi::c_int)
-                    as uint16_t,
-                v,
-            ) as core::ffi::c_int) as uint16_t
+        return (n as i32 - 1 - inv_recenter_nonneg((n as i32 - 1 - r as i32) as u16, v) as i32)
+            as u16;
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn get_msb(mut n: core::ffi::c_uint) -> core::ffi::c_int {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(n != 0 as core::ffi::c_uint)
-    {
+unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
         crate::platform::ferrisma_assert_fail(
             b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8
-                as *const core::ffi::c_char,
-            43 as core::ffi::c_uint,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
+            43 as u32,
+            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
         );
-    } else {};
-    return 31 as core::ffi::c_int ^ n.leading_zeros() as i32;
+    } else {
+    };
+    return 31 ^ n.leading_zeros() as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_rb_bytes_read")]
-pub unsafe extern "C-unwind" fn aom_rb_bytes_read(
-    mut rb: *const aom_read_bit_buffer,
-) -> size_t {
-    return (((*rb).bit_offset).wrapping_add(7 as uint32_t) >> 3 as core::ffi::c_int)
-        as size_t;
+pub unsafe extern "C-unwind" fn aom_rb_bytes_read(rb: *const aom_read_bit_buffer) -> usize {
+    return (((*rb).bit_offset).wrapping_add(7 as u32) >> 3) as usize;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_rb_read_bit")]
-pub unsafe extern "C-unwind" fn aom_rb_read_bit(
-    mut rb: *mut aom_read_bit_buffer,
-) -> core::ffi::c_int {
-    let off: uint32_t = (*rb).bit_offset;
-    let p: uint32_t = off >> 3 as core::ffi::c_int;
-    let q: core::ffi::c_int = 7 as core::ffi::c_int
-        - (off & 0x7 as uint32_t) as core::ffi::c_int;
+pub unsafe extern "C-unwind" fn aom_rb_read_bit(rb: *mut aom_read_bit_buffer) -> i32 {
+    let off: u32 = (*rb).bit_offset;
+    let p: u32 = off >> 3;
+    let q: i32 = 7 - (off & 0x7 as u32) as i32;
     if ((*rb).bit_buffer).offset(p as isize) < (*rb).bit_buffer_end {
-        let bit: core::ffi::c_int = *((*rb).bit_buffer).offset(p as isize)
-            as core::ffi::c_int >> q & 1 as core::ffi::c_int;
-        (*rb).bit_offset = off.wrapping_add(1 as uint32_t);
+        let bit: i32 = *((*rb).bit_buffer).offset(p as isize) as i32 >> q & 1;
+        (*rb).bit_offset = off.wrapping_add(1 as u32);
         return bit;
     } else {
         if ((*rb).error_handler).is_some() {
-            ((*rb).error_handler)
-                .expect("non-null function pointer")((*rb).error_handler_data);
+            ((*rb).error_handler).expect("non-null function pointer")((*rb).error_handler_data);
         }
-        return 0 as core::ffi::c_int;
+        return 0;
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_rb_read_literal")]
 pub unsafe extern "C-unwind" fn aom_rb_read_literal(
-    mut rb: *mut aom_read_bit_buffer,
-    mut bits: core::ffi::c_int,
-) -> core::ffi::c_int {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(bits <= 31 as core::ffi::c_int)
-    {
+    rb: *mut aom_read_bit_buffer,
+    bits: i32,
+) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0 && !(bits <= 31) {
         crate::platform::ferrisma_assert_fail(
             b"bits <= 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitreader_buffer.c\0" as *const u8
-                as *const core::ffi::c_char,
-            40 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 20],
-                [core::ffi::c_char; 20],
-            >(*b"aom_rb_read_literal\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/bitreader_buffer.c\0" as *const u8 as *const core::ffi::c_char,
+            40 as u32,
+            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
+                *b"aom_rb_read_literal\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut value: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut bit: core::ffi::c_int = 0;
-    bit = bits - 1 as core::ffi::c_int;
-    while bit >= 0 as core::ffi::c_int {
+    } else {
+    };
+    let mut value: i32 = 0;
+    let mut bit: i32 = 0;
+    bit = bits - 1;
+    while bit >= 0 {
         value |= aom_rb_read_bit(rb) << bit;
         bit -= 1;
     }
     return value;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_rb_read_unsigned_literal")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_rb_read_unsigned_literal"
+)]
 pub unsafe extern "C-unwind" fn aom_rb_read_unsigned_literal(
-    mut rb: *mut aom_read_bit_buffer,
-    mut bits: core::ffi::c_int,
-) -> uint32_t {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(bits <= 32 as core::ffi::c_int)
-    {
+    rb: *mut aom_read_bit_buffer,
+    bits: i32,
+) -> u32 {
+    if cfg!(debug_assertions) as i32 != 0 && !(bits <= 32) {
         crate::platform::ferrisma_assert_fail(
             b"bits <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitreader_buffer.c\0" as *const u8
-                as *const core::ffi::c_char,
-            48 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 29],
-                [core::ffi::c_char; 29],
-            >(*b"aom_rb_read_unsigned_literal\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/bitreader_buffer.c\0" as *const u8 as *const core::ffi::c_char,
+            48 as u32,
+            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
+                *b"aom_rb_read_unsigned_literal\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut value: uint32_t = 0 as uint32_t;
-    let mut bit: core::ffi::c_int = 0;
-    bit = bits - 1 as core::ffi::c_int;
-    while bit >= 0 as core::ffi::c_int {
-        value |= (aom_rb_read_bit(rb) as uint32_t) << bit;
+    } else {
+    };
+    let mut value: u32 = 0 as u32;
+    let mut bit: i32 = 0;
+    bit = bits - 1;
+    while bit >= 0 {
+        value |= (aom_rb_read_bit(rb) as u32) << bit;
         bit -= 1;
     }
     return value;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_rb_read_inv_signed_literal")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_rb_read_inv_signed_literal"
+)]
 pub unsafe extern "C-unwind" fn aom_rb_read_inv_signed_literal(
-    mut rb: *mut aom_read_bit_buffer,
-    mut bits: core::ffi::c_int,
-) -> core::ffi::c_int {
-    let nbits: core::ffi::c_int = (::core::mem::size_of::<core::ffi::c_uint>() as usize)
+    rb: *mut aom_read_bit_buffer,
+    bits: i32,
+) -> i32 {
+    let nbits: i32 = (::core::mem::size_of::<u32>() as usize)
         .wrapping_mul(8 as usize)
         .wrapping_sub(bits as usize)
-        .wrapping_sub(1 as usize) as core::ffi::c_int;
-    let value: core::ffi::c_uint = (aom_rb_read_literal(rb, bits + 1 as core::ffi::c_int)
-        as core::ffi::c_uint) << nbits;
-    return value as core::ffi::c_int >> nbits;
+        .wrapping_sub(1 as usize) as i32;
+    let value: u32 = (aom_rb_read_literal(rb, bits + 1) as u32) << nbits;
+    return value as i32 >> nbits;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_rb_read_uvlc")]
-pub unsafe extern "C-unwind" fn aom_rb_read_uvlc(mut rb: *mut aom_read_bit_buffer) -> uint32_t {
-    let mut leading_zeros: core::ffi::c_int = 0 as core::ffi::c_int;
-    while leading_zeros < 32 as core::ffi::c_int && aom_rb_read_bit(rb) == 0 {
+pub unsafe extern "C-unwind" fn aom_rb_read_uvlc(rb: *mut aom_read_bit_buffer) -> u32 {
+    let mut leading_zeros: i32 = 0;
+    while leading_zeros < 32 && aom_rb_read_bit(rb) == 0 {
         leading_zeros += 1;
     }
-    if leading_zeros == 32 as core::ffi::c_int {
-        return UINT32_MAX as uint32_t;
+    if leading_zeros == 32 {
+        return u32::MAX as u32;
     }
-    let base: uint32_t = ((1 as uint32_t) << leading_zeros).wrapping_sub(1 as uint32_t);
-    let value: uint32_t = aom_rb_read_literal(rb, leading_zeros) as uint32_t;
+    let base: u32 = ((1 as u32) << leading_zeros).wrapping_sub(1 as u32);
+    let value: u32 = aom_rb_read_literal(rb, leading_zeros) as u32;
     return base.wrapping_add(value);
 }
 unsafe extern "C-unwind" fn aom_rb_read_primitive_quniform(
-    mut rb: *mut aom_read_bit_buffer,
-    mut n: uint16_t,
-) -> uint16_t {
-    if n as core::ffi::c_int <= 1 as core::ffi::c_int {
-        return 0 as uint16_t;
+    rb: *mut aom_read_bit_buffer,
+    n: u16,
+) -> u16 {
+    if n as i32 <= 1 {
+        return 0 as u16;
     }
-    let l: core::ffi::c_int = get_msb(n as core::ffi::c_uint) as core::ffi::c_int
-        + 1 as core::ffi::c_int;
-    let m: core::ffi::c_int = ((1 as core::ffi::c_int) << l) - n as core::ffi::c_int;
-    let v: core::ffi::c_int = aom_rb_read_literal(rb, l - 1 as core::ffi::c_int)
-        as core::ffi::c_int;
+    let l: i32 = get_msb(n as u32) as i32 + 1;
+    let m: i32 = (1 << l) - n as i32;
+    let v: i32 = aom_rb_read_literal(rb, l - 1) as i32;
     return (if v < m {
         v
     } else {
-        (v << 1 as core::ffi::c_int) - m + aom_rb_read_bit(rb)
-    }) as uint16_t;
+        (v << 1) - m + aom_rb_read_bit(rb)
+    }) as u16;
 }
 unsafe extern "C-unwind" fn aom_rb_read_primitive_subexpfin(
-    mut rb: *mut aom_read_bit_buffer,
-    mut n: uint16_t,
-    mut k: uint16_t,
-) -> uint16_t {
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut mk: core::ffi::c_int = 0 as core::ffi::c_int;
+    rb: *mut aom_read_bit_buffer,
+    n: u16,
+    k: u16,
+) -> u16 {
+    let mut i: i32 = 0;
+    let mut mk: i32 = 0;
     loop {
-        let mut b: core::ffi::c_int = if i != 0 {
-            k as core::ffi::c_int + i - 1 as core::ffi::c_int
-        } else {
-            k as core::ffi::c_int
-        };
-        let mut a: core::ffi::c_int = (1 as core::ffi::c_int) << b;
-        if n as core::ffi::c_int <= mk + 3 as core::ffi::c_int * a {
-            return (aom_rb_read_primitive_quniform(
-                rb,
-                (n as core::ffi::c_int - mk) as uint16_t,
-            ) as core::ffi::c_int + mk) as uint16_t;
+        let b: i32 = if i != 0 { k as i32 + i - 1 } else { k as i32 };
+        let a: i32 = 1 << b;
+        if n as i32 <= mk + 3 * a {
+            return (aom_rb_read_primitive_quniform(rb, (n as i32 - mk) as u16) as i32 + mk) as u16;
         }
         if aom_rb_read_bit(rb) == 0 {
-            return (aom_rb_read_literal(rb, b) + mk) as uint16_t;
+            return (aom_rb_read_literal(rb, b) + mk) as u16;
         }
-        i = i + 1 as core::ffi::c_int;
+        i = i + 1;
         mk += a;
-    };
+    }
 }
 unsafe extern "C-unwind" fn aom_rb_read_primitive_refsubexpfin(
-    mut rb: *mut aom_read_bit_buffer,
-    mut n: uint16_t,
-    mut k: uint16_t,
-    mut ref_0: uint16_t,
-) -> uint16_t {
-    return inv_recenter_finite_nonneg(
-        n,
-        ref_0,
-        aom_rb_read_primitive_subexpfin(rb, n, k),
-    );
+    rb: *mut aom_read_bit_buffer,
+    n: u16,
+    k: u16,
+    ref_0: u16,
+) -> u16 {
+    return inv_recenter_finite_nonneg(n, ref_0, aom_rb_read_primitive_subexpfin(rb, n, k));
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_rb_read_signed_primitive_refsubexpfin")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_rb_read_signed_primitive_refsubexpfin"
+)]
 pub unsafe extern "C-unwind" fn aom_rb_read_signed_primitive_refsubexpfin(
-    mut rb: *mut aom_read_bit_buffer,
-    mut n: uint16_t,
-    mut k: uint16_t,
-    mut ref_0: int16_t,
-) -> int16_t {
-    ref_0 = (ref_0 as core::ffi::c_int + (n as core::ffi::c_int - 1 as core::ffi::c_int))
-        as int16_t;
-    let scaled_n: uint16_t = (((n as core::ffi::c_int) << 1 as core::ffi::c_int)
-        - 1 as core::ffi::c_int) as uint16_t;
-    return (aom_rb_read_primitive_refsubexpfin(rb, scaled_n, k, ref_0 as uint16_t)
-        as core::ffi::c_int - n as core::ffi::c_int + 1 as core::ffi::c_int) as int16_t;
+    rb: *mut aom_read_bit_buffer,
+    n: u16,
+    k: u16,
+    mut ref_0: i16,
+) -> i16 {
+    ref_0 = (ref_0 as i32 + (n as i32 - 1)) as i16;
+    let scaled_n: u16 = (((n as i32) << 1) - 1) as u16;
+    return (aom_rb_read_primitive_refsubexpfin(rb, scaled_n, k, ref_0 as u16) as i32 - n as i32 + 1)
+        as i16;
 }
-
 
 #[cfg(feature = "port-test-bridges")]
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_get_msb")]
-pub unsafe extern "C-unwind" fn port_aom_inline_get_msb(n: core::ffi::c_uint) -> core::ffi::c_int {
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_port_aom_inline_get_msb"
+)]
+pub unsafe extern "C-unwind" fn port_aom_inline_get_msb(n: u32) -> i32 {
     get_msb(n)
 }

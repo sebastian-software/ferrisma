@@ -33,8 +33,9 @@
 
 use core::arch::x86_64::*;
 
-pub use crate::simd::av1__encoder__x86__av1_fwd_txfm1d_sse4::{av1_fdct32_sse4_1, av1_fdct64_sse4_1,
-                                                               av1_idtx32_sse4_1};
+pub use crate::simd::av1__encoder__x86__av1_fwd_txfm1d_sse4::{
+    av1_fdct32_sse4_1, av1_fdct64_sse4_1, av1_idtx32_sse4_1,
+};
 
 #[inline]
 #[target_feature(enable = "sse2")]

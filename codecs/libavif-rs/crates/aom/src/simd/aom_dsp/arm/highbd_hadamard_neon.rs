@@ -14,10 +14,10 @@
 // the original.
 #![allow(unused_mut, clippy::all)]
 
+use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__transpose_neon::transpose_elems_inplace_s16_8x8;
-use crate::simd::types::tran_low_t;
 
 #[inline(always)]
 unsafe fn hadamard_highbd_col8_first_pass(a0: *mut int16x8_t, a1: *mut int16x8_t,

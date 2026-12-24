@@ -29,7 +29,7 @@
 use core::arch::x86_64::*;
 use core::ffi::c_void;
 
-use crate::av1__common__reconintra::av1_filter_intra_taps;
+use crate::av1::common::reconintra::av1_filter_intra_taps;
 use crate::simd::aom_dsp__x86__synonyms::*;
 
 /// `TX_SIZE` from av1/common/enums.h.

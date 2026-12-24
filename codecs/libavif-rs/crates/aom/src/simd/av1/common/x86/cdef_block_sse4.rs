@@ -43,8 +43,8 @@
 use core::ffi::c_void;
 use core::ptr::addr_of;
 
-use crate::av1__common__av1_rtcd::cdef_find_dir;
-use crate::av1__common__cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
+use crate::av1::common::av1_rtcd::cdef_find_dir;
+use crate::av1::common::cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
 use crate::simd::aom_dsp__simd__v128_intrinsics_x86::*;
 use crate::simd::aom_dsp__simd__v256_intrinsics_v128::*;
 use crate::simd::aom_dsp__simd__v64_intrinsics_x86::*;

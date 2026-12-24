@@ -39,11 +39,12 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1__encoder__av1_fwd_txfm2d::{av1_get_fwd_txfm_cfg, TXFM_2D_FLIP_CFG};
+use crate::av1::encoder::av1_fwd_txfm2d::av1_get_fwd_txfm_cfg;
 use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_array_32_sse4_1;
 use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{
     av1_fdct32_sse4_1, av1_fdct64_sse4_1, av1_idtx32_sse4_1, transpose_32,
 };
+use crate::types::TXFM_2D_FLIP_CFG;
 
 // From aom_dsp/txfm_common.h and av1/common/enums.h.
 pub type TX_TYPE = u8;
@@ -311,8 +312,7 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_sse4_1(
 // reviewed against the C function by function: the same sequence of intrinsic
 // and helper calls, constants and operators in order (ADR 0058).
 
-use crate::av1__common__idct::TxfmParam;
-use crate::av1__encoder__av1_fwd_txfm2d::{
+use crate::av1::encoder::av1_fwd_txfm2d::{
     av1_fwd_cos_bit_col, av1_fwd_cos_bit_row, av1_fwd_txfm_shift_ls,
 };
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
@@ -323,6 +323,7 @@ use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
 use crate::simd::av1__common__x86__av1_txfm_sse2::*;
 use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_rect_array_32_sse4_1;
 use crate::simd::av1__encoder__x86__av1_fwd_txfm_sse2::*;
+use crate::types::TxfmParam;
 
 type FwdTxfm2dFunc = Option<unsafe fn(*const i16, *mut i32, i32, u8, i32)>;
 

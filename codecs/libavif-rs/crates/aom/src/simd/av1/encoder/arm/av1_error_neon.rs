@@ -11,11 +11,11 @@
 
 // Translated by hand from upstream/aom/av1/encoder/arm/av1_error_neon.c
 // (ADR 0056).
+use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::*;
 use crate::simd::aom_dsp__arm__sum_neon::*;
-use crate::simd::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_block_error_neon")]

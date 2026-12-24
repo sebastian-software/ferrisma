@@ -30,10 +30,10 @@
 //   const-generic functions.
 #![allow(clippy::too_many_arguments)]
 
+use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 use core::ptr;
 
-use crate::simd::types::tran_low_t;
 
 /// LD1 (single lane) from a possibly unaligned address; see the header note.
 #[inline(always)]

@@ -17,12 +17,12 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::types::{TxfmParam, tran_low_t};
 use core::arch::aarch64::*;
 
-use crate::av1__common__av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1__common__av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
-use crate::av1__common__idct::{av1_highbd_iwht4x4_add, TxfmParam};
-use crate::simd::types::tran_low_t;
+use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
+use crate::av1::common::av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
+use crate::av1::common::idct::av1_highbd_iwht4x4_add;
 
 // ---------------------------------------------------------------------------
 // Header items used by the original translation unit. Header-local (`static`)

@@ -12,9 +12,9 @@
 // Translated by hand from
 // upstream/aom/av1/encoder/x86/highbd_block_error_intrin_avx2.c (ADR 0056,
 // ADR 0058). Upstream compiles this file with -mavx2.
+use crate::types::tran_low_t;
 use core::arch::x86_64::*;
 
-use crate::simd::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_highbd_block_error_avx2")]

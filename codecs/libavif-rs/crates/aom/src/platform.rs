@@ -1,7 +1,7 @@
 //! Target runtime for the original source assertion macro and OS sync shims.
-use core::ffi::{c_char, c_int};
 #[cfg(any(target_os = "windows", test))]
 use core::ffi::c_void;
+use core::ffi::{c_char, c_int};
 
 // MSVC UCRT defines fprintf/fscanf/snprintf/vsnprintf as inline header wrappers;
 // link legacy_stdio_definitions so translated C extern declarations resolve cleanly.
@@ -19,23 +19,11 @@ pub(crate) fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float {
 // Zero-length fields with these types retain C member alignment without
 // changing the member's value, indexing, or size.
 #[derive(Copy, Clone)]
-#[repr(align(2))]
-pub struct Align2;
-#[derive(Copy, Clone)]
-#[repr(align(4))]
-pub struct Align4;
-#[derive(Copy, Clone)]
-#[repr(align(8))]
-pub struct Align8;
-#[derive(Copy, Clone)]
 #[repr(align(16))]
 pub struct Align16;
 #[derive(Copy, Clone)]
 #[repr(align(32))]
 pub struct Align32;
-#[derive(Copy, Clone)]
-#[repr(align(64))]
-pub struct Align64;
 
 // The single field stays at offset zero. These storage wrappers preserve
 // explicit alignment on original C local and static objects; all generated
@@ -53,31 +41,6 @@ pub struct Aligned32<T>(pub T);
 #[repr(C, align(64))]
 pub struct Aligned64<T>(pub T);
 
-#[cfg(all(target_os = "macos", feature = "port-macro-tests"))]
-pub(crate) unsafe fn assertion(function: *const c_char, file: *const c_char,
-                               line: c_int, expression: *const c_char) {
-    #[cfg(debug_assertions)]
-    {
-        extern "C" {
-            fn __assert_rtn(function: *const c_char, file: *const c_char,
-                            line: c_int, expression: *const c_char) -> !;
-        }
-        // SAFETY: Translation supplies the original static NUL-terminated
-        // strings. The C assertion runtime terminates without unwinding.
-        __assert_rtn(function, file, line, expression);
-    }
-    #[cfg(not(debug_assertions))]
-    let _ = (function, file, line, expression);
-}
-
-#[derive(Copy, Clone)]
-#[repr(align(128))]
-pub struct Align128;
-#[derive(Copy, Clone)]
-#[repr(align(256))]
-pub struct Align256;
-#[repr(C, align(128))]
-pub struct Aligned128<T>(pub T);
 #[repr(C, align(256))]
 pub struct Aligned256<T>(pub T);
 
@@ -87,13 +50,21 @@ pub struct Aligned256<T>(pub T);
 
 /// C `assert` failure. The translated check runs only with debug assertions,
 /// as the original's `assert` only runs without NDEBUG.
-pub(crate) unsafe fn ferrisma_assert_fail(expression: *const c_char, file: *const c_char,
-                                          line: core::ffi::c_uint, function: *const c_char) -> ! {
+pub(crate) unsafe fn ferrisma_assert_fail(
+    expression: *const c_char,
+    file: *const c_char,
+    line: core::ffi::c_uint,
+    function: *const c_char,
+) -> ! {
     #[cfg(target_os = "macos")]
     {
         extern "C" {
-            fn __assert_rtn(function: *const c_char, file: *const c_char,
-                            line: c_int, expression: *const c_char) -> !;
+            fn __assert_rtn(
+                function: *const c_char,
+                file: *const c_char,
+                line: c_int,
+                expression: *const c_char,
+            ) -> !;
         }
         // SAFETY: the translation passes the original static NUL-terminated strings.
         __assert_rtn(function, file, line as c_int, expression)
@@ -101,8 +72,12 @@ pub(crate) unsafe fn ferrisma_assert_fail(expression: *const c_char, file: *cons
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         extern "C" {
-            fn __assert_fail(expression: *const c_char, file: *const c_char,
-                             line: core::ffi::c_uint, function: *const c_char) -> !;
+            fn __assert_fail(
+                expression: *const c_char,
+                file: *const c_char,
+                line: core::ffi::c_uint,
+                function: *const c_char,
+            ) -> !;
         }
         // SAFETY: as above.
         __assert_fail(expression, file, line, function)
@@ -121,39 +96,26 @@ pub(crate) unsafe fn ferrisma_assert_fail(expression: *const c_char, file: *cons
 /// The C library's `stderr`.
 pub(crate) unsafe fn ferrisma_stderr() -> *mut libc::FILE {
     #[cfg(target_os = "macos")]
-    extern "C" { static mut __stderrp: *mut libc::FILE; }
+    extern "C" {
+        static mut __stderrp: *mut libc::FILE;
+    }
     #[cfg(target_os = "macos")]
     // SAFETY: the C library initializes its standard streams before main.
     return __stderrp;
     #[cfg(target_os = "linux")]
-    extern "C" { static mut stderr: *mut libc::FILE; }
+    extern "C" {
+        static mut stderr: *mut libc::FILE;
+    }
     #[cfg(target_os = "linux")]
     // SAFETY: as above.
     return stderr;
     #[cfg(target_os = "windows")]
-    extern "C" { fn __acrt_iob_func(ix: core::ffi::c_uint) -> *mut libc::FILE; }
+    extern "C" {
+        fn __acrt_iob_func(ix: core::ffi::c_uint) -> *mut libc::FILE;
+    }
     #[cfg(target_os = "windows")]
     // SAFETY: MSVC UCRT initializes stdin (0), stdout (1), stderr (2) before main.
     return __acrt_iob_func(2);
-}
-
-/// The C library's `stdout`.
-pub(crate) unsafe fn ferrisma_stdout() -> *mut libc::FILE {
-    #[cfg(target_os = "macos")]
-    extern "C" { static mut __stdoutp: *mut libc::FILE; }
-    #[cfg(target_os = "macos")]
-    // SAFETY: the C library initializes its standard streams before main.
-    return __stdoutp;
-    #[cfg(target_os = "linux")]
-    extern "C" { static mut stdout: *mut libc::FILE; }
-    #[cfg(target_os = "linux")]
-    // SAFETY: as above.
-    return stdout;
-    #[cfg(target_os = "windows")]
-    extern "C" { fn __acrt_iob_func(ix: core::ffi::c_uint) -> *mut libc::FILE; }
-    #[cfg(target_os = "windows")]
-    // SAFETY: MSVC UCRT initializes stdin (0), stdout (1), stderr (2) before main.
-    return __acrt_iob_func(1);
 }
 
 /// The calling thread's `errno`.
@@ -165,7 +127,9 @@ pub(crate) unsafe fn ferrisma_errno() -> *mut c_int {
     return libc::__errno_location();
     #[cfg(target_os = "windows")]
     {
-        extern "C" { fn _errno() -> *mut c_int; }
+        extern "C" {
+            fn _errno() -> *mut c_int;
+        }
         return _errno();
     }
 }
@@ -177,7 +141,9 @@ pub(crate) unsafe fn ferrisma_errno() -> *mut c_int {
 pub(crate) unsafe fn ferrisma_feenableexcept(excepts: c_int) -> c_int {
     #[cfg(all(target_os = "linux", target_env = "gnu", debug_assertions))]
     {
-        extern "C" { fn feenableexcept(excepts: c_int) -> c_int; }
+        extern "C" {
+            fn feenableexcept(excepts: c_int) -> c_int;
+        }
         // SAFETY: changes only the calling thread's floating-point trap mask.
         return feenableexcept(excepts);
     }
@@ -192,7 +158,9 @@ pub(crate) unsafe fn ferrisma_feenableexcept(excepts: c_int) -> c_int {
 pub(crate) unsafe fn ferrisma_fedisableexcept(excepts: c_int) -> c_int {
     #[cfg(all(target_os = "linux", target_env = "gnu", debug_assertions))]
     {
-        extern "C" { fn fedisableexcept(excepts: c_int) -> c_int; }
+        extern "C" {
+            fn fedisableexcept(excepts: c_int) -> c_int;
+        }
         // SAFETY: changes only the calling thread's floating-point trap mask.
         return fedisableexcept(excepts);
     }
@@ -249,8 +217,6 @@ pub type pthread_mutexattr_t = libc::pthread_mutexattr_t;
 pub type pthread_cond_t = libc::pthread_cond_t;
 #[cfg(unix)]
 pub type pthread_condattr_t = libc::pthread_condattr_t;
-#[cfg(unix)]
-pub type pthread_once_t = libc::pthread_once_t;
 
 // Windows native synchronization types (`SRWLOCK` + `CONDITION_VARIABLE` +
 // boxed `std::thread::JoinHandle` pointer for `pthread_t`).
@@ -286,12 +252,6 @@ pub struct pthread_cond_t {
 pub struct pthread_condattr_t {
     pub _unused: c_int,
 }
-#[cfg(target_os = "windows")]
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct pthread_once_t {
-    pub _unused: c_int,
-}
 
 #[cfg(target_os = "windows")]
 const WIN32_INFINITE: u32 = 0xffff_ffff;
@@ -313,6 +273,8 @@ extern "system" {
     fn WakeAllConditionVariable(cond: *mut pthread_cond_t);
 }
 
+// Windows ignores the attributes.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub(crate) enum SyncOp {
     MutexInit(*mut pthread_mutex_t, *const pthread_mutexattr_t),
     MutexDestroy(*mut pthread_mutex_t),
@@ -346,15 +308,76 @@ pub(crate) unsafe fn sync_op(op: SyncOp) -> c_int {
     }
     #[cfg(target_os = "windows")]
     match op {
-        SyncOp::MutexInit(m, _) => if m.is_null() { libc::EINVAL } else { InitializeSRWLock(m); 0 },
-        SyncOp::MutexDestroy(m) => if m.is_null() { libc::EINVAL } else { 0 },
-        SyncOp::MutexLock(m) => if m.is_null() { libc::EINVAL } else { AcquireSRWLockExclusive(m); 0 },
-        SyncOp::MutexUnlock(m) => if m.is_null() { libc::EINVAL } else { ReleaseSRWLockExclusive(m); 0 },
-        SyncOp::CondInit(c, _) => if c.is_null() { libc::EINVAL } else { InitializeConditionVariable(c); 0 },
-        SyncOp::CondDestroy(c) => if c.is_null() { libc::EINVAL } else { 0 },
-        SyncOp::CondWait(c, m) => if c.is_null() || m.is_null() || SleepConditionVariableSRW(c, m, WIN32_INFINITE, 0) == 0 { libc::EINVAL } else { 0 },
-        SyncOp::CondSignal(c) => if c.is_null() { libc::EINVAL } else { WakeConditionVariable(c); 0 },
-        SyncOp::CondBroadcast(c) => if c.is_null() { libc::EINVAL } else { WakeAllConditionVariable(c); 0 },
+        SyncOp::MutexInit(m, _) => {
+            if m.is_null() {
+                libc::EINVAL
+            } else {
+                InitializeSRWLock(m);
+                0
+            }
+        }
+        SyncOp::MutexDestroy(m) => {
+            if m.is_null() {
+                libc::EINVAL
+            } else {
+                0
+            }
+        }
+        SyncOp::MutexLock(m) => {
+            if m.is_null() {
+                libc::EINVAL
+            } else {
+                AcquireSRWLockExclusive(m);
+                0
+            }
+        }
+        SyncOp::MutexUnlock(m) => {
+            if m.is_null() {
+                libc::EINVAL
+            } else {
+                ReleaseSRWLockExclusive(m);
+                0
+            }
+        }
+        SyncOp::CondInit(c, _) => {
+            if c.is_null() {
+                libc::EINVAL
+            } else {
+                InitializeConditionVariable(c);
+                0
+            }
+        }
+        SyncOp::CondDestroy(c) => {
+            if c.is_null() {
+                libc::EINVAL
+            } else {
+                0
+            }
+        }
+        SyncOp::CondWait(c, m) => {
+            if c.is_null() || m.is_null() || SleepConditionVariableSRW(c, m, WIN32_INFINITE, 0) == 0
+            {
+                libc::EINVAL
+            } else {
+                0
+            }
+        }
+        SyncOp::CondSignal(c) => {
+            if c.is_null() {
+                libc::EINVAL
+            } else {
+                WakeConditionVariable(c);
+                0
+            }
+        }
+        SyncOp::CondBroadcast(c) => {
+            if c.is_null() {
+                libc::EINVAL
+            } else {
+                WakeAllConditionVariable(c);
+                0
+            }
+        }
     }
 }
 
@@ -364,7 +387,8 @@ mod tests {
 
     #[test]
     fn avx_worker_multithreaded_round_trip() {
-        use crate::aom_util__aom_thread::{aom_get_worker_interface, AVxWorker};
+        use crate::aom_util::aom_thread::aom_get_worker_interface;
+        use crate::types::AVxWorker;
 
         unsafe extern "C-unwind" fn hook(data1: *mut c_void, data2: *mut c_void) -> c_int {
             let input = *(data1.cast::<i32>());
@@ -404,7 +428,10 @@ mod tests {
         // `AVxWorker`, `AOM_MAX_ALLOCABLE_MEMORY`, and native SIMD dispatch.
         unsafe {
             let mut cfg: aom_codec_enc_cfg_t = core::mem::zeroed();
-            assert_eq!(aom_codec_enc_config_default(aom_codec_av1_cx(), &raw mut cfg, 0), AOM_CODEC_OK);
+            assert_eq!(
+                aom_codec_enc_config_default(aom_codec_av1_cx(), &raw mut cfg, 0),
+                AOM_CODEC_OK
+            );
             cfg.g_w = 64;
             cfg.g_h = 64;
             cfg.g_threads = 4;
@@ -413,11 +440,23 @@ mod tests {
 
             let mut enc: aom_codec_ctx_t = core::mem::zeroed();
             assert_eq!(
-                aom_codec_enc_init_ver(&raw mut enc, aom_codec_av1_cx(), &raw const cfg, 0, AOM_ENCODER_ABI_VERSION),
+                aom_codec_enc_init_ver(
+                    &raw mut enc,
+                    aom_codec_av1_cx(),
+                    &raw const cfg,
+                    0,
+                    AOM_ENCODER_ABI_VERSION
+                ),
                 AOM_CODEC_OK
             );
-            assert_eq!(aom_codec_control(&raw mut enc, AOME_SET_CPUUSED as c_int, 8 as c_int), AOM_CODEC_OK);
-            assert_eq!(aom_codec_control(&raw mut enc, AOME_SET_CQ_LEVEL as c_int, 30 as c_int), AOM_CODEC_OK);
+            assert_eq!(
+                aom_codec_control(&raw mut enc, AOME_SET_CPUUSED as c_int, 8 as c_int),
+                AOM_CODEC_OK
+            );
+            assert_eq!(
+                aom_codec_control(&raw mut enc, AOME_SET_CQ_LEVEL as c_int, 30 as c_int),
+                AOM_CODEC_OK
+            );
 
             let img = aom_img_alloc(core::ptr::null_mut(), AOM_IMG_FMT_I420, 64, 64, 16);
             assert!(!img.is_null());
@@ -437,7 +476,10 @@ mod tests {
             let mut packet_bytes = Vec::new();
             for frame in [img as *const aom_image_t, core::ptr::null()] {
                 let dur = if frame.is_null() { 0 } else { 1 };
-                assert_eq!(aom_codec_encode(&raw mut enc, frame, 0, dur, 0), AOM_CODEC_OK);
+                assert_eq!(
+                    aom_codec_encode(&raw mut enc, frame, 0, dur, 0),
+                    AOM_CODEC_OK
+                );
                 let mut iter: aom_codec_iter_t = core::ptr::null();
                 loop {
                     let pkt = aom_codec_get_cx_data(&raw mut enc, &raw mut iter);
@@ -461,11 +503,22 @@ mod tests {
             dec_cfg.allow_lowbitdepth = 1;
             let mut dec: aom_codec_ctx_t = core::mem::zeroed();
             assert_eq!(
-                aom_codec_dec_init_ver(&raw mut dec, aom_codec_av1_dx(), &raw const dec_cfg, 0, AOM_DECODER_ABI_VERSION),
+                aom_codec_dec_init_ver(
+                    &raw mut dec,
+                    aom_codec_av1_dx(),
+                    &raw const dec_cfg,
+                    0,
+                    AOM_DECODER_ABI_VERSION
+                ),
                 AOM_CODEC_OK
             );
             assert_eq!(
-                aom_codec_decode(&raw mut dec, packet_bytes.as_ptr(), packet_bytes.len(), core::ptr::null_mut()),
+                aom_codec_decode(
+                    &raw mut dec,
+                    packet_bytes.as_ptr(),
+                    packet_bytes.len(),
+                    core::ptr::null_mut()
+                ),
                 AOM_CODEC_OK
             );
             let mut dec_iter: aom_codec_iter_t = core::ptr::null();
@@ -495,16 +548,19 @@ mod tests {
     #[cfg(all(feature = "encode", feature = "decode"))]
     #[test]
     fn entenc_bswap64_and_bitstream_regression() {
-        use crate::aom_dsp__entdec::{od_ec_dec, od_ec_dec_init, od_ec_decode_bool_q15};
-        use crate::aom_dsp__entenc::{
-            od_ec_enc, od_ec_enc_clear, od_ec_enc_done, od_ec_enc_init, od_ec_encode_bool_q15,
+        use crate::aom_dsp::entdec::{od_ec_dec_init, od_ec_decode_bool_q15};
+        use crate::aom_dsp::entenc::{
+            od_ec_enc_clear, od_ec_enc_done, od_ec_enc_init, od_ec_encode_bool_q15,
         };
+        use crate::types::od_ec_dec;
+        use crate::types::od_ec_enc;
 
         // 256 deterministic non-trivial symbols exercising both upper and lower
         // 32-bit halves of `od_ec_enc`'s 64-bit output register and `BSwap64`.
         let symbols: Vec<(c_int, u32)> = (0..256u32)
             .map(|i| {
-                let bit = (((i.wrapping_mul(1_103_515_245).wrapping_add(12345)) >> 16) & 1) as c_int;
+                let bit =
+                    (((i.wrapping_mul(1_103_515_245).wrapping_add(12345)) >> 16) & 1) as c_int;
                 let prob = 4096 + ((i.wrapping_mul(97)) % 24576);
                 (bit, prob)
             })
@@ -521,7 +577,10 @@ mod tests {
             let mut nbytes: u32 = 0;
             let buf = od_ec_enc_done(&raw mut enc, &raw mut nbytes);
             assert!(!buf.is_null());
-            assert!(nbytes >= 16, "expected multi-word entropy stream, got {nbytes} bytes");
+            assert!(
+                nbytes >= 16,
+                "expected multi-word entropy stream, got {nbytes} bytes"
+            );
             let encoded = core::slice::from_raw_parts(buf, nbytes as usize).to_vec();
             assert!(encoded.iter().any(|&b| b != 0));
             od_ec_enc_clear(&raw mut enc);
@@ -537,10 +596,11 @@ mod tests {
 
     #[test]
     fn arg_parse_helpers_detect_llp64_overflows() {
-        use crate::common__args_helper::{
-            arg, arg_def, arg_enum_list, arg_parse_enum_helper, arg_parse_int_helper,
-            arg_parse_list_helper, arg_parse_rational_helper, arg_parse_uint_helper,
+        use crate::common::args_helper::{
+            arg_parse_enum_helper, arg_parse_int_helper, arg_parse_list_helper,
+            arg_parse_rational_helper, arg_parse_uint_helper,
         };
+        use crate::types::{arg, arg_def, arg_enum_list};
 
         let make_arg = |val: &[u8]| arg {
             argv: core::ptr::null_mut(),
@@ -556,7 +616,10 @@ mod tests {
 
             // Unsigned boundaries and overflows (LLP64 32-bit c_ulong hazard).
             let a = make_arg(b"4294967295\0");
-            assert_eq!(arg_parse_uint_helper(&raw const a, err.as_mut_ptr()), u32::MAX);
+            assert_eq!(
+                arg_parse_uint_helper(&raw const a, err.as_mut_ptr()),
+                u32::MAX
+            );
             assert_eq!(err[0], 0);
 
             for bad in [
@@ -566,15 +629,26 @@ mod tests {
             ] {
                 let a = make_arg(bad);
                 assert_eq!(arg_parse_uint_helper(&raw const a, err.as_mut_ptr()), 0);
-                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+                assert_ne!(
+                    err[0],
+                    0,
+                    "expected error for {:?}",
+                    core::str::from_utf8(bad)
+                );
             }
 
             // Signed boundaries and overflows.
             let a = make_arg(b"2147483647\0");
-            assert_eq!(arg_parse_int_helper(&raw const a, err.as_mut_ptr()), i32::MAX);
+            assert_eq!(
+                arg_parse_int_helper(&raw const a, err.as_mut_ptr()),
+                i32::MAX
+            );
             assert_eq!(err[0], 0);
             let a = make_arg(b"-2147483648\0");
-            assert_eq!(arg_parse_int_helper(&raw const a, err.as_mut_ptr()), i32::MIN);
+            assert_eq!(
+                arg_parse_int_helper(&raw const a, err.as_mut_ptr()),
+                i32::MIN
+            );
             assert_eq!(err[0], 0);
 
             for bad in [
@@ -584,7 +658,12 @@ mod tests {
             ] {
                 let a = make_arg(bad);
                 assert_eq!(arg_parse_int_helper(&raw const a, err.as_mut_ptr()), 0);
-                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+                assert_ne!(
+                    err[0],
+                    0,
+                    "expected error for {:?}",
+                    core::str::from_utf8(bad)
+                );
             }
 
             // Rational boundaries and overflows.
@@ -596,18 +675,29 @@ mod tests {
             for bad in [b"2147483648/1\0".as_slice(), b"1/2147483648\0".as_slice()] {
                 let a = make_arg(bad);
                 let _ = arg_parse_rational_helper(&raw const a, err.as_mut_ptr());
-                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+                assert_ne!(
+                    err[0],
+                    0,
+                    "expected error for {:?}",
+                    core::str::from_utf8(bad)
+                );
             }
 
             // List boundaries and overflows.
             let mut list = [0 as c_int; 4];
             let a = make_arg(b"-2147483648,2147483647\0");
-            assert_eq!(arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()), 2);
+            assert_eq!(
+                arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()),
+                2
+            );
             assert_eq!((list[0], list[1]), (i32::MIN, i32::MAX));
             assert_eq!(err[0], 0);
 
             let a = make_arg(b"1,2147483648\0");
-            assert_eq!(arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()), 0);
+            assert_eq!(
+                arg_parse_list_helper(&raw const a, list.as_mut_ptr(), 4, err.as_mut_ptr()),
+                0
+            );
             assert_ne!(err[0], 0);
 
             // Enum boundaries and overflows (both LLP64 and 64-bit ERANGE clamping).
@@ -633,10 +723,16 @@ mod tests {
                 ..make_arg(val)
             };
             let a = make_enum_arg(b"2147483647\0");
-            assert_eq!(arg_parse_enum_helper(&raw const a, err.as_mut_ptr()), i32::MAX);
+            assert_eq!(
+                arg_parse_enum_helper(&raw const a, err.as_mut_ptr()),
+                i32::MAX
+            );
             assert_eq!(err[0], 0);
             let a = make_enum_arg(b"max\0");
-            assert_eq!(arg_parse_enum_helper(&raw const a, err.as_mut_ptr()), i32::MAX);
+            assert_eq!(
+                arg_parse_enum_helper(&raw const a, err.as_mut_ptr()),
+                i32::MAX
+            );
             assert_eq!(err[0], 0);
 
             for bad in [
@@ -646,7 +742,12 @@ mod tests {
             ] {
                 let a = make_enum_arg(bad);
                 assert_eq!(arg_parse_enum_helper(&raw const a, err.as_mut_ptr()), 0);
-                assert_ne!(err[0], 0, "expected error for {:?}", core::str::from_utf8(bad));
+                assert_ne!(
+                    err[0],
+                    0,
+                    "expected error for {:?}",
+                    core::str::from_utf8(bad)
+                );
             }
         }
     }
@@ -654,7 +755,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn avx_worker_panic_wakes_sync_and_cleans_up() {
-        use crate::aom_util__aom_thread::{aom_get_worker_interface, AVxWorker};
+        use crate::aom_util::aom_thread::aom_get_worker_interface;
+        use crate::types::AVxWorker;
         use std::sync::mpsc;
         use std::time::Duration;
 
@@ -683,7 +785,8 @@ mod tests {
                 let end_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     (iface.end.unwrap())(&raw mut worker);
                 }));
-                let payload = end_outcome.expect_err("expected end() to propagate the worker panic");
+                let payload =
+                    end_outcome.expect_err("expected end() to propagate the worker panic");
                 let msg = payload
                     .downcast_ref::<&str>()
                     .copied()
@@ -693,7 +796,10 @@ mod tests {
                     msg.contains("deliberate worker panic"),
                     "unexpected panic payload: {msg:?}"
                 );
-                assert!(worker.impl_.is_null(), "end() must clear impl_ before unwinding");
+                assert!(
+                    worker.impl_.is_null(),
+                    "end() must clear impl_ before unwinding"
+                );
                 let _ = tx.send(());
             }
         });
@@ -701,5 +807,48 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("worker panic deadlocked sync() or end()");
         driver.join().expect("driver thread assertions failed");
+    }
+}
+
+/// Functions of the C math library and of the C runtime that the `libc` crate
+/// does not declare on every target. The port calls the library functions the
+/// original calls, so results do not depend on a Rust reimplementation.
+pub(crate) mod libm {
+    use core::ffi::{c_char, c_void};
+
+    extern "C" {
+        pub(crate) fn sqrtf(x: f32) -> f32;
+        pub(crate) fn ceil(x: f64) -> f64;
+        pub(crate) fn cos(x: f64) -> f64;
+        pub(crate) fn exp(x: f64) -> f64;
+        pub(crate) fn expf(x: f32) -> f32;
+        pub(crate) fn fabs(x: f64) -> f64;
+        pub(crate) fn floor(x: f64) -> f64;
+        pub(crate) fn fmax(x: f64, y: f64) -> f64;
+        pub(crate) fn llabs(x: i64) -> i64;
+        pub(crate) fn log(x: f64) -> f64;
+        pub(crate) fn log10(x: f64) -> f64;
+        pub(crate) fn log1p(x: f64) -> f64;
+        pub(crate) fn log1pf(x: f32) -> f32;
+        pub(crate) fn log2(x: f64) -> f64;
+        pub(crate) fn lrint(x: f64) -> core::ffi::c_long;
+        pub(crate) fn pow(x: f64, y: f64) -> f64;
+        pub(crate) fn qsort(
+            base: *mut c_void,
+            count: usize,
+            size: usize,
+            compare: Option<unsafe extern "C-unwind" fn(*const c_void, *const c_void) -> i32>,
+        );
+        pub(crate) fn rint(x: f64) -> f64;
+        pub(crate) fn round(x: f64) -> f64;
+        pub(crate) fn roundf(x: f32) -> f32;
+        pub(crate) fn sqrt(x: f64) -> f64;
+        pub(crate) fn tanh(x: f64) -> f64;
+        pub(crate) fn vsnprintf(
+            buffer: *mut c_char,
+            size: usize,
+            format: *const c_char,
+            arguments: core::ffi::VaList<'_>,
+        ) -> i32;
     }
 }

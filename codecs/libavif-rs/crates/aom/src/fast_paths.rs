@@ -42,9 +42,7 @@ const AOM_HAS_AVX2: u64 = 0x80;
 fn parse_c_radix0(s: &str) -> u64 {
     let bytes = s.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len()
-        && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
-    {
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
         i += 1;
     }
     let mut neg = false;
@@ -60,17 +58,15 @@ fn parse_c_radix0(s: &str) -> u64 {
             _ => {}
         }
     }
-    let radix: u32 = if i + 1 < bytes.len()
-        && bytes[i] == b'0'
-        && matches!(bytes[i + 1], b'x' | b'X')
-    {
-        i += 2;
-        16
-    } else if i < bytes.len() && bytes[i] == b'0' {
-        8
-    } else {
-        10
-    };
+    let radix: u32 =
+        if i + 1 < bytes.len() && bytes[i] == b'0' && matches!(bytes[i + 1], b'x' | b'X') {
+            i += 2;
+            16
+        } else if i < bytes.len() && bytes[i] == b'0' {
+            8
+        } else {
+            10
+        };
     let mut acc: u64 = 0;
     while i < bytes.len() {
         let d = match bytes[i] {
@@ -82,7 +78,9 @@ fn parse_c_radix0(s: &str) -> u64 {
         if d >= radix {
             break;
         }
-        acc = acc.wrapping_mul(u64::from(radix)).wrapping_add(u64::from(d));
+        acc = acc
+            .wrapping_mul(u64::from(radix))
+            .wrapping_add(u64::from(d));
         i += 1;
     }
     if neg {
@@ -129,9 +127,8 @@ pub(crate) fn neon_enabled() -> bool {
 #[inline]
 pub(crate) fn avx2_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::arch::is_x86_feature_detected!("avx2") && env_allows_cap(AOM_HAS_AVX2)
-    })
+    *ENABLED
+        .get_or_init(|| std::arch::is_x86_feature_detected!("avx2") && env_allows_cap(AOM_HAS_AVX2))
 }
 
 #[inline(always)]
@@ -297,55 +294,89 @@ mod neon_qmatrix {
         store_s32x4(&mut dst[4..8], z);
     }
 
-    #[target_feature(enable = "neon")]
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn fp_lane4<const CLAMP_I16: bool>(
-        v_abs: int32x4_t,
-        v_sign: int32x4_t,
-        v_qm: int32x4_t,
-        v_iqm: int32x4_t,
-        v_act: uint32x4_t,
-        is4: &[i16],
-        qc4: &mut [MaybeUninit<i32>],
-        dqc4: &mut [MaybeUninit<i32>],
-        v_round: int32x4_t,
-        v_quant: int32x4_t,
-        v_dequant: int32x4_t,
-        v_neg_qshift: int64x2_t,
-        v_neg_ls: int32x4_t,
-        v_eob: int32x4_t,
-    ) -> int32x4_t {
-        let v_zero = vdupq_n_s32(0);
-        let v_neg1 = vdupq_n_s32(-1);
-        let v_qm_half = vdupq_n_s32(AOM_QM_HALF);
-
-        let mut v_tmp = vaddq_s32(v_abs, v_round);
-        if CLAMP_I16 {
-            v_tmp = vminq_s32(
-                vmaxq_s32(v_tmp, vdupq_n_s32(i32::from(i16::MIN))),
-                vdupq_n_s32(i32::from(i16::MAX)),
+    /// Quantizes four coefficients. A macro, because Rust offers no way to demand
+    /// that a `target_feature` function is inlined, and a call in this loop costs
+    /// about 1 % of an encode.
+    macro_rules! fp_lane4 {
+        (
+            $clamp_i16:expr,
+            $v_abs:expr,
+            $v_sign:expr,
+            $v_qm:expr,
+            $v_iqm:expr,
+            $v_act:expr,
+            $is4:expr,
+            $qc4:expr,
+            $dqc4:expr,
+            $v_round:expr,
+            $v_quant:expr,
+            $v_dequant:expr,
+            $v_neg_qshift:expr,
+            $v_neg_ls:expr,
+            $v_eob:expr $(,)?
+        ) => {{
+            let (
+                v_abs,
+                v_sign,
+                v_qm,
+                v_iqm,
+                v_act,
+                is4,
+                qc4,
+                dqc4,
+                v_round,
+                v_quant,
+                v_dequant,
+                v_neg_qshift,
+                v_neg_ls,
+                v_eob,
+            ) = (
+                $v_abs,
+                $v_sign,
+                $v_qm,
+                $v_iqm,
+                $v_act,
+                $is4,
+                $qc4,
+                $dqc4,
+                $v_round,
+                $v_quant,
+                $v_dequant,
+                $v_neg_qshift,
+                $v_neg_ls,
+                $v_eob,
             );
-        }
-        let v_qwt = vmulq_s32(v_qm, v_quant);
-        let p_lo = vmull_s32(vget_low_s32(v_tmp), vget_low_s32(v_qwt));
-        let p_hi = vmull_high_s32(v_tmp, v_qwt);
-        let q_lo = vmovn_s64(vshlq_s64(p_lo, v_neg_qshift));
-        let q_hi = vmovn_s64(vshlq_s64(p_hi, v_neg_qshift));
-        let v_abs_q = vandq_s32(vcombine_s32(q_lo, q_hi), vreinterpretq_s32_u32(v_act));
+            let v_zero = vdupq_n_s32(0);
+            let v_neg1 = vdupq_n_s32(-1);
+            let v_qm_half = vdupq_n_s32(AOM_QM_HALF);
 
-        let v_deq = vshrq_n_s32::<5>(vmlaq_s32(v_qm_half, v_dequant, v_iqm));
-        let v_abs_dq = vshlq_s32(vmulq_s32(v_abs_q, v_deq), v_neg_ls);
+            let mut v_tmp = vaddq_s32(v_abs, v_round);
+            if $clamp_i16 {
+                v_tmp = vminq_s32(
+                    vmaxq_s32(v_tmp, vdupq_n_s32(i32::from(i16::MIN))),
+                    vdupq_n_s32(i32::from(i16::MAX)),
+                );
+            }
+            let v_qwt = vmulq_s32(v_qm, v_quant);
+            let p_lo = vmull_s32(vget_low_s32(v_tmp), vget_low_s32(v_qwt));
+            let p_hi = vmull_high_s32(v_tmp, v_qwt);
+            let q_lo = vmovn_s64(vshlq_s64(p_lo, v_neg_qshift));
+            let q_hi = vmovn_s64(vshlq_s64(p_hi, v_neg_qshift));
+            let v_abs_q = vandq_s32(vcombine_s32(q_lo, q_hi), vreinterpretq_s32_u32(v_act));
 
-        let v_qc = vsubq_s32(veorq_s32(v_abs_q, v_sign), v_sign);
-        let v_dqc = vsubq_s32(veorq_s32(v_abs_dq, v_sign), v_sign);
-        store_s32x4(qc4, v_qc);
-        store_s32x4(dqc4, v_dqc);
+            let v_deq = vshrq_n_s32::<5>(vmlaq_s32(v_qm_half, v_dequant, v_iqm));
+            let v_abs_dq = vshlq_s32(vmulq_s32(v_abs_q, v_deq), v_neg_ls);
 
-        let v_nz = vmvnq_u32(vceqq_s32(v_abs_q, v_zero));
-        let v_is = load_s16x4_as_s32x4(is4);
-        let v_cand = vbslq_s32(v_nz, v_is, v_neg1);
-        vmaxq_s32(v_eob, v_cand)
+            let v_qc = vsubq_s32(veorq_s32(v_abs_q, v_sign), v_sign);
+            let v_dqc = vsubq_s32(veorq_s32(v_abs_dq, v_sign), v_sign);
+            store_s32x4(qc4, v_qc);
+            store_s32x4(dqc4, v_dqc);
+
+            let v_nz = vmvnq_u32(vceqq_s32(v_abs_q, v_zero));
+            let v_is = load_s16x4_as_s32x4(is4);
+            let v_cand = vbslq_s32(v_nz, v_is, v_neg1);
+            vmaxq_s32(v_eob, v_cand)
+        }};
     }
 
     #[target_feature(enable = "neon")]
@@ -439,7 +470,8 @@ mod neon_qmatrix {
                     let v_round0 = vsetq_lane_s32::<0>(rounding[0], v_round_ac);
                     let v_quant0 = vsetq_lane_s32::<0>(quant[0], v_quant_ac);
                     let v_dequant0 = vsetq_lane_s32::<0>(dequant[0], v_dequant_ac);
-                    v_eob_lo = fp_lane4::<CLAMP_I16>(
+                    v_eob_lo = fp_lane4!(
+                        CLAMP_I16,
                         v_abs0,
                         v_sign0,
                         v_qm0,
@@ -455,7 +487,8 @@ mod neon_qmatrix {
                         v_neg_ls,
                         v_eob_lo,
                     );
-                    v_eob_hi = fp_lane4::<CLAMP_I16>(
+                    v_eob_hi = fp_lane4!(
+                        CLAMP_I16,
                         v_abs1,
                         v_sign1,
                         v_qm1,
@@ -549,7 +582,8 @@ mod neon_qmatrix {
                     }
 
                     let (v_iqm0, v_iqm1) = load_u8x8_as_s32x4_pair(iqm8);
-                    v_eob_lo = fp_lane4::<CLAMP_I16>(
+                    v_eob_lo = fp_lane4!(
+                        CLAMP_I16,
                         v_abs0,
                         v_sign0,
                         v_qm0,
@@ -565,7 +599,8 @@ mod neon_qmatrix {
                         v_neg_ls,
                         v_eob_lo,
                     );
-                    v_eob_hi = fp_lane4::<CLAMP_I16>(
+                    v_eob_hi = fp_lane4!(
+                        CLAMP_I16,
                         v_abs1,
                         v_sign1,
                         v_qm1,
@@ -1563,8 +1598,7 @@ mod avx2_qmatrix {
                     _mm256_cmpgt_epi32(v_abs, v_limit_m1),
                     _mm256_cmpgt_epi32(v_zero, v_abs),
                 );
-                let can_fast =
-                    nonneg_params && _mm256_testz_si256(out_of_range, out_of_range) != 0;
+                let can_fast = nonneg_params && _mm256_testz_si256(out_of_range, out_of_range) != 0;
                 if can_fast {
                     let v_round0 = _mm256_setr_epi32(
                         rounding[0],
@@ -1703,8 +1737,7 @@ mod avx2_qmatrix {
                     _mm256_cmpgt_epi32(v_abs, v_limit_m1),
                     _mm256_cmpgt_epi32(v_zero, v_abs),
                 );
-                let can_fast =
-                    nonneg_params && _mm256_testz_si256(out_of_range, out_of_range) != 0;
+                let can_fast = nonneg_params && _mm256_testz_si256(out_of_range, out_of_range) != 0;
 
                 if can_fast {
                     let mut v_tmp = _mm256_add_epi32(v_abs, v_round_ac);
@@ -2898,7 +2931,7 @@ fn compute_gradient_info_sb_u8_impl(
     stride: usize,
     sb_width: usize,
     sb_height: usize,
-    grad_info: &mut [MaybeUninit<crate::av1__encoder__encodeframe::PixelLevelGradientInfo>],
+    grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
     if sb_width < 3 || sb_height < 3 {
         return;
@@ -2931,7 +2964,7 @@ fn compute_gradient_info_sb_u8_impl(
 
             let dx = (pr + 2 * cr + nr) - (pl + 2 * cl + nl);
             let dy = (nl + 2 * nm + nr) - (pl + 2 * pm + pr);
-            out_inner[i].write(crate::av1__encoder__encodeframe::PixelLevelGradientInfo {
+            out_inner[i].write(crate::av1::encoder::types::PixelLevelGradientInfo {
                 abs_dx_abs_dy_sum: (dx.abs() + dy.abs()) as u16,
                 hist_bin_idx: if dx != 0 { hist_bin_idx_u8(dx, dy) } else { -1 },
                 is_dx_zero: dx == 0,
@@ -2947,7 +2980,7 @@ pub(crate) fn compute_gradient_info_sb_u8_avx2(
     stride: usize,
     sb_width: usize,
     sb_height: usize,
-    grad_info: &mut [MaybeUninit<crate::av1__encoder__encodeframe::PixelLevelGradientInfo>],
+    grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
     compute_gradient_info_sb_u8_impl(src, stride, sb_width, sb_height, grad_info);
 }
@@ -2957,7 +2990,7 @@ pub(crate) fn compute_gradient_info_sb_u8(
     stride: usize,
     sb_width: usize,
     sb_height: usize,
-    grad_info: &mut [MaybeUninit<crate::av1__encoder__encodeframe::PixelLevelGradientInfo>],
+    grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
     compute_gradient_info_sb_u8_impl(src, stride, sb_width, sb_height, grad_info);
 }
@@ -2968,7 +3001,7 @@ fn compute_gradient_info_sb_u16_impl(
     stride: usize,
     sb_width: usize,
     sb_height: usize,
-    grad_info: &mut [MaybeUninit<crate::av1__encoder__encodeframe::PixelLevelGradientInfo>],
+    grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
     if sb_width < 3 || sb_height < 3 {
         return;
@@ -3001,9 +3034,13 @@ fn compute_gradient_info_sb_u16_impl(
 
             let dx = (pr + 2 * cr + nr) - (pl + 2 * cl + nl);
             let dy = (nl + 2 * nm + nr) - (pl + 2 * pm + pr);
-            out_inner[i].write(crate::av1__encoder__encodeframe::PixelLevelGradientInfo {
+            out_inner[i].write(crate::av1::encoder::types::PixelLevelGradientInfo {
                 abs_dx_abs_dy_sum: (dx.abs() + dy.abs()) as u16,
-                hist_bin_idx: if dx != 0 { hist_bin_idx_hbd(dx, dy) } else { -1 },
+                hist_bin_idx: if dx != 0 {
+                    hist_bin_idx_hbd(dx, dy)
+                } else {
+                    -1
+                },
                 is_dx_zero: dx == 0,
             });
         }
@@ -3017,7 +3054,7 @@ pub(crate) fn compute_gradient_info_sb_u16_avx2(
     stride: usize,
     sb_width: usize,
     sb_height: usize,
-    grad_info: &mut [MaybeUninit<crate::av1__encoder__encodeframe::PixelLevelGradientInfo>],
+    grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
     compute_gradient_info_sb_u16_impl(src, stride, sb_width, sb_height, grad_info);
 }
@@ -3027,7 +3064,7 @@ pub(crate) fn compute_gradient_info_sb_u16(
     stride: usize,
     sb_width: usize,
     sb_height: usize,
-    grad_info: &mut [MaybeUninit<crate::av1__encoder__encodeframe::PixelLevelGradientInfo>],
+    grad_info: &mut [MaybeUninit<crate::av1::encoder::types::PixelLevelGradientInfo>],
 ) {
     compute_gradient_info_sb_u16_impl(src, stride, sb_width, sb_height, grad_info);
 }
@@ -3078,7 +3115,11 @@ mod tests {
         assert!(env_allows_cap_from(None, Some("0xff"), AOM_HAS_AVX2));
 
         // AOM_SIMD_CAPS overrides AOM_SIMD_CAPS_MASK (e.g. SSE4.1 = 0x13f excludes AVX2).
-        assert!(!env_allows_cap_from(Some("0x13f"), Some("0xff"), AOM_HAS_AVX2));
+        assert!(!env_allows_cap_from(
+            Some("0x13f"),
+            Some("0xff"),
+            AOM_HAS_AVX2
+        ));
         assert!(env_allows_cap_from(Some("0x80"), Some("0"), AOM_HAS_AVX2));
         assert!(!env_allows_cap_from(Some("0"), Some("1"), AOM_HAS_NEON));
         assert!(env_allows_cap_from(Some("1"), Some("0"), AOM_HAS_NEON));
@@ -3086,7 +3127,11 @@ mod tests {
 
     #[test]
     fn forced_scalar_env_disables_simd_in_subprocess() {
-        if std::env::var("FERRISMA_CHECK_FORCED_SCALAR").ok().as_deref() == Some("1") {
+        if std::env::var("FERRISMA_CHECK_FORCED_SCALAR")
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
             #[cfg(target_arch = "aarch64")]
             assert!(
                 !neon_enabled(),
@@ -3124,7 +3169,9 @@ mod tests {
                 assert_eq!(hist_bin_idx_hbd(dx, dy), expected, "hbd dx={dx} dy={dy}");
             }
         }
-        for dx in [-16380, -8191, -1021, -257, -3, -1, 1, 3, 257, 1021, 8191, 16380] {
+        for dx in [
+            -16380, -8191, -1021, -257, -3, -1, 1, 3, 257, 1021, 8191, 16380,
+        ] {
             for dy in (-16380..=16380).step_by(37) {
                 let expected = ref_hist_bin_idx(dx, dy);
                 assert_eq!(hist_bin_idx_hbd(dx, dy), expected, "hbd dx={dx} dy={dy}");

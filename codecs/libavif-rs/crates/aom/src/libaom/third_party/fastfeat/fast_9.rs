@@ -31,134 +31,78 @@
 // clang-format off
 /*This is mechanically generated code*/
 
-// Mechanically translated from upstream/aom/third_party/fastfeat/fast_9.c.
+// Ported from upstream/aom/third_party/fastfeat/fast_9.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct xy {
-    pub x: core::ffi::c_int,
-    pub y: core::ffi::c_int,
-}
-pub type byte = core::ffi::c_uchar;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
+
+use crate::types::*;
+use libc::{free, malloc, realloc};
+
 unsafe extern "C-unwind" fn fast9_corner_score(
-    mut p: *const byte,
-    mut pixel: *const core::ffi::c_int,
-    mut bstart: core::ffi::c_int,
-) -> core::ffi::c_int {
+    p: *const byte,
+    pixel: *const i32,
+    bstart: i32,
+) -> i32 {
     let mut current_block: u64;
-    let mut bmin: core::ffi::c_int = bstart;
-    let mut bmax: core::ffi::c_int = 255 as core::ffi::c_int;
-    let mut b: core::ffi::c_int = (bmax + bmin) / 2 as core::ffi::c_int;
+    let mut bmin: i32 = bstart;
+    let mut bmax: i32 = 255;
+    let mut b: i32 = (bmax + bmin) / 2;
     loop {
-        let mut cb: core::ffi::c_int = *p as core::ffi::c_int + b;
-        let mut c_b: core::ffi::c_int = *p as core::ffi::c_int - b;
-        if *p.offset(*pixel.offset(0 as core::ffi::c_int as isize) as isize)
-            as core::ffi::c_int > cb
-        {
-            if *p.offset(*pixel.offset(1 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int > cb
-            {
-                if *p.offset(*pixel.offset(2 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(3 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+        let cb: i32 = *p as i32 + b;
+        let c_b: i32 = *p as i32 - b;
+        if *p.offset(*pixel.offset(0) as isize) as i32 > cb {
+            if *p.offset(*pixel.offset(1) as isize) as i32 > cb {
+                if *p.offset(*pixel.offset(2) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
                                             current_block = 0;
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(15) as isize) as i32 > cb
                                         {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                    } else if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(14) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(10) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(11) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(12) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                if (*p.offset(
+                                                                    *pixel.offset(13) as isize
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(
-                                                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                        ) as core::ffi::c_int) < c_b
+                                                                        .offset(*pixel.offset(15)
+                                                                            as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block = 0;
                                                                     } else {
@@ -185,16 +129,8 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                                    } else if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -202,69 +138,44 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                } else if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                    if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(10) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(11) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                if (*p.offset(
+                                                                    *pixel.offset(12) as isize
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(
-                                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                        ) as core::ffi::c_int) < c_b
+                                                                        .offset(*pixel.offset(14)
+                                                                            as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block = 0;
                                                                     } else {
@@ -291,45 +202,30 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(11) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(12) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(13) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                if (*p.offset(
+                                                                    *pixel.offset(14) as isize
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -356,21 +252,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                                } else if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -378,50 +262,31 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(11) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(12) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(14) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                if (*p.offset(
+                                                                    *pixel.offset(15) as isize
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -451,61 +316,33 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                            } else if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                                 current_block = 0;
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(6) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(9) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(10) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(
-                                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                if *p.offset(
+                                                                    *pixel.offset(11) as isize
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -529,45 +366,29 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(10) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(11) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                if (*p.offset(
+                                                                    *pixel.offset(13) as isize
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -594,56 +415,38 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(11) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(12) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(13) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                if (*p.offset(
+                                                                    *pixel.offset(6) as isize
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block = 0;
-                                                                } else if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                } else if (*p.offset(
+                                                                    *pixel.offset(15) as isize,
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -670,45 +473,25 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(11) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(12) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(13) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -735,56 +518,25 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                            } else if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(10) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(11) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -811,56 +563,32 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                            } else if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(11) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(13) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(14) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(
-                                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                            if (*p.offset(*pixel.offset(6) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else if (*p
-                                                                .offset(
-                                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(15) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -890,61 +618,28 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                        } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                            if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                                 current_block = 0;
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(6) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(9) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(10) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -962,35 +657,20 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(9) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(10) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -1014,45 +694,24 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(10) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(12) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -1079,70 +738,46 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                            } else if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(11) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(12) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(6) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(
-                                                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                            if (*p.offset(*pixel.offset(5) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else if (*p
-                                                                .offset(
-                                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(14) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
                                                                 current_block = 1;
                                                             }
                                                         } else if (*p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                            .offset(*pixel.offset(14) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(15) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -1169,45 +804,21 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                            } else if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(11) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(12) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1234,56 +845,22 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if *p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                        } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(10) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1301,35 +878,17 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(10) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1356,70 +915,40 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                        } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(5) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else if (*p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                            .offset(*pixel.offset(14) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
                                                             current_block = 1;
                                                         }
-                                                    } else if (*p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    } else if (*p.offset(*pixel.offset(14) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(15) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1449,60 +978,25 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if (*p
-                        .offset(*pixel.offset(3 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                    } else if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                        if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                                 current_block = 0;
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(6) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(9) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1517,30 +1011,16 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(9) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1558,35 +1038,17 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(9) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1613,56 +1075,26 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                        } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(5) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(4) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
-                                                    } else if (*p
-                                                        .offset(
-                                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    } else if (*p.offset(*pixel.offset(12) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(13) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1671,20 +1103,17 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                     } else {
                                                         current_block = 1;
                                                     }
-                                                } else if (*p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(*pixel.offset(12) as isize)
+                                                    as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(13) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(14) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1696,25 +1125,19 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(12) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(14) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(15) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -1744,55 +1167,19 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if *p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                    } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -1807,30 +1194,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -1848,35 +1218,14 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -1903,69 +1252,35 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if (*p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                    } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(5) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(4) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
-                                                    } else if (*p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    } else if (*p.offset(*pixel.offset(13) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
                                                         current_block = 1;
                                                     }
-                                                } else if (*p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(*pixel.offset(13) as isize)
+                                                    as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(14) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -1974,20 +1289,15 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(14) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(15) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2017,58 +1327,22 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if (*p
-                    .offset(*pixel.offset(2 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if *p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                } else if (*p.offset(*pixel.offset(2) as isize) as i32) < c_b {
+                    if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                                 current_block = 0;
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(6) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2080,25 +1354,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2113,30 +1374,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2154,35 +1398,14 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(8) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2209,55 +1432,24 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if (*p
-                        .offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                    } else if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(3) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
-                                                } else if (*p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(*pixel.offset(11) as isize)
+                                                    as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(12) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2266,20 +1458,15 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(11) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(12) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(13) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2291,25 +1478,17 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(11) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(14) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2324,30 +1503,16 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(14) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(15) as isize)
+                                                        as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -2377,53 +1542,17 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if *p
-                    .offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                } else if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2435,25 +1564,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2468,30 +1582,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2509,35 +1604,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                            } else if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2564,67 +1636,31 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if (*p
-                    .offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                } else if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                    if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(3) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
-                                                } else if (*p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(*pixel.offset(12) as isize)
+                                                    as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(12) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2633,20 +1669,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(12) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(14) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2658,25 +1687,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(15) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2706,55 +1722,20 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                 } else {
                     current_block = 1;
                 }
-            } else if (*p.offset(*pixel.offset(1 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int) < c_b
-            {
-                if *p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+            } else if (*p.offset(*pixel.offset(1) as isize) as i32) < c_b {
+                if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                                 current_block = 0;
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(6) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2763,20 +1744,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2788,25 +1758,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2821,30 +1776,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2862,35 +1798,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                            } else if *p.offset(*pixel.offset(2) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2917,53 +1830,20 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if (*p
-                    .offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
+                } else if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                    if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(2) as isize) as i32) < c_b {
                                                 current_block = 0;
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(11) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2972,20 +1852,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(12) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -2997,25 +1870,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3030,30 +1890,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(14) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3071,35 +1914,14 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                            } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(15) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3129,51 +1951,17 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                 } else {
                     current_block = 1;
                 }
-            } else if *p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int > cb
-            {
-                if *p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+            } else if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                        } else if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -3181,21 +1969,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                    } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -3206,26 +1982,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                } else if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -3239,31 +1999,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                            } else if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -3280,36 +2020,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if *p
-                            .offset(
-                                *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                        } else if *p.offset(*pixel.offset(2) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -3335,64 +2051,27 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                 } else {
                     current_block = 1;
                 }
-            } else if (*p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int) < c_b
-            {
-                if (*p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
+            } else if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                    if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(2) as isize) as i32) < c_b {
                                                 current_block = 0;
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(11) as isize) as i32)
+                                                < c_b
                                             {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(11) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
                                             } else {
@@ -3401,20 +2080,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
                                             } else {
@@ -3426,25 +2094,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
                                             } else {
@@ -3459,30 +2112,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                            } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
                                             } else {
@@ -3512,58 +2146,21 @@ unsafe extern "C-unwind" fn fast9_corner_score(
             } else {
                 current_block = 1;
             }
-        } else if (*p.offset(*pixel.offset(0 as core::ffi::c_int as isize) as isize)
-            as core::ffi::c_int) < c_b
-        {
-            if *p.offset(*pixel.offset(1 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int > cb
-            {
-                if *p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+        } else if (*p.offset(*pixel.offset(0) as isize) as i32) < c_b {
+            if *p.offset(*pixel.offset(1) as isize) as i32 > cb {
+                if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(2) as isize) as i32 > cb {
                                                 current_block = 0;
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(10) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3572,20 +2169,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb
                                         {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                            if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(12) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3597,25 +2184,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3630,30 +2202,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(14) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3671,35 +2224,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                            } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(15) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3726,53 +2256,21 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if (*p
-                    .offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                } else if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                    if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3781,20 +2279,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(5) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3806,25 +2296,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3839,30 +2315,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3880,35 +2338,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                            } else if (*p.offset(*pixel.offset(2) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -3938,60 +2374,24 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                 } else {
                     current_block = 1;
                 }
-            } else if (*p.offset(*pixel.offset(1 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int) < c_b
-            {
-                if *p.offset(*pixel.offset(2 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+            } else if (*p.offset(*pixel.offset(1) as isize) as i32) < c_b {
+                if *p.offset(*pixel.offset(2) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(3) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
-                                                } else if *p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                } else if *p.offset(*pixel.offset(11) as isize)
+                                                    as i32
+                                                    > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(12) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4000,20 +2400,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(11) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(12) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(13) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4025,25 +2418,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb
                                         {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(14) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4058,30 +2439,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(14) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(15) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4108,55 +2472,23 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if (*p
-                        .offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                    } else if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4168,25 +2500,15 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(5) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4201,30 +2523,14 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4242,35 +2548,15 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -4300,63 +2586,27 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if (*p
-                    .offset(*pixel.offset(2 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if *p.offset(*pixel.offset(3 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                } else if (*p.offset(*pixel.offset(2) as isize) as i32) < c_b {
+                    if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(5) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(4) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
-                                                    } else if *p
-                                                        .offset(
-                                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    } else if *p.offset(*pixel.offset(12) as isize)
+                                                        as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(13) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -4365,20 +2615,16 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                     } else {
                                                         current_block = 1;
                                                     }
-                                                } else if *p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                } else if *p.offset(*pixel.offset(12) as isize)
+                                                    as i32
+                                                    > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(13) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(14) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -4390,25 +2636,17 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(12) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(14) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(15) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -4435,56 +2673,26 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                        } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(9) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -4499,30 +2707,19 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(5) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(9) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -4540,35 +2737,18 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(9) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -4598,79 +2778,44 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if (*p
-                        .offset(*pixel.offset(3 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                    } else if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                        if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(12) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(6) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(5) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else if *p
-                                                                .offset(
-                                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                                .offset(*pixel.offset(14) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
                                                                 current_block = 1;
                                                             }
                                                         } else if *p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                            .offset(*pixel.offset(14) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(15) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -4697,50 +2842,23 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                            } else if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(10) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(12) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -4764,51 +2882,29 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(9) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(10) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -4826,35 +2922,24 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(5) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(9) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(10) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -4881,45 +2966,19 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                            } else if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(10) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(11) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(12) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -4946,66 +3005,37 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                        } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                            if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(10) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(11) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(12) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(13) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(
-                                                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                if *p.offset(
+                                                                    *pixel.offset(6) as isize
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block = 0;
-                                                                } else if *p
-                                                                    .offset(
-                                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                } else if *p.offset(
+                                                                    *pixel.offset(15) as isize,
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -5032,50 +3062,28 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                    if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(10) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(11) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(
-                                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                if *p.offset(
+                                                                    *pixel.offset(13) as isize
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -5099,51 +3107,34 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
-                                            } else if (*p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                                < c_b
                                             {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                                if (*p.offset(*pixel.offset(7) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(9) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(10) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(
-                                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int) < c_b
+                                                                if (*p.offset(
+                                                                    *pixel.offset(11) as isize
+                                                                )
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -5170,45 +3161,22 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(10) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(11) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(12) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(13) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -5235,60 +3203,35 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                            } else if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                    if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
+                                        if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(9) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(10) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(11) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(
-                                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                if *p.offset(
+                                                                    *pixel.offset(12) as isize
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     if *p
-                                                                        .offset(
-                                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                        ) as core::ffi::c_int > cb
+                                                                        .offset(*pixel.offset(14)
+                                                                            as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block = 0;
                                                                     } else {
@@ -5312,15 +3255,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(13) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
                                             } else {
@@ -5329,45 +3267,27 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(10) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(11) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(12) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(13) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(
-                                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                if *p.offset(
+                                                                    *pixel.offset(14) as isize
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -5394,55 +3314,34 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(9) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(10) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(11) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(12) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(
-                                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                if *p.offset(
+                                                                    *pixel.offset(13) as isize
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     if *p
-                                                                        .offset(
-                                                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                        ) as core::ffi::c_int > cb
+                                                                        .offset(*pixel.offset(15)
+                                                                            as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block = 0;
                                                                     } else {
@@ -5466,15 +3365,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(14) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b
                                             {
                                                 current_block = 0;
                                             } else {
@@ -5483,36 +3377,18 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                                    } else if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
                                             current_block = 0;
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(15) as isize) as i32)
+                                            < c_b
                                         {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                                    } else if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -5520,50 +3396,28 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                } else if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(10) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(11) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(12) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(14) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(
-                                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                    ) as core::ffi::c_int > cb
+                                                                if *p.offset(
+                                                                    *pixel.offset(15) as isize
+                                                                )
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block = 0;
                                                                 } else {
@@ -5590,21 +3444,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                                } else if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -5615,56 +3457,29 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                            } else if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(13) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(14) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(
-                                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                            if *p.offset(*pixel.offset(6) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else if *p
-                                                                .offset(
-                                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int > cb
+                                                                .offset(*pixel.offset(15) as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -5691,56 +3506,29 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                            } else if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(10) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             if (*p
-                                                                .offset(
-                                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                                ) as core::ffi::c_int) < c_b
+                                                                .offset(*pixel.offset(11) as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block = 0;
                                                             } else {
@@ -5770,70 +3558,38 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if *p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                        } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(6) as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(5) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else if *p
-                                                            .offset(
-                                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                            .offset(*pixel.offset(14) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
                                                             current_block = 1;
                                                         }
-                                                    } else if *p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    } else if *p.offset(*pixel.offset(14) as isize)
+                                                        as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(
-                                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int > cb
+                                                        if *p.offset(*pixel.offset(15) as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -5860,56 +3616,25 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                        } else if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(10) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -5927,35 +3652,18 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(
-                                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                                            ) as core::ffi::c_int) < c_b
+                                                        if (*p.offset(*pixel.offset(10) as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block = 0;
                                                         } else {
@@ -5985,69 +3693,33 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if *p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                    } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(5) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(4) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
-                                                    } else if *p
-                                                        .offset(
-                                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    } else if *p.offset(*pixel.offset(13) as isize)
+                                                        as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
                                                         current_block = 1;
                                                     }
-                                                } else if *p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                } else if *p.offset(*pixel.offset(13) as isize)
+                                                    as i32
+                                                    > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(14) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -6056,20 +3728,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(13) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(14) as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(
-                                                            *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int > cb
+                                                    if *p.offset(*pixel.offset(15) as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -6096,55 +3761,22 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if (*p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                    } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -6159,30 +3791,14 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -6200,35 +3816,15 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(
-                                                            *pixel.offset(9 as core::ffi::c_int as isize) as isize,
-                                                        ) as core::ffi::c_int) < c_b
+                                                    if (*p.offset(*pixel.offset(9) as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block = 0;
                                                     } else {
@@ -6258,67 +3854,29 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if *p
-                    .offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                } else if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(3) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
-                                                } else if *p
-                                                    .offset(
-                                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                } else if *p.offset(*pixel.offset(12) as isize)
+                                                    as i32
+                                                    > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
                                                     current_block = 1;
                                                 }
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(12) as isize) as i32
+                                                > cb
                                             {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -6327,20 +3885,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(12) as isize) as i32 > cb
                                         {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                            if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(14) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -6352,25 +3900,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(
-                                                        *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int > cb
+                                    } else if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                                if *p.offset(*pixel.offset(15) as isize) as i32 > cb
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -6397,54 +3930,20 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                     } else {
                         current_block = 1;
                     }
-                } else if (*p
-                    .offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                } else if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                    if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -6456,25 +3955,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -6489,30 +3974,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                                } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -6530,35 +3997,13 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(
-                                                        *pixel.offset(8 as core::ffi::c_int as isize) as isize,
-                                                    ) as core::ffi::c_int) < c_b
+                            } else if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+                                                if (*p.offset(*pixel.offset(8) as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block = 0;
                                                 } else {
@@ -6588,65 +4033,26 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                 } else {
                     current_block = 1;
                 }
-            } else if *p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int > cb
-            {
-                if *p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+            } else if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(2) as isize) as i32 > cb {
                                                 current_block = 0;
-                                            } else if *p
-                                                .offset(
-                                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
+                                            } else if *p.offset(*pixel.offset(11) as isize) as i32
+                                                > cb
                                             {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
                                             }
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb
                                         {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6654,21 +4060,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                    } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6679,26 +4073,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                                } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6712,31 +4090,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(
-                                                    *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int > cb
-                                            {
+                            } else if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                            if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6762,52 +4120,19 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                 } else {
                     current_block = 1;
                 }
-            } else if (*p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int) < c_b
-            {
-                if (*p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+            } else if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                    if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(6) as isize) as i32)
+                                            < c_b
                                         {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6815,21 +4140,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
+                                    } else if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6840,26 +4153,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
+                                } else if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6873,31 +4170,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
+                            } else if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6914,36 +4191,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(6 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(
-                                                    *pixel.offset(7 as core::ffi::c_int as isize) as isize,
-                                                ) as core::ffi::c_int) < c_b
-                                            {
+                        } else if (*p.offset(*pixel.offset(2) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                                            if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
                                                 current_block = 0;
                                             } else {
                                                 current_block = 1;
@@ -6972,63 +4225,24 @@ unsafe extern "C-unwind" fn fast9_corner_score(
             } else {
                 current_block = 1;
             }
-        } else if *p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-            as core::ffi::c_int > cb
-        {
-            if *p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int > cb
-            {
-                if *p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(*pixel.offset(6 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(1 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+        } else if *p.offset(*pixel.offset(7) as isize) as i32 > cb {
+            if *p.offset(*pixel.offset(8) as isize) as i32 > cb {
+                if *p.offset(*pixel.offset(9) as isize) as i32 > cb {
+                    if *p.offset(*pixel.offset(6) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(5) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(4) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(3) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(2) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(1) as isize) as i32 > cb {
                                             current_block = 0;
-                                        } else if *p
-                                            .offset(
-                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
+                                        } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb
                                         {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if *p
-                                        .offset(
-                                            *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                                    } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7036,21 +4250,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if *p
-                                    .offset(
-                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                                } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7061,26 +4263,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if *p
-                                .offset(
-                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                            } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7094,31 +4280,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if *p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                        } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7135,35 +4301,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if *p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int > cb
-                        {
-                            if *p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int > cb
-                                        {
+                    } else if *p.offset(*pixel.offset(10) as isize) as i32 > cb {
+                        if *p.offset(*pixel.offset(11) as isize) as i32 > cb {
+                            if *p.offset(*pixel.offset(12) as isize) as i32 > cb {
+                                if *p.offset(*pixel.offset(13) as isize) as i32 > cb {
+                                    if *p.offset(*pixel.offset(14) as isize) as i32 > cb {
+                                        if *p.offset(*pixel.offset(15) as isize) as i32 > cb {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7189,63 +4332,25 @@ unsafe extern "C-unwind" fn fast9_corner_score(
             } else {
                 current_block = 1;
             }
-        } else if (*p.offset(*pixel.offset(7 as core::ffi::c_int as isize) as isize)
-            as core::ffi::c_int) < c_b
-        {
-            if (*p.offset(*pixel.offset(8 as core::ffi::c_int as isize) as isize)
-                as core::ffi::c_int) < c_b
-            {
-                if (*p.offset(*pixel.offset(9 as core::ffi::c_int as isize) as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(*pixel.offset(6 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(5 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(4 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(3 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(2 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(1 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+        } else if (*p.offset(*pixel.offset(7) as isize) as i32) < c_b {
+            if (*p.offset(*pixel.offset(8) as isize) as i32) < c_b {
+                if (*p.offset(*pixel.offset(9) as isize) as i32) < c_b {
+                    if (*p.offset(*pixel.offset(6) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(5) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(4) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(3) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(2) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(1) as isize) as i32) < c_b {
                                             current_block = 0;
-                                        } else if (*p
-                                            .offset(
-                                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(*pixel.offset(10) as isize) as i32)
+                                            < c_b
                                         {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
                                         }
-                                    } else if (*p
-                                        .offset(
-                                            *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                                    } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7253,21 +4358,9 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                     } else {
                                         current_block = 1;
                                     }
-                                } else if (*p
-                                    .offset(
-                                        *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                                } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7278,26 +4371,10 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                                 } else {
                                     current_block = 1;
                                 }
-                            } else if (*p
-                                .offset(
-                                    *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                            } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7311,31 +4388,11 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                             } else {
                                 current_block = 1;
                             }
-                        } else if (*p
-                            .offset(
-                                *pixel.offset(10 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                        } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7352,35 +4409,12 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                         } else {
                             current_block = 1;
                         }
-                    } else if (*p
-                        .offset(*pixel.offset(10 as core::ffi::c_int as isize) as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p
-                            .offset(
-                                *pixel.offset(11 as core::ffi::c_int as isize) as isize,
-                            ) as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(
-                                    *pixel.offset(12 as core::ffi::c_int as isize) as isize,
-                                ) as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(
-                                        *pixel.offset(13 as core::ffi::c_int as isize) as isize,
-                                    ) as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(
-                                            *pixel.offset(14 as core::ffi::c_int as isize) as isize,
-                                        ) as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(
-                                                *pixel.offset(15 as core::ffi::c_int as isize) as isize,
-                                            ) as core::ffi::c_int) < c_b
-                                        {
+                    } else if (*p.offset(*pixel.offset(10) as isize) as i32) < c_b {
+                        if (*p.offset(*pixel.offset(11) as isize) as i32) < c_b {
+                            if (*p.offset(*pixel.offset(12) as isize) as i32) < c_b {
+                                if (*p.offset(*pixel.offset(13) as isize) as i32) < c_b {
+                                    if (*p.offset(*pixel.offset(14) as isize) as i32) < c_b {
+                                        if (*p.offset(*pixel.offset(15) as isize) as i32) < c_b {
                                             current_block = 0;
                                         } else {
                                             current_block = 1;
@@ -7417,75 +4451,54 @@ unsafe extern "C-unwind" fn fast9_corner_score(
                 bmin = b;
             }
         }
-        if bmin == bmax - 1 as core::ffi::c_int || bmin == bmax {
+        if bmin == bmax - 1 || bmin == bmax {
             return bmin;
         }
-        b = (bmin + bmax) / 2 as core::ffi::c_int;
-    };
+        b = (bmin + bmax) / 2;
+    }
 }
-unsafe extern "C-unwind" fn make_offsets(
-    mut pixel: *mut core::ffi::c_int,
-    mut row_stride: core::ffi::c_int,
-) {
-    *pixel.offset(0 as core::ffi::c_int as isize) = 0 as core::ffi::c_int
-        + row_stride * 3 as core::ffi::c_int;
-    *pixel.offset(1 as core::ffi::c_int as isize) = 1 as core::ffi::c_int
-        + row_stride * 3 as core::ffi::c_int;
-    *pixel.offset(2 as core::ffi::c_int as isize) = 2 as core::ffi::c_int
-        + row_stride * 2 as core::ffi::c_int;
-    *pixel.offset(3 as core::ffi::c_int as isize) = 3 as core::ffi::c_int
-        + row_stride * 1 as core::ffi::c_int;
-    *pixel.offset(4 as core::ffi::c_int as isize) = 3 as core::ffi::c_int
-        + row_stride * 0 as core::ffi::c_int;
-    *pixel.offset(5 as core::ffi::c_int as isize) = 3 as core::ffi::c_int
-        + row_stride * -(1 as core::ffi::c_int);
-    *pixel.offset(6 as core::ffi::c_int as isize) = 2 as core::ffi::c_int
-        + row_stride * -(2 as core::ffi::c_int);
-    *pixel.offset(7 as core::ffi::c_int as isize) = 1 as core::ffi::c_int
-        + row_stride * -(3 as core::ffi::c_int);
-    *pixel.offset(8 as core::ffi::c_int as isize) = 0 as core::ffi::c_int
-        + row_stride * -(3 as core::ffi::c_int);
-    *pixel.offset(9 as core::ffi::c_int as isize) = -(1 as core::ffi::c_int)
-        + row_stride * -(3 as core::ffi::c_int);
-    *pixel.offset(10 as core::ffi::c_int as isize) = -(2 as core::ffi::c_int)
-        + row_stride * -(2 as core::ffi::c_int);
-    *pixel.offset(11 as core::ffi::c_int as isize) = -(3 as core::ffi::c_int)
-        + row_stride * -(1 as core::ffi::c_int);
-    *pixel.offset(12 as core::ffi::c_int as isize) = -(3 as core::ffi::c_int)
-        + row_stride * 0 as core::ffi::c_int;
-    *pixel.offset(13 as core::ffi::c_int as isize) = -(3 as core::ffi::c_int)
-        + row_stride * 1 as core::ffi::c_int;
-    *pixel.offset(14 as core::ffi::c_int as isize) = -(2 as core::ffi::c_int)
-        + row_stride * 2 as core::ffi::c_int;
-    *pixel.offset(15 as core::ffi::c_int as isize) = -(1 as core::ffi::c_int)
-        + row_stride * 3 as core::ffi::c_int;
+unsafe extern "C-unwind" fn make_offsets(pixel: *mut i32, row_stride: i32) {
+    *pixel.offset(0) = 0 + row_stride * 3;
+    *pixel.offset(1) = 1 + row_stride * 3;
+    *pixel.offset(2) = 2 + row_stride * 2;
+    *pixel.offset(3) = 3 + row_stride * 1;
+    *pixel.offset(4) = 3 + row_stride * 0;
+    *pixel.offset(5) = 3 + row_stride * -1;
+    *pixel.offset(6) = 2 + row_stride * -2;
+    *pixel.offset(7) = 1 + row_stride * -3;
+    *pixel.offset(8) = 0 + row_stride * -3;
+    *pixel.offset(9) = -1 + row_stride * -3;
+    *pixel.offset(10) = -2 + row_stride * -2;
+    *pixel.offset(11) = -3 + row_stride * -1;
+    *pixel.offset(12) = -3 + row_stride * 0;
+    *pixel.offset(13) = -3 + row_stride * 1;
+    *pixel.offset(14) = -2 + row_stride * 2;
+    *pixel.offset(15) = -1 + row_stride * 3;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fast9_score")]
 pub unsafe extern "C-unwind" fn aom_fast9_score(
-    mut i: *const byte,
-    mut stride: core::ffi::c_int,
-    mut corners: *const xy,
-    mut num_corners: core::ffi::c_int,
-    mut b: core::ffi::c_int,
-) -> *mut core::ffi::c_int {
-    let mut scores: *mut core::ffi::c_int = malloc(
-        (::core::mem::size_of::<core::ffi::c_int>() as size_t)
-            .wrapping_mul(num_corners as size_t),
-    ) as *mut core::ffi::c_int;
-    let mut n: core::ffi::c_int = 0;
-    let mut pixel: [core::ffi::c_int; 16] = [0; 16];
+    i: *const byte,
+    stride: i32,
+    corners: *const xy,
+    num_corners: i32,
+    b: i32,
+) -> *mut i32 {
+    let scores: *mut i32 =
+        malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(num_corners as usize))
+            as *mut i32;
+    let mut n: i32 = 0;
+    let mut pixel: [i32; 16] = [0; 16];
     if scores.is_null() {
-        return 0 as *mut core::ffi::c_int;
+        return 0 as *mut i32;
     }
     make_offsets(pixel.as_mut_ptr(), stride);
-    n = 0 as core::ffi::c_int;
+    n = 0;
     while n < num_corners {
         *scores.offset(n as isize) = fast9_corner_score(
-            i
-                .offset(((*corners.offset(n as isize)).y * stride) as isize)
+            i.offset(((*corners.offset(n as isize)).y * stride) as isize)
                 .offset((*corners.offset(n as isize)).x as isize),
-            pixel.as_mut_ptr() as *const core::ffi::c_int,
+            pixel.as_mut_ptr() as *const i32,
             b,
         );
         n += 1;
@@ -7495,117 +4508,79 @@ pub unsafe extern "C-unwind" fn aom_fast9_score(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_fast9_detect")]
 pub unsafe extern "C-unwind" fn aom_fast9_detect(
-    mut im: *const byte,
-    mut xsize: core::ffi::c_int,
-    mut ysize: core::ffi::c_int,
-    mut stride: core::ffi::c_int,
-    mut b: core::ffi::c_int,
-    mut ret_num_corners: *mut core::ffi::c_int,
+    im: *const byte,
+    xsize: i32,
+    ysize: i32,
+    stride: i32,
+    b: i32,
+    ret_num_corners: *mut i32,
 ) -> *mut xy {
-    let mut num_corners: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut num_corners: i32 = 0;
     let mut ret_corners: *mut xy = 0 as *mut xy;
-    let mut rsize: core::ffi::c_int = 512 as core::ffi::c_int;
-    let mut pixel: [core::ffi::c_int; 16] = [0; 16];
-    let mut x: core::ffi::c_int = 0;
-    let mut y: core::ffi::c_int = 0;
-    ret_corners = malloc(
-        (::core::mem::size_of::<xy>() as size_t).wrapping_mul(rsize as size_t),
-    ) as *mut xy;
+    let mut rsize: i32 = 512;
+    let mut pixel: [i32; 16] = [0; 16];
+    let mut x: i32 = 0;
+    let mut y: i32 = 0;
+    ret_corners =
+        malloc((::core::mem::size_of::<xy>() as usize).wrapping_mul(rsize as usize)) as *mut xy;
     if ret_corners.is_null() {
         return 0 as *mut xy;
     }
     make_offsets(pixel.as_mut_ptr(), stride);
-    y = 3 as core::ffi::c_int;
-    while y < ysize - 3 as core::ffi::c_int {
+    y = 3;
+    while y < ysize - 3 {
         let mut current_block_218: u64;
-        x = 3 as core::ffi::c_int;
-        while x < xsize - 3 as core::ffi::c_int {
-            let mut p: *const byte = im.offset((y * stride) as isize).offset(x as isize);
-            let mut cb: core::ffi::c_int = *p as core::ffi::c_int + b;
-            let mut c_b: core::ffi::c_int = *p as core::ffi::c_int - b;
-            if *p.offset(pixel[0 as core::ffi::c_int as usize] as isize)
-                as core::ffi::c_int > cb
-            {
-                if *p.offset(pixel[1 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+        x = 3;
+        while x < xsize - 3 {
+            let p: *const byte = im.offset((y * stride) as isize).offset(x as isize);
+            let cb: i32 = *p as i32 + b;
+            let c_b: i32 = *p as i32 - b;
+            if *p.offset(pixel[0] as isize) as i32 > cb {
+                if *p.offset(pixel[1] as isize) as i32 > cb {
+                    if *p.offset(pixel[2] as isize) as i32 > cb {
+                        if *p.offset(pixel[3] as isize) as i32 > cb {
+                            if *p.offset(pixel[4] as isize) as i32 > cb {
+                                if *p.offset(pixel[5] as isize) as i32 > cb {
+                                    if *p.offset(pixel[6] as isize) as i32 > cb {
+                                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                                            if *p.offset(pixel[8] as isize) as i32 > cb {
                                                 current_block_218 = 2;
-                                            } else if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                            } else if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                        } else if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                if *p.offset(pixel[15] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[10] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[11] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[12] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                        .offset(pixel[13] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
-                                                                        if (*p
-                                                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                            as core::ffi::c_int) < c_b
+                                                                        if (*p.offset(
+                                                                            pixel[15] as isize,
+                                                                        )
+                                                                            as i32)
+                                                                            < c_b
                                                                         {
                                                                             current_block_218 = 2;
                                                                         } else {
@@ -7632,14 +4607,8 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                        } else if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -7647,57 +4616,38 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if *p
-                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                    } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                        if *p.offset(pixel[15] as isize) as i32 > cb {
+                                            if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                if *p.offset(pixel[14] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[10] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[11] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                        .offset(pixel[12] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
-                                                                        if (*p
-                                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                            as core::ffi::c_int) < c_b
+                                                                        if (*p.offset(
+                                                                            pixel[14] as isize,
+                                                                        )
+                                                                            as i32)
+                                                                            < c_b
                                                                         {
                                                                             current_block_218 = 2;
                                                                         } else {
@@ -7724,37 +4674,26 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[10] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[11] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[12] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[13] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                        .offset(pixel[14] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -7781,18 +4720,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                    } else if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -7800,41 +4730,27 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[10] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[11] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[12] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[14] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                        .offset(pixel[15] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -7864,47 +4780,26 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if *p
-                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                    if *p.offset(pixel[14] as isize) as i32 > cb {
+                                        if *p.offset(pixel[12] as isize) as i32 > cb {
+                                            if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                if *p.offset(pixel[15] as isize) as i32 > cb {
                                                     current_block_218 = 2;
-                                                } else if *p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[9] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[10] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
-                                                                    if *p
-                                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                    if *p.offset(pixel[11] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -7928,37 +4823,25 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[10] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[11] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                        .offset(pixel[13] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -7985,46 +4868,32 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[10] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[11] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[12] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[13] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
-                                                                    if (*p
-                                                                        .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                    if (*p.offset(pixel[6] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else if (*p
-                                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                        .offset(pixel[15] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -8051,37 +4920,22 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[10] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[11] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[12] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[13] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -8108,43 +4962,22 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                } else if *p.offset(pixel[12] as isize) as i32 > cb {
+                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
-                                            } else if *p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                            } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[10] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[11] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -8171,46 +5004,29 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                } else if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[11] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[13] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[14] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[6] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else if (*p
-                                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                    .offset(pixel[15] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -8240,47 +5056,23 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if *p
-                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                            } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                if *p.offset(pixel[13] as isize) as i32 > cb {
+                                    if *p.offset(pixel[11] as isize) as i32 > cb {
+                                        if *p.offset(pixel[12] as isize) as i32 > cb {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                if *p.offset(pixel[15] as isize) as i32 > cb {
                                                     current_block_218 = 2;
-                                                } else if *p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[9] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[10] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -8298,25 +5090,17 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                            } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[9] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[10] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -8340,37 +5124,21 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[10] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[12] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -8397,58 +5165,40 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                } else if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[11] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[12] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[6] as isize) as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[5] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else if (*p
-                                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                    .offset(pixel[14] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
                                                                     current_block_218 = 3;
                                                                 }
-                                                            } else if (*p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            } else if (*p.offset(pixel[14] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[15] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -8475,37 +5225,19 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[10] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[11] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[12] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8532,43 +5264,19 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if *p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                            } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
-                                            } else if *p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                            } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[10] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8586,25 +5294,14 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                        } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[10] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8631,58 +5328,36 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                            } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[13] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[6] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[5] as isize) as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
-                                                            } else if (*p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            } else if (*p.offset(pixel[14] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
                                                                 current_block_218 = 3;
                                                             }
-                                                        } else if (*p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        } else if (*p.offset(pixel[14] as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[15] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8712,46 +5387,20 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if (*p
-                            .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if *p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                        } else if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                            if *p.offset(pixel[10] as isize) as i32 > cb {
+                                if *p.offset(pixel[11] as isize) as i32 > cb {
+                                    if *p.offset(pixel[12] as isize) as i32 > cb {
+                                        if *p.offset(pixel[13] as isize) as i32 > cb {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                if *p.offset(pixel[15] as isize) as i32 > cb {
                                                     current_block_218 = 2;
-                                                } else if *p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[9] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8766,21 +5415,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                            } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[9] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8798,24 +5439,14 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                        } else if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[9] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8842,46 +5473,24 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                            } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[4] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
-                                                        } else if (*p
-                                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        } else if (*p.offset(pixel[12] as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[13] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8890,17 +5499,15 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                         } else {
                                                             current_block_218 = 3;
                                                         }
-                                                    } else if (*p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    } else if (*p.offset(pixel[12] as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[13] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[14] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8912,21 +5519,17 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if (*p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[12] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[13] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[14] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[15] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -8956,42 +5559,17 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if *p
-                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                        } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                            if *p.offset(pixel[11] as isize) as i32 > cb {
+                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
-                                            } else if *p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                            } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9006,21 +5584,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                        } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9038,24 +5606,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                    } else if *p.offset(pixel[4] as isize) as i32 > cb {
+                                        if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9082,57 +5638,31 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if (*p
-                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                        } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[4] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
-                                                        } else if (*p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        } else if (*p.offset(pixel[13] as isize)
+                                                            as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
                                                             current_block_218 = 3;
                                                         }
-                                                    } else if (*p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    } else if (*p.offset(pixel[13] as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[14] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9141,17 +5671,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if (*p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[13] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[14] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[15] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9181,45 +5707,18 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if (*p.offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                    } else if (*p.offset(pixel[2] as isize) as i32) < c_b {
+                        if *p.offset(pixel[9] as isize) as i32 > cb {
+                            if *p.offset(pixel[10] as isize) as i32 > cb {
+                                if *p.offset(pixel[11] as isize) as i32 > cb {
+                                    if *p.offset(pixel[12] as isize) as i32 > cb {
+                                        if *p.offset(pixel[13] as isize) as i32 > cb {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                if *p.offset(pixel[15] as isize) as i32 > cb {
                                                     current_block_218 = 2;
-                                                } else if *p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9231,18 +5730,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                            } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9257,21 +5748,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                        } else if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9289,24 +5770,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                    } else if *p.offset(pixel[3] as isize) as i32 > cb {
+                                        if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[8] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9333,45 +5802,20 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if (*p
-                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                        } else if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[3] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
-                                                    } else if (*p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    } else if (*p.offset(pixel[11] as isize) as i32)
+                                                        < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[12] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9380,17 +5824,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if (*p
-                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[11] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[12] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[13] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9402,21 +5842,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[13] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[14] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9431,25 +5862,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[14] as isize) as i32) < c_b
                                                     {
-                                                        if (*p
-                                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                        if (*p.offset(pixel[15] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -9479,42 +5898,17 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                    } else if *p.offset(pixel[9] as isize) as i32 > cb {
+                        if *p.offset(pixel[10] as isize) as i32 > cb {
+                            if *p.offset(pixel[11] as isize) as i32 > cb {
+                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
-                                            } else if *p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                            } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9525,19 +5919,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                        } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9551,22 +5936,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                    } else if *p.offset(pixel[4] as isize) as i32 > cb {
+                                        if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9583,25 +5957,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                } else if *p.offset(pixel[3] as isize) as i32 > cb {
+                                    if *p.offset(pixel[4] as isize) as i32 > cb {
+                                        if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9627,55 +5988,27 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if (*p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                    } else if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                        if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[3] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
-                                                    } else if (*p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    } else if (*p.offset(pixel[12] as isize) as i32)
+                                                        < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if (*p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[12] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[13] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -9684,17 +6017,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[14] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -9706,21 +6031,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[15] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -9750,46 +6064,18 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                     } else {
                         current_block_218 = 3;
                     }
-                } else if (*p.offset(pixel[1 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                } else if (*p.offset(pixel[1] as isize) as i32) < c_b {
+                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                        if *p.offset(pixel[9] as isize) as i32 > cb {
+                            if *p.offset(pixel[10] as isize) as i32 > cb {
+                                if *p.offset(pixel[11] as isize) as i32 > cb {
+                                    if *p.offset(pixel[12] as isize) as i32 > cb {
+                                        if *p.offset(pixel[13] as isize) as i32 > cb {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                if *p.offset(pixel[15] as isize) as i32 > cb {
                                                     current_block_218 = 2;
-                                                } else if *p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                                } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9797,16 +6083,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                            } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9817,19 +6096,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                        } else if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9843,22 +6113,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                    } else if *p.offset(pixel[3] as isize) as i32 > cb {
+                                        if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9875,25 +6134,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                } else if *p.offset(pixel[2] as isize) as i32 > cb {
+                                    if *p.offset(pixel[3] as isize) as i32 > cb {
+                                        if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[7] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -9919,43 +6165,19 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if (*p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                    } else if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                        if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[2] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
-                                                } else if (*p
-                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[10] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[11] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -9964,17 +6186,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[12] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -9986,21 +6200,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[13] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -10015,25 +6218,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[14] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -10051,29 +6240,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
+                                } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[15] as isize) as i32) < c_b
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
@@ -10103,42 +6275,17 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                     } else {
                         current_block_218 = 3;
                     }
-                } else if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                } else if *p.offset(pixel[8] as isize) as i32 > cb {
+                    if *p.offset(pixel[9] as isize) as i32 > cb {
+                        if *p.offset(pixel[10] as isize) as i32 > cb {
+                            if *p.offset(pixel[11] as isize) as i32 > cb {
+                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
-                                            } else if *p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                            } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10146,16 +6293,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                        } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10166,19 +6306,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                    } else if *p.offset(pixel[4] as isize) as i32 > cb {
+                                        if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10192,22 +6323,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                } else if *p.offset(pixel[3] as isize) as i32 > cb {
+                                    if *p.offset(pixel[4] as isize) as i32 > cb {
+                                        if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10224,25 +6344,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if *p
-                                .offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                            } else if *p.offset(pixel[2] as isize) as i32 > cb {
+                                if *p.offset(pixel[3] as isize) as i32 > cb {
+                                    if *p.offset(pixel[4] as isize) as i32 > cb {
+                                        if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10268,56 +6375,25 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                     } else {
                         current_block_218 = 3;
                     }
-                } else if (*p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                } else if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                        if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[2] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
-                                                } else if (*p
-                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[11] as isize) as i32)
+                                                    < c_b
                                                 {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                            } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10325,18 +6401,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                        } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[13] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10347,22 +6414,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                    } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[14] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10376,26 +6431,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -10424,45 +6464,20 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                 } else {
                     current_block_218 = 3;
                 }
-            } else if (*p.offset(pixel[0 as core::ffi::c_int as usize] as isize)
-                as core::ffi::c_int) < c_b
-            {
-                if *p.offset(pixel[1 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+            } else if (*p.offset(pixel[0] as isize) as i32) < c_b {
+                if *p.offset(pixel[1] as isize) as i32 > cb {
+                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                            if *p.offset(pixel[9] as isize) as i32 > cb {
+                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                    if *p.offset(pixel[5] as isize) as i32 > cb {
+                                        if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[3] as isize) as i32 > cb {
+                                                if *p.offset(pixel[2] as isize) as i32 > cb {
                                                     current_block_218 = 2;
-                                                } else if *p
-                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[10] as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                                    if *p.offset(pixel[11] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10470,18 +6485,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                            } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                if *p.offset(pixel[11] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[12] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10492,22 +6498,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                        } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                            if *p.offset(pixel[11] as isize) as i32 > cb {
+                                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[13] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10521,26 +6515,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                    } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                        if *p.offset(pixel[11] as isize) as i32 > cb {
+                                            if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[14] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10557,30 +6536,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                    if *p.offset(pixel[11] as isize) as i32 > cb {
+                                        if *p.offset(pixel[12] as isize) as i32 > cb {
+                                            if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[15] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10606,45 +6567,19 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if (*p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                    } else if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                        if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
-                                                } else if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[6] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10652,18 +6587,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                            } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10674,22 +6600,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                        } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10703,26 +6617,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                    } else if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10739,30 +6638,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                } else if (*p.offset(pixel[2] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -10791,45 +6672,21 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                     } else {
                         current_block_218 = 3;
                     }
-                } else if (*p.offset(pixel[1 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if *p.offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                } else if (*p.offset(pixel[1] as isize) as i32) < c_b {
+                    if *p.offset(pixel[2] as isize) as i32 > cb {
+                        if *p.offset(pixel[9] as isize) as i32 > cb {
+                            if *p.offset(pixel[7] as isize) as i32 > cb {
+                                if *p.offset(pixel[8] as isize) as i32 > cb {
+                                    if *p.offset(pixel[10] as isize) as i32 > cb {
+                                        if *p.offset(pixel[6] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[4] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[3] as isize) as i32 > cb {
                                                         current_block_218 = 2;
-                                                    } else if *p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
+                                                    } else if *p.offset(pixel[11] as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                        if *p.offset(pixel[12] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -10838,17 +6695,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if *p
-                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[11] as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                    if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[13] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -10860,21 +6710,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                            } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[14] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -10889,25 +6728,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                        } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                            if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[15] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -10934,46 +6759,20 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if (*p
-                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                        } else if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
-                                                } else if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[6] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -10985,21 +6784,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -11014,25 +6803,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -11050,29 +6826,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -11102,45 +6862,24 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if (*p.offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                    } else if (*p.offset(pixel[2] as isize) as i32) < c_b {
+                        if *p.offset(pixel[3] as isize) as i32 > cb {
+                            if *p.offset(pixel[10] as isize) as i32 > cb {
+                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                        if *p.offset(pixel[9] as isize) as i32 > cb {
+                                            if *p.offset(pixel[11] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[4] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
-                                                        } else if *p
-                                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                        } else if *p.offset(pixel[12] as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[13] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -11149,17 +6888,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                         } else {
                                                             current_block_218 = 3;
                                                         }
-                                                    } else if *p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
+                                                    } else if *p.offset(pixel[12] as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                        if *p.offset(pixel[13] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[14] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -11171,21 +6906,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if *p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[12] as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[14] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[15] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -11212,46 +6939,22 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                            } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
-                                                } else if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[6] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[9] as isize) as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -11266,25 +6969,14 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[9] as isize) as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -11302,29 +6994,15 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[9] as isize) as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -11354,60 +7032,40 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if (*p
-                            .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                        } else if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                            if *p.offset(pixel[4] as isize) as i32 > cb {
+                                if *p.offset(pixel[13] as isize) as i32 > cb {
+                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                        if *p.offset(pixel[8] as isize) as i32 > cb {
+                                            if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[11] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[12] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[6] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[5] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else if *p
-                                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                    .offset(pixel[14] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
                                                                     current_block_218 = 3;
                                                                 }
-                                                            } else if *p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            } else if *p.offset(pixel[14] as isize)
+                                                                as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[15] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -11434,36 +7092,20 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if *p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                } else if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                    if *p.offset(pixel[11] as isize) as i32 > cb {
+                                        if *p.offset(pixel[5] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[10] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[12] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -11487,42 +7129,24 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                    } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
-                                                } else if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[6] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[9] as isize) as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[10] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -11540,29 +7164,18 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[9] as isize) as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[10] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -11589,33 +7202,16 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                } else if *p.offset(pixel[5] as isize) as i32 > cb {
+                                    if *p.offset(pixel[6] as isize) as i32 > cb {
+                                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                                            if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[11] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[12] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -11642,49 +7238,31 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                            } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                if *p.offset(pixel[5] as isize) as i32 > cb {
+                                    if *p.offset(pixel[14] as isize) as i32 > cb {
+                                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                                            if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[11] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[12] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[13] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
-                                                                    if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                    if *p.offset(pixel[6] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else if *p
-                                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                        .offset(pixel[15] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -11711,37 +7289,23 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if *p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                    } else if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                        if *p.offset(pixel[12] as isize) as i32 > cb {
+                                            if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[10] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[11] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
-                                                                    if *p
-                                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                    if *p.offset(pixel[13] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -11765,42 +7329,28 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                        } else if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
-                                                } else if (*p
-                                                    .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
+                                                } else if (*p.offset(pixel[6] as isize) as i32)
+                                                    < c_b
                                                 {
-                                                    if (*p
-                                                        .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                                    if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[8] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[9] as isize) as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[10] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     if (*p
-                                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int) < c_b
+                                                                        .offset(pixel[11] as isize)
+                                                                        as i32)
+                                                                        < c_b
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -11827,34 +7377,19 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                    } else if *p.offset(pixel[6] as isize) as i32 > cb {
+                                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                                            if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[11] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[12] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[13] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -11881,45 +7416,30 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if (*p
-                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if *p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                    if *p.offset(pixel[6] as isize) as i32 > cb {
+                                        if (*p.offset(pixel[15] as isize) as i32) < c_b {
+                                            if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[9] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[10] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[11] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
-                                                                    if *p
-                                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                    if *p.offset(pixel[12] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
-                                                                        if *p
-                                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                            as core::ffi::c_int > cb
+                                                                        if *p.offset(
+                                                                            pixel[14] as isize,
+                                                                        )
+                                                                            as i32
+                                                                            > cb
                                                                         {
                                                                             current_block_218 = 2;
                                                                         } else {
@@ -11943,14 +7463,8 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                            } else if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[14] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -11958,35 +7472,22 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                        } else if *p.offset(pixel[7] as isize) as i32 > cb {
+                                            if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[11] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[12] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[13] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
-                                                                    if *p
-                                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                    if *p.offset(pixel[14] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -12013,42 +7514,29 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                    } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[10] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[11] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[12] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
-                                                                    if *p
-                                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                    if *p.offset(pixel[13] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
-                                                                        if *p
-                                                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                            as core::ffi::c_int > cb
+                                                                        if *p.offset(
+                                                                            pixel[15] as isize,
+                                                                        )
+                                                                            as i32
+                                                                            > cb
                                                                         {
                                                                             current_block_218 = 2;
                                                                         } else {
@@ -12072,14 +7560,8 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                            } else if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -12087,31 +7569,16 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                        } else if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[8] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
-                                            } else if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                            } else if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                        } else if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -12119,38 +7586,23 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                    } else if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                                            if *p.offset(pixel[8] as isize) as i32 > cb {
+                                                if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[11] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[12] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p
-                                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[14] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
-                                                                    if *p
-                                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                        as core::ffi::c_int > cb
+                                                                    if *p.offset(pixel[15] as isize)
+                                                                        as i32
+                                                                        > cb
                                                                     {
                                                                         current_block_218 = 2;
                                                                     } else {
@@ -12177,18 +7629,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                    } else if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -12199,42 +7642,26 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                } else if *p.offset(pixel[12] as isize) as i32 > cb {
+                                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                                        if *p.offset(pixel[8] as isize) as i32 > cb {
+                                            if *p.offset(pixel[9] as isize) as i32 > cb {
+                                                if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[11] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[13] as isize) as i32 > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[14] as isize) as i32
+                                                                > cb
                                                             {
-                                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                if *p.offset(pixel[6] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else if *p
-                                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int > cb
+                                                                    .offset(pixel[15] as isize)
+                                                                    as i32
+                                                                    > cb
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -12261,46 +7688,24 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                } else if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
-                                            } else if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[10] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
-                                                                if (*p
-                                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                                    as core::ffi::c_int) < c_b
+                                                                if (*p.offset(pixel[11] as isize)
+                                                                    as i32)
+                                                                    < c_b
                                                                 {
                                                                     current_block_218 = 2;
                                                                 } else {
@@ -12330,53 +7735,33 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if *p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                            } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                if *p.offset(pixel[7] as isize) as i32 > cb {
+                                    if *p.offset(pixel[8] as isize) as i32 > cb {
+                                        if *p.offset(pixel[9] as isize) as i32 > cb {
+                                            if *p.offset(pixel[10] as isize) as i32 > cb {
+                                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[6] as isize) as i32 > cb
                                                         {
-                                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[5] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
-                                                            } else if *p
-                                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            } else if *p.offset(pixel[14] as isize)
+                                                                as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
                                                                 current_block_218 = 3;
                                                             }
-                                                        } else if *p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                        } else if *p.offset(pixel[14] as isize)
+                                                            as i32
+                                                            > cb
                                                         {
-                                                            if *p
-                                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int > cb
+                                                            if *p.offset(pixel[15] as isize) as i32
+                                                                > cb
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -12403,46 +7788,21 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                            } else if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
-                                            } else if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[10] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -12460,29 +7820,16 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
-                                                            if (*p
-                                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                                as core::ffi::c_int) < c_b
+                                                            if (*p.offset(pixel[10] as isize)
+                                                                as i32)
+                                                                < c_b
                                                             {
                                                                 current_block_218 = 2;
                                                             } else {
@@ -12512,52 +7859,29 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if *p
-                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                        } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                            if *p.offset(pixel[7] as isize) as i32 > cb {
+                                if *p.offset(pixel[8] as isize) as i32 > cb {
+                                    if *p.offset(pixel[9] as isize) as i32 > cb {
+                                        if *p.offset(pixel[11] as isize) as i32 > cb {
+                                            if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[4] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
-                                                        } else if *p
-                                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                        } else if *p.offset(pixel[13] as isize)
+                                                            as i32
+                                                            > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
                                                             current_block_218 = 3;
                                                         }
-                                                    } else if *p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
+                                                    } else if *p.offset(pixel[13] as isize) as i32
+                                                        > cb
                                                     {
-                                                        if *p
-                                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                        if *p.offset(pixel[14] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -12566,17 +7890,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if *p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[13] as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
-                                                        if *p
-                                                            .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int > cb
+                                                    if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                        if *p.offset(pixel[15] as isize) as i32 > cb
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -12603,46 +7920,18 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if (*p
-                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                        } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
-                                            } else if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                            } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -12657,25 +7946,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                        } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -12693,29 +7969,13 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
-                                                        if (*p
-                                                            .offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                                                            as core::ffi::c_int) < c_b
+                                    } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                                                        if (*p.offset(pixel[9] as isize) as i32)
+                                                            < c_b
                                                         {
                                                             current_block_218 = 2;
                                                         } else {
@@ -12745,52 +8005,26 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                    } else if *p.offset(pixel[9] as isize) as i32 > cb {
+                        if *p.offset(pixel[7] as isize) as i32 > cb {
+                            if *p.offset(pixel[8] as isize) as i32 > cb {
+                                if *p.offset(pixel[10] as isize) as i32 > cb {
+                                    if *p.offset(pixel[11] as isize) as i32 > cb {
+                                        if *p.offset(pixel[6] as isize) as i32 > cb {
+                                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                                if *p.offset(pixel[4] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[3] as isize) as i32 > cb {
                                                         current_block_218 = 2;
-                                                    } else if *p
-                                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
+                                                    } else if *p.offset(pixel[12] as isize) as i32
+                                                        > cb
                                                     {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
                                                     }
-                                                } else if *p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[12] as isize) as i32 > cb
                                                 {
-                                                    if *p
-                                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                                    if *p.offset(pixel[13] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -12798,18 +8032,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                            } else if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[14] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -12820,22 +8045,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
-                                                    if *p
-                                                        .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int > cb
-                                                    {
+                                        } else if *p.offset(pixel[12] as isize) as i32 > cb {
+                                            if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                    if *p.offset(pixel[15] as isize) as i32 > cb {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -12861,45 +8074,17 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                         } else {
                             current_block_218 = 3;
                         }
-                    } else if (*p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                    } else if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                        if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
-                                            } else if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                            } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -12910,22 +8095,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                        } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -12939,26 +8112,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                    } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -12975,30 +8133,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
-                                                    if (*p
-                                                        .offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                                                        as core::ffi::c_int) < c_b
-                                                    {
+                                } else if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                                                    if (*p.offset(pixel[8] as isize) as i32) < c_b {
                                                         current_block_218 = 2;
                                                     } else {
                                                         current_block_218 = 3;
@@ -13027,50 +8167,24 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                     } else {
                         current_block_218 = 3;
                     }
-                } else if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p.offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                } else if *p.offset(pixel[8] as isize) as i32 > cb {
+                    if *p.offset(pixel[7] as isize) as i32 > cb {
+                        if *p.offset(pixel[9] as isize) as i32 > cb {
+                            if *p.offset(pixel[10] as isize) as i32 > cb {
+                                if *p.offset(pixel[6] as isize) as i32 > cb {
+                                    if *p.offset(pixel[5] as isize) as i32 > cb {
+                                        if *p.offset(pixel[4] as isize) as i32 > cb {
+                                            if *p.offset(pixel[3] as isize) as i32 > cb {
+                                                if *p.offset(pixel[2] as isize) as i32 > cb {
                                                     current_block_218 = 2;
-                                                } else if *p
-                                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
+                                                } else if *p.offset(pixel[11] as isize) as i32 > cb
                                                 {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
                                                 }
-                                            } else if *p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                            } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                                if *p.offset(pixel[12] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13078,18 +8192,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                        } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                            if *p.offset(pixel[12] as isize) as i32 > cb {
+                                                if *p.offset(pixel[13] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13100,22 +8205,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                    } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                        if *p.offset(pixel[12] as isize) as i32 > cb {
+                                            if *p.offset(pixel[13] as isize) as i32 > cb {
+                                                if *p.offset(pixel[14] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13129,26 +8222,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
-                                                if *p
-                                                    .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int > cb
-                                                {
+                                } else if *p.offset(pixel[11] as isize) as i32 > cb {
+                                    if *p.offset(pixel[12] as isize) as i32 > cb {
+                                        if *p.offset(pixel[13] as isize) as i32 > cb {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
+                                                if *p.offset(pixel[15] as isize) as i32 > cb {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13174,44 +8252,17 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                     } else {
                         current_block_218 = 3;
                     }
-                } else if (*p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p.offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                } else if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                    if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                        if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
-                                            } else if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                            } else if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13219,18 +8270,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                        } else if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13241,22 +8283,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                    } else if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13270,26 +8300,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                                } else if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13306,30 +8321,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
-                                                if (*p
-                                                    .offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                                                    as core::ffi::c_int) < c_b
-                                                {
+                            } else if (*p.offset(pixel[2] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                                                if (*p.offset(pixel[7] as isize) as i32) < c_b {
                                                     current_block_218 = 2;
                                                 } else {
                                                     current_block_218 = 3;
@@ -13358,50 +8355,23 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                 } else {
                     current_block_218 = 3;
                 }
-            } else if *p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                as core::ffi::c_int > cb
-            {
-                if *p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int > cb
-                {
-                    if *p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int > cb
-                    {
-                        if *p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p.offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p.offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p.offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p.offset(pixel[1 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+            } else if *p.offset(pixel[7] as isize) as i32 > cb {
+                if *p.offset(pixel[8] as isize) as i32 > cb {
+                    if *p.offset(pixel[9] as isize) as i32 > cb {
+                        if *p.offset(pixel[6] as isize) as i32 > cb {
+                            if *p.offset(pixel[5] as isize) as i32 > cb {
+                                if *p.offset(pixel[4] as isize) as i32 > cb {
+                                    if *p.offset(pixel[3] as isize) as i32 > cb {
+                                        if *p.offset(pixel[2] as isize) as i32 > cb {
+                                            if *p.offset(pixel[1] as isize) as i32 > cb {
                                                 current_block_218 = 2;
-                                            } else if *p
-                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                            } else if *p.offset(pixel[10] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if *p
-                                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                        } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                            if *p.offset(pixel[11] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13409,18 +8379,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if *p
-                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                    } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                        if *p.offset(pixel[11] as isize) as i32 > cb {
+                                            if *p.offset(pixel[12] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13431,22 +8392,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if *p
-                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                                } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                    if *p.offset(pixel[11] as isize) as i32 > cb {
+                                        if *p.offset(pixel[12] as isize) as i32 > cb {
+                                            if *p.offset(pixel[13] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13460,26 +8409,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if *p
-                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                            } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                                if *p.offset(pixel[11] as isize) as i32 > cb {
+                                    if *p.offset(pixel[12] as isize) as i32 > cb {
+                                        if *p.offset(pixel[13] as isize) as i32 > cb {
+                                            if *p.offset(pixel[14] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13496,29 +8430,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if *p
-                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int > cb
-                        {
-                            if *p.offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int > cb
-                            {
-                                if *p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int > cb
-                                {
-                                    if *p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int > cb
-                                    {
-                                        if *p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int > cb
-                                        {
-                                            if *p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int > cb
-                                            {
+                        } else if *p.offset(pixel[10] as isize) as i32 > cb {
+                            if *p.offset(pixel[11] as isize) as i32 > cb {
+                                if *p.offset(pixel[12] as isize) as i32 > cb {
+                                    if *p.offset(pixel[13] as isize) as i32 > cb {
+                                        if *p.offset(pixel[14] as isize) as i32 > cb {
+                                            if *p.offset(pixel[15] as isize) as i32 > cb {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13544,54 +8461,23 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                 } else {
                     current_block_218 = 3;
                 }
-            } else if (*p.offset(pixel[7 as core::ffi::c_int as usize] as isize)
-                as core::ffi::c_int) < c_b
-            {
-                if (*p.offset(pixel[8 as core::ffi::c_int as usize] as isize)
-                    as core::ffi::c_int) < c_b
-                {
-                    if (*p.offset(pixel[9 as core::ffi::c_int as usize] as isize)
-                        as core::ffi::c_int) < c_b
-                    {
-                        if (*p.offset(pixel[6 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p.offset(pixel[5 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[4 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[3 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[2 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[1 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+            } else if (*p.offset(pixel[7] as isize) as i32) < c_b {
+                if (*p.offset(pixel[8] as isize) as i32) < c_b {
+                    if (*p.offset(pixel[9] as isize) as i32) < c_b {
+                        if (*p.offset(pixel[6] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[5] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[4] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[3] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[2] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[1] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
-                                            } else if (*p
-                                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                            } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
                                             }
-                                        } else if (*p
-                                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                        } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[11] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13599,18 +8485,9 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                         } else {
                                             current_block_218 = 3;
                                         }
-                                    } else if (*p
-                                        .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                    } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[12] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13621,22 +8498,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                     } else {
                                         current_block_218 = 3;
                                     }
-                                } else if (*p
-                                    .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                                } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[13] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13650,26 +8515,11 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                                 } else {
                                     current_block_218 = 3;
                                 }
-                            } else if (*p
-                                .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                            } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[14] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13686,30 +8536,12 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
                             } else {
                                 current_block_218 = 3;
                             }
-                        } else if (*p
-                            .offset(pixel[10 as core::ffi::c_int as usize] as isize)
-                            as core::ffi::c_int) < c_b
-                        {
-                            if (*p
-                                .offset(pixel[11 as core::ffi::c_int as usize] as isize)
-                                as core::ffi::c_int) < c_b
-                            {
-                                if (*p
-                                    .offset(pixel[12 as core::ffi::c_int as usize] as isize)
-                                    as core::ffi::c_int) < c_b
-                                {
-                                    if (*p
-                                        .offset(pixel[13 as core::ffi::c_int as usize] as isize)
-                                        as core::ffi::c_int) < c_b
-                                    {
-                                        if (*p
-                                            .offset(pixel[14 as core::ffi::c_int as usize] as isize)
-                                            as core::ffi::c_int) < c_b
-                                        {
-                                            if (*p
-                                                .offset(pixel[15 as core::ffi::c_int as usize] as isize)
-                                                as core::ffi::c_int) < c_b
-                                            {
+                        } else if (*p.offset(pixel[10] as isize) as i32) < c_b {
+                            if (*p.offset(pixel[11] as isize) as i32) < c_b {
+                                if (*p.offset(pixel[12] as isize) as i32) < c_b {
+                                    if (*p.offset(pixel[13] as isize) as i32) < c_b {
+                                        if (*p.offset(pixel[14] as isize) as i32) < c_b {
+                                            if (*p.offset(pixel[15] as isize) as i32) < c_b {
                                                 current_block_218 = 2;
                                             } else {
                                                 current_block_218 = 3;
@@ -13741,11 +8573,10 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
             match current_block_218 {
                 2 => {
                     if num_corners == rsize {
-                        rsize *= 2 as core::ffi::c_int;
-                        let mut new_ret_corners: *mut xy = realloc(
+                        rsize *= 2;
+                        let new_ret_corners: *mut xy = realloc(
                             ret_corners as *mut core::ffi::c_void,
-                            (::core::mem::size_of::<xy>() as size_t)
-                                .wrapping_mul(rsize as size_t),
+                            (::core::mem::size_of::<xy>() as usize).wrapping_mul(rsize as usize),
                         ) as *mut xy;
                         if new_ret_corners.is_null() {
                             free(ret_corners as *mut core::ffi::c_void);
@@ -13765,10 +8596,4 @@ pub unsafe extern "C-unwind" fn aom_fast9_detect(
     }
     *ret_num_corners = num_corners;
     return ret_corners;
-}
-
-extern "C" {
-    fn malloc(size: size_t) -> *mut core::ffi::c_void;
-    fn realloc(pointer: *mut core::ffi::c_void, size: size_t) -> *mut core::ffi::c_void;
-    fn free(pointer: *mut core::ffi::c_void);
 }

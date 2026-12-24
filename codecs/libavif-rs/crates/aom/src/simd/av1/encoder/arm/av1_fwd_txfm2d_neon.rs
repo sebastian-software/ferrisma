@@ -20,14 +20,13 @@
 #![allow(non_snake_case, non_upper_case_globals, non_camel_case_types, unused_assignments)]
 #![allow(unused_mut, unused_parens, unused_variables, dead_code, clippy::all)]
 
+use crate::types::{TxfmParam, tran_low_t};
 use core::arch::aarch64::*;
 
-use crate::av1__common__idct::TxfmParam;
 use crate::simd::aom_dsp__arm__transpose_neon::*;
 use crate::simd::av1__common__av1_txfm::{cospi_arr_q13, sinpi_arr_q13};
 use crate::simd::av1__encoder__arm__shift_neon::*;
 use crate::simd::av1__encoder__arm__txfm_neon::ud_adjust_input_and_stride;
-use crate::simd::types::tran_low_t;
 
 extern "C-unwind" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_fwd_txfm2d_16x32_c")]

@@ -39,12 +39,13 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::av1__common__convolve::{
-    av1_highbd_wiener_convolve_add_src_c, av1_wiener_convolve_add_src_c, WienerConvolveParams,
+use crate::av1::common::convolve::{
+    av1_highbd_wiener_convolve_add_src_c, av1_wiener_convolve_add_src_c,
 };
 use crate::simd::aom_dsp__x86__convolve_avx2::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use crate::simd::aom_dsp__x86__synonyms_avx2::*;
+use crate::types::WienerConvolveParams;
 use core::arch::x86_64::*;
 
 // 128-bit xmmwords are written as [ ... ] with the MSB on the left.

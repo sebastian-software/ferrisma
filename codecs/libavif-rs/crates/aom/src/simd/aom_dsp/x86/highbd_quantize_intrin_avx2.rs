@@ -16,9 +16,9 @@
 // const generic LOG_SCALE. Rust cannot derive the shift immediate
 // `16 - log_scale` from a const generic, so the helpers that shift by it take
 // it as a second const generic SHIFT, checked against LOG_SCALE at compile time.
+use crate::types::tran_low_t;
 use core::arch::x86_64::*;
 
-use crate::simd::types::*;
 
 #[inline]
 #[target_feature(enable = "avx2")]

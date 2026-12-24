@@ -9,383 +9,273 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/blend_a64_mask.c.
+// Ported from upstream/aom/aom_dsp/blend_a64_mask.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type int32_t = i32;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type uintptr_t = usize;
-pub type CONV_BUF_TYPE = uint16_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ConvolveParams {
-    pub do_average: core::ffi::c_int,
-    pub dst: *mut CONV_BUF_TYPE,
-    pub dst_stride: core::ffi::c_int,
-    pub round_0: core::ffi::c_int,
-    pub round_1: core::ffi::c_int,
-    pub plane: core::ffi::c_int,
-    pub is_compound: core::ffi::c_int,
-    pub use_dist_wtd_comp_avg: core::ffi::c_int,
-    pub fwd_offset: core::ffi::c_int,
-    pub bck_offset: core::ffi::c_int,
-}
-pub const AOM_BLEND_A64_ROUND_BITS: core::ffi::c_int = 6 as core::ffi::c_int;
-pub const AOM_BLEND_A64_MAX_ALPHA: core::ffi::c_int = (1 as core::ffi::c_int)
-    << AOM_BLEND_A64_ROUND_BITS;
+
+use crate::types::*;
+
 #[inline]
-unsafe extern "C-unwind" fn clip_pixel(mut val: core::ffi::c_int) -> uint8_t {
-    return (if val > 255 as core::ffi::c_int {
-        255 as core::ffi::c_int
-    } else if val < 0 as core::ffi::c_int {
-        0 as core::ffi::c_int
+extern "C-unwind" fn clip_pixel(val: i32) -> u8 {
+    return (if val > 255 {
+        255
+    } else if val < 0 {
+        0
     } else {
         val
-    }) as uint8_t;
+    }) as u8;
 }
 #[inline]
-unsafe extern "C-unwind" fn negative_to_zero(mut value: core::ffi::c_int) -> core::ffi::c_uint {
+extern "C-unwind" fn negative_to_zero(value: i32) -> u32 {
     return (value
         & !(value
-            >> (::core::mem::size_of::<core::ffi::c_int>() as usize)
+            >> (::core::mem::size_of::<i32>() as usize)
                 .wrapping_mul(8 as usize)
-                .wrapping_sub(1 as usize))) as core::ffi::c_uint;
+                .wrapping_sub(1 as usize))) as u32;
 }
-pub const FILTER_BITS: core::ffi::c_int = 7 as core::ffi::c_int;
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_lowbd_blend_a64_d16_mask_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_lowbd_blend_a64_d16_mask_c"
+)]
 pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
-    mut dst: *mut uint8_t,
-    mut dst_stride: uint32_t,
-    mut src0: *const CONV_BUF_TYPE,
-    mut src0_stride: uint32_t,
-    mut src1: *const CONV_BUF_TYPE,
-    mut src1_stride: uint32_t,
-    mut mask: *const uint8_t,
-    mut mask_stride: uint32_t,
-    mut w: core::ffi::c_int,
-    mut h: core::ffi::c_int,
-    mut subw: core::ffi::c_int,
-    mut subh: core::ffi::c_int,
-    mut conv_params: *mut ConvolveParams,
+    dst: *mut u8,
+    dst_stride: u32,
+    src0: *const CONV_BUF_TYPE,
+    src0_stride: u32,
+    src1: *const CONV_BUF_TYPE,
+    src1_stride: u32,
+    mask: *const u8,
+    mask_stride: u32,
+    w: i32,
+    h: i32,
+    subw: i32,
+    subh: i32,
+    conv_params: *mut ConvolveParams,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut j: core::ffi::c_int = 0;
-    let bd: core::ffi::c_int = 8 as core::ffi::c_int;
-    let offset_bits: core::ffi::c_int = bd + 2 as core::ffi::c_int * FILTER_BITS
-        - (*conv_params).round_0;
-    let round_offset: core::ffi::c_int = ((1 as core::ffi::c_int)
-        << offset_bits - (*conv_params).round_1)
-        + ((1 as core::ffi::c_int)
-            << offset_bits - (*conv_params).round_1 - 1 as core::ffi::c_int);
-    let round_bits: core::ffi::c_int = 2 as core::ffi::c_int * FILTER_BITS
-        - (*conv_params).round_0 - (*conv_params).round_1;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
+    let mut i: i32 = 0;
+    let mut j: i32 = 0;
+    let bd: i32 = 8;
+    let offset_bits: i32 = bd + 2 * FILTER_BITS - (*conv_params).round_0;
+    let round_offset: i32 = (1 << offset_bits - (*conv_params).round_1)
+        + (1 << offset_bits - (*conv_params).round_1 - 1);
+    let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
+    if cfg!(debug_assertions) as i32 != 0
         && !(!(src0 as *mut core::ffi::c_void == dst as *mut core::ffi::c_void)
             || src0_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES((void *)src0 == dst, src0_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            49 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"aom_lowbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            49 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"aom_lowbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
         && !(!(src1 as *mut core::ffi::c_void == dst as *mut core::ffi::c_void)
             || src1_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES((void *)src1 == dst, src1_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            50 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"aom_lowbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            50 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"aom_lowbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h >= 4 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h >= 4) {
         crate::platform::ferrisma_assert_fail(
             b"h >= 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            52 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"aom_lowbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            52 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"aom_lowbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w >= 4 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w >= 4) {
         crate::platform::ferrisma_assert_fail(
             b"w >= 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            53 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"aom_lowbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            53 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"aom_lowbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h & h - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            54 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"aom_lowbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            54 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"aom_lowbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w & w - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            55 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"aom_lowbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            55 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"aom_lowbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if subw == 0 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else {
+    };
+    if subw == 0 && subh == 0 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let mut res: int32_t = 0;
-                let m: core::ffi::c_int = *mask
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(mask_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) as core::ffi::c_int;
-                res = m as int32_t
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as int32_t
-                    + (AOM_BLEND_A64_MAX_ALPHA as int32_t - m as int32_t)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as int32_t >> AOM_BLEND_A64_ROUND_BITS;
-                res = (res as core::ffi::c_int - round_offset) as int32_t;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = clip_pixel(
-                    res as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                let mut res: i32 = 0;
+                let m: i32 = *mask
+                    .offset((i as u32).wrapping_mul(mask_stride).wrapping_add(j as u32) as isize)
+                    as i32;
+                res =
+                    m as i32
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + (AOM_BLEND_A64_MAX_ALPHA as i32 - m as i32)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        >> AOM_BLEND_A64_ROUND_BITS;
+                res = (res as i32 - round_offset) as i32;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    clip_pixel(res as i32 + (1 << round_bits >> 1) >> round_bits);
                 j += 1;
             }
             i += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 1 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 1 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let mut res_0: int32_t = 0;
-                let m_0: core::ffi::c_int = *mask
-                    .offset(
-                        ((2 as core::ffi::c_int * i) as uint32_t)
+                let mut res_0: i32 = 0;
+                let m_0: i32 = *mask.offset(
+                    ((2 * i) as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add((2 * j) as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                            as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                                as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i) as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 2 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 2 as core::ffi::c_int;
-                res_0 = m_0 as int32_t
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as int32_t
-                    + (AOM_BLEND_A64_MAX_ALPHA as int32_t - m_0 as int32_t)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as int32_t >> AOM_BLEND_A64_ROUND_BITS;
-                res_0 = (res_0 as core::ffi::c_int - round_offset) as int32_t;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = clip_pixel(
-                    res_0 as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                            .wrapping_add((2 * j) as u32) as isize,
+                    ) as i32
+                    + *mask.offset(
+                        ((2 * i) as u32)
+                            .wrapping_mul(mask_stride)
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
+                            .wrapping_mul(mask_stride)
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + (1 << 2 >> 1)
+                    >> 2;
+                res_0 =
+                    m_0 as i32
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + (AOM_BLEND_A64_MAX_ALPHA as i32 - m_0 as i32)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        >> AOM_BLEND_A64_ROUND_BITS;
+                res_0 = (res_0 as i32 - round_offset) as i32;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    clip_pixel(res_0 as i32 + (1 << round_bits >> 1) >> round_bits);
                 j += 1;
             }
             i += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 0 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let mut res_1: int32_t = 0;
-                let m_1: core::ffi::c_int = *mask
-                    .offset(
-                        (i as uint32_t)
+                let mut res_1: i32 = 0;
+                let m_1: i32 = *mask.offset(
+                    (i as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add((2 * j) as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        (i as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                            as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                res_1 = m_1 as int32_t
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as int32_t
-                    + (AOM_BLEND_A64_MAX_ALPHA as int32_t - m_1 as int32_t)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as int32_t >> AOM_BLEND_A64_ROUND_BITS;
-                res_1 = (res_1 as core::ffi::c_int - round_offset) as int32_t;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = clip_pixel(
-                    res_1 as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                res_1 =
+                    m_1 as i32
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + (AOM_BLEND_A64_MAX_ALPHA as i32 - m_1 as i32)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        >> AOM_BLEND_A64_ROUND_BITS;
+                res_1 = (res_1 as i32 - round_offset) as i32;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    clip_pixel(res_1 as i32 + (1 << round_bits >> 1) >> round_bits);
                 j += 1;
             }
             i += 1;
         }
     } else {
-        i = 0 as core::ffi::c_int;
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let mut res_2: int32_t = 0;
-                let m_2: core::ffi::c_int = *mask
-                    .offset(
-                        ((2 as core::ffi::c_int * i) as uint32_t)
+                let mut res_2: i32 = 0;
+                let m_2: i32 = *mask.offset(
+                    ((2 * i) as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add(j as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                res_2 = m_2 as int32_t
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as int32_t
-                    + (AOM_BLEND_A64_MAX_ALPHA as int32_t - m_2 as int32_t)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as int32_t >> AOM_BLEND_A64_ROUND_BITS;
-                res_2 = (res_2 as core::ffi::c_int - round_offset) as int32_t;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = clip_pixel(
-                    res_2 as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                            .wrapping_add(j as u32) as isize,
+                    ) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                res_2 =
+                    m_2 as i32
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + (AOM_BLEND_A64_MAX_ALPHA as i32 - m_2 as i32)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        >> AOM_BLEND_A64_ROUND_BITS;
+                res_2 = (res_2 as i32 - round_offset) as i32;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    clip_pixel(res_2 as i32 + (1 << round_bits >> 1) >> round_bits);
                 j += 1;
             }
             i += 1;
@@ -393,159 +283,138 @@ pub unsafe extern "C-unwind" fn aom_lowbd_blend_a64_d16_mask_c(
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_blend_a64_d16_mask_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_blend_a64_d16_mask_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
-    mut dst_8: *mut uint8_t,
-    mut dst_stride: uint32_t,
+    dst_8: *mut u8,
+    dst_stride: u32,
     mut src0: *const CONV_BUF_TYPE,
-    mut src0_stride: uint32_t,
+    src0_stride: u32,
     mut src1: *const CONV_BUF_TYPE,
-    mut src1_stride: uint32_t,
-    mut mask: *const uint8_t,
-    mut mask_stride: uint32_t,
-    mut w: core::ffi::c_int,
-    mut h: core::ffi::c_int,
-    mut subw: core::ffi::c_int,
-    mut subh: core::ffi::c_int,
-    mut conv_params: *mut ConvolveParams,
-    bd: core::ffi::c_int,
+    src1_stride: u32,
+    mut mask: *const u8,
+    mask_stride: u32,
+    w: i32,
+    h: i32,
+    subw: i32,
+    subh: i32,
+    conv_params: *mut ConvolveParams,
+    bd: i32,
 ) {
-    let offset_bits: core::ffi::c_int = bd + 2 as core::ffi::c_int * FILTER_BITS
-        - (*conv_params).round_0;
-    let round_offset: core::ffi::c_int = ((1 as core::ffi::c_int)
-        << offset_bits - (*conv_params).round_1)
-        + ((1 as core::ffi::c_int)
-            << offset_bits - (*conv_params).round_1 - 1 as core::ffi::c_int);
-    let round_bits: core::ffi::c_int = 2 as core::ffi::c_int * FILTER_BITS
-        - (*conv_params).round_0 - (*conv_params).round_1;
-    let mut dst: *mut uint16_t = ((dst_8 as uintptr_t) << 1 as core::ffi::c_int)
-        as *mut uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
+    let offset_bits: i32 = bd + 2 * FILTER_BITS - (*conv_params).round_0;
+    let round_offset: i32 = (1 << offset_bits - (*conv_params).round_1)
+        + (1 << offset_bits - (*conv_params).round_1 - 1);
+    let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
+    let mut dst: *mut u16 = ((dst_8 as usize) << 1) as *mut u16;
+    if cfg!(debug_assertions) as i32 != 0
         && !(!(src0 == dst as *const CONV_BUF_TYPE) || src0_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            136 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 32],
-                [core::ffi::c_char; 32],
-            >(*b"aom_highbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            136 as u32,
+            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
+                *b"aom_highbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
         && !(!(src1 == dst as *const CONV_BUF_TYPE) || src1_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            137 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 32],
-                [core::ffi::c_char; 32],
-            >(*b"aom_highbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            137 as u32,
+            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
+                *b"aom_highbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h >= 1 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
         crate::platform::ferrisma_assert_fail(
             b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            139 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 32],
-                [core::ffi::c_char; 32],
-            >(*b"aom_highbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            139 as u32,
+            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
+                *b"aom_highbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w >= 1 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
         crate::platform::ferrisma_assert_fail(
             b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            140 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 32],
-                [core::ffi::c_char; 32],
-            >(*b"aom_highbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            140 as u32,
+            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
+                *b"aom_highbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h & h - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            141 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 32],
-                [core::ffi::c_char; 32],
-            >(*b"aom_highbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            141 as u32,
+            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
+                *b"aom_highbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w & w - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            142 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 32],
-                [core::ffi::c_char; 32],
-            >(*b"aom_highbd_blend_a64_d16_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            142 as u32,
+            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
+                *b"aom_highbd_blend_a64_d16_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut saturation_value: core::ffi::c_uint = 0;
+    } else {
+    };
+    let mut saturation_value: u32 = 0;
     match bd {
         10 => {
-            saturation_value = 1023 as core::ffi::c_uint;
+            saturation_value = 1023 as u32;
         }
         12 => {
-            saturation_value = 4095 as core::ffi::c_uint;
+            saturation_value = 4095 as u32;
         }
         8 | _ => {
-            saturation_value = 255 as core::ffi::c_uint;
+            saturation_value = 255 as u32;
         }
     }
-    if subw == 0 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    if subw == 0 && subh == 0 {
+        let mut i: i32 = 0;
         while i < h {
-            let mut j: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut j: i32 = 0;
             while j < w {
-                let mut res: int32_t = 0;
-                let m: core::ffi::c_int = *mask.offset(j as isize) as core::ffi::c_int;
-                res = (m * *src0.offset(j as isize) as core::ffi::c_int
-                    + (AOM_BLEND_A64_MAX_ALPHA - m)
-                        * *src1.offset(j as isize) as core::ffi::c_int
-                    >> AOM_BLEND_A64_ROUND_BITS) as int32_t;
-                res = (res as core::ffi::c_int - round_offset) as int32_t;
-                let mut v: core::ffi::c_uint = negative_to_zero(
-                    res as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                let mut res: i32 = 0;
+                let m: i32 = *mask.offset(j as isize) as i32;
+                res = (m * *src0.offset(j as isize) as i32
+                    + (AOM_BLEND_A64_MAX_ALPHA - m) * *src1.offset(j as isize) as i32
+                    >> AOM_BLEND_A64_ROUND_BITS) as i32;
+                res = (res as i32 - round_offset) as i32;
+                let v: u32 = negative_to_zero(res as i32 + (1 << round_bits >> 1) >> round_bits);
                 *dst.offset(j as isize) = (if v < saturation_value {
                     v
                 } else {
                     saturation_value
-                }) as uint16_t;
+                }) as u16;
                 j += 1;
             }
             mask = mask.offset(mask_stride as isize);
@@ -554,86 +423,62 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
             dst = dst.offset(dst_stride as isize);
             i += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 1 as core::ffi::c_int {
-        let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 1 {
+        let mut i_0: i32 = 0;
         while i_0 < h {
-            let mut j_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut j_0: i32 = 0;
             while j_0 < w {
-                let mut res_0: int32_t = 0;
-                let m_0: core::ffi::c_int = *mask
-                    .offset((2 as core::ffi::c_int * j_0) as isize) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            mask_stride
-                                .wrapping_add((2 as core::ffi::c_int * j_0) as uint32_t)
-                                as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            (2 as core::ffi::c_int * j_0 + 1 as core::ffi::c_int)
-                                as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            mask_stride
-                                .wrapping_add((2 as core::ffi::c_int * j_0) as uint32_t)
-                                .wrapping_add(1 as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 2 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 2 as core::ffi::c_int;
-                res_0 = (m_0 * *src0.offset(j_0 as isize) as core::ffi::c_int
-                    + (AOM_BLEND_A64_MAX_ALPHA - m_0)
-                        * *src1.offset(j_0 as isize) as core::ffi::c_int
-                    >> AOM_BLEND_A64_ROUND_BITS) as int32_t;
-                res_0 = (res_0 as core::ffi::c_int - round_offset) as int32_t;
-                let mut v_0: core::ffi::c_uint = negative_to_zero(
-                    res_0 as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                let mut res_0: i32 = 0;
+                let m_0: i32 = *mask.offset((2 * j_0) as isize) as i32
+                    + *mask.offset(mask_stride.wrapping_add((2 * j_0) as u32) as isize) as i32
+                    + *mask.offset((2 * j_0 + 1) as isize) as i32
+                    + *mask.offset(
+                        mask_stride
+                            .wrapping_add((2 * j_0) as u32)
+                            .wrapping_add(1 as u32) as isize,
+                    ) as i32
+                    + (1 << 2 >> 1)
+                    >> 2;
+                res_0 = (m_0 * *src0.offset(j_0 as isize) as i32
+                    + (AOM_BLEND_A64_MAX_ALPHA - m_0) * *src1.offset(j_0 as isize) as i32
+                    >> AOM_BLEND_A64_ROUND_BITS) as i32;
+                res_0 = (res_0 as i32 - round_offset) as i32;
+                let v_0: u32 =
+                    negative_to_zero(res_0 as i32 + (1 << round_bits >> 1) >> round_bits);
                 *dst.offset(j_0 as isize) = (if v_0 < saturation_value {
                     v_0
                 } else {
                     saturation_value
-                }) as uint16_t;
+                }) as u16;
                 j_0 += 1;
             }
-            mask = mask.offset((2 as uint32_t).wrapping_mul(mask_stride) as isize);
+            mask = mask.offset((2 as u32).wrapping_mul(mask_stride) as isize);
             src0 = src0.offset(src0_stride as isize);
             src1 = src1.offset(src1_stride as isize);
             dst = dst.offset(dst_stride as isize);
             i_0 += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 0 {
+        let mut i_1: i32 = 0;
         while i_1 < h {
-            let mut j_1: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut j_1: i32 = 0;
             while j_1 < w {
-                let mut res_1: int32_t = 0;
-                let m_1: core::ffi::c_int = *mask
-                    .offset((2 as core::ffi::c_int * j_1) as isize) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            (2 as core::ffi::c_int * j_1 + 1 as core::ffi::c_int)
-                                as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                res_1 = (m_1 * *src0.offset(j_1 as isize) as core::ffi::c_int
-                    + (AOM_BLEND_A64_MAX_ALPHA - m_1)
-                        * *src1.offset(j_1 as isize) as core::ffi::c_int
-                    >> AOM_BLEND_A64_ROUND_BITS) as int32_t;
-                res_1 = (res_1 as core::ffi::c_int - round_offset) as int32_t;
-                let mut v_1: core::ffi::c_uint = negative_to_zero(
-                    res_1 as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                let mut res_1: i32 = 0;
+                let m_1: i32 = *mask.offset((2 * j_1) as isize) as i32
+                    + *mask.offset((2 * j_1 + 1) as isize) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                res_1 = (m_1 * *src0.offset(j_1 as isize) as i32
+                    + (AOM_BLEND_A64_MAX_ALPHA - m_1) * *src1.offset(j_1 as isize) as i32
+                    >> AOM_BLEND_A64_ROUND_BITS) as i32;
+                res_1 = (res_1 as i32 - round_offset) as i32;
+                let v_1: u32 =
+                    negative_to_zero(res_1 as i32 + (1 << round_bits >> 1) >> round_bits);
                 *dst.offset(j_1 as isize) = (if v_1 < saturation_value {
                     v_1
                 } else {
                     saturation_value
-                }) as uint16_t;
+                }) as u16;
                 j_1 += 1;
             }
             mask = mask.offset(mask_stride as isize);
@@ -643,35 +488,29 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
             i_1 += 1;
         }
     } else {
-        let mut i_2: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_2: i32 = 0;
         while i_2 < h {
-            let mut j_2: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut j_2: i32 = 0;
             while j_2 < w {
-                let mut res_2: int32_t = 0;
-                let m_2: core::ffi::c_int = *mask.offset(j_2 as isize)
-                    as core::ffi::c_int
-                    + *mask.offset(mask_stride.wrapping_add(j_2 as uint32_t) as isize)
-                        as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                res_2 = (m_2 * *src0.offset(j_2 as isize) as core::ffi::c_int
-                    + (AOM_BLEND_A64_MAX_ALPHA - m_2)
-                        * *src1.offset(j_2 as isize) as core::ffi::c_int
-                    >> AOM_BLEND_A64_ROUND_BITS) as int32_t;
-                res_2 = (res_2 as core::ffi::c_int - round_offset) as int32_t;
-                let mut v_2: core::ffi::c_uint = negative_to_zero(
-                    res_2 as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << round_bits
-                            >> 1 as core::ffi::c_int) >> round_bits,
-                );
+                let mut res_2: i32 = 0;
+                let m_2: i32 = *mask.offset(j_2 as isize) as i32
+                    + *mask.offset(mask_stride.wrapping_add(j_2 as u32) as isize) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                res_2 = (m_2 * *src0.offset(j_2 as isize) as i32
+                    + (AOM_BLEND_A64_MAX_ALPHA - m_2) * *src1.offset(j_2 as isize) as i32
+                    >> AOM_BLEND_A64_ROUND_BITS) as i32;
+                res_2 = (res_2 as i32 - round_offset) as i32;
+                let v_2: u32 =
+                    negative_to_zero(res_2 as i32 + (1 << round_bits >> 1) >> round_bits);
                 *dst.offset(j_2 as isize) = (if v_2 < saturation_value {
                     v_2
                 } else {
                     saturation_value
-                }) as uint16_t;
+                }) as u16;
                 j_2 += 1;
             }
-            mask = mask.offset((2 as uint32_t).wrapping_mul(mask_stride) as isize);
+            mask = mask.offset((2 as u32).wrapping_mul(mask_stride) as isize);
             src0 = src0.offset(src0_stride as isize);
             src1 = src1.offset(src1_stride as isize);
             dst = dst.offset(dst_stride as isize);
@@ -682,304 +521,224 @@ pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_d16_mask_c(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_blend_a64_mask_c")]
 pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
-    mut dst: *mut uint8_t,
-    mut dst_stride: uint32_t,
-    mut src0: *const uint8_t,
-    mut src0_stride: uint32_t,
-    mut src1: *const uint8_t,
-    mut src1_stride: uint32_t,
-    mut mask: *const uint8_t,
-    mut mask_stride: uint32_t,
-    mut w: core::ffi::c_int,
-    mut h: core::ffi::c_int,
-    mut subw: core::ffi::c_int,
-    mut subh: core::ffi::c_int,
+    dst: *mut u8,
+    dst_stride: u32,
+    src0: *const u8,
+    src0_stride: u32,
+    src1: *const u8,
+    src1_stride: u32,
+    mask: *const u8,
+    mask_stride: u32,
+    w: i32,
+    h: i32,
+    subw: i32,
+    subh: i32,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut j: core::ffi::c_int = 0;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(!(src0 == dst as *const uint8_t) || src0_stride == dst_stride)
+    let mut i: i32 = 0;
+    let mut j: i32 = 0;
+    if cfg!(debug_assertions) as i32 != 0
+        && !(!(src0 == dst as *const u8) || src0_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            236 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"aom_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            236 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"aom_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(!(src1 == dst as *const uint8_t) || src1_stride == dst_stride)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !(!(src1 == dst as *const u8) || src1_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            237 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"aom_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            237 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"aom_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h >= 1 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
         crate::platform::ferrisma_assert_fail(
             b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            239 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"aom_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            239 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"aom_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w >= 1 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
         crate::platform::ferrisma_assert_fail(
             b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            240 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"aom_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            240 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"aom_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h & h - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            241 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"aom_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            241 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"aom_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w & w - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            242 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"aom_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            242 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"aom_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if subw == 0 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else {
+    };
+    if subw == 0 && subh == 0 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m: core::ffi::c_int = *mask
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(mask_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint8_t;
+                let m: i32 = *mask
+                    .offset((i as u32).wrapping_mul(mask_stride).wrapping_add(j as u32) as isize)
+                    as i32;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u8;
                 j += 1;
             }
             i += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 1 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 1 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m_0: core::ffi::c_int = *mask
-                    .offset(
-                        ((2 as core::ffi::c_int * i) as uint32_t)
+                let m_0: i32 = *mask.offset(
+                    ((2 * i) as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add((2 * j) as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                            as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                                as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i) as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 2 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 2 as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m_0
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m_0)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint8_t;
+                            .wrapping_add((2 * j) as u32) as isize,
+                    ) as i32
+                    + *mask.offset(
+                        ((2 * i) as u32)
+                            .wrapping_mul(mask_stride)
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
+                            .wrapping_mul(mask_stride)
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + (1 << 2 >> 1)
+                    >> 2;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m_0
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m_0)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u8;
                 j += 1;
             }
             i += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 0 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m_1: core::ffi::c_int = *mask
-                    .offset(
-                        (i as uint32_t)
+                let m_1: i32 = *mask.offset(
+                    (i as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add((2 * j) as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        (i as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                            as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m_1
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m_1)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint8_t;
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m_1
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m_1)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u8;
                 j += 1;
             }
             i += 1;
         }
     } else {
-        i = 0 as core::ffi::c_int;
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m_2: core::ffi::c_int = *mask
-                    .offset(
-                        ((2 as core::ffi::c_int * i) as uint32_t)
+                let m_2: i32 = *mask.offset(
+                    ((2 * i) as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add(j as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m_2
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m_2)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint8_t;
+                            .wrapping_add(j as u32) as isize,
+                    ) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m_2
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m_2)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u8;
                 j += 1;
             }
             i += 1;
@@ -987,334 +746,248 @@ pub unsafe extern "C-unwind" fn aom_blend_a64_mask_c(
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_blend_a64_mask_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_blend_a64_mask_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_blend_a64_mask_c(
-    mut dst_8: *mut uint8_t,
-    mut dst_stride: uint32_t,
-    mut src0_8: *const uint8_t,
-    mut src0_stride: uint32_t,
-    mut src1_8: *const uint8_t,
-    mut src1_stride: uint32_t,
-    mut mask: *const uint8_t,
-    mut mask_stride: uint32_t,
-    mut w: core::ffi::c_int,
-    mut h: core::ffi::c_int,
-    mut subw: core::ffi::c_int,
-    mut subh: core::ffi::c_int,
-    mut bd: core::ffi::c_int,
+    dst_8: *mut u8,
+    dst_stride: u32,
+    src0_8: *const u8,
+    src0_stride: u32,
+    src1_8: *const u8,
+    src1_stride: u32,
+    mask: *const u8,
+    mask_stride: u32,
+    w: i32,
+    h: i32,
+    subw: i32,
+    subh: i32,
+    bd: i32,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut j: core::ffi::c_int = 0;
-    let mut dst: *mut uint16_t = ((dst_8 as uintptr_t) << 1 as core::ffi::c_int)
-        as *mut uint16_t;
-    let mut src0: *const uint16_t = ((src0_8 as uintptr_t) << 1 as core::ffi::c_int)
-        as *mut uint16_t;
-    let mut src1: *const uint16_t = ((src1_8 as uintptr_t) << 1 as core::ffi::c_int)
-        as *mut uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(!(src0 == dst as *const uint16_t) || src0_stride == dst_stride)
+    let mut i: i32 = 0;
+    let mut j: i32 = 0;
+    let dst: *mut u16 = ((dst_8 as usize) << 1) as *mut u16;
+    let src0: *const u16 = ((src0_8 as usize) << 1) as *mut u16;
+    let src1: *const u16 = ((src1_8 as usize) << 1) as *mut u16;
+    if cfg!(debug_assertions) as i32 != 0
+        && !(!(src0 == dst as *const u16) || src0_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES(src0 == dst, src0_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            298 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"aom_highbd_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            298 as u32,
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"aom_highbd_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(!(src1 == dst as *const uint16_t) || src1_stride == dst_stride)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !(!(src1 == dst as *const u16) || src1_stride == dst_stride)
     {
         crate::platform::ferrisma_assert_fail(
             b"IMPLIES(src1 == dst, src1_stride == dst_stride)\0" as *const u8
                 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            299 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"aom_highbd_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            299 as u32,
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"aom_highbd_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h >= 1 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h >= 1) {
         crate::platform::ferrisma_assert_fail(
             b"h >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            301 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"aom_highbd_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            301 as u32,
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"aom_highbd_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w >= 1 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w >= 1) {
         crate::platform::ferrisma_assert_fail(
             b"w >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            302 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"aom_highbd_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            302 as u32,
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"aom_highbd_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(h & h - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(h & h - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(h)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            303 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"aom_highbd_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            303 as u32,
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"aom_highbd_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(w & w - 1 as core::ffi::c_int == 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(w & w - 1 == 0) {
         crate::platform::ferrisma_assert_fail(
             b"IS_POWER_OF_TWO(w)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            304 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"aom_highbd_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            304 as u32,
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"aom_highbd_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(bd == 8 as core::ffi::c_int || bd == 10 as core::ffi::c_int
-            || bd == 12 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(bd == 8 || bd == 10 || bd == 12) {
         crate::platform::ferrisma_assert_fail(
-            b"bd == 8 || bd == 10 || bd == 12\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8
-                as *const core::ffi::c_char,
-            306 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"aom_highbd_blend_a64_mask_c\0"))
-                .as_ptr(),
+            b"bd == 8 || bd == 10 || bd == 12\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/blend_a64_mask.c\0" as *const u8 as *const core::ffi::c_char,
+            306 as u32,
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"aom_highbd_blend_a64_mask_c\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if subw == 0 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else {
+    };
+    if subw == 0 && subh == 0 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m: core::ffi::c_int = *mask
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(mask_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint16_t;
+                let m: i32 = *mask
+                    .offset((i as u32).wrapping_mul(mask_stride).wrapping_add(j as u32) as isize)
+                    as i32;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u16;
                 j += 1;
             }
             i += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 1 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 1 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m_0: core::ffi::c_int = *mask
-                    .offset(
-                        ((2 as core::ffi::c_int * i) as uint32_t)
+                let m_0: i32 = *mask.offset(
+                    ((2 * i) as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add((2 * j) as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                            as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                                as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i) as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 2 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 2 as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m_0
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m_0)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint16_t;
+                            .wrapping_add((2 * j) as u32) as isize,
+                    ) as i32
+                    + *mask.offset(
+                        ((2 * i) as u32)
+                            .wrapping_mul(mask_stride)
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
+                            .wrapping_mul(mask_stride)
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + (1 << 2 >> 1)
+                    >> 2;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m_0
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m_0)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u16;
                 j += 1;
             }
             i += 1;
         }
-    } else if subw == 1 as core::ffi::c_int && subh == 0 as core::ffi::c_int {
-        i = 0 as core::ffi::c_int;
+    } else if subw == 1 && subh == 0 {
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m_1: core::ffi::c_int = *mask
-                    .offset(
-                        (i as uint32_t)
+                let m_1: i32 = *mask.offset(
+                    (i as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add((2 * j) as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        (i as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add((2 as core::ffi::c_int * j) as uint32_t)
-                            as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(
-                                    (2 as core::ffi::c_int * j + 1 as core::ffi::c_int)
-                                        as uint32_t,
-                                ) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m_1
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m_1)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint16_t;
+                            .wrapping_add((2 * j + 1) as u32) as isize,
+                    ) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m_1
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m_1)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u16;
                 j += 1;
             }
             i += 1;
         }
     } else {
-        i = 0 as core::ffi::c_int;
+        i = 0;
         while i < h {
-            j = 0 as core::ffi::c_int;
+            j = 0;
             while j < w {
-                let m_2: core::ffi::c_int = *mask
-                    .offset(
-                        ((2 as core::ffi::c_int * i) as uint32_t)
+                let m_2: i32 = *mask.offset(
+                    ((2 * i) as u32)
+                        .wrapping_mul(mask_stride)
+                        .wrapping_add(j as u32) as isize,
+                ) as i32
+                    + *mask.offset(
+                        ((2 * i + 1) as u32)
                             .wrapping_mul(mask_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) as core::ffi::c_int
-                    + *mask
-                        .offset(
-                            ((2 as core::ffi::c_int * i + 1 as core::ffi::c_int)
-                                as uint32_t)
-                                .wrapping_mul(mask_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 1 as core::ffi::c_int;
-                *dst
-                    .offset(
-                        (i as uint32_t)
-                            .wrapping_mul(dst_stride)
-                            .wrapping_add(j as uint32_t) as isize,
-                    ) = (m_2
-                    * *src0
-                        .offset(
-                            (i as uint32_t)
-                                .wrapping_mul(src0_stride)
-                                .wrapping_add(j as uint32_t) as isize,
-                        ) as core::ffi::c_int
-                    + (((1 as core::ffi::c_int) << 6 as core::ffi::c_int) - m_2)
-                        * *src1
-                            .offset(
-                                (i as uint32_t)
-                                    .wrapping_mul(src1_stride)
-                                    .wrapping_add(j as uint32_t) as isize,
-                            ) as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << 6 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) >> 6 as core::ffi::c_int) as uint16_t;
+                            .wrapping_add(j as u32) as isize,
+                    ) as i32
+                    + (1 << 1 >> 1)
+                    >> 1;
+                *dst.offset((i as u32).wrapping_mul(dst_stride).wrapping_add(j as u32) as isize) =
+                    (m_2
+                        * *src0
+                            .offset((i as u32).wrapping_mul(src0_stride).wrapping_add(j as u32)
+                                as isize) as i32
+                        + ((1 << 6) - m_2)
+                            * *src1
+                                .offset((i as u32).wrapping_mul(src1_stride).wrapping_add(j as u32)
+                                    as isize) as i32
+                        + (1 << 6 >> 1)
+                        >> 6) as u16;
                 j += 1;
             }
             i += 1;
         }
     };
 }
-

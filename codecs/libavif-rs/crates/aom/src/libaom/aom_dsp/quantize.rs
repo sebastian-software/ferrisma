@@ -9,226 +9,181 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/quantize.c.
+// Ported from upstream/aom/aom_dsp/quantize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type size_t = usize;
-pub type int16_t = i16;
-pub type int32_t = i32;
-pub type int64_t = i64;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type intptr_t = isize;
-pub type qm_val_t = uint8_t;
-pub type tran_low_t = int32_t;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const INT16_MIN: core::ffi::c_int = -(32768 as core::ffi::c_int);
-pub const INT16_MAX: core::ffi::c_int = 32767 as core::ffi::c_int;
-pub const AOM_QM_BITS: core::ffi::c_int = 5 as core::ffi::c_int;
+
+use crate::types::*;
+use libc::memset;
+
 #[inline]
-unsafe extern "C-unwind" fn clamp(
-    mut value: core::ffi::c_int,
-    mut low: core::ffi::c_int,
-    mut high: core::ffi::c_int,
-) -> core::ffi::c_int {
-    return if value < low { low } else if value > high { high } else { value };
+extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
+    return if value < low {
+        low
+    } else if value > high {
+        high
+    } else {
+        value
+    };
 }
-pub const EOB_FACTOR: core::ffi::c_int = 325 as core::ffi::c_int;
-pub const SKIP_EOB_FACTOR_ADJUST: core::ffi::c_int = 200 as core::ffi::c_int;
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_adaptive_helper_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_adaptive_helper_c"
+)]
 pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_helper_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
-    mut qm_ptr: *const qm_val_t,
-    mut iqm_ptr: *const qm_val_t,
-    log_scale: core::ffi::c_int,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
+    qm_ptr: *const qm_val_t,
+    iqm_ptr: *const qm_val_t,
+    log_scale: i32,
 ) {
-    let zbins: [core::ffi::c_int; 2] = [
-        *zbin_ptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
-        *zbin_ptr.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
+    let zbins: [i32; 2] = [
+        *zbin_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale,
+        *zbin_ptr.offset(1) as i32 + (1 << log_scale >> 1) >> log_scale,
     ];
-    let nzbins: [core::ffi::c_int; 2] = [
-        zbins[0 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-        zbins[1 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-    ];
-    let mut i: core::ffi::c_int = 0;
-    let mut non_zero_count: core::ffi::c_int = n_coeffs as core::ffi::c_int;
-    let mut eob: core::ffi::c_int = -(1 as core::ffi::c_int);
+    let nzbins: [i32; 2] = [zbins[0] * -1, zbins[1] * -1];
+    let mut i: i32 = 0;
+    let mut non_zero_count: i32 = n_coeffs as i32;
+    let mut eob: i32 = -1;
     memset(
         qcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
     memset(
         dqcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
-    let mut prescan_add: [core::ffi::c_int; 2] = [0; 2];
-    i = 0 as core::ffi::c_int;
-    while i < 2 as core::ffi::c_int {
-        prescan_add[i as usize] = *dequant_ptr.offset(i as isize) as core::ffi::c_int
-            * 325 as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << 7 as core::ffi::c_int >> 1 as core::ffi::c_int)
-            >> 7 as core::ffi::c_int;
+    let mut prescan_add: [i32; 2] = [0; 2];
+    i = 0;
+    while i < 2 {
+        prescan_add[i as usize] = *dequant_ptr.offset(i as isize) as i32 * 325 + (1 << 7 >> 1) >> 7;
         i += 1;
     }
-    i = n_coeffs as core::ffi::c_int - 1 as core::ffi::c_int;
-    while i >= 0 as core::ffi::c_int {
-        let rc: core::ffi::c_int = *scan.offset(i as isize) as core::ffi::c_int;
+    i = n_coeffs as i32 - 1;
+    while i >= 0 {
+        let rc: i32 = *scan.offset(i as isize) as i32;
         let wt: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        let coeff: core::ffi::c_int = *coeff_ptr.offset(rc as isize)
-            * wt as core::ffi::c_int;
-        let prescan_add_val: core::ffi::c_int = prescan_add[(rc != 0 as core::ffi::c_int)
-            as core::ffi::c_int as usize];
-        if !(coeff
-            < zbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                * ((1 as core::ffi::c_int) << AOM_QM_BITS) + prescan_add_val
-            && coeff
-                > nzbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                    * ((1 as core::ffi::c_int) << AOM_QM_BITS) - prescan_add_val)
+        let coeff: i32 = *coeff_ptr.offset(rc as isize) * wt as i32;
+        let prescan_add_val: i32 = prescan_add[(rc != 0) as i32 as usize];
+        if !(coeff < zbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS) + prescan_add_val
+            && coeff > nzbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS) - prescan_add_val)
         {
             break;
         }
         non_zero_count -= 1;
         i -= 1;
     }
-    let mut first: core::ffi::c_int = -(1 as core::ffi::c_int);
-    i = 0 as core::ffi::c_int;
+    let mut first: i32 = -1;
+    i = 0;
     while i < non_zero_count {
-        let rc_0: core::ffi::c_int = *scan.offset(i as isize) as core::ffi::c_int;
-        let coeff_0: core::ffi::c_int = *coeff_ptr.offset(rc_0 as isize);
-        let coeff_sign: core::ffi::c_int = if coeff_0 < 0 as core::ffi::c_int {
-            -(1 as core::ffi::c_int)
-        } else {
-            0 as core::ffi::c_int
-        };
-        let abs_coeff: core::ffi::c_int = (coeff_0 ^ coeff_sign) - coeff_sign;
-        let mut tmp32: core::ffi::c_int = 0;
+        let rc_0: i32 = *scan.offset(i as isize) as i32;
+        let coeff_0: i32 = *coeff_ptr.offset(rc_0 as isize);
+        let coeff_sign: i32 = if coeff_0 < 0 { -1 } else { 0 };
+        let abs_coeff: i32 = (coeff_0 ^ coeff_sign) - coeff_sign;
+        let mut tmp32: i32 = 0;
         let wt_0: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc_0 as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        if abs_coeff * wt_0 as core::ffi::c_int
-            >= zbins[(rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                << AOM_QM_BITS
-        {
-            let mut tmp: int64_t = clamp(
+        if abs_coeff * wt_0 as i32 >= zbins[(rc_0 != 0) as i32 as usize] << AOM_QM_BITS {
+            let mut tmp: i64 = clamp(
                 abs_coeff
-                    + (*round_ptr
-                        .offset(
-                            (rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize,
-                        ) as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
+                    + (*round_ptr.offset((rc_0 != 0) as i32 as isize) as i32
+                        + (1 << log_scale >> 1)
                         >> log_scale),
-                INT16_MIN,
-                INT16_MAX,
-            ) as int64_t;
-            tmp *= wt_0 as int64_t;
-            tmp32 = (((tmp
-                * *quant_ptr
-                    .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                    as int64_t >> 16 as core::ffi::c_int) + tmp)
-                * *quant_shift_ptr
-                    .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                    as int64_t >> 16 as core::ffi::c_int - log_scale + AOM_QM_BITS)
-                as core::ffi::c_int;
-            *qcoeff_ptr.offset(rc_0 as isize) = ((tmp32 ^ coeff_sign) - coeff_sign)
-                as tran_low_t;
-            let iwt: core::ffi::c_int = if !iqm_ptr.is_null() {
-                *iqm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+                i16::MIN as i32,
+                i16::MAX as i32,
+            ) as i64;
+            tmp *= wt_0 as i64;
+            tmp32 = (((tmp * *quant_ptr.offset((rc_0 != 0) as i32 as isize) as i64 >> 16) + tmp)
+                * *quant_shift_ptr.offset((rc_0 != 0) as i32 as isize) as i64
+                >> 16 - log_scale + AOM_QM_BITS) as i32;
+            *qcoeff_ptr.offset(rc_0 as isize) = ((tmp32 ^ coeff_sign) - coeff_sign) as tran_low_t;
+            let iwt: i32 = if !iqm_ptr.is_null() {
+                *iqm_ptr.offset(rc_0 as isize) as i32
             } else {
-                (1 as core::ffi::c_int) << AOM_QM_BITS
+                1 << AOM_QM_BITS
             };
-            let dequant: core::ffi::c_int = *dequant_ptr
-                .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as core::ffi::c_int * iwt
-                + ((1 as core::ffi::c_int) << AOM_QM_BITS - 1 as core::ffi::c_int)
+            let dequant: i32 = *dequant_ptr.offset((rc_0 != 0) as i32 as isize) as i32 * iwt
+                + (1 << AOM_QM_BITS - 1)
                 >> AOM_QM_BITS;
-            let abs_dqcoeff: tran_low_t = tmp32 as tran_low_t * dequant as tran_low_t
-                >> log_scale;
-            *dqcoeff_ptr.offset(rc_0 as isize) = (abs_dqcoeff ^ coeff_sign as tran_low_t)
-                - coeff_sign as tran_low_t;
+            let abs_dqcoeff: tran_low_t = tmp32 as tran_low_t * dequant as tran_low_t >> log_scale;
+            *dqcoeff_ptr.offset(rc_0 as isize) =
+                (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
             if tmp32 != 0 {
                 eob = i;
-                if first == -(1 as core::ffi::c_int) {
+                if first == -1 {
                     first = i;
                 }
             }
         }
         i += 1;
     }
-    if eob >= 0 as core::ffi::c_int && first == eob {
-        let rc_1: core::ffi::c_int = *scan.offset(eob as isize) as core::ffi::c_int;
+    if eob >= 0 && first == eob {
+        let rc_1: i32 = *scan.offset(eob as isize) as i32;
         if *qcoeff_ptr.offset(rc_1 as isize) == 1 as tran_low_t
             || *qcoeff_ptr.offset(rc_1 as isize) == -(1 as tran_low_t)
         {
             let wt_1: qm_val_t = (if !qm_ptr.is_null() {
-                *qm_ptr.offset(rc_1 as isize) as core::ffi::c_int
+                *qm_ptr.offset(rc_1 as isize) as i32
             } else {
-                (1 as core::ffi::c_int) << AOM_QM_BITS
+                1 << AOM_QM_BITS
             }) as qm_val_t;
-            let coeff_1: core::ffi::c_int = *coeff_ptr.offset(rc_1 as isize)
-                * wt_1 as core::ffi::c_int;
-            let factor: core::ffi::c_int = EOB_FACTOR + SKIP_EOB_FACTOR_ADJUST;
-            let prescan_add_val_0: core::ffi::c_int = *dequant_ptr
-                .offset((rc_1 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as core::ffi::c_int * factor
-                + ((1 as core::ffi::c_int) << 7 as core::ffi::c_int
-                    >> 1 as core::ffi::c_int) >> 7 as core::ffi::c_int;
-            if coeff_1
-                < zbins[(rc_1 != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                    * ((1 as core::ffi::c_int) << AOM_QM_BITS) + prescan_add_val_0
+            let coeff_1: i32 = *coeff_ptr.offset(rc_1 as isize) * wt_1 as i32;
+            let factor: i32 = EOB_FACTOR + SKIP_EOB_FACTOR_ADJUST;
+            let prescan_add_val_0: i32 =
+                *dequant_ptr.offset((rc_1 != 0) as i32 as isize) as i32 * factor + (1 << 7 >> 1)
+                    >> 7;
+            if coeff_1 < zbins[(rc_1 != 0) as i32 as usize] * (1 << AOM_QM_BITS) + prescan_add_val_0
                 && coeff_1
-                    > nzbins[(rc_1 != 0 as core::ffi::c_int) as core::ffi::c_int
-                        as usize] * ((1 as core::ffi::c_int) << AOM_QM_BITS)
-                        - prescan_add_val_0
+                    > nzbins[(rc_1 != 0) as i32 as usize] * (1 << AOM_QM_BITS) - prescan_add_val_0
             {
-                *qcoeff_ptr.offset(rc_1 as isize) = 0 as core::ffi::c_int as tran_low_t;
-                *dqcoeff_ptr.offset(rc_1 as isize) = 0 as core::ffi::c_int as tran_low_t;
-                eob = -(1 as core::ffi::c_int);
+                *qcoeff_ptr.offset(rc_1 as isize) = 0 as tran_low_t;
+                *dqcoeff_ptr.offset(rc_1 as isize) = 0 as tran_low_t;
+                eob = -1;
             }
         }
     }
-    *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
+    *eob_ptr = (eob + 1) as u16;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_helper_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_helper_c"
+)]
 pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
-    mut qm_ptr: *const qm_val_t,
-    mut iqm_ptr: *const qm_val_t,
-    log_scale: core::ffi::c_int,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
+    qm_ptr: *const qm_val_t,
+    iqm_ptr: *const qm_val_t,
+    log_scale: i32,
 ) {
     if !qm_ptr.is_null() && !iqm_ptr.is_null() && !iscan.is_null() && n_coeffs > 0 {
         let n = n_coeffs as usize;
@@ -325,307 +280,243 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_helper_c(
         *eob_ptr = eob;
         return;
     }
-    let zbins: [core::ffi::c_int; 2] = [
-        *zbin_ptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
-        *zbin_ptr.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
+    let zbins: [i32; 2] = [
+        *zbin_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale,
+        *zbin_ptr.offset(1) as i32 + (1 << log_scale >> 1) >> log_scale,
     ];
-    let nzbins: [core::ffi::c_int; 2] = [
-        zbins[0 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-        zbins[1 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-    ];
-    let mut i: core::ffi::c_int = 0;
-    let mut non_zero_count: core::ffi::c_int = n_coeffs as core::ffi::c_int;
-    let mut eob: core::ffi::c_int = -(1 as core::ffi::c_int);
+    let nzbins: [i32; 2] = [zbins[0] * -1, zbins[1] * -1];
+    let mut i: i32 = 0;
+    let mut non_zero_count: i32 = n_coeffs as i32;
+    let mut eob: i32 = -1;
     memset(
         qcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
     memset(
         dqcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
-    i = n_coeffs as core::ffi::c_int - 1 as core::ffi::c_int;
-    while i >= 0 as core::ffi::c_int {
-        let rc: core::ffi::c_int = *scan.offset(i as isize) as core::ffi::c_int;
+    i = n_coeffs as i32 - 1;
+    while i >= 0 {
+        let rc: i32 = *scan.offset(i as isize) as i32;
         let wt: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        let coeff: core::ffi::c_int = *coeff_ptr.offset(rc as isize)
-            * wt as core::ffi::c_int;
-        if !(coeff
-            < zbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                * ((1 as core::ffi::c_int) << AOM_QM_BITS)
-            && coeff
-                > nzbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                    * ((1 as core::ffi::c_int) << AOM_QM_BITS))
+        let coeff: i32 = *coeff_ptr.offset(rc as isize) * wt as i32;
+        if !(coeff < zbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS)
+            && coeff > nzbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS))
         {
             break;
         }
         non_zero_count -= 1;
         i -= 1;
     }
-    i = 0 as core::ffi::c_int;
+    i = 0;
     while i < non_zero_count {
-        let rc_0: core::ffi::c_int = *scan.offset(i as isize) as core::ffi::c_int;
-        let coeff_0: core::ffi::c_int = *coeff_ptr.offset(rc_0 as isize);
-        let coeff_sign: core::ffi::c_int = if coeff_0 < 0 as core::ffi::c_int {
-            -(1 as core::ffi::c_int)
-        } else {
-            0 as core::ffi::c_int
-        };
-        let abs_coeff: core::ffi::c_int = (coeff_0 ^ coeff_sign) - coeff_sign;
-        let mut tmp32: core::ffi::c_int = 0;
+        let rc_0: i32 = *scan.offset(i as isize) as i32;
+        let coeff_0: i32 = *coeff_ptr.offset(rc_0 as isize);
+        let coeff_sign: i32 = if coeff_0 < 0 { -1 } else { 0 };
+        let abs_coeff: i32 = (coeff_0 ^ coeff_sign) - coeff_sign;
+        let mut tmp32: i32 = 0;
         let wt_0: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc_0 as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        if abs_coeff * wt_0 as core::ffi::c_int
-            >= zbins[(rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                << AOM_QM_BITS
-        {
-            let mut tmp: int64_t = clamp(
+        if abs_coeff * wt_0 as i32 >= zbins[(rc_0 != 0) as i32 as usize] << AOM_QM_BITS {
+            let mut tmp: i64 = clamp(
                 abs_coeff
-                    + (*round_ptr
-                        .offset(
-                            (rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize,
-                        ) as core::ffi::c_int
-                        + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
+                    + (*round_ptr.offset((rc_0 != 0) as i32 as isize) as i32
+                        + (1 << log_scale >> 1)
                         >> log_scale),
-                INT16_MIN,
-                INT16_MAX,
-            ) as int64_t;
-            tmp *= wt_0 as int64_t;
-            tmp32 = (((tmp
-                * *quant_ptr
-                    .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                    as int64_t >> 16 as core::ffi::c_int) + tmp)
-                * *quant_shift_ptr
-                    .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                    as int64_t >> 16 as core::ffi::c_int - log_scale + AOM_QM_BITS)
-                as core::ffi::c_int;
-            *qcoeff_ptr.offset(rc_0 as isize) = ((tmp32 ^ coeff_sign) - coeff_sign)
-                as tran_low_t;
-            let iwt: core::ffi::c_int = if !iqm_ptr.is_null() {
-                *iqm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+                i16::MIN as i32,
+                i16::MAX as i32,
+            ) as i64;
+            tmp *= wt_0 as i64;
+            tmp32 = (((tmp * *quant_ptr.offset((rc_0 != 0) as i32 as isize) as i64 >> 16) + tmp)
+                * *quant_shift_ptr.offset((rc_0 != 0) as i32 as isize) as i64
+                >> 16 - log_scale + AOM_QM_BITS) as i32;
+            *qcoeff_ptr.offset(rc_0 as isize) = ((tmp32 ^ coeff_sign) - coeff_sign) as tran_low_t;
+            let iwt: i32 = if !iqm_ptr.is_null() {
+                *iqm_ptr.offset(rc_0 as isize) as i32
             } else {
-                (1 as core::ffi::c_int) << AOM_QM_BITS
+                1 << AOM_QM_BITS
             };
-            let dequant: core::ffi::c_int = *dequant_ptr
-                .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as core::ffi::c_int * iwt
-                + ((1 as core::ffi::c_int) << AOM_QM_BITS - 1 as core::ffi::c_int)
+            let dequant: i32 = *dequant_ptr.offset((rc_0 != 0) as i32 as isize) as i32 * iwt
+                + (1 << AOM_QM_BITS - 1)
                 >> AOM_QM_BITS;
-            let abs_dqcoeff: tran_low_t = tmp32 as tran_low_t * dequant as tran_low_t
-                >> log_scale;
-            *dqcoeff_ptr.offset(rc_0 as isize) = (abs_dqcoeff ^ coeff_sign as tran_low_t)
-                - coeff_sign as tran_low_t;
+            let abs_dqcoeff: tran_low_t = tmp32 as tran_low_t * dequant as tran_low_t >> log_scale;
+            *dqcoeff_ptr.offset(rc_0 as isize) =
+                (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
             if tmp32 != 0 {
                 eob = i;
             }
         }
         i += 1;
     }
-    *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
+    *eob_ptr = (eob + 1) as u16;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_adaptive_helper_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_adaptive_helper_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_helper_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
-    mut qm_ptr: *const qm_val_t,
-    mut iqm_ptr: *const qm_val_t,
-    log_scale: core::ffi::c_int,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
+    qm_ptr: *const qm_val_t,
+    iqm_ptr: *const qm_val_t,
+    log_scale: i32,
 ) {
-    let zbins: [core::ffi::c_int; 2] = [
-        *zbin_ptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
-        *zbin_ptr.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
+    let zbins: [i32; 2] = [
+        *zbin_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale,
+        *zbin_ptr.offset(1) as i32 + (1 << log_scale >> 1) >> log_scale,
     ];
-    let nzbins: [core::ffi::c_int; 2] = [
-        zbins[0 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-        zbins[1 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-    ];
-    let mut i: core::ffi::c_int = 0;
-    let mut non_zero_count: core::ffi::c_int = n_coeffs as core::ffi::c_int;
-    let mut eob: core::ffi::c_int = -(1 as core::ffi::c_int);
+    let nzbins: [i32; 2] = [zbins[0] * -1, zbins[1] * -1];
+    let mut i: i32 = 0;
+    let mut non_zero_count: i32 = n_coeffs as i32;
+    let mut eob: i32 = -1;
     memset(
         qcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
     memset(
         dqcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
-    let mut prescan_add: [core::ffi::c_int; 2] = [0; 2];
-    i = 0 as core::ffi::c_int;
-    while i < 2 as core::ffi::c_int {
-        prescan_add[i as usize] = *dequant_ptr.offset(i as isize) as core::ffi::c_int
-            * 325 as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << 7 as core::ffi::c_int >> 1 as core::ffi::c_int)
-            >> 7 as core::ffi::c_int;
+    let mut prescan_add: [i32; 2] = [0; 2];
+    i = 0;
+    while i < 2 {
+        prescan_add[i as usize] = *dequant_ptr.offset(i as isize) as i32 * 325 + (1 << 7 >> 1) >> 7;
         i += 1;
     }
-    i = n_coeffs as core::ffi::c_int - 1 as core::ffi::c_int;
-    while i >= 0 as core::ffi::c_int {
-        let rc: core::ffi::c_int = *scan.offset(i as isize) as core::ffi::c_int;
+    i = n_coeffs as i32 - 1;
+    while i >= 0 {
+        let rc: i32 = *scan.offset(i as isize) as i32;
         let wt: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        let coeff: core::ffi::c_int = *coeff_ptr.offset(rc as isize)
-            * wt as core::ffi::c_int;
-        let prescan_add_val: core::ffi::c_int = prescan_add[(rc != 0 as core::ffi::c_int)
-            as core::ffi::c_int as usize];
-        if !(coeff
-            < zbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                * ((1 as core::ffi::c_int) << AOM_QM_BITS) + prescan_add_val
-            && coeff
-                > nzbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                    * ((1 as core::ffi::c_int) << AOM_QM_BITS) - prescan_add_val)
+        let coeff: i32 = *coeff_ptr.offset(rc as isize) * wt as i32;
+        let prescan_add_val: i32 = prescan_add[(rc != 0) as i32 as usize];
+        if !(coeff < zbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS) + prescan_add_val
+            && coeff > nzbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS) - prescan_add_val)
         {
             break;
         }
         non_zero_count -= 1;
         i -= 1;
     }
-    let mut first: core::ffi::c_int = -(1 as core::ffi::c_int);
-    i = 0 as core::ffi::c_int;
+    let mut first: i32 = -1;
+    i = 0;
     while i < non_zero_count {
-        let rc_0: core::ffi::c_int = *scan.offset(i as isize) as core::ffi::c_int;
-        let coeff_0: core::ffi::c_int = *coeff_ptr.offset(rc_0 as isize);
-        let coeff_sign: core::ffi::c_int = if coeff_0 < 0 as core::ffi::c_int {
-            -(1 as core::ffi::c_int)
-        } else {
-            0 as core::ffi::c_int
-        };
+        let rc_0: i32 = *scan.offset(i as isize) as i32;
+        let coeff_0: i32 = *coeff_ptr.offset(rc_0 as isize);
+        let coeff_sign: i32 = if coeff_0 < 0 { -1 } else { 0 };
         let wt_0: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc_0 as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        let abs_coeff: core::ffi::c_int = (coeff_0 ^ coeff_sign) - coeff_sign;
-        if abs_coeff * wt_0 as core::ffi::c_int
-            >= zbins[(rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                << AOM_QM_BITS
-        {
-            let tmp1: int64_t = (abs_coeff
-                + (*round_ptr
-                    .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                    as core::ffi::c_int
-                    + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-                    >> log_scale)) as int64_t;
-            let tmpw: int64_t = tmp1 * wt_0 as int64_t;
-            let tmp2: int64_t = (tmpw
-                * *quant_ptr
-                    .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                    as int64_t >> 16 as core::ffi::c_int) + tmpw;
-            let abs_qcoeff: core::ffi::c_int = (tmp2
-                * *quant_shift_ptr
-                    .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                    as int64_t >> 16 as core::ffi::c_int - log_scale + AOM_QM_BITS)
-                as core::ffi::c_int;
-            *qcoeff_ptr.offset(rc_0 as isize) = ((abs_qcoeff ^ coeff_sign) - coeff_sign)
-                as tran_low_t;
+        let abs_coeff: i32 = (coeff_0 ^ coeff_sign) - coeff_sign;
+        if abs_coeff * wt_0 as i32 >= zbins[(rc_0 != 0) as i32 as usize] << AOM_QM_BITS {
+            let tmp1: i64 = (abs_coeff
+                + (*round_ptr.offset((rc_0 != 0) as i32 as isize) as i32 + (1 << log_scale >> 1)
+                    >> log_scale)) as i64;
+            let tmpw: i64 = tmp1 * wt_0 as i64;
+            let tmp2: i64 =
+                (tmpw * *quant_ptr.offset((rc_0 != 0) as i32 as isize) as i64 >> 16) + tmpw;
+            let abs_qcoeff: i32 = (tmp2
+                * *quant_shift_ptr.offset((rc_0 != 0) as i32 as isize) as i64
+                >> 16 - log_scale + AOM_QM_BITS) as i32;
+            *qcoeff_ptr.offset(rc_0 as isize) =
+                ((abs_qcoeff ^ coeff_sign) - coeff_sign) as tran_low_t;
             let iwt: qm_val_t = (if !iqm_ptr.is_null() {
-                *iqm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+                *iqm_ptr.offset(rc_0 as isize) as i32
             } else {
-                (1 as core::ffi::c_int) << AOM_QM_BITS
+                1 << AOM_QM_BITS
             }) as qm_val_t;
-            let dequant: core::ffi::c_int = *dequant_ptr
-                .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as core::ffi::c_int * iwt as core::ffi::c_int
-                + ((1 as core::ffi::c_int) << AOM_QM_BITS - 1 as core::ffi::c_int)
+            let dequant: i32 = *dequant_ptr.offset((rc_0 != 0) as i32 as isize) as i32 * iwt as i32
+                + (1 << AOM_QM_BITS - 1)
                 >> AOM_QM_BITS;
-            let abs_dqcoeff: tran_low_t = abs_qcoeff as tran_low_t
-                * dequant as tran_low_t >> log_scale;
-            *dqcoeff_ptr.offset(rc_0 as isize) = (abs_dqcoeff ^ coeff_sign as tran_low_t)
-                - coeff_sign as tran_low_t;
+            let abs_dqcoeff: tran_low_t =
+                abs_qcoeff as tran_low_t * dequant as tran_low_t >> log_scale;
+            *dqcoeff_ptr.offset(rc_0 as isize) =
+                (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
             if abs_qcoeff != 0 {
                 eob = i;
-                if first == -(1 as core::ffi::c_int) {
+                if first == -1 {
                     first = eob;
                 }
             }
         }
         i += 1;
     }
-    if eob >= 0 as core::ffi::c_int && first == eob {
-        let rc_1: core::ffi::c_int = *scan.offset(eob as isize) as core::ffi::c_int;
+    if eob >= 0 && first == eob {
+        let rc_1: i32 = *scan.offset(eob as isize) as i32;
         if *qcoeff_ptr.offset(rc_1 as isize) == 1 as tran_low_t
             || *qcoeff_ptr.offset(rc_1 as isize) == -(1 as tran_low_t)
         {
             let wt_1: qm_val_t = (if !qm_ptr.is_null() {
-                *qm_ptr.offset(rc_1 as isize) as core::ffi::c_int
+                *qm_ptr.offset(rc_1 as isize) as i32
             } else {
-                (1 as core::ffi::c_int) << AOM_QM_BITS
+                1 << AOM_QM_BITS
             }) as qm_val_t;
-            let coeff_1: core::ffi::c_int = *coeff_ptr.offset(rc_1 as isize)
-                * wt_1 as core::ffi::c_int;
-            let factor: core::ffi::c_int = EOB_FACTOR + SKIP_EOB_FACTOR_ADJUST;
-            let prescan_add_val_0: core::ffi::c_int = *dequant_ptr
-                .offset((rc_1 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as core::ffi::c_int * factor
-                + ((1 as core::ffi::c_int) << 7 as core::ffi::c_int
-                    >> 1 as core::ffi::c_int) >> 7 as core::ffi::c_int;
-            if coeff_1
-                < zbins[(rc_1 != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                    * ((1 as core::ffi::c_int) << AOM_QM_BITS) + prescan_add_val_0
+            let coeff_1: i32 = *coeff_ptr.offset(rc_1 as isize) * wt_1 as i32;
+            let factor: i32 = EOB_FACTOR + SKIP_EOB_FACTOR_ADJUST;
+            let prescan_add_val_0: i32 =
+                *dequant_ptr.offset((rc_1 != 0) as i32 as isize) as i32 * factor + (1 << 7 >> 1)
+                    >> 7;
+            if coeff_1 < zbins[(rc_1 != 0) as i32 as usize] * (1 << AOM_QM_BITS) + prescan_add_val_0
                 && coeff_1
-                    > nzbins[(rc_1 != 0 as core::ffi::c_int) as core::ffi::c_int
-                        as usize] * ((1 as core::ffi::c_int) << AOM_QM_BITS)
-                        - prescan_add_val_0
+                    > nzbins[(rc_1 != 0) as i32 as usize] * (1 << AOM_QM_BITS) - prescan_add_val_0
             {
-                *qcoeff_ptr.offset(rc_1 as isize) = 0 as core::ffi::c_int as tran_low_t;
-                *dqcoeff_ptr.offset(rc_1 as isize) = 0 as core::ffi::c_int as tran_low_t;
-                eob = -(1 as core::ffi::c_int);
+                *qcoeff_ptr.offset(rc_1 as isize) = 0 as tran_low_t;
+                *dqcoeff_ptr.offset(rc_1 as isize) = 0 as tran_low_t;
+                eob = -1;
             }
         }
     }
-    *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
+    *eob_ptr = (eob + 1) as u16;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_helper_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_helper_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
-    mut qm_ptr: *const qm_val_t,
-    mut iqm_ptr: *const qm_val_t,
-    log_scale: core::ffi::c_int,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
+    qm_ptr: *const qm_val_t,
+    iqm_ptr: *const qm_val_t,
+    log_scale: i32,
 ) {
     if !qm_ptr.is_null() && !iqm_ptr.is_null() && !iscan.is_null() && n_coeffs > 0 {
         let n = n_coeffs as usize;
@@ -722,49 +613,37 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
         *eob_ptr = eob;
         return;
     }
-    let mut i: core::ffi::c_int = 0;
-    let mut eob: core::ffi::c_int = -(1 as core::ffi::c_int);
-    let zbins: [core::ffi::c_int; 2] = [
-        *zbin_ptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
-        *zbin_ptr.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-            >> log_scale,
+    let mut i: i32 = 0;
+    let mut eob: i32 = -1;
+    let zbins: [i32; 2] = [
+        *zbin_ptr.offset(0) as i32 + (1 << log_scale >> 1) >> log_scale,
+        *zbin_ptr.offset(1) as i32 + (1 << log_scale >> 1) >> log_scale,
     ];
-    let nzbins: [core::ffi::c_int; 2] = [
-        zbins[0 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-        zbins[1 as core::ffi::c_int as usize] * -(1 as core::ffi::c_int),
-    ];
-    let mut dequant: core::ffi::c_int = 0;
-    let mut idx_arr: [core::ffi::c_int; 4096] = [0; 4096];
-    let mut idx: core::ffi::c_int = 0 as core::ffi::c_int;
+    let nzbins: [i32; 2] = [zbins[0] * -1, zbins[1] * -1];
+    let mut dequant: i32 = 0;
+    let mut idx_arr: [i32; 4096] = [0; 4096];
+    let mut idx: i32 = 0;
     memset(
         qcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
     memset(
         dqcoeff_ptr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (n_coeffs as size_t).wrapping_mul(::core::mem::size_of::<tran_low_t>() as size_t),
+        0,
+        (n_coeffs as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
     );
-    i = 0 as core::ffi::c_int;
-    while (i as intptr_t) < n_coeffs {
-        let rc: core::ffi::c_int = *scan.offset(i as isize) as core::ffi::c_int;
+    i = 0;
+    while (i as isize) < n_coeffs {
+        let rc: i32 = *scan.offset(i as isize) as i32;
         let wt: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        let coeff: core::ffi::c_int = *coeff_ptr.offset(rc as isize)
-            * wt as core::ffi::c_int;
-        if coeff
-            >= zbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                * ((1 as core::ffi::c_int) << AOM_QM_BITS)
-            || coeff
-                <= nzbins[(rc != 0 as core::ffi::c_int) as core::ffi::c_int as usize]
-                    * ((1 as core::ffi::c_int) << AOM_QM_BITS)
+        let coeff: i32 = *coeff_ptr.offset(rc as isize) * wt as i32;
+        if coeff >= zbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS)
+            || coeff <= nzbins[(rc != 0) as i32 as usize] * (1 << AOM_QM_BITS)
         {
             let fresh0 = idx;
             idx = idx + 1;
@@ -772,76 +651,61 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_helper_c(
         }
         i += 1;
     }
-    i = 0 as core::ffi::c_int;
+    i = 0;
     while i < idx {
-        let rc_0: core::ffi::c_int = *scan.offset(idx_arr[i as usize] as isize)
-            as core::ffi::c_int;
-        let coeff_0: core::ffi::c_int = *coeff_ptr.offset(rc_0 as isize);
-        let coeff_sign: core::ffi::c_int = if coeff_0 < 0 as core::ffi::c_int {
-            -(1 as core::ffi::c_int)
-        } else {
-            0 as core::ffi::c_int
-        };
+        let rc_0: i32 = *scan.offset(idx_arr[i as usize] as isize) as i32;
+        let coeff_0: i32 = *coeff_ptr.offset(rc_0 as isize);
+        let coeff_sign: i32 = if coeff_0 < 0 { -1 } else { 0 };
         let wt_0: qm_val_t = (if !qm_ptr.is_null() {
-            *qm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+            *qm_ptr.offset(rc_0 as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
         let iwt: qm_val_t = (if !iqm_ptr.is_null() {
-            *iqm_ptr.offset(rc_0 as isize) as core::ffi::c_int
+            *iqm_ptr.offset(rc_0 as isize) as i32
         } else {
-            (1 as core::ffi::c_int) << AOM_QM_BITS
+            1 << AOM_QM_BITS
         }) as qm_val_t;
-        let abs_coeff: core::ffi::c_int = (coeff_0 ^ coeff_sign) - coeff_sign;
-        let tmp1: int64_t = (abs_coeff
-            + (*round_ptr
-                .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as core::ffi::c_int
-                + ((1 as core::ffi::c_int) << log_scale >> 1 as core::ffi::c_int)
-                >> log_scale)) as int64_t;
-        let tmpw: int64_t = tmp1 * wt_0 as int64_t;
-        let tmp2: int64_t = (tmpw
-            * *quant_ptr
-                .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as int64_t >> 16 as core::ffi::c_int) + tmpw;
-        let abs_qcoeff: core::ffi::c_int = (tmp2
-            * *quant_shift_ptr
-                .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-                as int64_t >> 16 as core::ffi::c_int - log_scale + AOM_QM_BITS)
-            as core::ffi::c_int;
-        *qcoeff_ptr.offset(rc_0 as isize) = ((abs_qcoeff ^ coeff_sign) - coeff_sign)
-            as tran_low_t;
-        dequant = *dequant_ptr
-            .offset((rc_0 != 0 as core::ffi::c_int) as core::ffi::c_int as isize)
-            as core::ffi::c_int * iwt as core::ffi::c_int
-            + ((1 as core::ffi::c_int) << AOM_QM_BITS - 1 as core::ffi::c_int)
+        let abs_coeff: i32 = (coeff_0 ^ coeff_sign) - coeff_sign;
+        let tmp1: i64 = (abs_coeff
+            + (*round_ptr.offset((rc_0 != 0) as i32 as isize) as i32 + (1 << log_scale >> 1)
+                >> log_scale)) as i64;
+        let tmpw: i64 = tmp1 * wt_0 as i64;
+        let tmp2: i64 = (tmpw * *quant_ptr.offset((rc_0 != 0) as i32 as isize) as i64 >> 16) + tmpw;
+        let abs_qcoeff: i32 = (tmp2 * *quant_shift_ptr.offset((rc_0 != 0) as i32 as isize) as i64
+            >> 16 - log_scale + AOM_QM_BITS) as i32;
+        *qcoeff_ptr.offset(rc_0 as isize) = ((abs_qcoeff ^ coeff_sign) - coeff_sign) as tran_low_t;
+        dequant = *dequant_ptr.offset((rc_0 != 0) as i32 as isize) as i32 * iwt as i32
+            + (1 << AOM_QM_BITS - 1)
             >> AOM_QM_BITS;
-        let abs_dqcoeff: tran_low_t = abs_qcoeff as tran_low_t * dequant as tran_low_t
-            >> log_scale;
-        *dqcoeff_ptr.offset(rc_0 as isize) = (abs_dqcoeff ^ coeff_sign as tran_low_t)
-            - coeff_sign as tran_low_t;
+        let abs_dqcoeff: tran_low_t = abs_qcoeff as tran_low_t * dequant as tran_low_t >> log_scale;
+        *dqcoeff_ptr.offset(rc_0 as isize) =
+            (abs_dqcoeff ^ coeff_sign as tran_low_t) - coeff_sign as tran_low_t;
         if abs_qcoeff != 0 {
             eob = idx_arr[i as usize];
         }
         i += 1;
     }
-    *eob_ptr = (eob + 1 as core::ffi::c_int) as uint16_t;
+    *eob_ptr = (eob + 1) as u16;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_adaptive_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_adaptive_c"
+)]
 pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_quantize_b_adaptive_helper_c(
         coeff_ptr,
@@ -858,24 +722,27 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_adaptive_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        0 as core::ffi::c_int,
+        0,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_32x32_adaptive_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_32x32_adaptive_c"
+)]
 pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_adaptive_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_quantize_b_adaptive_helper_c(
         coeff_ptr,
@@ -892,24 +759,27 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_adaptive_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        1 as core::ffi::c_int,
+        1,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_64x64_adaptive_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_64x64_adaptive_c"
+)]
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_adaptive_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_quantize_b_adaptive_helper_c(
         coeff_ptr,
@@ -926,24 +796,27 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_adaptive_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        2 as core::ffi::c_int,
+        2,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_adaptive_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_adaptive_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_highbd_quantize_b_adaptive_helper_c(
         coeff_ptr,
@@ -960,24 +833,27 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_adaptive_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        0 as core::ffi::c_int,
+        0,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_adaptive_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_32x32_adaptive_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_highbd_quantize_b_adaptive_helper_c(
         coeff_ptr,
@@ -994,24 +870,27 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_adaptive_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        1 as core::ffi::c_int,
+        1,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_64x64_adaptive_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_highbd_quantize_b_adaptive_helper_c(
         coeff_ptr,
@@ -1028,24 +907,24 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_adaptive_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        2 as core::ffi::c_int,
+        2,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_c")]
 pub unsafe extern "C-unwind" fn aom_quantize_b_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_quantize_b_helper_c(
         coeff_ptr,
@@ -1062,24 +941,27 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        0 as core::ffi::c_int,
+        0,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_quantize_b_helper_c(
         coeff_ptr,
@@ -1096,24 +978,27 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_32x32_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        1 as core::ffi::c_int,
+        1,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_quantize_b_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_quantize_b_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_quantize_b_helper_c(
         coeff_ptr,
@@ -1130,24 +1015,27 @@ pub unsafe extern "C-unwind" fn aom_quantize_b_64x64_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        2 as core::ffi::c_int,
+        2,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_highbd_quantize_b_helper_c(
         coeff_ptr,
@@ -1164,24 +1052,27 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        0 as core::ffi::c_int,
+        0,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_highbd_quantize_b_helper_c(
         coeff_ptr,
@@ -1198,24 +1089,27 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_32x32_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        1 as core::ffi::c_int,
+        1,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_quantize_b_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_quantize_b_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_c(
-    mut coeff_ptr: *const tran_low_t,
-    mut n_coeffs: intptr_t,
-    mut zbin_ptr: *const int16_t,
-    mut round_ptr: *const int16_t,
-    mut quant_ptr: *const int16_t,
-    mut quant_shift_ptr: *const int16_t,
-    mut qcoeff_ptr: *mut tran_low_t,
-    mut dqcoeff_ptr: *mut tran_low_t,
-    mut dequant_ptr: *const int16_t,
-    mut eob_ptr: *mut uint16_t,
-    mut scan: *const int16_t,
-    mut iscan: *const int16_t,
+    coeff_ptr: *const tran_low_t,
+    n_coeffs: isize,
+    zbin_ptr: *const i16,
+    round_ptr: *const i16,
+    quant_ptr: *const i16,
+    quant_shift_ptr: *const i16,
+    qcoeff_ptr: *mut tran_low_t,
+    dqcoeff_ptr: *mut tran_low_t,
+    dequant_ptr: *const i16,
+    eob_ptr: *mut u16,
+    scan: *const i16,
+    iscan: *const i16,
 ) {
     aom_highbd_quantize_b_helper_c(
         coeff_ptr,
@@ -1232,14 +1126,6 @@ pub unsafe extern "C-unwind" fn aom_highbd_quantize_b_64x64_c(
         iscan,
         0 as *const qm_val_t,
         0 as *const qm_val_t,
-        2 as core::ffi::c_int,
+        2,
     );
-}
-
-extern "C" {
-    fn memset(
-        destination: *mut core::ffi::c_void,
-        value: core::ffi::c_int,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
 }

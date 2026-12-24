@@ -2,7 +2,7 @@
 //! Hadamard, block error, horizontal/vertical correlation, and encode-txb DSP
 //! roles (both scalar `_c` and active SIMD variants).
 
-use aom::av1__common__scan::av1_scan_orders;
+use aom::av1::common::scan::av1_scan_orders;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::{
     aom_dsp__arm__blk_sse_sum_neon::aom_get_blk_sse_sum_neon,

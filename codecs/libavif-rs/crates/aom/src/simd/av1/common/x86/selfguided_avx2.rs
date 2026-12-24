@@ -39,15 +39,16 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::aom_mem__aom_mem::{aom_free, aom_memalign};
-use crate::av1__common__restoration::{
-    av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1, sgr_params_type,
+use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
+use crate::av1::common::restoration::{
+    av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1,
 };
 use crate::simd::aom_dsp__x86__synonyms::*;
 use crate::simd::aom_dsp__x86__synonyms_avx2::*;
 use crate::simd::av1__common__x86__selfguided_sse4::{
     av1_apply_selfguided_restoration_sse4_1, av1_selfguided_restoration_sse4_1,
 };
+use crate::types::sgr_params_type;
 use core::arch::x86_64::*;
 
 // Load 8 bytes from the possibly-misaligned pointer p, extend each byte to

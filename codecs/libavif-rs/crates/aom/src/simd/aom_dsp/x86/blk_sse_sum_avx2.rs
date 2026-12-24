@@ -36,7 +36,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::aom_dsp__blk_sse_sum::aom_get_blk_sse_sum_c;
+use crate::aom_dsp::blk_sse_sum::aom_get_blk_sse_sum_c;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use crate::simd::aom_dsp__x86__synonyms_avx2::*;
 use core::arch::x86_64::*;

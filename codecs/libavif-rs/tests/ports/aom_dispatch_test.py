@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
 import check_aom_dispatch as dispatch  # noqa: E402
 
-FTYPE = 'unsafe extern "C-unwind" fn(*const uint8_t, core::ffi::c_int) -> int64_t'
+FTYPE = 'unsafe extern "C-unwind" fn(*const u8, i32) -> i64'
 HEADER = '''static void setup_rtcd_internal(void)
 {
     int flags = x86_simd_caps();
@@ -23,26 +23,26 @@ HEADER = '''static void setup_rtcd_internal(void)
 
 
 def assignment(kernel):
-    return f'foo = Some({kernel} as {FTYPE}) as Option<{FTYPE}>;'
+    return f'foo = Some({kernel});'
 
 
 SSE2 = f'    if flags & HAS_SSE2 != 0 {{\n        {assignment("foo_sse2")}\n    }}\n'
 AVX2 = f'    if flags & HAS_AVX2 != 0 {{\n        {assignment("foo_avx2")}\n    }}\n'
-DECLARATIONS = ''.join(f'    fn foo_{kind}(a: *const uint8_t, n: core::ffi::c_int) -> int64_t;\n' for kind in ('c', 'sse2', 'avx2'))
-UNIT = f'''extern "C-unwind" {{
-{DECLARATIONS}}}
+UNIT = f'''use crate::scalar::{{bar_c, foo_c}};
+use crate::simd::foo_avx2;
+use crate::simd::foo_sse2;
 pub static mut foo: Option<
     {FTYPE},
 > = None;
 unsafe extern "C-unwind" fn setup_rtcd_internal() {{
-    let mut flags: core::ffi::c_int = x86_simd_caps();
+    let flags: i32 = x86_simd_caps();
     {assignment("foo_c")}
 {SSE2}{AVX2}}}
 '''
 SCALAR = '''pub unsafe extern "C-unwind" fn foo_c(
-    mut a: *const uint8_t,
-    n: core::ffi::c_int,
-) -> int64_t {
+    mut a: *const u8,
+    n: i32,
+) -> i64 {
 }
 '''
 # The setjmp family by any name; the owned sources unwind instead (ADR 0036).
@@ -61,7 +61,8 @@ class AomDispatchTest(unittest.TestCase):
 
     def test_matching_setup_passes(self):
         self.assertEqual(self.problems(UNIT), [])
-        self.assertEqual(self.problems(UNIT.replace('Some(foo_c as', 'Some(\n        foo_c\n            as')), [])
+        self.assertEqual(self.problems(UNIT.replace('Some(foo_c)', 'Some(\n        foo_c\n    )')), [])
+        self.assertEqual(dispatch.scalar_types(SCALAR), dispatch.scalar_types(SCALAR.replace('unsafe ', '')))
 
     def test_changed_setup_is_rejected(self):
         for changed in (
@@ -76,21 +77,22 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace('HAS_SSE2 != 0', 'HAS_SSE2 == 0'),
             UNIT.replace(assignment('foo_avx2'), assignment('foo_avx2').replace(
                 ';', '.filter(|_| cfg!(debug_assertions)).or(foo);')),
-            UNIT.replace(assignment('foo_c'), f'foo = Some(foo_c as {FTYPE}).or(foo) as Option<{FTYPE}>;'),
-            UNIT.replace(f'as Option<{FTYPE}>;', 'as Option<unsafe extern "C-unwind" fn()>;', 1),
+            UNIT.replace(assignment('foo_c'), 'foo = Some(foo_c).or(foo);'),
             UNIT.replace('fn setup_rtcd_internal', 'fn other'),
             UNIT + UNIT,
-            # Each kernel needs its declaration, and each pointer starts empty.
-            UNIT.replace('    fn foo_avx2(', '    fn other('),
-            UNIT.replace('    fn foo_avx2(', '    fn foo_sse2('),
-            UNIT.replace('extern "C-unwind" {\n    fn foo_c', 'use scalar::foo_c as foo_avx2;\nextern "C-unwind" {\n    fn foo_c')
-                .replace('    fn foo_avx2(', '    // fn foo_avx2('),
-            UNIT.replace('    fn foo_avx2(', '/*\n    fn foo_avx2(').replace('-> int64_t;\n}', '-> int64_t;\n*/\n}'),
+            # Each kernel is imported by its own name, and each pointer starts empty.
+            UNIT.replace('simd::foo_avx2', 'simd::other'),
+            UNIT.replace('simd::foo_avx2', 'simd::foo_sse2'),
+            UNIT.replace('simd::foo_avx2', 'scalar::foo_c as foo_avx2'),
+            UNIT.replace('{bar_c, foo_c}', '{bar_c, foo_c as foo_avx2}'),
+            UNIT.replace('{bar_c, foo_c}', '{bar_c as foo_c}'),
+            UNIT.replace('use crate::simd::foo_avx2;', '// use crate::simd::foo_avx2;'),
+            UNIT.replace('use crate::simd::foo_avx2;', '/*\nuse crate::simd::foo_avx2;\n*/'),
             UNIT.replace('> = None;', '> = Some(foo_sse2);'),
             UNIT.replace('pub static mut foo:', 'static mut foo:'),
             UNIT.replace('unsafe extern "C-unwind" fn setup', '/*\nunsafe extern "C-unwind" fn setup')
             + '*/\nunsafe extern "C-unwind" fn setup_rtcd_internal() {}\n',
-            UNIT.replace('*const uint8_t', '*mut uint8_t'),
+            UNIT.replace('*const u8', '*mut u8'),
             UNIT + 'pub static mut bar: Option<fn()> = None;\n',
         ):
             self.assertNotEqual(changed, UNIT)
@@ -104,8 +106,7 @@ class AomDispatchTest(unittest.TestCase):
 
     def test_cpu_flags_are_read_from_both_languages(self):
         original = dispatch.cpu_flags(dispatch.C_FLAG.findall('#define HAS_NEON (1 << 0)\n#define HAS_AVX2 0x80\n'))
-        rust = 'pub const HAS_NEON: core::ffi::c_int = (1 as core::ffi::c_int) << 0 as core::ffi::c_int;\n' \
-               'pub const HAS_AVX2: core::ffi::c_int = 0x80 as core::ffi::c_int;\n'
+        rust = 'pub const HAS_NEON: i32 = 1 << 0;\npub const HAS_AVX2: i32 = 0x80;\n'
         self.assertEqual(original, {'HAS_NEON': 1, 'HAS_AVX2': 0x80})
         self.assertEqual(dispatch.cpu_flags(dispatch.RUST_FLAG.findall(rust)), original)
 
@@ -139,7 +140,8 @@ class AomDispatchTest(unittest.TestCase):
             self.assertRegex(spelling, NONLOCAL_CALL)
         tree = ROOT / 'crates/aom/src/libaom'
         sources = sorted(tree.rglob('*.rs'))
-        self.assertEqual(len(sources), 166)
+        # 166 C units and the three modules with their shared types.
+        self.assertEqual(len(sources), 169)
         self.assertEqual([path.relative_to(tree).as_posix() for path in sources
                           if NONLOCAL_CALL.search(path.read_text())], [])
 

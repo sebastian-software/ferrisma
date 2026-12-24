@@ -52,6 +52,8 @@ class RustRecord:
     body: str
     items: list
     impl_bitfield_methods: dict = field(default_factory=dict)
+    # Fields the probe crate cannot read (`pub(crate)`, private).
+    restricted_fields: list = field(default_factory=list)
 
     def regular_fields(self):
         return [item for item in self.items if isinstance(item, RustField)]
@@ -163,11 +165,15 @@ def parse_impl_bitfield_methods(text):
     return by_type
 
 
+FIELD = re.compile(r"^\s*(?:(pub(?:\([^)]*\))?)\s+)?(\w+):(?!:)\s*(.*)$")
+
+
 def parse_rust_records(text, ignore_field_prefixes=()):
     impl_methods = parse_impl_bitfield_methods(text)
     records = []
     for kind, name, body in re.findall(r"pub (struct|union) (\w+) \{(.*?)\n\}", text, re.S):
         items = []
+        restricted = []
         pending_bitfields = []
         pending_padding = False
         lines = body.splitlines()
@@ -183,16 +189,16 @@ def parse_rust_records(text, ignore_field_prefixes=()):
                 pending_bitfields.append(bf)
                 idx += 1
                 continue
-            field_match = re.match(r"^\s*pub (\w+):\s*(.*)$", line)
+            field_match = FIELD.match(line)
             if not field_match:
                 idx += 1
                 continue
-            field_name, rest = field_match.groups()
+            visibility, field_name, rest = field_match.groups()
             type_parts = [rest.strip()]
             idx += 1
             while idx < len(lines):
                 next_line = lines[idx]
-                if re.match(r"^\s*(?:#\[|pub \w+:)", next_line):
+                if re.match(r"^\s*#\[", next_line) or FIELD.match(next_line):
                     break
                 type_parts.append(next_line.strip())
                 idx += 1
@@ -201,6 +207,8 @@ def parse_rust_records(text, ignore_field_prefixes=()):
                 pending_bitfields = []
                 pending_padding = False
                 continue
+            if visibility != "pub":
+                restricted.append(field_name)
             if pending_padding:
                 items.append(RustPaddingField(field_name, field_type))
                 pending_padding = False
@@ -215,6 +223,7 @@ def parse_rust_records(text, ignore_field_prefixes=()):
             body=body,
             items=items,
             impl_bitfield_methods=impl_methods.get(name, {}),
+            restricted_fields=restricted,
         ))
     return records
 
@@ -513,6 +522,17 @@ def _normalize_rust_field_name(name):
     return name
 
 
+def _same_field_name(rust_name, c_name):
+    """Whether the Rust field is the C field, renamed at most by C2Rust (`type_0`)."""
+    if c_name is None:
+        return True
+    return rust_name == c_name or _normalize_rust_field_name(rust_name) == c_name
+
+
+def _name_mismatches(pairs):
+    return [f"{rust_name} is not C's {c_name}" for c_name, rust_name in pairs if not _same_field_name(rust_name, c_name)]
+
+
 def _matches_record_signature(c_node, rust_record, anon_by_loc, loc_by_id=None):
     if c_node.get("tagUsed") and c_node["tagUsed"] != rust_record.kind:
         return False
@@ -538,11 +558,13 @@ def _matches_record_signature(c_node, rust_record, anon_by_loc, loc_by_id=None):
     return True
 
 
-def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=False):
+def resolve_records(rust_records, ast_index, rust_statics=None, c_names=None):
     """Resolve every Rust record (named and C2RustUnnamed*) to its C RecordDecl and C type.
 
     A Rust record whose name C does not know must be the type of an unnamed
-    record member of a resolved parent; otherwise this exits.
+    record member of a resolved parent, or have the fields of a record that is
+    unnamed in C; otherwise this exits. `c_names` gives the C name of a record
+    that has another one in Rust.
     """
     tags = ast_index["tags"]
     aliases = ast_index["aliases"]
@@ -561,19 +583,12 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
     for rec in rust_records:
         if rec.name.startswith("C2RustUnnamed"):
             continue
-        node = tags.get(rec.name)
-        c_type = f"{rec.kind} {rec.name}"
-        if allow_renamed_0 and node is None and rec.name.endswith("_0") and rec.name[:-2] in tags:
-            base = rec.name[:-2]
-            candidate = tags[base]
-            c_fields = [f.get("name") for f in candidate.get("inner", []) if f.get("kind") == "FieldDecl"]
-            r_fields = [f.name for f in rec.regular_fields()]
-            if c_fields != r_fields:
-                raise SystemExit(f"Ambiguous C2Rust record rename: {rec.name}")
-            node, c_type = candidate, f"{rec.kind} {base}"
-        alias = aliases.get(rec.name)
+        c_name = (c_names or {}).get(rec.name, rec.name)
+        node = tags.get(c_name)
+        c_type = f"{rec.kind} {c_name}"
+        alias = aliases.get(c_name)
         if alias and alias.get("type", {}).get("qualType", "").startswith(("struct ", "union ")):
-            c_type = rec.name
+            c_type = c_name
             if node is None:
                 for sub in walk(alias):
                     ref = sub.get("decl", {}).get("id") or sub.get("ownedTagDecl", {}).get("id")
@@ -667,10 +682,6 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
     # Propagate again in case a file-scope anonymous record contains nested anonymous records.
     propagate_children()
 
-    unresolved = sorted(name for name in named_in_rust if name not in resolved)
-    if unresolved:
-        raise SystemExit(f"Cannot resolve original C record: {', '.join(unresolved)}")
-
     # Pass 4: Remaining anonymous records (e.g., function-local anonymous structs/unions).
     for rec in rust_records:
         if rec.name in resolved:
@@ -695,8 +706,34 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
                 is_anonymous=True,
             )
 
+    unresolved = sorted(name for name in named_in_rust if name not in resolved)
+    if unresolved:
+        raise SystemExit(f"Cannot resolve original C record: {', '.join(unresolved)}")
     propagate_children()
     return resolved
+
+
+def shared_records_in_unit(shared, ast, ast_index, c_names=None):
+    """Return the shared records the C unit defines completely, with their nested records.
+
+    A nested record that has a name in Rust alone follows its enclosing record;
+    one that C only declares in this unit does not.
+    """
+    in_c = set(ast_index['tags']) | {
+        name for name, alias in ast_index['aliases'].items()
+        if any((sub.get('decl', {}).get('id') or sub.get('ownedTagDecl', {}).get('id')) in ast_index['by_id']
+               for sub in walk(alias))}
+    by_name = {record.name: record for record in shared}
+    declared = {node.get('name') for node in walk(ast) if node.get('kind') in ('RecordDecl', 'TypedefDecl')}
+    known = {name for name in by_name if (c_names or {}).get(name, name) in in_c}
+    pending = list(known)
+    while pending:
+        for field in by_name[pending.pop()].regular_fields():
+            target, _ = unwrap_rust_type(field.ty)
+            if target in by_name and target not in known | declared:
+                known.add(target)
+                pending.append(target)
+    return [record for record in shared if record.name in known]
 
 
 def parse_record_layouts(dump_text):
@@ -977,6 +1014,9 @@ def build_unit_probes(
             skipped.append(f"{unit_label}::{rec.name}: unresolved anonymous record")
             continue
 
+        if rec.restricted_fields:
+            skipped.append(f"{unit_label}::{rec.name}: the probe cannot read {', '.join(rec.restricted_fields)}")
+            continue
         c_reg = c_non_bitfield_fields(res.ast_node, anon_by_loc, loc_by_id)
         r_reg = rec.regular_fields()
         c_bfs = c_named_bitfield_fields(res.ast_node)
@@ -996,6 +1036,15 @@ def build_unit_probes(
 
             if len(c_reg) != len(r_reg) or (lowered_bfs is None and len(c_bfs) != len(r_bfs)):
                 skipped.append(f"{unit_label}::{rec.name}: field count mismatch (C={len(c_reg)}/{len(c_bfs)}, Rust={len(r_reg)}/{len(r_bfs)})")
+                continue
+
+            # Fields are paired in order. Two swapped fields of the same size have
+            # the right offsets, so the names must agree as well.
+            renamed = _name_mismatches([(c_field.get("name"), r_field.name) for (c_field, _), r_field in zip(c_reg, r_reg)]
+                                       + ([] if lowered_bfs is not None else
+                                          [(c_field["name"], rust_bf.name) for c_field, (_, rust_bf) in zip(c_bfs, r_bfs)]))
+            if renamed:
+                skipped.append(f"{unit_label}::{rec.name}: {', '.join(renamed)}")
                 continue
 
             # Regular fields and flattened C11 anonymous nested fields.
@@ -1103,6 +1152,11 @@ def build_unit_probes(
             layout_bf = [lf for lf in c_layout.fields if lf.bit_start is not None and lf.name is not None]
             if len(layout_reg) != len(r_reg) or len(layout_bf) != len(r_bfs):
                 skipped.append(f"{unit_label}::{rec.name}: layout field count mismatch")
+                continue
+            renamed = _name_mismatches([(lf.name, r_field.name) for lf, r_field in zip(layout_reg, r_reg)]
+                                       + [(lf.name, rust_bf.name) for lf, (_, rust_bf) in zip(layout_bf, r_bfs)])
+            if renamed:
+                skipped.append(f"{unit_label}::{rec.name}: {', '.join(renamed)}")
                 continue
             for lf, r_field in zip(layout_reg, r_reg):
                 label = lf.name or r_field.name

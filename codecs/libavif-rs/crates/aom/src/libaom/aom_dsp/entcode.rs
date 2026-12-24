@@ -9,33 +9,31 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/entcode.c.
+// Ported from upstream/aom/aom_dsp/entcode.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type uint32_t = u32;
-pub const OD_BITRES: core::ffi::c_int = 3 as core::ffi::c_int;
+
+use crate::types::*;
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_tell_frac")]
-pub unsafe extern "C-unwind" fn od_ec_tell_frac(
-    mut nbits_total: uint32_t,
-    mut rng: uint32_t,
-) -> uint32_t {
-    let mut nbits: uint32_t = 0;
-    let mut l: core::ffi::c_int = 0;
-    let mut i: core::ffi::c_int = 0;
+pub extern "C-unwind" fn od_ec_tell_frac(nbits_total: u32, mut rng: u32) -> u32 {
+    let mut nbits: u32 = 0;
+    let mut l: i32 = 0;
+    let mut i: i32 = 0;
     nbits = nbits_total << OD_BITRES;
-    l = 0 as core::ffi::c_int;
+    l = 0;
     i = OD_BITRES;
     loop {
         let fresh0 = i;
         i = i - 1;
-        if !(fresh0 > 0 as core::ffi::c_int) {
+        if !(fresh0 > 0) {
             break;
         }
-        let mut b: core::ffi::c_int = 0;
-        rng = rng.wrapping_mul(rng) >> 15 as core::ffi::c_int;
-        b = (rng >> 16 as core::ffi::c_int) as core::ffi::c_int;
-        l = l << 1 as core::ffi::c_int | b;
+        let mut b: i32 = 0;
+        rng = rng.wrapping_mul(rng) >> 15;
+        b = (rng >> 16) as i32;
+        l = l << 1 | b;
         rng >>= b;
     }
-    return nbits.wrapping_sub(l as uint32_t);
+    return nbits.wrapping_sub(l as u32);
 }

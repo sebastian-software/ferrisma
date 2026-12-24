@@ -12,9 +12,9 @@
 // Translated by hand from upstream/aom/av1/encoder/arm/hybrid_fwd_txfm_neon.c
 // (ADR 0056). Intrinsic sequence, helper structure, and names follow the
 // original. C locals that the original leaves uninitialized start zeroed here.
+use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
-use crate::simd::types::tran_low_t;
 
 // aom_dsp/txfm_common.h
 const UNIT_QUANT_SHIFT: i32 = 2;

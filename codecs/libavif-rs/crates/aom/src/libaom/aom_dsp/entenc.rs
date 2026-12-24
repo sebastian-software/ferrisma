@@ -9,173 +9,127 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/entenc.c.
+// Ported from upstream/aom/aom_dsp/entenc.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_od_ec_tell_frac")]
-    fn od_ec_tell_frac(nbits_total: uint32_t, rng: uint32_t) -> uint32_t;
-}
-pub type size_t = usize;
-pub type int16_t = i16;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type uint64_t = u64;
-pub type od_ec_enc_window = uint64_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct od_ec_enc {
-    pub buf: *mut core::ffi::c_uchar,
-    pub storage: uint32_t,
-    pub offs: uint32_t,
-    pub low: od_ec_enc_window,
-    pub rng: uint16_t,
-    pub cnt: int16_t,
-    pub error: core::ffi::c_int,
-}
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
+
+use crate::aom_dsp::entcode::od_ec_tell_frac;
+use crate::types::*;
+use libc::{free, malloc, memcpy, realloc};
+
 #[inline]
-unsafe extern "C-unwind" fn get_msb(mut n: core::ffi::c_uint) -> core::ffi::c_int {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(n != 0 as core::ffi::c_uint)
-    {
+unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
         crate::platform::ferrisma_assert_fail(
             b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8
-                as *const core::ffi::c_char,
-            43 as core::ffi::c_uint,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
+            43 as u32,
+            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
         );
-    } else {};
-    return 31 as core::ffi::c_int ^ n.leading_zeros() as i32;
+    } else {
+    };
+    return 31 ^ n.leading_zeros() as i32;
 }
-pub const CDF_PROB_BITS: core::ffi::c_int = 15 as core::ffi::c_int;
-pub const CDF_PROB_TOP: core::ffi::c_int = (1 as core::ffi::c_int) << CDF_PROB_BITS;
-pub const EC_PROB_SHIFT: core::ffi::c_int = 6 as core::ffi::c_int;
-pub const EC_MIN_PROB: core::ffi::c_int = 4 as core::ffi::c_int;
 #[inline]
-unsafe extern "C-unwind" fn BSwap64(mut x: uint64_t) -> uint64_t {
+extern "C-unwind" fn BSwap64(x: u64) -> u64 {
     return x.swap_bytes();
 }
 #[inline]
-unsafe extern "C-unwind" fn propagate_carry_bwd(
-    mut buf: *mut core::ffi::c_uchar,
-    mut offs: uint32_t,
-) {
-    let mut sum: uint16_t = 0;
-    let mut carry: uint16_t = 1 as uint16_t;
+unsafe extern "C-unwind" fn propagate_carry_bwd(buf: *mut u8, mut offs: u32) {
+    let mut sum: u16 = 0;
+    let mut carry: u16 = 1 as u16;
     loop {
-        sum = (*buf.offset(offs as isize) as uint16_t as core::ffi::c_int
-            + 1 as core::ffi::c_int) as uint16_t;
+        sum = (*buf.offset(offs as isize) as u16 as i32 + 1) as u16;
         let fresh0 = offs;
         offs = offs.wrapping_sub(1);
-        *buf.offset(fresh0 as isize) = sum as core::ffi::c_uchar;
-        carry = (sum as core::ffi::c_int >> 8 as core::ffi::c_int) as uint16_t;
+        *buf.offset(fresh0 as isize) = sum as u8;
+        carry = (sum as i32 >> 8) as u16;
         if !(carry != 0) {
             break;
         }
-    };
+    }
 }
 #[inline]
 unsafe extern "C-unwind" fn write_enc_data_to_out_buf(
-    mut out: *mut core::ffi::c_uchar,
-    mut offs: uint32_t,
-    mut output: uint64_t,
-    mut carry: uint64_t,
-    mut enc_offs: *mut uint32_t,
-    mut num_bytes_ready: uint8_t,
+    out: *mut u8,
+    offs: u32,
+    output: u64,
+    carry: u64,
+    enc_offs: *mut u32,
+    num_bytes_ready: u8,
 ) {
-    let reg: uint64_t = BSwap64(
-        output
-            << ((8 as core::ffi::c_int - num_bytes_ready as core::ffi::c_int)
-                << 3 as core::ffi::c_int),
-    ) as uint64_t;
+    let reg: u64 = BSwap64(output << ((8 - num_bytes_ready as i32) << 3)) as u64;
     memcpy(
-        &raw mut *out.offset(offs as isize) as *mut core::ffi::c_uchar
-            as *mut core::ffi::c_void,
-        &reg as *const uint64_t as *const core::ffi::c_void,
-        8 as size_t,
+        &raw mut *out.offset(offs as isize) as *mut u8 as *mut core::ffi::c_void,
+        &reg as *const u64 as *const core::ffi::c_void,
+        8 as usize,
     );
     if carry != 0 {
-        if cfg!(debug_assertions) as core::ffi::c_int != 0
-            && !(offs > 0 as uint32_t)
-        {
+        if cfg!(debug_assertions) as i32 != 0 && !(offs > 0 as u32) {
             crate::platform::ferrisma_assert_fail(
                 b"offs > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/aom_dsp/entenc.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                95 as core::ffi::c_uint,
-                (::core::mem::transmute::<
-                    [u8; 26],
-                    [core::ffi::c_char; 26],
-                >(*b"write_enc_data_to_out_buf\0"))
-                    .as_ptr(),
+                b"upstream/aom/aom_dsp/entenc.h\0" as *const u8 as *const core::ffi::c_char,
+                95 as u32,
+                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                    *b"write_enc_data_to_out_buf\0",
+                ))
+                .as_ptr(),
             );
-        } else {};
-        propagate_carry_bwd(out, offs.wrapping_sub(1 as uint32_t));
+        } else {
+        };
+        propagate_carry_bwd(out, offs.wrapping_sub(1 as u32));
     }
-    *enc_offs = offs.wrapping_add(num_bytes_ready as uint32_t);
+    *enc_offs = offs.wrapping_add(num_bytes_ready as u32);
 }
 unsafe extern "C-unwind" fn od_ec_enc_normalize(
-    mut enc: *mut od_ec_enc,
+    enc: *mut od_ec_enc,
     mut low: od_ec_enc_window,
-    mut rng: core::ffi::c_uint,
+    rng: u32,
 ) {
-    let mut d: core::ffi::c_int = 0;
-    let mut c: core::ffi::c_int = 0;
-    let mut s: core::ffi::c_int = 0;
+    let mut d: i32 = 0;
+    let mut c: i32 = 0;
+    let mut s: i32 = 0;
     if (*enc).error != 0 {
         return;
     }
-    c = (*enc).cnt as core::ffi::c_int;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(rng <= 65535 as core::ffi::c_uint)
-    {
+    c = (*enc).cnt as i32;
+    if cfg!(debug_assertions) as i32 != 0 && !(rng <= 65535 as u32) {
         crate::platform::ferrisma_assert_fail(
             b"rng <= 65535U\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            63 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 20],
-                [core::ffi::c_char; 20],
-            >(*b"od_ec_enc_normalize\0"))
-                .as_ptr(),
+            63 as u32,
+            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
+                *b"od_ec_enc_normalize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    d = 16 as core::ffi::c_int - (1 as core::ffi::c_int + get_msb(rng));
+    } else {
+    };
+    d = 16 - (1 + get_msb(rng));
     s = c + d;
-    if s >= 40 as core::ffi::c_int {
-        let mut out: *mut core::ffi::c_uchar = (*enc).buf;
-        let mut storage: uint32_t = (*enc).storage;
-        let mut offs: uint32_t = (*enc).offs;
-        if offs.wrapping_add(8 as uint32_t) > storage {
-            storage = (2 as uint32_t).wrapping_mul(storage).wrapping_add(8 as uint32_t);
+    if s >= 40 {
+        let mut out: *mut u8 = (*enc).buf;
+        let mut storage: u32 = (*enc).storage;
+        let offs: u32 = (*enc).offs;
+        if offs.wrapping_add(8 as u32) > storage {
+            storage = (2 as u32).wrapping_mul(storage).wrapping_add(8 as u32);
             out = realloc(
                 out as *mut core::ffi::c_void,
-                (::core::mem::size_of::<core::ffi::c_uchar>() as size_t)
-                    .wrapping_mul(storage as size_t),
-            ) as *mut core::ffi::c_uchar;
+                (::core::mem::size_of::<u8>() as usize).wrapping_mul(storage as usize),
+            ) as *mut u8;
             if out.is_null() {
-                (*enc).error = -(1 as core::ffi::c_int);
+                (*enc).error = -1;
                 return;
             }
             (*enc).buf = out;
             (*enc).storage = storage;
         }
-        let mut num_bytes_ready: uint8_t = ((s >> 3 as core::ffi::c_int)
-            + 1 as core::ffi::c_int) as uint8_t;
-        c
-            += 24 as core::ffi::c_int
-                - ((num_bytes_ready as core::ffi::c_int) << 3 as core::ffi::c_int);
-        let mut output: uint64_t = low as uint64_t >> c;
-        low = low
-            & ((1 as core::ffi::c_int as od_ec_enc_window) << c)
-                .wrapping_sub(1 as od_ec_enc_window);
-        let mut mask: uint64_t = (1 as core::ffi::c_int as uint64_t)
-            << ((num_bytes_ready as core::ffi::c_int) << 3 as core::ffi::c_int);
-        let mut carry: uint64_t = output & mask;
-        mask = mask.wrapping_sub(0x1 as uint64_t);
+        let num_bytes_ready: u8 = ((s >> 3) + 1) as u8;
+        c += 24 - ((num_bytes_ready as i32) << 3);
+        let mut output: u64 = low as u64 >> c;
+        low = low & ((1 as od_ec_enc_window) << c).wrapping_sub(1 as od_ec_enc_window);
+        let mut mask: u64 = (1 as u64) << ((num_bytes_ready as i32) << 3);
+        let carry: u64 = output & mask;
+        mask = mask.wrapping_sub(0x1 as u64);
         output = output & mask;
         write_enc_data_to_out_buf(
             out,
@@ -185,192 +139,154 @@ unsafe extern "C-unwind" fn od_ec_enc_normalize(
             &raw mut (*enc).offs,
             num_bytes_ready,
         );
-        s = c + d - 24 as core::ffi::c_int;
+        s = c + d - 24;
     }
     (*enc).low = low << d;
-    (*enc).rng = (rng << d) as uint16_t;
-    (*enc).cnt = s as int16_t;
+    (*enc).rng = (rng << d) as u16;
+    (*enc).cnt = s as i16;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_init")]
-pub unsafe extern "C-unwind" fn od_ec_enc_init(mut enc: *mut od_ec_enc, mut size: uint32_t) {
+pub unsafe extern "C-unwind" fn od_ec_enc_init(enc: *mut od_ec_enc, size: u32) {
     od_ec_enc_reset(enc);
-    (*enc).buf = malloc(
-        (::core::mem::size_of::<core::ffi::c_uchar>() as size_t)
-            .wrapping_mul(size as size_t),
-    ) as *mut core::ffi::c_uchar;
+    (*enc).buf =
+        malloc((::core::mem::size_of::<u8>() as usize).wrapping_mul(size as usize)) as *mut u8;
     (*enc).storage = size;
-    if size > 0 as uint32_t && ((*enc).buf).is_null() {
-        (*enc).storage = 0 as uint32_t;
-        (*enc).error = -(1 as core::ffi::c_int);
+    if size > 0 as u32 && ((*enc).buf).is_null() {
+        (*enc).storage = 0 as u32;
+        (*enc).error = -1;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_reset")]
-pub unsafe extern "C-unwind" fn od_ec_enc_reset(mut enc: *mut od_ec_enc) {
-    (*enc).offs = 0 as uint32_t;
+pub unsafe extern "C-unwind" fn od_ec_enc_reset(enc: *mut od_ec_enc) {
+    (*enc).offs = 0 as u32;
     (*enc).low = 0 as od_ec_enc_window;
-    (*enc).rng = 0x8000 as uint16_t;
-    (*enc).cnt = -(9 as core::ffi::c_int) as int16_t;
-    (*enc).error = 0 as core::ffi::c_int;
+    (*enc).rng = 0x8000 as u16;
+    (*enc).cnt = -9 as i16;
+    (*enc).error = 0;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_clear")]
-pub unsafe extern "C-unwind" fn od_ec_enc_clear(mut enc: *mut od_ec_enc) {
+pub unsafe extern "C-unwind" fn od_ec_enc_clear(enc: *mut od_ec_enc) {
     free((*enc).buf as *mut core::ffi::c_void);
 }
 unsafe extern "C-unwind" fn od_ec_encode_q15(
-    mut enc: *mut od_ec_enc,
-    mut fl: core::ffi::c_uint,
-    mut fh: core::ffi::c_uint,
-    mut s: core::ffi::c_int,
-    mut nsyms: core::ffi::c_int,
+    enc: *mut od_ec_enc,
+    fl: u32,
+    fh: u32,
+    s: i32,
+    nsyms: i32,
 ) {
     let mut l: od_ec_enc_window = 0;
-    let mut r: core::ffi::c_uint = 0;
-    let mut u: core::ffi::c_uint = 0;
-    let mut v: core::ffi::c_uint = 0;
+    let mut r: u32 = 0;
+    let mut u: u32 = 0;
+    let mut v: u32 = 0;
     l = (*enc).low;
-    r = (*enc).rng as core::ffi::c_uint;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(32768 as core::ffi::c_uint <= r)
-    {
+    r = (*enc).rng as u32;
+    if cfg!(debug_assertions) as i32 != 0 && !(32768 as u32 <= r) {
         crate::platform::ferrisma_assert_fail(
             b"32768U <= r\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            168 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"od_ec_encode_q15\0"))
+            168 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0 && !(fh <= fl) {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(fh <= fl) {
         crate::platform::ferrisma_assert_fail(
             b"fh <= fl\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            169 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"od_ec_encode_q15\0"))
+            169 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(fl <= 32768 as core::ffi::c_uint)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(fl <= 32768 as u32) {
         crate::platform::ferrisma_assert_fail(
             b"fl <= 32768U\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            170 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"od_ec_encode_q15\0"))
+            170 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(7 as core::ffi::c_int - 6 as core::ffi::c_int >= 0 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(7 - 6 >= 0) {
         crate::platform::ferrisma_assert_fail(
             b"7 - EC_PROB_SHIFT >= 0\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            171 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"od_ec_encode_q15\0"))
+            171 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
                 .as_ptr(),
         );
-    } else {};
-    let N: core::ffi::c_int = nsyms - 1 as core::ffi::c_int;
-    if fl < CDF_PROB_TOP as core::ffi::c_uint {
-        u = ((r as uint32_t >> 8 as core::ffi::c_int)
-            .wrapping_mul((fl >> EC_PROB_SHIFT) as uint32_t)
-            >> 7 as core::ffi::c_int - EC_PROB_SHIFT)
-            .wrapping_add((EC_MIN_PROB * (N - (s - 1 as core::ffi::c_int))) as uint32_t)
-            as core::ffi::c_uint;
-        v = ((r as uint32_t >> 8 as core::ffi::c_int)
-            .wrapping_mul((fh >> EC_PROB_SHIFT) as uint32_t)
-            >> 7 as core::ffi::c_int - EC_PROB_SHIFT)
-            .wrapping_add((EC_MIN_PROB * (N - (s + 0 as core::ffi::c_int))) as uint32_t)
-            as core::ffi::c_uint;
+    } else {
+    };
+    let N: i32 = nsyms - 1;
+    if fl < CDF_PROB_TOP as u32 {
+        u = ((r as u32 >> 8 as i32).wrapping_mul((fl >> EC_PROB_SHIFT) as u32) >> 7 - EC_PROB_SHIFT)
+            .wrapping_add((EC_MIN_PROB * (N - (s - 1))) as u32) as u32;
+        v = ((r as u32 >> 8 as i32).wrapping_mul((fh >> EC_PROB_SHIFT) as u32) >> 7 - EC_PROB_SHIFT)
+            .wrapping_add((EC_MIN_PROB * (N - (s + 0))) as u32) as u32;
         l = l.wrapping_add(r.wrapping_sub(u) as od_ec_enc_window);
         r = u.wrapping_sub(v);
     } else {
-        r = r
-            .wrapping_sub(
-                ((r as uint32_t >> 8 as core::ffi::c_int)
-                    .wrapping_mul((fh >> EC_PROB_SHIFT) as uint32_t)
-                    >> 7 as core::ffi::c_int - EC_PROB_SHIFT)
-                    .wrapping_add(
-                        (EC_MIN_PROB * (N - (s + 0 as core::ffi::c_int))) as uint32_t,
-                    ) as core::ffi::c_uint,
-            );
+        r = r.wrapping_sub(
+            ((r as u32 >> 8 as i32).wrapping_mul((fh >> EC_PROB_SHIFT) as u32) >> 7 - EC_PROB_SHIFT)
+                .wrapping_add((EC_MIN_PROB * (N - (s + 0))) as u32) as u32,
+        );
     }
     od_ec_enc_normalize(enc, l, r);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_encode_bool_q15")]
-pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(
-    mut enc: *mut od_ec_enc,
-    mut val: core::ffi::c_int,
-    mut f: core::ffi::c_uint,
-) {
+pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(enc: *mut od_ec_enc, val: i32, f: u32) {
     let mut l: od_ec_enc_window = 0;
-    let mut r: core::ffi::c_uint = 0;
-    let mut v: core::ffi::c_uint = 0;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((0 as core::ffi::c_uint) < f)
-    {
+    let mut r: u32 = 0;
+    let mut v: u32 = 0;
+    if cfg!(debug_assertions) as i32 != 0 && !((0 as u32) < f) {
         crate::platform::ferrisma_assert_fail(
             b"0 < f\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            198 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"od_ec_encode_bool_q15\0"))
-                .as_ptr(),
+            198 as u32,
+            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
+                *b"od_ec_encode_bool_q15\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(f < 32768 as core::ffi::c_uint)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(f < 32768 as u32) {
         crate::platform::ferrisma_assert_fail(
             b"f < 32768U\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            199 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"od_ec_encode_bool_q15\0"))
-                .as_ptr(),
+            199 as u32,
+            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
+                *b"od_ec_encode_bool_q15\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     l = (*enc).low;
-    r = (*enc).rng as core::ffi::c_uint;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(32768 as core::ffi::c_uint <= r)
-    {
+    r = (*enc).rng as u32;
+    if cfg!(debug_assertions) as i32 != 0 && !(32768 as u32 <= r) {
         crate::platform::ferrisma_assert_fail(
             b"32768U <= r\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            202 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"od_ec_encode_bool_q15\0"))
-                .as_ptr(),
+            202 as u32,
+            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
+                *b"od_ec_encode_bool_q15\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    v = ((r as uint32_t >> 8 as core::ffi::c_int)
-        .wrapping_mul((f >> EC_PROB_SHIFT) as uint32_t)
-        >> 7 as core::ffi::c_int - EC_PROB_SHIFT) as core::ffi::c_uint;
-    v = v.wrapping_add(EC_MIN_PROB as core::ffi::c_uint);
+    } else {
+    };
+    v = ((r as u32 >> 8 as i32).wrapping_mul((f >> EC_PROB_SHIFT) as u32) >> 7 - EC_PROB_SHIFT)
+        as u32;
+    v = v.wrapping_add(EC_MIN_PROB as u32);
     if val != 0 {
         l = l.wrapping_add(r.wrapping_sub(v) as od_ec_enc_window);
     }
@@ -380,158 +296,138 @@ pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_encode_cdf_q15")]
 pub unsafe extern "C-unwind" fn od_ec_encode_cdf_q15(
-    mut enc: *mut od_ec_enc,
-    mut s: core::ffi::c_int,
-    mut icdf: *const uint16_t,
-    mut nsyms: core::ffi::c_int,
+    enc: *mut od_ec_enc,
+    s: i32,
+    icdf: *const u16,
+    nsyms: i32,
 ) {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(s >= 0 as core::ffi::c_int)
-    {
+    if cfg!(debug_assertions) as i32 != 0 && !(s >= 0) {
         crate::platform::ferrisma_assert_fail(
             b"s >= 0\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            225 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"od_ec_encode_cdf_q15\0"))
-                .as_ptr(),
+            225 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"od_ec_encode_cdf_q15\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0 && !(s < nsyms) {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(s < nsyms) {
         crate::platform::ferrisma_assert_fail(
             b"s < nsyms\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            226 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"od_ec_encode_cdf_q15\0"))
-                .as_ptr(),
+            226 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"od_ec_encode_cdf_q15\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(*icdf.offset((nsyms - 1 as core::ffi::c_int) as isize) as core::ffi::c_int
-            == ((1 as core::ffi::c_int) << 15 as core::ffi::c_int)
-                - ((1 as core::ffi::c_int) << 15 as core::ffi::c_int))
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !(*icdf.offset((nsyms - 1) as isize) as i32 == (1 << 15) - (1 << 15))
     {
         crate::platform::ferrisma_assert_fail(
-            b"icdf[nsyms - 1] == OD_ICDF(CDF_PROB_TOP)\0" as *const u8
-                as *const core::ffi::c_char,
+            b"icdf[nsyms - 1] == OD_ICDF(CDF_PROB_TOP)\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            227 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"od_ec_encode_cdf_q15\0"))
-                .as_ptr(),
+            227 as u32,
+            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                *b"od_ec_encode_cdf_q15\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     od_ec_encode_q15(
         enc,
-        (if s > 0 as core::ffi::c_int {
-            *icdf.offset((s - 1 as core::ffi::c_int) as isize) as core::ffi::c_int
+        (if s > 0 {
+            *icdf.offset((s - 1) as isize) as i32
         } else {
-            CDF_PROB_TOP - 0 as core::ffi::c_int
-        }) as core::ffi::c_uint,
-        *icdf.offset(s as isize) as core::ffi::c_uint,
+            CDF_PROB_TOP - 0
+        }) as u32,
+        *icdf.offset(s as isize) as u32,
         s,
         nsyms,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_done")]
-pub unsafe extern "C-unwind" fn od_ec_enc_done(
-    mut enc: *mut od_ec_enc,
-    mut nbytes: *mut uint32_t,
-) -> *mut core::ffi::c_uchar {
-    let mut out: *mut core::ffi::c_uchar = 0 as *mut core::ffi::c_uchar;
-    let mut storage: uint32_t = 0;
-    let mut offs: uint32_t = 0;
+pub unsafe extern "C-unwind" fn od_ec_enc_done(enc: *mut od_ec_enc, nbytes: *mut u32) -> *mut u8 {
+    let mut out: *mut u8 = 0 as *mut u8;
+    let mut storage: u32 = 0;
+    let mut offs: u32 = 0;
     let mut m: od_ec_enc_window = 0;
     let mut e: od_ec_enc_window = 0;
     let mut l: od_ec_enc_window = 0;
-    let mut c: core::ffi::c_int = 0;
-    let mut s: core::ffi::c_int = 0;
+    let mut c: i32 = 0;
+    let mut s: i32 = 0;
     if (*enc).error != 0 {
-        return 0 as *mut core::ffi::c_uchar;
+        return 0 as *mut u8;
     }
     l = (*enc).low;
-    c = (*enc).cnt as core::ffi::c_int;
-    s = 10 as core::ffi::c_int;
+    c = (*enc).cnt as i32;
+    s = 10;
     m = 0x3fff as od_ec_enc_window;
     e = l.wrapping_add(m) & !m | m.wrapping_add(1 as od_ec_enc_window);
     s += c;
     offs = (*enc).offs;
     out = (*enc).buf;
     storage = (*enc).storage;
-    let s_bits: core::ffi::c_int = s + 7 as core::ffi::c_int >> 3 as core::ffi::c_int;
-    let mut b: core::ffi::c_int = if s_bits > 0 as core::ffi::c_int {
-        s_bits
-    } else {
-        0 as core::ffi::c_int
-    };
-    if offs.wrapping_add(b as uint32_t) > storage {
-        storage = offs.wrapping_add(b as uint32_t);
+    let s_bits: i32 = s + 7 >> 3;
+    let b: i32 = if s_bits > 0 { s_bits } else { 0 };
+    if offs.wrapping_add(b as u32) > storage {
+        storage = offs.wrapping_add(b as u32);
         out = realloc(
             out as *mut core::ffi::c_void,
-            (::core::mem::size_of::<core::ffi::c_uchar>() as size_t)
-                .wrapping_mul(storage as size_t),
-        ) as *mut core::ffi::c_uchar;
+            (::core::mem::size_of::<u8>() as usize).wrapping_mul(storage as usize),
+        ) as *mut u8;
         if out.is_null() {
-            (*enc).error = -(1 as core::ffi::c_int);
-            return 0 as *mut core::ffi::c_uchar;
+            (*enc).error = -1;
+            return 0 as *mut u8;
         }
         (*enc).buf = out;
         (*enc).storage = storage;
     }
-    if s > 0 as core::ffi::c_int {
-        let mut n: uint64_t = 0;
-        n = ((1 as core::ffi::c_int as uint64_t) << c + 16 as core::ffi::c_int)
-            .wrapping_sub(1 as uint64_t);
+    if s > 0 {
+        let mut n: u64 = 0;
+        n = ((1 as u64) << c + 16 as i32).wrapping_sub(1 as u64);
         loop {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0 && !(offs < storage)
-            {
+            if cfg!(debug_assertions) as i32 != 0 && !(offs < storage) {
                 crate::platform::ferrisma_assert_fail(
                     b"offs < storage\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/entenc.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    293 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 15],
-                        [core::ffi::c_char; 15],
-                    >(*b"od_ec_enc_done\0"))
-                        .as_ptr(),
+                    b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
+                    293 as u32,
+                    (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
+                        *b"od_ec_enc_done\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            let mut val: uint16_t = (e >> c + 16 as core::ffi::c_int) as uint16_t;
-            *out.offset(offs as isize) = (val as core::ffi::c_int
-                & 0xff as core::ffi::c_int) as core::ffi::c_uchar;
-            if val as core::ffi::c_int & 0x100 as core::ffi::c_int != 0 {
-                if cfg!(debug_assertions) as core::ffi::c_int != 0
-                    && !(offs > 0 as uint32_t)
-                {
+            } else {
+            };
+            let val: u16 = (e >> c + 16) as u16;
+            *out.offset(offs as isize) = (val as i32 & 0xff) as u8;
+            if val as i32 & 0x100 != 0 {
+                if cfg!(debug_assertions) as i32 != 0 && !(offs > 0 as u32) {
                     crate::platform::ferrisma_assert_fail(
                         b"offs > 0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/aom_dsp/entenc.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        297 as core::ffi::c_uint,
-                        (::core::mem::transmute::<
-                            [u8; 15],
-                            [core::ffi::c_char; 15],
-                        >(*b"od_ec_enc_done\0"))
-                            .as_ptr(),
+                        b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
+                        297 as u32,
+                        (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
+                            *b"od_ec_enc_done\0",
+                        ))
+                        .as_ptr(),
                     );
-                } else {};
-                propagate_carry_bwd(out, offs.wrapping_sub(1 as uint32_t));
+                } else {
+                };
+                propagate_carry_bwd(out, offs.wrapping_sub(1 as u32));
             }
             offs = offs.wrapping_add(1);
             e &= n;
-            s -= 8 as core::ffi::c_int;
-            c -= 8 as core::ffi::c_int;
-            n >>= 8 as core::ffi::c_int;
-            if !(s > 0 as core::ffi::c_int) {
+            s -= 8;
+            c -= 8;
+            n >>= 8;
+            if !(s > 0) {
                 break;
             }
         }
@@ -541,23 +437,12 @@ pub unsafe extern "C-unwind" fn od_ec_enc_done(
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_tell")]
-pub unsafe extern "C-unwind" fn od_ec_enc_tell(mut enc: *const od_ec_enc) -> core::ffi::c_int {
-    return (((*enc).cnt as core::ffi::c_int + 10 as core::ffi::c_int) as uint32_t)
-        .wrapping_add(((*enc).offs).wrapping_mul(8 as uint32_t)) as core::ffi::c_int;
+pub unsafe extern "C-unwind" fn od_ec_enc_tell(enc: *const od_ec_enc) -> i32 {
+    return (((*enc).cnt as i32 + 10) as u32).wrapping_add(((*enc).offs).wrapping_mul(8 as u32))
+        as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_od_ec_enc_tell_frac")]
-pub unsafe extern "C-unwind" fn od_ec_enc_tell_frac(mut enc: *const od_ec_enc) -> uint32_t {
-    return od_ec_tell_frac(od_ec_enc_tell(enc) as uint32_t, (*enc).rng as uint32_t);
-}
-
-extern "C" {
-    fn malloc(size: size_t) -> *mut core::ffi::c_void;
-    fn realloc(pointer: *mut core::ffi::c_void, size: size_t) -> *mut core::ffi::c_void;
-    fn free(pointer: *mut core::ffi::c_void);
-    fn memcpy(
-        destination: *mut core::ffi::c_void,
-        source: *const core::ffi::c_void,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
+pub unsafe extern "C-unwind" fn od_ec_enc_tell_frac(enc: *const od_ec_enc) -> u32 {
+    return od_ec_tell_frac(od_ec_enc_tell(enc) as u32, (*enc).rng as u32);
 }

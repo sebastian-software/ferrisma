@@ -74,10 +74,19 @@ fn resolve(src: &Path, parent: &Entry, child: &Child) -> Result<Entry, String> {
             name,
             path: None,
             parents,
+            beside_file,
             test_only,
         } => {
-            let mut dir = parent.module_dir.clone();
-            dir.extend(parents);
+            let start = if *beside_file {
+                file_dir
+            } else {
+                &parent.module_dir
+            };
+            let dir = normal(
+                &parents
+                    .iter()
+                    .fold(start.to_path_buf(), |dir, p| dir.join(p)),
+            )?;
             let flat = dir.join(format!("{name}.rs"));
             let nested = dir.join(name).join("mod.rs");
             let path = match (src.join(&flat).is_file(), src.join(&nested).is_file()) {
@@ -239,7 +248,13 @@ mod tests {
                     "lib.rs",
                     "mod flat;\nmod nested;\n#[path = \"units/a/b.rs\"]\nmod a__b;\nmod inline {\n    mod inner;\n}\ninclude!(\"modules.rs\");\n#[cfg(test)]\nmod tests;\n#[cfg(feature = \"bridges\")]\nmod bridge;\n",
                 ),
-                ("flat.rs", "mod child;\nfn f() {\n    g();\n}\n"),
+                (
+                    "flat.rs",
+                    "mod child;\n#[path = \"units/e\"]\nmod inline {\n    mod f;\n    mod g {\n        mod h;\n    }\n}\nfn f() {\n    g();\n}\n",
+                ),
+                // The path of an inline module starts at the directory of the file.
+                ("units/e/f.rs", UNSAFE_FN),
+                ("units/e/g/h.rs", UNSAFE_FN),
                 ("flat/child.rs", UNSAFE_FN),
                 ("nested/mod.rs", "mod child;\n"),
                 ("nested/child.rs", UNSAFE_FN),
@@ -274,6 +289,8 @@ mod tests {
                 ("units/a/b.rs", 0),
                 ("units/a/c.rs", 1),
                 ("units/d.rs", 1),
+                ("units/e/f.rs", 1),
+                ("units/e/g/h.rs", 1),
             ]
         );
         assert_eq!(tree.modules["flat.rs"].safe_lines, 1);

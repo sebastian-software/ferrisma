@@ -56,8 +56,8 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1__common__av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
-use crate::av1__encoder__av1_fwd_txfm2d::{av1_fwd_cos_bit_col, av1_fwd_cos_bit_row,
+use crate::av1::common::av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
+use crate::av1::encoder::av1_fwd_txfm2d::{av1_fwd_cos_bit_col, av1_fwd_cos_bit_row,
                                          av1_fwd_txfm_shift_ls};
 use crate::simd::aom_dsp__x86__transpose_sse2::transpose_32bit_4x4;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::mm_reverse_epi16;

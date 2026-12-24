@@ -9,171 +9,143 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_mem/aom_mem.c.
+// Ported from upstream/aom/aom_mem/aom_mem.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type size_t = usize;
-pub type uintptr_t = usize;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const AOM_MAX_ALLOCABLE_MEMORY: u64 = 8_589_934_592;
-pub const ADDRESS_STORAGE_SIZE: usize = ::core::mem::size_of::<size_t>();
-pub const DEFAULT_ALIGNMENT: usize = (2 as usize)
-    .wrapping_mul(::core::mem::size_of::<*mut core::ffi::c_void>() as usize);
-unsafe extern "C-unwind" fn GetAllocationPaddingSize(mut align: size_t) -> size_t {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0 && !(align > 0 as size_t) {
+
+use crate::types::*;
+use libc::{free, malloc, memset};
+
+unsafe extern "C-unwind" fn GetAllocationPaddingSize(align: usize) -> usize {
+    if cfg!(debug_assertions) as i32 != 0 && !(align > 0 as usize) {
         crate::platform::ferrisma_assert_fail(
             b"align > 0\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            20 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"GetAllocationPaddingSize\0"))
-                .as_ptr(),
+            20 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"GetAllocationPaddingSize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
         && !(align
             < (18446744073709551615 as usize)
-                .wrapping_sub(::core::mem::size_of::<size_t>() as usize))
+                .wrapping_sub(::core::mem::size_of::<usize>() as usize))
     {
         crate::platform::ferrisma_assert_fail(
-            b"align < SIZE_MAX - ADDRESS_STORAGE_SIZE\0" as *const u8
-                as *const core::ffi::c_char,
+            b"align < SIZE_MAX - ADDRESS_STORAGE_SIZE\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            21 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"GetAllocationPaddingSize\0"))
-                .as_ptr(),
+            21 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"GetAllocationPaddingSize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    return align.wrapping_sub(1 as size_t).wrapping_add(ADDRESS_STORAGE_SIZE);
+    } else {
+    };
+    return align
+        .wrapping_sub(1 as usize)
+        .wrapping_add(ADDRESS_STORAGE_SIZE);
 }
 unsafe extern "C-unwind" fn check_size_argument_overflow(
-    mut nmemb: size_t,
-    mut size: size_t,
-    mut align: size_t,
-) -> core::ffi::c_int {
-    if nmemb == 0 as size_t {
-        return 1 as core::ffi::c_int;
+    nmemb: usize,
+    size: usize,
+    align: usize,
+) -> i32 {
+    if nmemb == 0 as usize {
+        return 1;
     }
-    let alloc_padding: size_t = GetAllocationPaddingSize(align) as size_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(8589934592 as size_t >= alloc_padding)
-    {
+    let alloc_padding: usize = GetAllocationPaddingSize(align) as usize;
+    if cfg!(debug_assertions) as i32 != 0 && !(8589934592 as usize >= alloc_padding) {
         crate::platform::ferrisma_assert_fail(
-            b"AOM_MAX_ALLOCABLE_MEMORY >= alloc_padding\0" as *const u8
-                as *const core::ffi::c_char,
+            b"AOM_MAX_ALLOCABLE_MEMORY >= alloc_padding\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            31 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 29],
-                [core::ffi::c_char; 29],
-            >(*b"check_size_argument_overflow\0"))
-                .as_ptr(),
+            31 as u32,
+            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
+                *b"check_size_argument_overflow\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(8_589_934_592 as usize <= usize::MAX)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(8_589_934_592 as usize <= usize::MAX) {
         crate::platform::ferrisma_assert_fail(
-            b"AOM_MAX_ALLOCABLE_MEMORY <= SIZE_MAX\0" as *const u8
-                as *const core::ffi::c_char,
+            b"AOM_MAX_ALLOCABLE_MEMORY <= SIZE_MAX\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/aom_mem/aom_mem.c\0" as *const u8 as *const core::ffi::c_char,
-            32 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 29],
-                [core::ffi::c_char; 29],
-            >(*b"check_size_argument_overflow\0"))
-                .as_ptr(),
+            32 as u32,
+            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
+                *b"check_size_argument_overflow\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     if size
-        > (AOM_MAX_ALLOCABLE_MEMORY as size_t)
+        > (AOM_MAX_ALLOCABLE_MEMORY as usize)
             .wrapping_sub(alloc_padding)
             .wrapping_div(nmemb)
     {
-        return 0 as core::ffi::c_int;
+        return 0;
     }
-    return 1 as core::ffi::c_int;
+    return 1;
 }
-unsafe extern "C-unwind" fn GetMallocAddressLocation(
-    mem: *mut core::ffi::c_void,
-) -> *mut size_t {
-    return (mem as *mut size_t).offset(-(1 as core::ffi::c_int as isize));
+unsafe extern "C-unwind" fn GetMallocAddressLocation(mem: *mut core::ffi::c_void) -> *mut usize {
+    return (mem as *mut usize).offset(-(1 as isize));
 }
 unsafe extern "C-unwind" fn SetActualMallocAddress(
     mem: *mut core::ffi::c_void,
     malloc_addr: *const core::ffi::c_void,
 ) {
-    let malloc_addr_location: *mut size_t = GetMallocAddressLocation(mem) as *mut size_t;
-    *malloc_addr_location = malloc_addr as size_t;
+    let malloc_addr_location: *mut usize = GetMallocAddressLocation(mem) as *mut usize;
+    *malloc_addr_location = malloc_addr as usize;
 }
 unsafe extern "C-unwind" fn GetActualMallocAddress(
     mem: *mut core::ffi::c_void,
 ) -> *mut core::ffi::c_void {
-    let malloc_addr_location: *const size_t = GetMallocAddressLocation(mem);
+    let malloc_addr_location: *const usize = GetMallocAddressLocation(mem);
     return *malloc_addr_location as *mut core::ffi::c_void;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_memalign")]
-pub unsafe extern "C-unwind" fn aom_memalign(
-    mut align: size_t,
-    mut size: size_t,
-) -> *mut core::ffi::c_void {
-    let mut x: *mut core::ffi::c_void = NULL;
-    if check_size_argument_overflow(1 as size_t, size, align) == 0 {
-        return NULL;
+pub unsafe extern "C-unwind" fn aom_memalign(align: usize, size: usize) -> *mut core::ffi::c_void {
+    let mut x: *mut core::ffi::c_void = core::ptr::null_mut::<core::ffi::c_void>();
+    if check_size_argument_overflow(1 as usize, size, align) == 0 {
+        return core::ptr::null_mut::<core::ffi::c_void>();
     }
-    let aligned_size: size_t = size
-        .wrapping_add(GetAllocationPaddingSize(align) as size_t);
+    let aligned_size: usize = size.wrapping_add(GetAllocationPaddingSize(align) as usize);
     let addr: *mut core::ffi::c_void = malloc(aligned_size) as *mut core::ffi::c_void;
     if !addr.is_null() {
-        x = (((addr as *mut core::ffi::c_uchar)
-            .offset(::core::mem::size_of::<size_t>() as usize as isize) as uintptr_t)
-            .wrapping_add((align as uintptr_t).wrapping_sub(1 as uintptr_t))
-            & !(align.wrapping_sub(1 as size_t) as uintptr_t)) as *mut core::ffi::c_void;
+        x = (((addr as *mut u8).offset(::core::mem::size_of::<usize>() as usize as isize) as usize)
+            .wrapping_add((align as usize).wrapping_sub(1 as usize))
+            & !(align.wrapping_sub(1 as usize) as usize)) as *mut core::ffi::c_void;
         SetActualMallocAddress(x, addr);
     }
     return x;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_malloc")]
-pub unsafe extern "C-unwind" fn aom_malloc(mut size: size_t) -> *mut core::ffi::c_void {
+pub unsafe extern "C-unwind" fn aom_malloc(size: usize) -> *mut core::ffi::c_void {
     return aom_memalign(DEFAULT_ALIGNMENT, size);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_calloc")]
-pub unsafe extern "C-unwind" fn aom_calloc(
-    mut num: size_t,
-    mut size: size_t,
-) -> *mut core::ffi::c_void {
+pub unsafe extern "C-unwind" fn aom_calloc(num: usize, size: usize) -> *mut core::ffi::c_void {
     if check_size_argument_overflow(num, size, DEFAULT_ALIGNMENT) == 0 {
-        return NULL;
+        return core::ptr::null_mut::<core::ffi::c_void>();
     }
-    let total_size: size_t = num.wrapping_mul(size);
+    let total_size: usize = num.wrapping_mul(size);
     let x: *mut core::ffi::c_void = aom_malloc(total_size) as *mut core::ffi::c_void;
     if !x.is_null() {
-        memset(x, 0 as core::ffi::c_int, total_size);
+        memset(x, 0, total_size);
     }
     return x;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_free")]
-pub unsafe extern "C-unwind" fn aom_free(mut memblk: *mut core::ffi::c_void) {
+pub unsafe extern "C-unwind" fn aom_free(memblk: *mut core::ffi::c_void) {
     if !memblk.is_null() {
-        let mut addr: *mut core::ffi::c_void = GetActualMallocAddress(memblk);
+        let addr: *mut core::ffi::c_void = GetActualMallocAddress(memblk);
         free(addr);
     }
-}
-
-extern "C" {
-    fn memset(
-        destination: *mut core::ffi::c_void,
-        value: core::ffi::c_int,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn malloc(size: size_t) -> *mut core::ffi::c_void;
-    fn free(pointer: *mut core::ffi::c_void);
 }

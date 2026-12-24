@@ -9,29 +9,28 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/blk_sse_sum.c.
+// Ported from upstream/aom/aom_dsp/blk_sse_sum.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type int16_t = i16;
-pub type int64_t = i64;
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_get_blk_sse_sum_c")]
 pub unsafe extern "C-unwind" fn aom_get_blk_sse_sum_c(
-    mut data: *const int16_t,
-    mut stride: core::ffi::c_int,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut x_sum: *mut core::ffi::c_int,
-    mut x2_sum: *mut int64_t,
+    mut data: *const i16,
+    stride: i32,
+    bw: i32,
+    bh: i32,
+    x_sum: *mut i32,
+    x2_sum: *mut i64,
 ) {
-    *x_sum = 0 as core::ffi::c_int;
-    *x2_sum = 0 as int64_t;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    *x_sum = 0;
+    *x2_sum = 0 as i64;
+    let mut i: i32 = 0;
     while i < bh {
-        let mut j: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut j: i32 = 0;
         while j < bw {
-            let val: core::ffi::c_int = *data.offset(j as isize) as core::ffi::c_int;
+            let val: i32 = *data.offset(j as isize) as i32;
             *x_sum += val;
-            *x2_sum += (val * val) as int64_t;
+            *x2_sum += (val * val) as i64;
             j += 1;
         }
         data = data.offset(stride as isize);

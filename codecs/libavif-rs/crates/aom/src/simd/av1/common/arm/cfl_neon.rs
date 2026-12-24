@@ -24,13 +24,13 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(clippy::all)]
 
-use core::arch::aarch64::*;
-use core::ptr;
-
-use crate::av1__common__cfl::{
+use crate::types::{
     cfl_predict_hbd_fn, cfl_predict_lbd_fn, cfl_subsample_hbd_fn, cfl_subsample_lbd_fn,
     cfl_subtract_average_fn,
 };
+use core::arch::aarch64::*;
+use core::ptr;
+
 
 type TX_SIZE = u8;
 

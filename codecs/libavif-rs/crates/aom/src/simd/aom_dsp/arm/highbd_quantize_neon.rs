@@ -12,9 +12,9 @@
 // Translated by hand from upstream/aom/aom_dsp/arm/highbd_quantize_neon.c
 // (ADR 0056). Only the AOM_ARCH_AARCH64 branches are retained. The selected
 // configuration has CONFIG_REALTIME_ONLY=0 and SKIP_EOB_FACTOR_ADJUST set.
+use crate::types::{qm_val_t, tran_low_t};
 use core::arch::aarch64::*;
 
-use crate::simd::types::*;
 
 // aom_dsp/quantize.h and aom_dsp/aom_dsp_common.h
 const EOB_FACTOR: i32 = 325;

@@ -35,10 +35,10 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1__common__av1_txfm::av1_cospi_arr_data;
-use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{btf_32_sse4_1_type0, btf_32_sse4_1_type1,
-                                                      btf_32_type0_sse4_1_new,
-                                                      btf_32_type1_sse4_1_new};
+use crate::av1::common::av1_txfm::av1_cospi_arr_data;
+use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{
+    btf_32_sse4_1_type0, btf_32_sse4_1_type1, btf_32_type0_sse4_1_new, btf_32_type1_sse4_1_new,
+};
 
 // From av1/common/av1_txfm.h.
 const cos_bit_min: i32 = 10;

@@ -25,8 +25,7 @@ from abi_probe import (
     parse_rust_records,
     parse_rust_statics,
     resolve_records,
-    unwrap_rust_type,
-    walk,
+    shared_records_in_unit,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,29 +34,6 @@ SRC = ROOT / 'crates/dav1d/src'
 # differ by unit, and `void *` for the pixel pointers. The size of either shows
 # in the offsets of the C records that contain it.
 PORT_RECORDS = {'BitDepthPtr', 'Dav1dDSPTables'}
-
-
-def shared_records_in_unit(shared, ast, ast_index):
-    """Return the shared records the C unit defines completely, with their nested records.
-
-    A nested record that has a name in Rust alone follows its enclosing record;
-    one that C only declares in this unit does not.
-    """
-    in_c = set(ast_index['tags']) | {
-        name for name, alias in ast_index['aliases'].items()
-        if any((sub.get('decl', {}).get('id') or sub.get('ownedTagDecl', {}).get('id')) in ast_index['by_id']
-               for sub in walk(alias))}
-    by_name = {record.name: record for record in shared}
-    declared = {node.get('name') for node in walk(ast) if node.get('kind') in ('RecordDecl', 'TypedefDecl')}
-    known = {name for name in by_name if name in in_c}
-    pending = list(known)
-    while pending:
-        for field in by_name[pending.pop()].regular_fields():
-            target, _ = unwrap_rust_type(field.ty)
-            if target in by_name and target not in known | declared:
-                known.add(target)
-                pending.append(target)
-    return [record for record in shared if record.name in known]
 
 
 def parse_types(module):

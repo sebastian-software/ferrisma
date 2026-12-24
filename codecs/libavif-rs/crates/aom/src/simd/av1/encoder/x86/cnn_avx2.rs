@@ -42,7 +42,8 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::av1__encoder__cnn::{av1_cnn_convolve_no_maxpool_padding_valid_c, CNN_LAYER_CONFIG};
+use crate::av1::encoder::cnn::av1_cnn_convolve_no_maxpool_padding_valid_c;
+use crate::av1::encoder::types::CNN_LAYER_CONFIG;
 use core::arch::x86_64::*;
 
 #[repr(C, align(16))]

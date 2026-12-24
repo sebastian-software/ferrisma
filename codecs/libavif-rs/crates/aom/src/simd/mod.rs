@@ -13,12 +13,6 @@
 //! as its `_c` counterpart for all inputs the original tests accept.
 #![allow(clippy::all)]
 
-/// C scalar types used in the original kernel signatures.
-pub mod types {
-    pub type tran_low_t = i32;
-    pub type qm_val_t = u8;
-}
-
 #[cfg(target_arch = "aarch64")]
 #[path = "aom_dsp/arm/blk_sse_sum_neon.rs"]
 pub mod aom_dsp__arm__blk_sse_sum_neon;

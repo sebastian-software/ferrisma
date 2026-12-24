@@ -22,9 +22,10 @@
 // and 4 are written here as constants. `assert` becomes `debug_assert!`.
 #![allow(unused_mut, unused_parens, clippy::all)]
 
+use crate::av1::encoder::types::{CNN_LAYER_CONFIG, PADDING_VALID};
 use core::arch::aarch64::*;
 
-use crate::av1__encoder__cnn::{av1_cnn_convolve_no_maxpool_padding_valid_c, CNN_LAYER_CONFIG, PADDING_VALID};
+use crate::av1::encoder::cnn::av1_cnn_convolve_no_maxpool_padding_valid_c;
 
 // av1_intra_mode_cnn_partition_cnn_config.layer_config[2, 3, 4].output_num
 // (av1/encoder/partition_cnn_weights.h).

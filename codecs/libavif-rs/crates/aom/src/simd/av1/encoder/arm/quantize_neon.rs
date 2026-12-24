@@ -15,11 +15,11 @@
 // original leaves uninitialized start zeroed here.
 #![allow(clippy::too_many_arguments)]
 
+use crate::types::{qm_val_t, tran_low_t};
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::{load_tran_low_to_s16q, store_s16q_to_tran_low};
 use crate::simd::aom_dsp__arm__sum_neon::horizontal_long_add_u16x8;
-use crate::simd::types::*;
 
 // aom_dsp/aom_dsp_common.h
 const AOM_QM_BITS: i32 = 5;

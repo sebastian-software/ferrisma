@@ -20,14 +20,12 @@ use std::ffi::CStr;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use aom::aom__src__aom_codec::{aom_codec_ctx_t, aom_codec_destroy, aom_codec_set_option};
-use aom::aom__src__aom_encoder::{
-    aom_codec_enc_cfg_t, aom_codec_enc_config_default, aom_codec_enc_init_ver, aom_codec_encode,
-    aom_codec_get_cx_data,
+use aom::raw::{
+    aom_codec_av1_cx, aom_codec_ctx_t, aom_codec_destroy, aom_codec_enc_cfg_t,
+    aom_codec_enc_config_default, aom_codec_enc_init_ver, aom_codec_encode, aom_codec_get_cx_data,
+    aom_codec_set_option, aom_img_alloc, aom_img_free, AOM_CODEC_USE_HIGHBITDEPTH,
+    AOM_ENCODER_ABI_VERSION, AOM_IMG_FMT_I420, AOM_USAGE_ALL_INTRA,
 };
-use aom::aom__src__aom_image::{aom_img_alloc, aom_img_free, AOM_IMG_FMT_I420};
-use aom::av1__av1_cx_iface::aom_codec_av1_cx;
-use avif::codec_aom::{AOM_CODEC_USE_HIGHBITDEPTH, AOM_ENCODER_ABI_VERSION, AOM_USAGE_ALL_INTRA};
 use avif::{avif as image_api, rawdata, reformat, types, write};
 
 const AVIF_RESULT_OK: u32 = 0;

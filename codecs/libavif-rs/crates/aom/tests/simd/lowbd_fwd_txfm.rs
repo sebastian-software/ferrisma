@@ -9,7 +9,7 @@
 // DCT/Hadamard scale tests (which use tolerances) are not transcribed.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
-use aom::av1__common__idct::TxfmParam;
+use aom::types::TxfmParam;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::av1__encoder__arm__av1_fwd_txfm2d_neon::av1_lowbd_fwd_txfm_neon;
 #[cfg(target_arch = "x86_64")]

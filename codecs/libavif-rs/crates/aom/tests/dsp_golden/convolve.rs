@@ -10,9 +10,8 @@
 //!   `av1_highbd_dist_wtd_convolve_{x,y,2d_copy,2d}_c`
 //! - `scaled-convolution`: `aom_scaled_2d_c`
 
-use aom::av1__common__convolve::{
-    ConvolveParams, InterpFilterParams, BILINEAR, EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH,
-    MULTITAP_SHARP,
+use aom::types::{
+    ConvolveParams, InterpFilterParams, BILINEAR, EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH, MULTITAP_SHARP,
 };
 
 use super::acm_random::ACMRandom;

@@ -15,12 +15,12 @@
 
 use core::ffi::c_void;
 
-use aom::av1__common__convolve::ConvolveParams;
-use aom::av1__common__resize::{
+use aom::types::ConvolveParams;
+use aom::types::{
     InterpFilter, AOM_BORDER_IN_PIXELS, BILINEAR, EIGHTTAP_REGULAR, EIGHTTAP_SMOOTH,
     YV12_BUFFER_CONFIG,
 };
-use aom::av1__encoder__pickrst::sgr_params_type;
+use aom::types::sgr_params_type;
 
 use super::acm_random::ACMRandom;
 use super::convolve::conv_params_compound;

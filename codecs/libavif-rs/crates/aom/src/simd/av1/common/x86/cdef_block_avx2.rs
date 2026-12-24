@@ -44,7 +44,7 @@ use core::arch::x86_64::*;
 use core::ffi::c_void;
 use core::ptr::addr_of;
 
-use crate::av1__common__cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
+use crate::av1::common::cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
 use crate::simd::aom_dsp__simd__v128_intrinsics_x86::*;
 use crate::simd::aom_dsp__simd__v256_intrinsics_x86::*;
 use crate::simd::aom_dsp__simd__v64_intrinsics_x86::*;

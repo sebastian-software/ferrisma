@@ -8,7 +8,7 @@
 // differ; this transcription keeps that check unchanged.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
-use aom::av1__common__scan::av1_scan_orders;
+use aom::av1::common::scan::av1_scan_orders;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::av1__encoder__arm__encodetxb_neon::*;
 #[cfg(target_arch = "x86_64")]

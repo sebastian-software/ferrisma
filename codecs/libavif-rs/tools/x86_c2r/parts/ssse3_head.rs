@@ -47,9 +47,10 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1__common__av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1__common__av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
-use crate::av1__common__idct::{av1_inv_txfm_add_c, TxfmParam};
+use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
+use crate::av1::common::av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
+use crate::av1::common::idct::av1_inv_txfm_add_c;
+use crate::types::TxfmParam;
 use crate::simd::aom_dsp__x86__transpose_sse2::{
     transpose_16bit_4x4, transpose_16bit_4x8, transpose_16bit_8x4, transpose_16bit_8x8,
 };
