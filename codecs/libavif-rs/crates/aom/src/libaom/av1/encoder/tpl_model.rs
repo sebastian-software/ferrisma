@@ -19,8 +19,17 @@ use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
 use crate::aom_scale::generic::yv12config::aom_alloc_frame_buffer;
 use crate::aom_scale::generic::yv12extend::aom_extend_frame_borders_c;
 use crate::av1::common::av1_rtcd::{av1_block_error, av1_highbd_block_error};
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::common_data::{
+    av1_ss_size_lookup, block_size_high, block_size_wide, max_txsize_lookup,
+    max_txsize_rect_lookup, mi_size_high, mi_size_high_log2, mi_size_wide, mi_size_wide_log2,
+    num_pels_log2_lookup, tx_size_high_unit, txsize_to_bsize,
+};
 use crate::av1::common::entropymv::av1_init_mv_probs;
+use crate::av1::common::filter::{
+    av1_bilinear_filters, av1_intrabc_bilinear_filter, av1_sub_pel_filters_12sharp,
+    av1_sub_pel_filters_4, av1_sub_pel_filters_4smooth, av1_sub_pel_filters_8,
+    av1_sub_pel_filters_8sharp, av1_sub_pel_filters_8smooth,
+};
 use crate::av1::common::idct::av1_inverse_transform_block;
 use crate::av1::common::quant_common::av1_dc_quant_QTX;
 use crate::av1::common::reconintra::av1_predict_intra_block;
@@ -35,7 +44,12 @@ use crate::av1::encoder::encode_strategy::{
     av1_configure_buffer_updates, av1_get_ref_frames, av1_get_refresh_frame_flags,
     av1_get_refresh_ref_frame_map,
 };
+use crate::av1::encoder::encodeframe_utils::read_one_frame_stats;
 use crate::av1::encoder::encodemb::av1_setup_quant;
+use crate::av1::encoder::encoder::{
+    av1_ref_frame_flag_list, disable_order, init_ref_map_pair, is_one_pass_rt_params,
+    is_stat_consumption_stage, is_stat_consumption_stage_twopass, ref_frame_priority_order,
+};
 use crate::av1::encoder::ethread::{
     av1_mc_flow_dispenser_mt, av1_tpl_row_mt_sync_read, av1_tpl_row_mt_sync_read_dummy,
     av1_tpl_row_mt_sync_write, av1_tpl_row_mt_sync_write_dummy,
@@ -43,7 +57,8 @@ use crate::av1::encoder::ethread::{
 use crate::av1::encoder::hybrid_fwd_txfm::av1_quick_txfm;
 use crate::av1::encoder::lookahead::av1_lookahead_peek;
 use crate::av1::encoder::mcomp::{
-    av1_full_pixel_search, av1_make_default_fullpel_ms_params, av1_make_default_subpel_ms_params,
+    av1_full_pixel_search, av1_is_subpelmv_in_range, av1_make_default_fullpel_ms_params,
+    av1_make_default_subpel_ms_params,
 };
 use crate::av1::encoder::motion_search_facade::av1_joint_motion_search;
 use crate::av1::encoder::ratectrl::{
@@ -51,8 +66,9 @@ use crate::av1::encoder::ratectrl::{
 };
 use crate::av1::encoder::rd::{
     av1_compute_rd_mult, av1_compute_rd_mult_based_on_qindex, av1_fill_mv_costs,
-    av1_set_sad_per_bit, av1_setup_pred_block,
+    av1_set_error_per_bit, av1_set_sad_per_bit, av1_setup_pred_block,
 };
+use crate::av1::encoder::rdopt::{av1_encoder_get_relative_dist, prune_ref_by_selective_ref_frame};
 use crate::av1::encoder::reconinter_enc::av1_enc_build_one_inter_predictor;
 use crate::av1::encoder::temporal_filter::av1_tf_info_get_filtered_buf;
 use crate::av1::encoder::types::*;
@@ -76,97 +92,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static num_pels_log2_lookup: [u8; 22] = [
-    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
-];
-static max_txsize_lookup: [TX_SIZE; 22] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static max_txsize_rect_lookup: [TX_SIZE; 22] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X8 as i32 as TX_SIZE,
-    TX_8X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X16 as i32 as TX_SIZE,
-    TX_16X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X32 as i32 as TX_SIZE,
-    TX_32X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X64 as i32 as TX_SIZE,
-    TX_64X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X16 as i32 as TX_SIZE,
-    TX_16X4 as i32 as TX_SIZE,
-    TX_8X32 as i32 as TX_SIZE,
-    TX_32X8 as i32 as TX_SIZE,
-    TX_16X64 as i32 as TX_SIZE,
-    TX_64X16 as i32 as TX_SIZE,
-];
-static tx_size_high_unit: [i32; 19] = [1, 2, 4, 8, 16, 2, 1, 4, 2, 8, 4, 16, 8, 4, 1, 8, 2, 16, 4];
-static txsize_to_bsize: [BLOCK_SIZE; 19] = [
-    BLOCK_4X4,
-    BLOCK_8X8,
-    BLOCK_16X16,
-    BLOCK_32X32,
-    BLOCK_64X64,
-    BLOCK_4X8,
-    BLOCK_8X4,
-    BLOCK_8X16,
-    BLOCK_16X8,
-    BLOCK_16X32,
-    BLOCK_32X16,
-    BLOCK_32X64,
-    BLOCK_64X32,
-    BLOCK_4X16,
-    BLOCK_16X4,
-    BLOCK_8X32,
-    BLOCK_32X8,
-    BLOCK_16X64,
-    BLOCK_64X16,
-];
 #[inline]
 unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
@@ -214,101 +139,6 @@ extern "C-unwind" fn av1_broadcast_interp_filter(filter: InterpFilter) -> int_in
     filters.as_filters.y_filter = filter as u16;
     return filters;
 }
-static av1_bilinear_filters: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, 0, 120, 8, 0, 0, 0],
-        [0, 0, 0, 112, 16, 0, 0, 0],
-        [0, 0, 0, 104, 24, 0, 0, 0],
-        [0, 0, 0, 96, 32, 0, 0, 0],
-        [0, 0, 0, 88, 40, 0, 0, 0],
-        [0, 0, 0, 80, 48, 0, 0, 0],
-        [0, 0, 0, 72, 56, 0, 0, 0],
-        [0, 0, 0, 64, 64, 0, 0, 0],
-        [0, 0, 0, 56, 72, 0, 0, 0],
-        [0, 0, 0, 48, 80, 0, 0, 0],
-        [0, 0, 0, 40, 88, 0, 0, 0],
-        [0, 0, 0, 32, 96, 0, 0, 0],
-        [0, 0, 0, 24, 104, 0, 0, 0],
-        [0, 0, 0, 16, 112, 0, 0, 0],
-        [0, 0, 0, 8, 120, 0, 0, 0],
-    ]);
-static av1_sub_pel_filters_8: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 2, -6, 126, 8, -2, 0, 0],
-        [0, 2, -10, 122, 18, -4, 0, 0],
-        [0, 2, -12, 116, 28, -8, 2, 0],
-        [0, 2, -14, 110, 38, -10, 2, 0],
-        [0, 2, -14, 102, 48, -12, 2, 0],
-        [0, 2, -16, 94, 58, -12, 2, 0],
-        [0, 2, -14, 84, 66, -12, 2, 0],
-        [0, 2, -14, 76, 76, -14, 2, 0],
-        [0, 2, -12, 66, 84, -14, 2, 0],
-        [0, 2, -12, 58, 94, -16, 2, 0],
-        [0, 2, -12, 48, 102, -14, 2, 0],
-        [0, 2, -10, 38, 110, -14, 2, 0],
-        [0, 2, -8, 28, 116, -12, 2, 0],
-        [0, 0, -4, 18, 122, -10, 2, 0],
-        [0, 0, -2, 8, 126, -6, 2, 0],
-    ]);
-static av1_sub_pel_filters_8sharp: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [-2, 2, -6, 126, 8, -2, 2, 0],
-        [-2, 6, -12, 124, 16, -6, 4, -2],
-        [-2, 8, -18, 120, 26, -10, 6, -2],
-        [-4, 10, -22, 116, 38, -14, 6, -2],
-        [-4, 10, -22, 108, 48, -18, 8, -2],
-        [-4, 10, -24, 100, 60, -20, 8, -2],
-        [-4, 10, -24, 90, 70, -22, 10, -2],
-        [-4, 12, -24, 80, 80, -24, 12, -4],
-        [-2, 10, -22, 70, 90, -24, 10, -4],
-        [-2, 8, -20, 60, 100, -24, 10, -4],
-        [-2, 8, -18, 48, 108, -22, 10, -4],
-        [-2, 6, -14, 38, 116, -22, 10, -4],
-        [-2, 6, -10, 26, 120, -18, 8, -2],
-        [-2, 4, -6, 16, 124, -12, 6, -2],
-        [0, 2, -2, 8, 126, -6, 2, -2],
-    ]);
-static av1_sub_pel_filters_8smooth: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 2, 28, 62, 34, 2, 0, 0],
-        [0, 0, 26, 62, 36, 4, 0, 0],
-        [0, 0, 22, 62, 40, 4, 0, 0],
-        [0, 0, 20, 60, 42, 6, 0, 0],
-        [0, 0, 18, 58, 44, 8, 0, 0],
-        [0, 0, 16, 56, 46, 10, 0, 0],
-        [0, -2, 16, 54, 48, 12, 0, 0],
-        [0, -2, 14, 52, 52, 14, -2, 0],
-        [0, 0, 12, 48, 54, 16, -2, 0],
-        [0, 0, 10, 46, 56, 16, 0, 0],
-        [0, 0, 8, 44, 58, 18, 0, 0],
-        [0, 0, 6, 42, 60, 20, 0, 0],
-        [0, 0, 4, 40, 62, 22, 0, 0],
-        [0, 0, 4, 36, 62, 26, 0, 0],
-        [0, 0, 2, 34, 62, 28, 2, 0],
-    ]);
-static av1_sub_pel_filters_12sharp: crate::platform::Aligned256<[[i16; 12]; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 0, 0],
-        [0, 1, -2, 3, -7, 127, 8, -4, 2, -1, 1, 0],
-        [-1, 2, -3, 6, -13, 124, 18, -8, 4, -2, 2, -1],
-        [-1, 3, -4, 8, -18, 120, 28, -12, 7, -4, 2, -1],
-        [-1, 3, -6, 10, -21, 115, 38, -15, 8, -5, 3, -1],
-        [-2, 4, -6, 12, -24, 108, 49, -18, 10, -6, 3, -2],
-        [-2, 4, -7, 13, -25, 100, 60, -21, 11, -7, 4, -2],
-        [-2, 4, -7, 13, -26, 91, 71, -24, 13, -7, 4, -2],
-        [-2, 4, -7, 13, -25, 81, 81, -25, 13, -7, 4, -2],
-        [-2, 4, -7, 13, -24, 71, 91, -26, 13, -7, 4, -2],
-        [-2, 4, -7, 11, -21, 60, 100, -25, 13, -7, 4, -2],
-        [-2, 3, -6, 10, -18, 49, 108, -24, 12, -6, 4, -2],
-        [-1, 3, -5, 8, -15, 38, 115, -21, 10, -6, 3, -1],
-        [-1, 2, -4, 7, -12, 28, 120, -18, 8, -4, 3, -1],
-        [-1, 2, -2, 4, -8, 18, 124, -13, 6, -3, 2, -1],
-        [0, 1, -1, 2, -4, 8, 127, -7, 3, -2, 1, 0],
-    ]);
 static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
     [
         {
@@ -358,11 +188,6 @@ static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
         },
     ]
 };
-static av1_intrabc_bilinear_filter: crate::platform::Aligned256<[i16; 32]> =
-    crate::platform::Aligned256([
-        128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0,
-    ]);
 static mut av1_intrabc_filter_params: InterpFilterParams = {
     let init = InterpFilterParams {
         filter_ptr: core::ptr::addr_of!(av1_intrabc_bilinear_filter.0).cast::<i16>(),
@@ -371,44 +196,6 @@ static mut av1_intrabc_filter_params: InterpFilterParams = {
     };
     init
 };
-static av1_sub_pel_filters_4: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, -4, 126, 8, -2, 0, 0],
-        [0, 0, -8, 122, 18, -4, 0, 0],
-        [0, 0, -10, 116, 28, -6, 0, 0],
-        [0, 0, -12, 110, 38, -8, 0, 0],
-        [0, 0, -12, 102, 48, -10, 0, 0],
-        [0, 0, -14, 94, 58, -10, 0, 0],
-        [0, 0, -12, 84, 66, -10, 0, 0],
-        [0, 0, -12, 76, 76, -12, 0, 0],
-        [0, 0, -10, 66, 84, -12, 0, 0],
-        [0, 0, -10, 58, 94, -14, 0, 0],
-        [0, 0, -10, 48, 102, -12, 0, 0],
-        [0, 0, -8, 38, 110, -12, 0, 0],
-        [0, 0, -6, 28, 116, -10, 0, 0],
-        [0, 0, -4, 18, 122, -8, 0, 0],
-        [0, 0, -2, 8, 126, -4, 0, 0],
-    ]);
-static av1_sub_pel_filters_4smooth: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, 30, 62, 34, 2, 0, 0],
-        [0, 0, 26, 62, 36, 4, 0, 0],
-        [0, 0, 22, 62, 40, 4, 0, 0],
-        [0, 0, 20, 60, 42, 6, 0, 0],
-        [0, 0, 18, 58, 44, 8, 0, 0],
-        [0, 0, 16, 56, 46, 10, 0, 0],
-        [0, 0, 14, 54, 48, 12, 0, 0],
-        [0, 0, 12, 52, 52, 12, 0, 0],
-        [0, 0, 12, 48, 54, 14, 0, 0],
-        [0, 0, 10, 46, 56, 16, 0, 0],
-        [0, 0, 8, 44, 58, 18, 0, 0],
-        [0, 0, 6, 42, 60, 20, 0, 0],
-        [0, 0, 4, 40, 62, 22, 0, 0],
-        [0, 0, 4, 36, 62, 26, 0, 0],
-        [0, 0, 2, 34, 62, 30, 0, 0],
-    ]);
 static mut av1_interp_4tap: [InterpFilterParams; 4] = [
     {
         let init = InterpFilterParams {
@@ -823,10 +610,6 @@ unsafe extern "C-unwind" fn av1_ref_frame_type(rf: *const MV_REFERENCE_FRAME) ->
     return *rf.offset(0);
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_set_error_per_bit(errorperbit: *mut i32, rdmult: i32) {
-    *errorperbit = if rdmult >> 6 > 1 { rdmult >> 6 } else { 1 };
-}
-#[inline]
 unsafe extern "C-unwind" fn av1_set_mv_row_limits(
     mi_params: *const CommonModeInfoParams,
     mv_limits: *mut FullMvLimits,
@@ -859,17 +642,7 @@ unsafe extern "C-unwind" fn av1_set_mv_col_limits(
     (*mv_limits).col_max = if max1 < max2 { max1 } else { max2 };
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_is_subpelmv_in_range(
-    mv_limits: *const SubpelMvLimits,
-    mv: MV,
-) -> i32 {
-    return (mv.col as i32 >= (*mv_limits).col_min
-        && mv.col as i32 <= (*mv_limits).col_max
-        && mv.row as i32 >= (*mv_limits).row_min
-        && mv.row as i32 <= (*mv_limits).row_max) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
+pub(crate) unsafe extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
     match length {
         64 => return BLOCK_64X64,
         32 => return BLOCK_32X32,
@@ -896,11 +669,13 @@ unsafe extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_use_tpl_for_extrc(ext_rc: *const AOM_EXT_RATECTRL) -> bool {
+pub(crate) unsafe extern "C-unwind" fn av1_use_tpl_for_extrc(
+    ext_rc: *const AOM_EXT_RATECTRL,
+) -> bool {
     return (*ext_rc).ready != 0 && ((*ext_rc).funcs.send_tpl_gop_stats).is_some();
 }
 #[inline]
-unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBuffers) {
+pub(crate) unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBuffers) {
     aom_free((*tpl_tmp_buffers).predictor8 as *mut core::ffi::c_void);
     (*tpl_tmp_buffers).predictor8 = 0 as *mut u8;
     aom_free((*tpl_tmp_buffers).src_diff as *mut core::ffi::c_void);
@@ -913,7 +688,7 @@ unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBu
     (*tpl_tmp_buffers).dqcoeff = 0 as *mut tran_low_t;
 }
 #[inline]
-unsafe extern "C-unwind" fn tpl_alloc_temp_buffers(
+pub(crate) unsafe extern "C-unwind" fn tpl_alloc_temp_buffers(
     tpl_tmp_buffers: *mut TplBuffers,
     tpl_bsize_1d: u8,
 ) -> bool {
@@ -965,94 +740,6 @@ extern "C-unwind" fn get_true_pyr_level(
     return if 1 > frame_level { 1 } else { frame_level };
 }
 #[inline]
-unsafe extern "C-unwind" fn init_ref_map_pair(
-    cpi: *mut AV1_COMP,
-    ref_frame_map_pairs: *mut RefFrameMapPair,
-) {
-    if (*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize] as i32 == KF_UPDATE as i32
-    {
-        memset(
-            ref_frame_map_pairs as *mut core::ffi::c_void,
-            -1,
-            (::core::mem::size_of::<RefFrameMapPair>() as usize)
-                .wrapping_mul(REF_FRAMES as i32 as usize),
-        );
-        return;
-    }
-    memset(
-        ref_frame_map_pairs as *mut core::ffi::c_void,
-        0,
-        (::core::mem::size_of::<RefFrameMapPair>() as usize)
-            .wrapping_mul(REF_FRAMES as i32 as usize),
-    );
-    let mut map_idx: i32 = 0;
-    while map_idx < REF_FRAMES as i32 {
-        let buf: *const RefCntBuffer = (*cpi).common.ref_frame_map[map_idx as usize];
-        if !((*ref_frame_map_pairs.offset(map_idx as isize)).disp_order == -1) {
-            if buf.is_null() {
-                (*ref_frame_map_pairs.offset(map_idx as isize)).disp_order = -1;
-                (*ref_frame_map_pairs.offset(map_idx as isize)).pyr_level = -1;
-            } else {
-                if (*buf).ref_count > 1 {
-                    let mut idx2: i32 = map_idx + 1;
-                    while idx2 < REF_FRAMES as i32 {
-                        let buf2: *const RefCntBuffer = (*cpi).common.ref_frame_map[idx2 as usize];
-                        if buf2 == buf {
-                            (*ref_frame_map_pairs.offset(idx2 as isize)).disp_order = -1;
-                            (*ref_frame_map_pairs.offset(idx2 as isize)).pyr_level = -1;
-                        }
-                        idx2 += 1;
-                    }
-                }
-                (*ref_frame_map_pairs.offset(map_idx as isize)).disp_order =
-                    (*buf).display_order_hint as i32;
-                (*ref_frame_map_pairs.offset(map_idx as isize)).pyr_level =
-                    (*buf).pyramid_level as i32;
-            }
-        }
-        map_idx += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage(cpi: *const AV1_COMP) -> i32 {
-    return (is_stat_consumption_stage_twopass(cpi) != 0
-        || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-            && (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32
-            && (*(*cpi).ppi).lap_enabled != 0
-            && (*cpi).oxcf.mode as i32 != REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_no_stats_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).lap_enabled != 0
-            || (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->ppi->lap_enabled, cpi->compressor_stage == ENCODE_STAGE)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4176 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"has_no_stats_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && ((*(*cpi).ppi).lap_enabled == 0 || (*cpi).oxcf.mode as i32 == REALTIME as i32))
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_params(cpi: *const AV1_COMP) -> i32 {
-    return (has_no_stats_stage(cpi) != 0
-        && (*cpi).oxcf.gf_cfg.lag_in_frames == 0
-        && ((*cpi).oxcf.mode as i32 == REALTIME as i32 || (*cpi).svc.number_spatial_layers > 1))
-        as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn cond_cost_list(cpi: *const AV1_COMP, cost_list: *mut i32) -> *mut i32 {
     let use_cost_list: i32 = ((*cpi).sf.mv_sf.subpel_search_method as i32 != SUBPEL_TREE as i32
         && (*cpi).sf.mv_sf.use_fullpel_costlist != 0) as i32;
@@ -1092,31 +779,6 @@ unsafe extern "C-unwind" fn set_mode_info_offsets(
     ) as i32;
     (*x).mbmi_ext_frame = ((*mbmi_ext_info).frame_base).offset(ext_idx as isize);
 }
-static av1_ref_frame_flag_list: [u8; 8] = [
-    0,
-    AOM_LAST_FLAG as i32 as u8,
-    AOM_LAST2_FLAG as i32 as u8,
-    AOM_LAST3_FLAG as i32 as u8,
-    AOM_GOLD_FLAG as i32 as u8,
-    AOM_BWD_FLAG as i32 as u8,
-    AOM_ALT2_FLAG as i32 as u8,
-    AOM_ALT_FLAG as i32 as u8,
-];
-static disable_order: [MV_REFERENCE_FRAME; 4] = [
-    LAST3_FRAME as i32 as MV_REFERENCE_FRAME,
-    LAST2_FRAME as i32 as MV_REFERENCE_FRAME,
-    ALTREF2_FRAME as i32 as MV_REFERENCE_FRAME,
-    BWDREF_FRAME as i32 as MV_REFERENCE_FRAME,
-];
-static ref_frame_priority_order: [MV_REFERENCE_FRAME; 7] = [
-    LAST_FRAME as i32 as MV_REFERENCE_FRAME,
-    ALTREF_FRAME as i32 as MV_REFERENCE_FRAME,
-    BWDREF_FRAME as i32 as MV_REFERENCE_FRAME,
-    GOLDEN_FRAME as i32 as MV_REFERENCE_FRAME,
-    ALTREF2_FRAME as i32 as MV_REFERENCE_FRAME,
-    LAST2_FRAME as i32 as MV_REFERENCE_FRAME,
-    LAST3_FRAME as i32 as MV_REFERENCE_FRAME,
-];
 #[inline]
 unsafe extern "C-unwind" fn get_ref_frame_flags(
     sf: *const SPEED_FEATURES,
@@ -1272,195 +934,6 @@ unsafe extern "C-unwind" fn av1_init_comp_mode(inter_pred_params: *mut InterPred
 #[inline]
 extern "C-unwind" fn coded_to_superres_mi(mi_col: i32, denom: i32) -> i32 {
     return (mi_col * denom + SCALE_NUMERATOR / 2) / SCALE_NUMERATOR;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_encoder_get_relative_dist(a: i32, b: i32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(a >= 0 && b >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"a >= 0 && b >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/rdopt.h\0" as *const u8 as *const core::ffi::c_char,
-            174 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_encoder_get_relative_dist\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return a - b;
-}
-#[inline]
-unsafe extern "C-unwind" fn prune_ref(
-    ref_frame: *const MV_REFERENCE_FRAME,
-    ref_display_order_hint: *const u32,
-    frame_display_order_hint: u32,
-    ref_frame_list: *const i32,
-) -> i32 {
-    let mut i: i32 = 0;
-    while i < 2 {
-        if !(*ref_frame_list.offset(i as isize) == NONE_FRAME as i32) {
-            if *ref_frame.offset(0) as i32 == *ref_frame_list.offset(i as isize)
-                || *ref_frame.offset(1) as i32 == *ref_frame_list.offset(i as isize)
-            {
-                if av1_encoder_get_relative_dist(
-                    *ref_display_order_hint
-                        .offset((*ref_frame_list.offset(i as isize) - LAST_FRAME as i32) as isize)
-                        as i32,
-                    frame_display_order_hint as i32,
-                ) < 0
-                {
-                    return 1;
-                }
-            }
-        }
-        i += 1;
-    }
-    return 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_closest_ref_frames(
-    ref_frame: *const MV_REFERENCE_FRAME,
-    closest_past_ref: i8,
-    closest_future_ref: i8,
-) -> i32 {
-    let has_closest_past_ref: i32 = (*ref_frame.offset(0) as i32 == closest_past_ref as i32
-        || *ref_frame.offset(1) as i32 == closest_past_ref as i32)
-        as i32;
-    let has_closest_future_ref: i32 = (*ref_frame.offset(0) as i32 == closest_future_ref as i32
-        || *ref_frame.offset(1) as i32 == closest_future_ref as i32)
-        as i32;
-    return (has_closest_past_ref != 0 && has_closest_future_ref != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_best_pred_mv_sad(
-    ref_frame: *const MV_REFERENCE_FRAME,
-    x: *const MACROBLOCK,
-) -> i32 {
-    let mut has_best_past_pred_mv_sad: i32 = 0;
-    let mut has_best_future_pred_mv_sad: i32 = 0;
-    if (*x).best_pred_mv_sad[0] < i32::MAX && (*x).best_pred_mv_sad[1] < i32::MAX {
-        has_best_past_pred_mv_sad = ((*x).pred_mv_sad[*ref_frame.offset(0) as usize]
-            == (*x).best_pred_mv_sad[0]
-            || (*x).pred_mv_sad[*ref_frame.offset(1) as usize] == (*x).best_pred_mv_sad[0])
-            as i32;
-        has_best_future_pred_mv_sad = ((*x).pred_mv_sad[*ref_frame.offset(0) as usize]
-            == (*x).best_pred_mv_sad[1]
-            || (*x).pred_mv_sad[*ref_frame.offset(1) as usize] == (*x).best_pred_mv_sad[1])
-            as i32;
-    }
-    return (has_best_past_pred_mv_sad != 0 && has_best_future_pred_mv_sad != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn prune_ref_by_selective_ref_frame(
-    cpi: *const AV1_COMP,
-    x: *const MACROBLOCK,
-    ref_frame: *const MV_REFERENCE_FRAME,
-    ref_display_order_hint: *const u32,
-) -> i32 {
-    let sf: *const SPEED_FEATURES = &(*cpi).sf;
-    if (*sf).inter_sf.selective_ref_frame == 0 {
-        return 0;
-    }
-    let comp_pred: i32 = (*ref_frame.offset(1) as i32 > INTRA_FRAME as i32) as i32;
-    if (*sf).inter_sf.selective_ref_frame >= 2
-        || (*sf).inter_sf.selective_ref_frame == 1 && comp_pred != 0
-    {
-        let mut ref_frame_list: [i32; 2] = [LAST3_FRAME as i32, LAST2_FRAME as i32];
-        if !x.is_null() {
-            if (*x).tpl_keep_ref_frame[LAST3_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[LAST3_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list[0] = NONE_FRAME as i32;
-            }
-            if (*x).tpl_keep_ref_frame[LAST2_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[LAST2_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list[1] = NONE_FRAME as i32;
-            }
-        }
-        if prune_ref(
-            ref_frame,
-            ref_display_order_hint,
-            *ref_display_order_hint.offset((GOLDEN_FRAME as i32 - LAST_FRAME as i32) as isize),
-            ref_frame_list.as_mut_ptr(),
-        ) != 0
-        {
-            return 1;
-        }
-    }
-    if (*sf).inter_sf.selective_ref_frame >= 3 {
-        let mut ref_frame_list_0: [i32; 2] = [ALTREF2_FRAME as i32, BWDREF_FRAME as i32];
-        if !x.is_null() {
-            if (*x).tpl_keep_ref_frame[ALTREF2_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[ALTREF2_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list_0[0] = NONE_FRAME as i32;
-            }
-            if (*x).tpl_keep_ref_frame[BWDREF_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[BWDREF_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list_0[1] = NONE_FRAME as i32;
-            }
-        }
-        if prune_ref(
-            ref_frame,
-            ref_display_order_hint,
-            *ref_display_order_hint.offset((LAST_FRAME as i32 - LAST_FRAME as i32) as isize),
-            ref_frame_list_0.as_mut_ptr(),
-        ) != 0
-        {
-            return 1;
-        }
-    }
-    if !x.is_null() && (*sf).inter_sf.prune_comp_ref_frames != 0 && comp_pred != 0 {
-        let closest_ref_frames: i32 = has_closest_ref_frames(
-            ref_frame,
-            (*cpi).ref_frame_dist_info.nearest_past_ref,
-            (*cpi).ref_frame_dist_info.nearest_future_ref,
-        );
-        let ref_idx0: i32 = *ref_frame.offset(0) as i32 - LAST_FRAME as i32 as i32;
-        let ref_idx1: i32 = *ref_frame.offset(1) as i32 - LAST_FRAME as i32 as i32;
-        let keep_comp_ref_pair_mask: i32 = ((*cpi).keep_comp_ref_frame_mask & 1 << ref_idx0 != 0
-            && (*cpi).keep_comp_ref_frame_mask & 1 << ref_idx1 != 0)
-            as i32;
-        if !(keep_comp_ref_pair_mask != 0 || closest_ref_frames != 0) {
-            if (*sf).inter_sf.prune_comp_ref_frames >= 3 {
-                return 1;
-            } else if (*sf).inter_sf.prune_comp_ref_frames >= 1 {
-                if has_best_pred_mv_sad(ref_frame, x) == 0 {
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn read_one_frame_stats(
-    p: *const TWO_PASS,
-    frm: i32,
-) -> *const FIRSTPASS_STATS {
-    if cfg!(debug_assertions) as i32 != 0 && !(frm >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"frm >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            331 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"read_one_frame_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if frm < 0
-        || ((*(*p).stats_buf_ctx).stats_in_start).offset(frm as isize)
-            > (*(*p).stats_buf_ctx).stats_in_end
-    {
-        return 0 as *const FIRSTPASS_STATS;
-    }
-    return &raw mut *((*(*p).stats_buf_ctx).stats_in_start).offset(frm as isize)
-        as *mut FIRSTPASS_STATS;
 }
 #[inline]
 unsafe extern "C-unwind" fn get_num_refs_to_disable(

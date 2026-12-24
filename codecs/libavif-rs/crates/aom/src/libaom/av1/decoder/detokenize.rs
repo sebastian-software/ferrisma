@@ -13,16 +13,11 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::entdec::{od_ec_decode_bool_q15, od_ec_decode_cdf_q15};
+use crate::av1::common::common_data::{block_size_high, block_size_wide};
 use crate::av1::common::entropymode::av1_get_palette_color_index_context;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
 #[inline]
 unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {

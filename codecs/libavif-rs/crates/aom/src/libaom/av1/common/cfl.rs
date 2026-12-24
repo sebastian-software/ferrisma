@@ -18,7 +18,11 @@ use crate::av1::common::av1_rtcd::{
     cfl_get_luma_subsampling_444_hbd, cfl_get_luma_subsampling_444_lbd, cfl_get_predict_hbd_fn,
     cfl_get_predict_lbd_fn, cfl_get_subtract_average_fn,
 };
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::blockd::get_plane_block_size;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, tx_size_high, tx_size_high_log2, tx_size_wide,
+    tx_size_wide_log2,
+};
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -56,20 +60,6 @@ extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
         }
     };
 }
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
-static tx_size_high: [i32; 19] = [
-    4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_wide_log2: [i32; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6];
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
 #[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
@@ -77,50 +67,6 @@ unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     } else {
         0
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
 }
 #[inline]
 unsafe extern "C-unwind" fn max_block_wide(
@@ -221,7 +167,7 @@ unsafe extern "C-unwind" fn get_tx_size(width: i32, height: i32) -> TX_SIZE {
     return TX_4X4 as i32 as TX_SIZE;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_cfl_allowed(xd: *const MACROBLOCKD) -> CFL_ALLOWED_TYPE {
+pub(crate) unsafe extern "C-unwind" fn is_cfl_allowed(xd: *const MACROBLOCKD) -> CFL_ALLOWED_TYPE {
     let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
     let bsize: BLOCK_SIZE = (*mbmi).bsize;
     if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
@@ -253,7 +199,7 @@ extern "C-unwind" fn get_scaled_luma_q0(alpha_q3: i32, pred_buf_q3: i16) -> i32 
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn clear_cfl_dc_pred_cache_flags(cfl: *mut CFL_CTX) {
+pub(crate) unsafe extern "C-unwind" fn clear_cfl_dc_pred_cache_flags(cfl: *mut CFL_CTX) {
     (*cfl).use_dc_pred_cache = 0 != 0;
     (*cfl).dc_pred_is_cached[CFL_PRED_U as i32 as usize] = 0 != 0;
     (*cfl).dc_pred_is_cached[CFL_PRED_V as i32 as usize] = 0 != 0;

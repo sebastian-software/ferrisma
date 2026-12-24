@@ -16,10 +16,19 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::avg::{aom_avg_4x4_c, aom_int_pro_col_c, aom_int_pro_row_c};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::common::alloccommon::av1_get_MBs;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
+};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
+use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::aq_cyclicrefresh::{
     av1_cyclic_refresh_estimate_bits_at_q, av1_cyclic_refresh_rc_bits_per_mb,
 };
+use crate::av1::encoder::encoder::{
+    av1_ref_frame_flag_list, frame_is_kf_gf_arf, get_ref_frame_yv12_buf, has_no_stats_stage,
+    is_frame_resize_pending, is_stat_consumption_stage, is_stat_consumption_stage_twopass,
+};
+use crate::av1::encoder::encoder_utils::release_scaled_references;
 use crate::av1::encoder::mcomp::av1_vector_match;
 use crate::av1::encoder::svc_layercontext::{
     av1_check_ref_is_low_spatial_res_super_frame, av1_restore_layer_context,
@@ -65,18 +74,6 @@ unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() 
         }
     });
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
 #[inline]
 unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
     return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
@@ -87,100 +84,14 @@ unsafe extern "C-unwind" fn frame_is_sframe(cm: *const AV1_COMMON) -> i32 {
     return ((*cm).current_frame.frame_type as i32 == S_FRAME as i32) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).width != (*cm).superres_upscaled_width) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_kf_gf_arf(cpi: *const AV1_COMP) -> i32 {
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[(*cpi).gf_frame_index as usize];
-    return (frame_is_intra_only(&(*cpi).common) != 0
-        || update_type as i32 == ARF_UPDATE as i32
-        || update_type as i32 == GF_UPDATE as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_yv12_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *const YV12_BUFFER_CONFIG {
-    let buf: *const RefCntBuffer = get_ref_frame_buf(cm, ref_frame);
-    return if !buf.is_null() {
-        &(*buf).buf
-    } else {
-        0 as *const YV12_BUFFER_CONFIG
-    };
-}
-#[inline]
 extern "C-unwind" fn is_altref_enabled(lag_in_frames: i32, enable_auto_arf: bool) -> i32 {
     return (lag_in_frames >= ALT_MIN_LAG && enable_auto_arf as i32 != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage(cpi: *const AV1_COMP) -> i32 {
-    return (is_stat_consumption_stage_twopass(cpi) != 0
-        || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-            && (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32
-            && (*(*cpi).ppi).lap_enabled != 0
-            && (*cpi).oxcf.mode as i32 != REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_no_stats_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).lap_enabled != 0
-            || (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->ppi->lap_enabled, cpi->compressor_stage == ENCODE_STAGE)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4176 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"has_no_stats_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && ((*(*cpi).ppi).lap_enabled == 0 || (*cpi).oxcf.mode as i32 == REALTIME as i32))
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
     return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
         && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
         && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_params(cpi: *const AV1_COMP) -> i32 {
-    return (has_no_stats_stage(cpi) != 0
-        && (*cpi).oxcf.gf_cfg.lag_in_frames == 0
-        && ((*cpi).oxcf.mode as i32 == REALTIME as i32 || (*cpi).svc.number_spatial_layers > 1))
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_resize_scaled(cm: *const AV1_COMMON) -> i32 {
@@ -190,24 +101,6 @@ unsafe extern "C-unwind" fn av1_resize_scaled(cm: *const AV1_COMMON) -> i32 {
 #[inline]
 unsafe extern "C-unwind" fn av1_frame_scaled(cm: *const AV1_COMMON) -> i32 {
     return (av1_superres_scaled(cm) != 0 || av1_resize_scaled(cm) != 0) as i32;
-}
-static av1_ref_frame_flag_list: [u8; 8] = [
-    0,
-    AOM_LAST_FLAG as i32 as u8,
-    AOM_LAST2_FLAG as i32 as u8,
-    AOM_LAST3_FLAG as i32 as u8,
-    AOM_GOLD_FLAG as i32 as u8,
-    AOM_BWD_FLAG as i32 as u8,
-    AOM_ALT2_FLAG as i32 as u8,
-    AOM_ALT_FLAG as i32 as u8,
-];
-#[inline]
-unsafe extern "C-unwind" fn is_frame_resize_pending(cpi: *const AV1_COMP) -> i32 {
-    let resize_pending_params: *const ResizePendingParams = &(*cpi).resize_pending_params;
-    return ((*resize_pending_params).width != 0
-        && (*resize_pending_params).height != 0
-        && ((*cpi).common.width != (*resize_pending_params).width
-            || (*cpi).common.height != (*resize_pending_params).height)) as i32;
 }
 #[inline]
 extern "C-unwind" fn size_in_mi(size: i32) -> i32 {
@@ -240,39 +133,6 @@ unsafe extern "C-unwind" fn restore_extra_coding_context(cpi: *mut AV1_COMP) {
     (*(*cpi).ppi).mv_stats = (*cc).mv_stats;
     (*cpi).common.current_frame.frame_number = (*cc).frame_number;
     (*cpi).frame_index_set = (*cc).frame_index_set;
-}
-#[inline]
-unsafe extern "C-unwind" fn release_scaled_references(cpi: *mut AV1_COMP) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let refresh_golden: bool = if (*cpi).refresh_frame.golden_frame as i32 != 0 {
-        1
-    } else {
-        0
-    } != 0;
-    let mut release_golden: bool = 1 != 0;
-    let mut i: i32 = 0;
-    while i < INTER_REFS_PER_FRAME as i32 {
-        let buf: *mut RefCntBuffer = (*cpi).scaled_ref_buf[i as usize];
-        let golden_ref: i32 = (i == GOLDEN_FRAME as i32 - 1) as i32;
-        if golden_ref != 0
-            && is_one_pass_rt_params(cpi) != 0
-            && (*(*cpi).ppi).use_svc == 0
-            && !buf.is_null()
-        {
-            let ref_0: *const RefCntBuffer =
-                get_ref_frame_buf(cm, GOLDEN_FRAME as i32 as MV_REFERENCE_FRAME);
-            let same_resoln: bool = (*buf).buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-                == (*ref_0).buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-                && (*buf).buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-                    == (*ref_0).buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-            release_golden = refresh_golden as i32 != 0 || same_resoln as i32 != 0;
-        }
-        if !buf.is_null() && (golden_ref == 0 || golden_ref != 0 && release_golden as i32 != 0) {
-            (*buf).ref_count -= 1;
-            (*cpi).scaled_ref_buf[i as usize] = 0 as *mut RefCntBuffer;
-        }
-        i += 1;
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn restore_all_coding_context(cpi: *mut AV1_COMP) {

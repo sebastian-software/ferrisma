@@ -12,6 +12,10 @@
 // Ported from upstream/aom/av1/encoder/speed_features.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::encoder::encoder::{
+    frame_is_kf_gf_arf, has_no_stats_stage, is_lossless_requested, is_psnr_calc_enabled,
+    is_stat_generation_stage,
+};
 use crate::av1::encoder::mcomp::{
     av1_find_best_sub_pixel_tree, av1_find_best_sub_pixel_tree_pruned,
     av1_find_best_sub_pixel_tree_pruned_more, av1_return_max_sub_pixel_mv,
@@ -41,62 +45,6 @@ unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
         || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_lossless_requested(rc_cfg: *const RateControlCfg) -> i32 {
-    return ((*rc_cfg).best_allowed_q == 0 && (*rc_cfg).worst_allowed_q == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_kf_gf_arf(cpi: *const AV1_COMP) -> i32 {
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[(*cpi).gf_frame_index as usize];
-    return (frame_is_intra_only(&(*cpi).common) != 0
-        || update_type as i32 == ARF_UPDATE as i32
-        || update_type as i32 == GF_UPDATE as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).compressor_stage as i32 == LAP_STAGE as i32)
-            || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-                && (*(*cpi).ppi).lap_enabled != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->compressor_stage == LAP_STAGE, cpi->oxcf.pass == AOM_RC_ONE_PASS && cpi->ppi->lap_enabled)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8
-                as *const core::ffi::c_char,
-            4142 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"is_stat_generation_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
-        || (*cpi).compressor_stage as i32 == LAP_STAGE as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_no_stats_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).lap_enabled != 0
-            || (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->ppi->lap_enabled, cpi->compressor_stage == ENCODE_STAGE)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4176 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"has_no_stats_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && ((*(*cpi).ppi).lap_enabled == 0 || (*cpi).oxcf.mode as i32 == REALTIME as i32))
-        as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
     return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
         && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
@@ -108,14 +56,6 @@ unsafe extern "C-unwind" fn get_frame_update_type(
     gf_frame_index: i32,
 ) -> FRAME_UPDATE_TYPE {
     return (*gf_group).update_type[gf_frame_index as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn is_psnr_calc_enabled(cpi: *const AV1_COMP) -> i32 {
-    let cm: *const AV1_COMMON = &(*cpi).common;
-    return ((*(*cpi).ppi).b_calculate_psnr != 0
-        && is_stat_generation_stage(cpi) == 0
-        && (*cm).show_frame != 0
-        && !(*cpi).is_dropped_frame) as i32;
 }
 static good_quality_mesh_patterns: [[MESH_PATTERN; 4]; 6] = [
     [

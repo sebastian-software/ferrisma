@@ -22,6 +22,7 @@ use crate::aom_dsp::psnr::{
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
 use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
 use crate::av1::common::av1_rtcd::av1_selfguided_restoration;
+use crate::av1::common::common_data::block_size_wide;
 use crate::av1::common::quant_common::av1_dc_quant_QTX;
 use crate::av1::common::restoration::{
     av1_decode_xq, av1_extend_frame, av1_get_upsampled_plane_size,
@@ -83,9 +84,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
 #[inline]
 unsafe extern "C-unwind" fn set_default_sgrproj(sgrproj_info: *mut SgrprojInfo) {
     (*sgrproj_info).xqd[0] = (SGRPROJ_PRJ_MIN0 + SGRPROJ_PRJ_MAX0) / 2;

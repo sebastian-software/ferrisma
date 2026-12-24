@@ -21,6 +21,9 @@ use crate::aom_scale::generic::yv12extend::{
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
 use crate::av1::common::thread_common::av1_loop_filter_frame_mt;
 use crate::av1::encoder::aq_cyclicrefresh::av1_cyclic_refresh_disable_lf_cdef;
+use crate::av1::encoder::encoder::{
+    is_inter_tx_size_search_level_one, is_stat_consumption_stage_twopass,
+};
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::memset;
@@ -70,17 +73,6 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     } else {
         MAX_MB_PLANE
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_tx_size_search_level_one(
-    tx_sf: *const TX_SPEED_FEATURES,
-) -> i32 {
-    return ((*tx_sf).inter_tx_size_search_init_depth_rect >= 1
-        && (*tx_sf).inter_tx_size_search_init_depth_sqr >= 1) as i32;
 }
 unsafe extern "C-unwind" fn yv12_copy_plane(
     src_bc: *const YV12_BUFFER_CONFIG,

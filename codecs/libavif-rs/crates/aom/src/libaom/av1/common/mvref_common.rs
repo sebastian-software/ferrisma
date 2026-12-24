@@ -13,6 +13,10 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::av1::common::blockd::is_inter_block;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high, mi_size_wide,
+};
 use crate::platform::libm::qsort;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -34,18 +38,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
 #[inline]
 extern "C-unwind" fn block_center_x(mi_col: i32, bs: BLOCK_SIZE) -> i32 {
     let bw: i32 = block_size_wide[bs as usize] as i32;
@@ -195,15 +187,6 @@ extern "C-unwind" fn have_newmv_in_inter_mode(mode: PREDICTION_MODE) -> i32 {
         || mode as i32 == NEW_NEARMV as i32) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn is_global_mv_block(
     mbmi: *const MB_MODE_INFO,
     type_0: TransformationType,
@@ -249,7 +232,11 @@ unsafe extern "C-unwind" fn get_ref_frame_buf(
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn get_relative_dist(oh: *const OrderHintInfo, a: i32, b: i32) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn get_relative_dist(
+    oh: *const OrderHintInfo,
+    a: i32,
+    b: i32,
+) -> i32 {
     if (*oh).enable_order_hint == 0 {
         return 0;
     }
@@ -343,7 +330,11 @@ unsafe extern "C-unwind" fn find_valid_col_offset(
     );
 }
 #[inline]
-unsafe extern "C-unwind" fn lower_mv_precision(mv: *mut MV, allow_hp: i32, is_integer: i32) {
+pub(crate) unsafe extern "C-unwind" fn lower_mv_precision(
+    mv: *mut MV,
+    allow_hp: i32,
+    is_integer: i32,
+) {
     if is_integer != 0 {
         integer_mv_precision(mv);
     } else if allow_hp == 0 {
@@ -2803,3 +2794,6 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
         i_2 += 1;
     }
 }
+
+pub(crate) static compound_mode_ctx_map: [[u16; 5]; 3] =
+    [[0, 1, 1, 1, 1], [1, 2, 3, 4, 4], [4, 4, 5, 6, 7]];

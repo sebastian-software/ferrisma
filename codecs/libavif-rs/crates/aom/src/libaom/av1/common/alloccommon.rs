@@ -16,14 +16,12 @@
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
 use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
+use crate::av1::common::common_data::mi_size_wide;
 use crate::av1::common::restoration::av1_free_restoration_struct;
 use crate::platform::{pthread_cond_t, pthread_condattr_t, pthread_mutex_t, pthread_mutexattr_t};
 use crate::types::*;
 use libc::memcpy;
 
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
 #[inline]
 unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     return if (*(*cm).seq_params).monochrome as i32 != 0 {

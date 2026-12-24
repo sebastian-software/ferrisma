@@ -24,7 +24,8 @@ use crate::av1::common::av1_rtcd::{
     av1_apply_selfguided_restoration, av1_highbd_wiener_convolve_add_src,
     av1_wiener_convolve_add_src,
 };
-use crate::av1::common::resize::av1_upscale_normative_rows;
+use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
+use crate::av1::common::resize::{av1_superres_scaled, av1_upscale_normative_rows};
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -94,12 +95,6 @@ extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
         }
     };
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
 #[inline]
 unsafe extern "C-unwind" fn get_conv_params_wiener(bd: i32) -> WienerConvolveParams {
     let mut conv_params: WienerConvolveParams = WienerConvolveParams {
@@ -134,10 +129,6 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     } else {
         MAX_MB_PLANE
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).width != (*cm).superres_upscaled_width) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_sgr_params")]

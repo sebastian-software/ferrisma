@@ -16,37 +16,21 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::binary_codes_writer::aom_count_signed_primitive_refsubexpfin;
 use crate::aom_dsp::flow_estimation::flow_estimation::aom_compute_global_motion;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
+use crate::av1::common::mv::default_warp_params;
 use crate::av1::common::warped_motion::av1_get_shear_params;
+use crate::av1::encoder::encoder::av1_ref_frame_flag_list;
 use crate::av1::encoder::ethread::av1_global_motion_estimation_mt;
 use crate::av1::encoder::global_motion::{
     av1_compute_feature_segmentation_map, av1_convert_model_to_params,
     av1_is_enough_erroradvantage, av1_refine_integerized_param, av1_segmented_frame_error,
 };
+use crate::av1::encoder::rdopt::{av1_encoder_get_relative_dist, prune_ref_by_selective_ref_frame};
 use crate::av1::encoder::types::*;
 use crate::platform::libm::qsort;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
 static default_global_motion_method: GlobalMotionMethod = GLOBAL_MOTION_METHOD_DISFLOW;
-static default_warp_params: WarpedMotionParams = {
-    let init = WarpedMotionParams {
-        wmmat: [
-            0,
-            0,
-            1 << WARPEDMODEL_PREC_BITS,
-            0,
-            0,
-            1 << WARPEDMODEL_PREC_BITS,
-        ],
-        alpha: 0,
-        beta: 0,
-        gamma: 0,
-        delta: 0,
-        wmtype: IDENTITY as i32 as TransformationType,
-        invalid: 0,
-    };
-    init
-};
 #[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
@@ -79,16 +63,6 @@ unsafe extern "C-unwind" fn get_ref_frame_buf(
     };
 }
 static erroradv_tr: [f64; 3] = [0.65f64, 0.3f64, 0.2f64];
-static av1_ref_frame_flag_list: [u8; 8] = [
-    0,
-    AOM_LAST_FLAG as i32 as u8,
-    AOM_LAST2_FLAG as i32 as u8,
-    AOM_LAST3_FLAG as i32 as u8,
-    AOM_GOLD_FLAG as i32 as u8,
-    AOM_BWD_FLAG as i32 as u8,
-    AOM_ALT2_FLAG as i32 as u8,
-    AOM_ALT_FLAG as i32 as u8,
-];
 #[inline]
 unsafe extern "C-unwind" fn is_frame_tpl_eligible(gf_group: *const GF_GROUP, index: u8) -> i32 {
     let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[index as usize];
@@ -108,169 +82,10 @@ unsafe extern "C-unwind" fn is_frame_eligible_for_ref_pruning(
         && is_frame_tpl_eligible(gf_group, gf_index as u8) == 0) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_encoder_get_relative_dist(a: i32, b: i32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(a >= 0 && b >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"a >= 0 && b >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/rdopt.h\0" as *const u8 as *const core::ffi::c_char,
-            174 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_encoder_get_relative_dist\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return a - b;
-}
-#[inline]
-unsafe extern "C-unwind" fn prune_ref(
-    ref_frame: *const MV_REFERENCE_FRAME,
-    ref_display_order_hint: *const u32,
-    frame_display_order_hint: u32,
-    ref_frame_list: *const i32,
-) -> i32 {
-    let mut i: i32 = 0;
-    while i < 2 {
-        if !(*ref_frame_list.offset(i as isize) == NONE_FRAME as i32) {
-            if *ref_frame.offset(0) as i32 == *ref_frame_list.offset(i as isize)
-                || *ref_frame.offset(1) as i32 == *ref_frame_list.offset(i as isize)
-            {
-                if av1_encoder_get_relative_dist(
-                    *ref_display_order_hint
-                        .offset((*ref_frame_list.offset(i as isize) - LAST_FRAME as i32) as isize)
-                        as i32,
-                    frame_display_order_hint as i32,
-                ) < 0
-                {
-                    return 1;
-                }
-            }
-        }
-        i += 1;
-    }
-    return 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_closest_ref_frames(
-    ref_frame: *const MV_REFERENCE_FRAME,
-    closest_past_ref: i8,
-    closest_future_ref: i8,
-) -> i32 {
-    let has_closest_past_ref: i32 = (*ref_frame.offset(0) as i32 == closest_past_ref as i32
-        || *ref_frame.offset(1) as i32 == closest_past_ref as i32)
-        as i32;
-    let has_closest_future_ref: i32 = (*ref_frame.offset(0) as i32 == closest_future_ref as i32
-        || *ref_frame.offset(1) as i32 == closest_future_ref as i32)
-        as i32;
-    return (has_closest_past_ref != 0 && has_closest_future_ref != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_best_pred_mv_sad(
-    ref_frame: *const MV_REFERENCE_FRAME,
-    x: *const MACROBLOCK,
-) -> i32 {
-    let mut has_best_past_pred_mv_sad: i32 = 0;
-    let mut has_best_future_pred_mv_sad: i32 = 0;
-    if (*x).best_pred_mv_sad[0] < i32::MAX && (*x).best_pred_mv_sad[1] < i32::MAX {
-        has_best_past_pred_mv_sad = ((*x).pred_mv_sad[*ref_frame.offset(0) as usize]
-            == (*x).best_pred_mv_sad[0]
-            || (*x).pred_mv_sad[*ref_frame.offset(1) as usize] == (*x).best_pred_mv_sad[0])
-            as i32;
-        has_best_future_pred_mv_sad = ((*x).pred_mv_sad[*ref_frame.offset(0) as usize]
-            == (*x).best_pred_mv_sad[1]
-            || (*x).pred_mv_sad[*ref_frame.offset(1) as usize] == (*x).best_pred_mv_sad[1])
-            as i32;
-    }
-    return (has_best_past_pred_mv_sad != 0 && has_best_future_pred_mv_sad != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn prune_ref_by_selective_ref_frame(
-    cpi: *const AV1_COMP,
-    x: *const MACROBLOCK,
-    ref_frame: *const MV_REFERENCE_FRAME,
-    ref_display_order_hint: *const u32,
-) -> i32 {
-    let sf: *const SPEED_FEATURES = &(*cpi).sf;
-    if (*sf).inter_sf.selective_ref_frame == 0 {
-        return 0;
-    }
-    let comp_pred: i32 = (*ref_frame.offset(1) as i32 > INTRA_FRAME as i32) as i32;
-    if (*sf).inter_sf.selective_ref_frame >= 2
-        || (*sf).inter_sf.selective_ref_frame == 1 && comp_pred != 0
-    {
-        let mut ref_frame_list: [i32; 2] = [LAST3_FRAME as i32, LAST2_FRAME as i32];
-        if !x.is_null() {
-            if (*x).tpl_keep_ref_frame[LAST3_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[LAST3_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list[0] = NONE_FRAME as i32;
-            }
-            if (*x).tpl_keep_ref_frame[LAST2_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[LAST2_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list[1] = NONE_FRAME as i32;
-            }
-        }
-        if prune_ref(
-            ref_frame,
-            ref_display_order_hint,
-            *ref_display_order_hint.offset((GOLDEN_FRAME as i32 - LAST_FRAME as i32) as isize),
-            ref_frame_list.as_mut_ptr(),
-        ) != 0
-        {
-            return 1;
-        }
-    }
-    if (*sf).inter_sf.selective_ref_frame >= 3 {
-        let mut ref_frame_list_0: [i32; 2] = [ALTREF2_FRAME as i32, BWDREF_FRAME as i32];
-        if !x.is_null() {
-            if (*x).tpl_keep_ref_frame[ALTREF2_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[ALTREF2_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list_0[0] = NONE_FRAME as i32;
-            }
-            if (*x).tpl_keep_ref_frame[BWDREF_FRAME as i32 as usize] as i32 != 0
-                || (*x).pred_mv_sad[BWDREF_FRAME as i32 as usize] == (*x).best_pred_mv_sad[0]
-            {
-                ref_frame_list_0[1] = NONE_FRAME as i32;
-            }
-        }
-        if prune_ref(
-            ref_frame,
-            ref_display_order_hint,
-            *ref_display_order_hint.offset((LAST_FRAME as i32 - LAST_FRAME as i32) as isize),
-            ref_frame_list_0.as_mut_ptr(),
-        ) != 0
-        {
-            return 1;
-        }
-    }
-    if !x.is_null() && (*sf).inter_sf.prune_comp_ref_frames != 0 && comp_pred != 0 {
-        let closest_ref_frames: i32 = has_closest_ref_frames(
-            ref_frame,
-            (*cpi).ref_frame_dist_info.nearest_past_ref,
-            (*cpi).ref_frame_dist_info.nearest_future_ref,
-        );
-        let ref_idx0: i32 = *ref_frame.offset(0) as i32 - LAST_FRAME as i32 as i32;
-        let ref_idx1: i32 = *ref_frame.offset(1) as i32 - LAST_FRAME as i32 as i32;
-        let keep_comp_ref_pair_mask: i32 = ((*cpi).keep_comp_ref_frame_mask & 1 << ref_idx0 != 0
-            && (*cpi).keep_comp_ref_frame_mask & 1 << ref_idx1 != 0)
-            as i32;
-        if !(keep_comp_ref_pair_mask != 0 || closest_ref_frames != 0) {
-            if (*sf).inter_sf.prune_comp_ref_frames >= 3 {
-                return 1;
-            } else if (*sf).inter_sf.prune_comp_ref_frames >= 1 {
-                if has_best_pred_mv_sad(ref_frame, x) == 0 {
-                    return 1;
-                }
-            }
-        }
-    }
-    return 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn gm_alloc_data(cpi: *mut AV1_COMP, gm_data: *mut GlobalMotionData) {
+pub(crate) unsafe extern "C-unwind" fn gm_alloc_data(
+    cpi: *mut AV1_COMP,
+    gm_data: *mut GlobalMotionData,
+) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let gm_info: *mut GlobalMotionInfo = &raw mut (*cpi).gm_info;
     if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
@@ -356,7 +171,7 @@ unsafe extern "C-unwind" fn gm_alloc_data(cpi: *mut AV1_COMP, gm_data: *mut Glob
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn gm_dealloc_data(gm_data: *mut GlobalMotionData) {
+pub(crate) unsafe extern "C-unwind" fn gm_dealloc_data(gm_data: *mut GlobalMotionData) {
     aom_free((*gm_data).segment_map as *mut core::ffi::c_void);
     (*gm_data).segment_map = 0 as *mut u8;
     let mut m: i32 = 0;

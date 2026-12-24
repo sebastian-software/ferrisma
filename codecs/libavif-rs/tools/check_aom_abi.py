@@ -5,7 +5,7 @@ The shared records of `types.rs` are probed in every C unit that defines them,
 those of `av1/encoder/types.rs` and `av1/decoder/types.rs` in the units of the
 encoder and of the decoder, and at least one unit must define each. Records that
 only one unit uses are probed in that unit. A record whose fields cannot be
-matched with C fails the check.
+matched with C fails the check, and so does one in a module without a C unit.
 """
 import argparse
 from collections import Counter
@@ -74,6 +74,12 @@ def built_source(source, build):
 
 def parse_records(text):
     return parse_rust_records(text, ignore_field_prefixes=('__aom_align_',))
+
+
+def unprobed_records(sources, probed_modules):
+    """The records of modules that no C unit is compared with, such as one for the tables of a header."""
+    return sorted(f'{module_path(relative)}::{record.name}' for relative, text in sources.items()
+                  if module_path(relative) not in probed_modules for record in parse_records(text))
 
 
 def without_repeats(items, seen, key=lambda item: item):
@@ -153,6 +159,13 @@ def main():
     units = aom_manifest.view(platform, profile)['units']
     work = ROOT / f'build/aom-abi-{profile}'
     work.mkdir(exist_ok=True)
+    tree = ROOT / aom_manifest.TREE
+    homeless = unprobed_records(
+        {path.relative_to(tree): translated_source(path, platform, args.release) for path in tree.rglob('*.rs')},
+        {module_path(path) for path in SHARED}
+        | {module_path(Path(unit['rust']).relative_to(aom_manifest.TREE)) for unit in units})
+    if homeless:
+        raise SystemExit(f"No C unit is compared with the module of these records: {', '.join(homeless)}")
     shared = {path: parse_records(translated_source(ROOT / aom_manifest.TREE / f'{path}.rs', platform, args.release))
               for path in SHARED}
     pairs = pair_units([((Path(entry['directory']) / entry['file']).resolve(), entry) for entry in entries],

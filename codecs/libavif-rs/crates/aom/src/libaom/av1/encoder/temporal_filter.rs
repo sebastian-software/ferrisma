@@ -18,7 +18,15 @@ use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
 use crate::aom_scale::generic::yv12config::{aom_free_frame_buffer, aom_realloc_frame_buffer};
 use crate::aom_scale::generic::yv12extend::aom_extend_frame_borders_c;
 use crate::av1::common::blockd::av1_setup_block_planes;
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::common_data::{
+    av1_ss_size_lookup, block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
+};
+use crate::av1::common::filter::{
+    av1_bilinear_filters, av1_intrabc_bilinear_filter, av1_sub_pel_filters_12sharp,
+    av1_sub_pel_filters_4, av1_sub_pel_filters_4smooth, av1_sub_pel_filters_8,
+    av1_sub_pel_filters_8sharp, av1_sub_pel_filters_8smooth,
+};
+use crate::av1::common::mv::kZeroMv;
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
 use crate::av1::common::scale::av1_setup_scale_factors_for_frame;
 use crate::av1::encoder::encodeframe::av1_setup_src_planes;
@@ -27,9 +35,10 @@ use crate::av1::encoder::gop_structure::av1_gop_check_forward_keyframe;
 use crate::av1::encoder::intra_mode_search::av1_calc_normalized_variance;
 use crate::av1::encoder::lookahead::{av1_lookahead_depth, av1_lookahead_peek};
 use crate::av1::encoder::mcomp::{
-    av1_full_pixel_search, av1_init_motion_compensation, av1_init_search_range,
+    av1_full_pixel_search, av1_init_search_range, av1_is_subpelmv_in_range,
     av1_make_default_fullpel_ms_params, av1_make_default_subpel_ms_params,
 };
+use crate::av1::encoder::motion_search_facade::av1_get_search_site_config;
 use crate::av1::encoder::pass2_strategy::av1_calc_arf_boost;
 use crate::av1::encoder::ratectrl::av1_convert_qindex_to_q;
 use crate::av1::encoder::reconinter_enc::av1_enc_build_one_inter_predictor;
@@ -88,22 +97,6 @@ unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     };
     return 31 ^ n.leading_zeros() as i32;
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static kZeroMv: MV = {
-    let init = mv { row: 0, col: 0 };
-    init
-};
 #[inline]
 unsafe extern "C-unwind" fn get_fullmv_from_mv(subpel_mv: *const MV) -> FULLPEL_MV {
     let full_mv: FULLPEL_MV = {
@@ -133,101 +126,6 @@ extern "C-unwind" fn av1_broadcast_interp_filter(filter: InterpFilter) -> int_in
     filters.as_filters.y_filter = filter as u16;
     return filters;
 }
-static av1_bilinear_filters: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, 0, 120, 8, 0, 0, 0],
-        [0, 0, 0, 112, 16, 0, 0, 0],
-        [0, 0, 0, 104, 24, 0, 0, 0],
-        [0, 0, 0, 96, 32, 0, 0, 0],
-        [0, 0, 0, 88, 40, 0, 0, 0],
-        [0, 0, 0, 80, 48, 0, 0, 0],
-        [0, 0, 0, 72, 56, 0, 0, 0],
-        [0, 0, 0, 64, 64, 0, 0, 0],
-        [0, 0, 0, 56, 72, 0, 0, 0],
-        [0, 0, 0, 48, 80, 0, 0, 0],
-        [0, 0, 0, 40, 88, 0, 0, 0],
-        [0, 0, 0, 32, 96, 0, 0, 0],
-        [0, 0, 0, 24, 104, 0, 0, 0],
-        [0, 0, 0, 16, 112, 0, 0, 0],
-        [0, 0, 0, 8, 120, 0, 0, 0],
-    ]);
-static av1_sub_pel_filters_8: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 2, -6, 126, 8, -2, 0, 0],
-        [0, 2, -10, 122, 18, -4, 0, 0],
-        [0, 2, -12, 116, 28, -8, 2, 0],
-        [0, 2, -14, 110, 38, -10, 2, 0],
-        [0, 2, -14, 102, 48, -12, 2, 0],
-        [0, 2, -16, 94, 58, -12, 2, 0],
-        [0, 2, -14, 84, 66, -12, 2, 0],
-        [0, 2, -14, 76, 76, -14, 2, 0],
-        [0, 2, -12, 66, 84, -14, 2, 0],
-        [0, 2, -12, 58, 94, -16, 2, 0],
-        [0, 2, -12, 48, 102, -14, 2, 0],
-        [0, 2, -10, 38, 110, -14, 2, 0],
-        [0, 2, -8, 28, 116, -12, 2, 0],
-        [0, 0, -4, 18, 122, -10, 2, 0],
-        [0, 0, -2, 8, 126, -6, 2, 0],
-    ]);
-static av1_sub_pel_filters_8sharp: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [-2, 2, -6, 126, 8, -2, 2, 0],
-        [-2, 6, -12, 124, 16, -6, 4, -2],
-        [-2, 8, -18, 120, 26, -10, 6, -2],
-        [-4, 10, -22, 116, 38, -14, 6, -2],
-        [-4, 10, -22, 108, 48, -18, 8, -2],
-        [-4, 10, -24, 100, 60, -20, 8, -2],
-        [-4, 10, -24, 90, 70, -22, 10, -2],
-        [-4, 12, -24, 80, 80, -24, 12, -4],
-        [-2, 10, -22, 70, 90, -24, 10, -4],
-        [-2, 8, -20, 60, 100, -24, 10, -4],
-        [-2, 8, -18, 48, 108, -22, 10, -4],
-        [-2, 6, -14, 38, 116, -22, 10, -4],
-        [-2, 6, -10, 26, 120, -18, 8, -2],
-        [-2, 4, -6, 16, 124, -12, 6, -2],
-        [0, 2, -2, 8, 126, -6, 2, -2],
-    ]);
-static av1_sub_pel_filters_8smooth: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 2, 28, 62, 34, 2, 0, 0],
-        [0, 0, 26, 62, 36, 4, 0, 0],
-        [0, 0, 22, 62, 40, 4, 0, 0],
-        [0, 0, 20, 60, 42, 6, 0, 0],
-        [0, 0, 18, 58, 44, 8, 0, 0],
-        [0, 0, 16, 56, 46, 10, 0, 0],
-        [0, -2, 16, 54, 48, 12, 0, 0],
-        [0, -2, 14, 52, 52, 14, -2, 0],
-        [0, 0, 12, 48, 54, 16, -2, 0],
-        [0, 0, 10, 46, 56, 16, 0, 0],
-        [0, 0, 8, 44, 58, 18, 0, 0],
-        [0, 0, 6, 42, 60, 20, 0, 0],
-        [0, 0, 4, 40, 62, 22, 0, 0],
-        [0, 0, 4, 36, 62, 26, 0, 0],
-        [0, 0, 2, 34, 62, 28, 2, 0],
-    ]);
-static av1_sub_pel_filters_12sharp: crate::platform::Aligned256<[[i16; 12]; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 0, 0],
-        [0, 1, -2, 3, -7, 127, 8, -4, 2, -1, 1, 0],
-        [-1, 2, -3, 6, -13, 124, 18, -8, 4, -2, 2, -1],
-        [-1, 3, -4, 8, -18, 120, 28, -12, 7, -4, 2, -1],
-        [-1, 3, -6, 10, -21, 115, 38, -15, 8, -5, 3, -1],
-        [-2, 4, -6, 12, -24, 108, 49, -18, 10, -6, 3, -2],
-        [-2, 4, -7, 13, -25, 100, 60, -21, 11, -7, 4, -2],
-        [-2, 4, -7, 13, -26, 91, 71, -24, 13, -7, 4, -2],
-        [-2, 4, -7, 13, -25, 81, 81, -25, 13, -7, 4, -2],
-        [-2, 4, -7, 13, -24, 71, 91, -26, 13, -7, 4, -2],
-        [-2, 4, -7, 11, -21, 60, 100, -25, 13, -7, 4, -2],
-        [-2, 3, -6, 10, -18, 49, 108, -24, 12, -6, 4, -2],
-        [-1, 3, -5, 8, -15, 38, 115, -21, 10, -6, 3, -1],
-        [-1, 2, -4, 7, -12, 28, 120, -18, 8, -4, 3, -1],
-        [-1, 2, -2, 4, -8, 18, 124, -13, 6, -3, 2, -1],
-        [0, 1, -1, 2, -4, 8, 127, -7, 3, -2, 1, 0],
-    ]);
 static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
     [
         {
@@ -277,11 +175,6 @@ static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
         },
     ]
 };
-static av1_intrabc_bilinear_filter: crate::platform::Aligned256<[i16; 32]> =
-    crate::platform::Aligned256([
-        128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0,
-    ]);
 static mut av1_intrabc_filter_params: InterpFilterParams = {
     let init = InterpFilterParams {
         filter_ptr: core::ptr::addr_of!(av1_intrabc_bilinear_filter.0).cast::<i16>(),
@@ -290,44 +183,6 @@ static mut av1_intrabc_filter_params: InterpFilterParams = {
     };
     init
 };
-static av1_sub_pel_filters_4: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, -4, 126, 8, -2, 0, 0],
-        [0, 0, -8, 122, 18, -4, 0, 0],
-        [0, 0, -10, 116, 28, -6, 0, 0],
-        [0, 0, -12, 110, 38, -8, 0, 0],
-        [0, 0, -12, 102, 48, -10, 0, 0],
-        [0, 0, -14, 94, 58, -10, 0, 0],
-        [0, 0, -12, 84, 66, -10, 0, 0],
-        [0, 0, -12, 76, 76, -12, 0, 0],
-        [0, 0, -10, 66, 84, -12, 0, 0],
-        [0, 0, -10, 58, 94, -14, 0, 0],
-        [0, 0, -10, 48, 102, -12, 0, 0],
-        [0, 0, -8, 38, 110, -12, 0, 0],
-        [0, 0, -6, 28, 116, -10, 0, 0],
-        [0, 0, -4, 18, 122, -8, 0, 0],
-        [0, 0, -2, 8, 126, -4, 0, 0],
-    ]);
-static av1_sub_pel_filters_4smooth: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, 30, 62, 34, 2, 0, 0],
-        [0, 0, 26, 62, 36, 4, 0, 0],
-        [0, 0, 22, 62, 40, 4, 0, 0],
-        [0, 0, 20, 60, 42, 6, 0, 0],
-        [0, 0, 18, 58, 44, 8, 0, 0],
-        [0, 0, 16, 56, 46, 10, 0, 0],
-        [0, 0, 14, 54, 48, 12, 0, 0],
-        [0, 0, 12, 52, 52, 12, 0, 0],
-        [0, 0, 12, 48, 54, 14, 0, 0],
-        [0, 0, 10, 46, 56, 16, 0, 0],
-        [0, 0, 8, 44, 58, 18, 0, 0],
-        [0, 0, 6, 42, 60, 20, 0, 0],
-        [0, 0, 4, 40, 62, 22, 0, 0],
-        [0, 0, 4, 36, 62, 26, 0, 0],
-        [0, 0, 2, 34, 62, 30, 0, 0],
-    ]);
 static mut av1_interp_4tap: [InterpFilterParams; 4] = [
     {
         let init = InterpFilterParams {
@@ -563,32 +418,6 @@ unsafe extern "C-unwind" fn av1_init_inter_params(
     (*inter_pred_params).scale_factors = sf;
     (*inter_pred_params).ref_frame_buf = *ref_buf;
 }
-static search_method_lookup: [SEARCH_METHODS; 9] = [
-    DIAMOND as i32 as SEARCH_METHODS,
-    NSTEP as i32 as SEARCH_METHODS,
-    NSTEP_8PT as i32 as SEARCH_METHODS,
-    CLAMPED_DIAMOND as i32 as SEARCH_METHODS,
-    HEX as i32 as SEARCH_METHODS,
-    BIGDIA as i32 as SEARCH_METHODS,
-    BIGDIA as i32 as SEARCH_METHODS,
-    BIGDIA as i32 as SEARCH_METHODS,
-    BIGDIA as i32 as SEARCH_METHODS,
-];
-#[inline]
-unsafe extern "C-unwind" fn av1_refresh_search_site_config(
-    ss_cfg_buf: *mut search_site_config,
-    mut search_method: SEARCH_METHODS,
-    ref_stride: i32,
-) {
-    let level: i32 = (search_method as i32 == NSTEP_8PT as i32
-        || search_method as i32 == CLAMPED_DIAMOND as i32) as i32;
-    search_method = search_method_lookup[search_method as usize];
-    (av1_init_motion_compensation[search_method as usize]).expect("non-null function pointer")(
-        &raw mut *ss_cfg_buf.offset(search_method as isize),
-        ref_stride,
-        level,
-    );
-}
 #[inline]
 unsafe extern "C-unwind" fn av1_set_mv_row_limits(
     mi_params: *const CommonModeInfoParams,
@@ -621,19 +450,9 @@ unsafe extern "C-unwind" fn av1_set_mv_col_limits(
     let max2: i32 = ((*mi_params).mi_cols - mi_col) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
     (*mv_limits).col_max = if max1 < max2 { max1 } else { max2 };
 }
-#[inline]
-unsafe extern "C-unwind" fn av1_is_subpelmv_in_range(
-    mv_limits: *const SubpelMvLimits,
-    mv: MV,
-) -> i32 {
-    return (mv.col as i32 >= (*mv_limits).col_min
-        && mv.col as i32 <= (*mv_limits).col_max
-        && mv.row as i32 >= (*mv_limits).row_min
-        && mv.row as i32 <= (*mv_limits).row_max) as i32;
-}
 static SQRT_PI_BY_2: f64 = 1.25331413732f64;
 #[inline]
-unsafe extern "C-unwind" fn tf_alloc_and_reset_data(
+pub(crate) unsafe extern "C-unwind" fn tf_alloc_and_reset_data(
     tf_data: *mut TemporalFilterData,
     num_pels: i32,
     is_high_bitdepth: i32,
@@ -675,7 +494,7 @@ unsafe extern "C-unwind" fn tf_alloc_and_reset_data(
     return 1 != 0;
 }
 #[inline]
-unsafe extern "C-unwind" fn tf_setup_macroblockd(
+pub(crate) unsafe extern "C-unwind" fn tf_setup_macroblockd(
     mbd: *mut MACROBLOCKD,
     tf_data: *mut TemporalFilterData,
     scale: *const scale_factors,
@@ -686,7 +505,7 @@ unsafe extern "C-unwind" fn tf_setup_macroblockd(
     (**((*mbd).mi).offset(0)).motion_mode = SIMPLE_TRANSLATION as i32 as MOTION_MODE;
 }
 #[inline]
-unsafe extern "C-unwind" fn tf_dealloc_data(
+pub(crate) unsafe extern "C-unwind" fn tf_dealloc_data(
     tf_data: *mut TemporalFilterData,
     is_high_bitdepth: i32,
 ) {
@@ -718,7 +537,7 @@ unsafe extern "C-unwind" fn tf_save_state(
     *input_mbmi = (*mbd).mi;
 }
 #[inline]
-unsafe extern "C-unwind" fn tf_restore_state(
+pub(crate) unsafe extern "C-unwind" fn tf_restore_state(
     mbd: *mut MACROBLOCKD,
     input_mbmi: *mut *mut MB_MODE_INFO,
     input_buffer: *mut *mut u8,
@@ -744,51 +563,6 @@ unsafe extern "C-unwind" fn cond_cost_list(cpi: *const AV1_COMP, cost_list: *mut
     } else {
         0 as *mut i32
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_search_site_config(
-    cpi: *const AV1_COMP,
-    x: *mut MACROBLOCK,
-    mut search_method: SEARCH_METHODS,
-) -> *const search_site_config {
-    let ref_stride: i32 = (*x).e_mbd.plane[0].pre[0].stride;
-    let mv_search_params: *const MotionVectorSearchParams = &(*cpi).mv_search_params;
-    if ref_stride
-        == (*((*mv_search_params).search_site_cfg[SS_CFG_SRC as i32 as usize]).as_ptr()).stride
-    {
-        return ((*mv_search_params).search_site_cfg[SS_CFG_SRC as i32 as usize]).as_ptr();
-    } else if ref_stride
-        == (*((*mv_search_params).search_site_cfg[SS_CFG_LOOKAHEAD as i32 as usize]).as_ptr())
-            .stride
-    {
-        return ((*mv_search_params).search_site_cfg[SS_CFG_LOOKAHEAD as i32 as usize]).as_ptr();
-    }
-    search_method = search_method_lookup[search_method as usize];
-    if cfg!(debug_assertions) as i32 != 0
-        && !(search_method_lookup[search_method as usize] as i32 == search_method as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"search_method_lookup[search_method] == search_method && \"The search_method_lookup table should be idempotent.\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.h\0" as *const u8
-                as *const core::ffi::c_char,
-            88 as u32,
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"av1_get_search_site_config\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if ref_stride != (*x).search_site_cfg_buf[search_method as usize].stride {
-        av1_refresh_search_site_config(
-            ((*x).search_site_cfg_buf).as_mut_ptr(),
-            search_method,
-            ref_stride,
-        );
-    }
-    return ((*x).search_site_cfg_buf).as_mut_ptr();
 }
 unsafe extern "C-unwind" fn subblock_motion_search(
     cpi: *mut AV1_COMP,

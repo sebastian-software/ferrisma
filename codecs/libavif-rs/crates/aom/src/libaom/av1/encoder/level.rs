@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::encoder::av1_get_compression_ratio;
 use crate::av1::encoder::types::*;
 use crate::types::*;
@@ -59,10 +60,6 @@ extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
             && seq_level_idx as i32 != SEQ_LEVEL_8_1 as i32
             && seq_level_idx as i32 != SEQ_LEVEL_8_2 as i32
             && seq_level_idx as i32 != SEQ_LEVEL_8_3 as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).width != (*cm).superres_upscaled_width) as i32;
 }
 #[inline]
 extern "C-unwind" fn is_in_operating_point(

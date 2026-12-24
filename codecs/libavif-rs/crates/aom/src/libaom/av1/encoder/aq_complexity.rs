@@ -12,12 +12,14 @@
 // Ported from upstream/aom/av1/encoder/aq_complexity.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
 use crate::av1::common::seg_common::{
     av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata,
 };
 use crate::av1::encoder::aq_variance::av1_log_block_var;
 use crate::av1::encoder::encodeframe::av1_setup_src_planes;
+use crate::av1::encoder::encoder::is_stat_consumption_stage_twopass;
 use crate::av1::encoder::ratectrl::av1_compute_qdelta_by_rate;
 use crate::av1::encoder::segmentation::{
     av1_disable_segfeature, av1_disable_segmentation, av1_enable_segmentation,
@@ -27,12 +29,6 @@ use crate::platform::libm::exp;
 use crate::types::*;
 use libc::memset;
 
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
 #[inline]
 unsafe extern "C-unwind" fn set_segment_id(
     mut segment_ids: *mut u8,
@@ -66,10 +62,6 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     } else {
         MAX_MB_PLANE
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
 }
 pub const AQ_C_SEGMENTS: i32 = 5;
 pub const DEFAULT_AQ2_SEG: i32 = 3;

@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import abi_probe  # noqa: E402
+import check_aom_abi  # noqa: E402
 
 
 class AbiProbeParsingTest(unittest.TestCase):
@@ -723,6 +724,18 @@ static mut av1_intra_prediction_edges: [C2RustUnnamed; 2] = [C2RustUnnamed {
                     if (kind, name) not in seen and (name in forbidden_exact or name.startswith(forbidden_prefixes)):
                         offenders.append(f"{path.relative_to(root)}: {kind} {name}")
         self.assertEqual(offenders, [], "Found Darwin-only libc records in owned AVIF crates:\n" + "\n".join(offenders))
+
+    def test_statics_name_the_type_of_an_unnamed_record_at_any_visibility(self):
+        for visibility in ('', 'pub ', 'pub(crate) ', 'pub(super) '):
+            source = f'{visibility}static lookup: [PartitionContextLookup; 22] = [];\n'
+            self.assertEqual(abi_probe.parse_rust_statics(source)['PartitionContextLookup'][0], 'lookup')
+
+    def test_records_in_a_module_without_a_c_unit_are_reported(self):
+        record = 'pub struct Lost {\n    pub above: i8,\n}\n'
+        sources = {Path('av1/common/mv.rs'): record, Path('av1/common/blockd.rs'): record,
+                   Path('av1/common/filter.rs'): 'pub(crate) static table: [i16; 2] = [0, 1];\n'}
+        self.assertEqual(check_aom_abi.unprobed_records(sources, {'aom::av1::common::blockd'}),
+                         ['aom::av1::common::mv::Lost'])
 
     def test_macro_expanded_nested_anonymous_union_and_struct(self):
         # Mirrors libaom's `aom_codec_pkt_list_decl(256)` macro in av1_cx_iface.c,

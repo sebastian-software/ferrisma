@@ -12,17 +12,10 @@
 // Ported from upstream/aom/av1/encoder/av1_noise_estimate.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::encoder::encoder::is_frame_resize_pending;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 
-#[inline]
-unsafe extern "C-unwind" fn is_frame_resize_pending(cpi: *const AV1_COMP) -> i32 {
-    let resize_pending_params: *const ResizePendingParams = &(*cpi).resize_pending_params;
-    return ((*resize_pending_params).width != 0
-        && (*resize_pending_params).height != 0
-        && ((*cpi).common.width != (*resize_pending_params).width
-            || (*cpi).common.height != (*resize_pending_params).height)) as i32;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

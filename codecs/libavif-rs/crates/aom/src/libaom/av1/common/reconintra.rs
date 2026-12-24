@@ -242,9 +242,18 @@ use crate::av1::common::av1_rtcd::{
     av1_highbd_dr_prediction_z3, av1_highbd_filter_intra_edge, av1_highbd_upsample_intra_edge,
     av1_upsample_intra_edge,
 };
+#[cfg(debug_assertions)]
+use crate::av1::common::blockd::get_plane_block_size;
+use crate::av1::common::blockd::is_inter_block;
+#[cfg(debug_assertions)]
+use crate::av1::common::cfl::is_cfl_allowed;
 use crate::av1::common::cfl::{av1_cfl_predict_block, cfl_load_dc_pred, cfl_store_dc_pred};
 #[cfg(debug_assertions)]
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::common_data::block_size_high;
+use crate::av1::common::common_data::{
+    block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide, mi_size_wide_log2,
+    tx_size_high, tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
+};
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
@@ -291,33 +300,6 @@ extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
         }
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-#[cfg(debug_assertions)]
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
-static tx_size_high: [i32; 19] = [
-    4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_wide_unit: [i32; 19] = [1, 2, 4, 8, 16, 1, 2, 2, 4, 4, 8, 8, 16, 1, 4, 2, 8, 4, 16];
-static tx_size_high_unit: [i32; 19] = [1, 2, 4, 8, 16, 2, 1, 4, 2, 8, 4, 16, 8, 4, 1, 8, 2, 16, 4];
 #[inline]
 unsafe extern "C-unwind" fn aom_memset16(
     dest: *mut core::ffi::c_void,
@@ -334,10 +316,6 @@ unsafe extern "C-unwind" fn aom_memset16(
         i = i.wrapping_add(1);
     }
     return dest;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn get_uv_mode(mode: UV_PREDICTION_MODE) -> PREDICTION_MODE {
@@ -372,11 +350,6 @@ unsafe extern "C-unwind" fn get_uv_mode(mode: UV_PREDICTION_MODE) -> PREDICTION_
     return uv2y[mode as usize];
 }
 #[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
         1
@@ -385,51 +358,6 @@ unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     };
 }
 static mode_to_angle_map: [u8; 13] = [0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0, 0, 0];
-#[cfg(debug_assertions)]
-#[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
-}
 unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
@@ -437,30 +365,6 @@ unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() 
             unsafe { routine() }
         }
     });
-}
-#[cfg(debug_assertions)]
-#[inline]
-unsafe extern "C-unwind" fn is_cfl_allowed(xd: *const MACROBLOCKD) -> CFL_ALLOWED_TYPE {
-    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    let bsize: BLOCK_SIZE = (*mbmi).bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.h\0" as *const u8 as *const core::ffi::c_char,
-            22 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"is_cfl_allowed\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if (*xd).lossless[(*mbmi).segment_id() as usize] != 0 {
-        let ssx: i32 = (*xd).plane[AOM_PLANE_U as usize].subsampling_x;
-        let ssy: i32 = (*xd).plane[AOM_PLANE_U as usize].subsampling_y;
-        let plane_bsize: i32 = get_plane_block_size(bsize, ssx, ssy) as i32;
-        return (plane_bsize == BLOCK_4X4 as i32) as i32 as CFL_ALLOWED_TYPE;
-    }
-    return (block_size_wide[bsize as usize] as i32 <= 32
-        && block_size_high[bsize as usize] as i32 <= 32) as i32 as CFL_ALLOWED_TYPE;
 }
 #[inline]
 unsafe extern "C-unwind" fn get_cfl_pred_type(plane: i32) -> CFL_PRED_TYPE {

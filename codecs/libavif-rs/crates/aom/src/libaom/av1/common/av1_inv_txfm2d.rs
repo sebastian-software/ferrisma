@@ -17,7 +17,10 @@ use crate::av1::common::av1_inv_txfm1d::{
     av1_iidentity16_c, av1_iidentity32_c, av1_iidentity4_c, av1_iidentity8_c,
 };
 use crate::av1::common::av1_rtcd::av1_round_shift_array;
-use crate::av1::common::av1_txfm::{av1_txfm_stage_num_list, av1_txfm_type_ls};
+use crate::av1::common::av1_txfm::{av1_txfm_stage_num_list, av1_txfm_type_ls, round_shift};
+use crate::av1::common::common_data::{
+    htx_tab, tx_size_high, tx_size_high_log2, tx_size_wide, tx_size_wide_log2, vtx_tab,
+};
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
@@ -55,68 +58,10 @@ extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
         }
     };
 }
-static vtx_tab: [TX_TYPE_1D; 16] = [
-    DCT_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    DCT_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-    DCT_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-    DCT_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-];
-static htx_tab: [TX_TYPE_1D; 16] = [
-    DCT_1D as i32 as TX_TYPE_1D,
-    DCT_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    DCT_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-    DCT_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-    ADST_1D as i32 as TX_TYPE_1D,
-    IDTX_1D as i32 as TX_TYPE_1D,
-    FLIPADST_1D as i32 as TX_TYPE_1D,
-];
-static tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
-static tx_size_high: [i32; 19] = [
-    4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_wide_log2: [i32; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6];
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
 static NewInvSqrt2: i32 = 2896;
 #[inline]
 extern "C-unwind" fn range_check_value(value: i32, bit: i8) -> i32 {
     return value;
-}
-#[inline]
-unsafe extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(bit >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"bit >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8 as *const core::ffi::c_char,
-            119 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"round_shift\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return (value + ((1 as i64) << bit - 1) >> bit) as i32;
 }
 #[inline]
 extern "C-unwind" fn highbd_clip_pixel_add(dest: u16, trans: tran_high_t, bd: i32) -> u16 {

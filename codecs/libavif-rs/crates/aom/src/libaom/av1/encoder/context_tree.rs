@@ -14,19 +14,12 @@
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
+use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels_log2_lookup};
+use crate::av1::encoder::encoder::is_stat_generation_stage;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static num_pels_log2_lookup: [u8; 22] = [
-    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
-];
 #[inline]
 unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     return if (*(*cm).seq_params).monochrome as i32 != 0 {
@@ -44,7 +37,7 @@ unsafe extern "C-unwind" fn av1_invalid_rd_stats(rd_stats: *mut RD_STATS) {
     (*rd_stats).skip_txfm = 0 as u8;
     (*rd_stats).zero_rate = 0;
 }
-static square: [BLOCK_SIZE; 6] = [
+pub(crate) static square: [BLOCK_SIZE; 6] = [
     BLOCK_4X4,
     BLOCK_8X8,
     BLOCK_16X16,
@@ -61,30 +54,6 @@ extern "C-unwind" fn av1_get_pc_tree_nodes(is_sb_size_128: i32, stat_generation_
         tree_nodes_inc + 256 + 64 + 16 + 4 + 1
     };
     return tree_nodes;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).compressor_stage as i32 == LAP_STAGE as i32)
-            || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-                && (*(*cpi).ppi).lap_enabled != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->compressor_stage == LAP_STAGE, cpi->oxcf.pass == AOM_RC_ONE_PASS && cpi->ppi->lap_enabled)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8
-                as *const core::ffi::c_char,
-            4142 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"is_stat_generation_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
-        || (*cpi).compressor_stage as i32 == LAP_STAGE as i32) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_copy_tree_context")]

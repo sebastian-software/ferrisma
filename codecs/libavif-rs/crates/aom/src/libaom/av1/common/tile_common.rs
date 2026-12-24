@@ -12,12 +12,9 @@
 // Ported from upstream/aom/av1/common/tile_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::resize::av1_superres_scaled;
 use crate::types::*;
 
-#[inline]
-unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).width != (*cm).superres_upscaled_width) as i32;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tile_init")]
 pub unsafe extern "C-unwind" fn av1_tile_init(

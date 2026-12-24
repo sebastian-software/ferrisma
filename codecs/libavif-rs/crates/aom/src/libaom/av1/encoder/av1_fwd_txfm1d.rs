@@ -12,11 +12,11 @@
 // Ported from upstream/aom/av1/encoder/av1_fwd_txfm1d.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::av1::common::av1_txfm::{av1_cospi_arr_data, av1_range_check_buf, av1_sinpi_arr_data};
+use crate::av1::common::av1_txfm::{
+    av1_cospi_arr_data, av1_range_check_buf, av1_sinpi_arr_data, cos_bit_min, round_shift, NewSqrt2,
+};
 use crate::types::*;
 
-static cos_bit_min: i32 = 10;
-static NewSqrt2: i32 = 5793;
 #[inline]
 extern "C-unwind" fn cospi_arr(n: i32) -> *const i32 {
     return (av1_cospi_arr_data[(n - cos_bit_min) as usize]).as_ptr();
@@ -28,20 +28,6 @@ extern "C-unwind" fn sinpi_arr(n: i32) -> *const i32 {
 #[inline]
 extern "C-unwind" fn range_check_value(value: i32, bit: i8) -> i32 {
     return value;
-}
-#[inline]
-unsafe extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(bit >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"bit >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8 as *const core::ffi::c_char,
-            119 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"round_shift\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return (value + ((1 as i64) << bit - 1) >> bit) as i32;
 }
 #[inline]
 extern "C-unwind" fn half_btf(w0: i32, in0: i32, w1: i32, in1: i32, bit: i32) -> i32 {

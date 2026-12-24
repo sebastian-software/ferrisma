@@ -15,8 +15,9 @@
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::common::alloccommon::av1_alloc_context_buffers;
+use crate::av1::common::common_data::mi_size_wide;
 use crate::av1::encoder::av1_quantize::av1_quantizer_to_qindex;
-use crate::av1::encoder::encoder::av1_update_frame_size;
+use crate::av1::encoder::encoder::{av1_update_frame_size, is_stat_generation_stage};
 use crate::av1::encoder::types::*;
 use crate::platform::libm::round;
 use crate::types::*;
@@ -35,9 +36,6 @@ extern "C-unwind" fn saturate_cast_double_to_int(d: f64) -> i32 {
     }
     return d as i32;
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
 #[inline]
 unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
     return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
@@ -53,30 +51,6 @@ unsafe extern "C-unwind" fn get_ref_frame_map_idx(
     } else {
         INVALID_IDX
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).compressor_stage as i32 == LAP_STAGE as i32)
-            || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-                && (*(*cpi).ppi).lap_enabled != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->compressor_stage == LAP_STAGE, cpi->oxcf.pass == AOM_RC_ONE_PASS && cpi->ppi->lap_enabled)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8
-                as *const core::ffi::c_char,
-            4142 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"is_stat_generation_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
-        || (*cpi).compressor_stage as i32 == LAP_STAGE as i32) as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn dealloc_context_buffers_ext(

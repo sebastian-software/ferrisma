@@ -260,7 +260,7 @@ class AomDispatchTest(unittest.TestCase):
         tree = ROOT / 'crates/aom/src/libaom'
         sources = sorted(tree.rglob('*.rs'))
         # 166 C units and the three modules with their shared types.
-        self.assertEqual(len(sources), 169)
+        self.assertEqual(len(sources), 173)
         self.assertEqual([path.relative_to(tree).as_posix() for path in sources
                           if NONLOCAL_CALL.search(path.read_text())], [])
 

@@ -12,6 +12,7 @@
 // Ported from upstream/aom/aom_dsp/noise_model.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::mathutils::TINY_NEAR_ZERO;
 use crate::aom_dsp::noise_util::{
     aom_noise_psd_get_default_value, aom_noise_tx_filter, aom_noise_tx_forward, aom_noise_tx_free,
     aom_noise_tx_inverse, aom_noise_tx_malloc, aom_normalized_cross_correlation,
@@ -47,7 +48,6 @@ extern "C-unwind" fn fclamp(value: f64, low: f64, high: f64) -> f64 {
         value
     };
 }
-static TINY_NEAR_ZERO: f64 = 1.0E-16f64;
 #[inline]
 unsafe extern "C-unwind" fn linsolve(
     n: i32,

@@ -57,7 +57,7 @@ unsafe extern "C-unwind" fn get_prob(num: u32, den: u32) -> u8 {
     return clipped_prob as u8;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_cost_symbol(mut p15: aom_cdf_prob) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn av1_cost_symbol(mut p15: aom_cdf_prob) -> i32 {
     p15 = clamp(p15 as i32, 1, CDF_PROB_TOP - 1) as aom_cdf_prob;
     if cfg!(debug_assertions) as i32 != 0 && !(0 < p15 as i32 && (p15 as i32) < 1 << 15) {
         crate::platform::ferrisma_assert_fail(

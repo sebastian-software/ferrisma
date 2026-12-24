@@ -120,6 +120,7 @@ pub mod aom_dsp {
     pub mod grain_table;
     pub mod intrapred;
     pub mod loopfilter;
+    pub(crate) mod mathutils;
     pub mod noise_model;
     pub mod noise_util;
     pub mod odintrin;
@@ -188,8 +189,10 @@ pub mod av1 {
         pub mod entropy;
         pub mod entropymode;
         pub mod entropymv;
+        pub(crate) mod filter;
         pub mod frame_buffers;
         pub mod idct;
+        pub(crate) mod mv;
         pub mod mvref_common;
         pub mod obu_util;
         pub mod pred_common;
@@ -280,6 +283,7 @@ pub mod av1 {
         pub mod ratectrl;
         pub mod rd;
         pub mod rdopt;
+        pub(crate) mod rdopt_utils;
         pub mod reconinter_enc;
         pub mod segmentation;
         pub mod speed_features;

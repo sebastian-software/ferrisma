@@ -14,10 +14,20 @@
 
 use crate::aom::aom_codec::{aom_internal_error, aom_merge_corrupted_flag};
 use crate::aom_dsp::entdec::{od_ec_decode_bool_q15, od_ec_decode_cdf_q15};
-use crate::av1::common::blockd::{av1_above_block_mode, av1_left_block_mode};
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::blockd::{
+    av1_above_block_mode, av1_ext_tx_set_lookup, av1_left_block_mode, av1_num_ext_tx_set,
+    ext_tx_set_index, fimode_to_intradir, is_inter_block, is_intrabc_block,
+};
+use crate::av1::common::cfl::is_cfl_allowed;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, intra_mode_context, mi_size_high, mi_size_wide,
+    num_pels_log2_lookup, size_group_lookup, txsize_sqr_map, txsize_sqr_up_map,
+};
+use crate::av1::common::entropymode::av1_ext_tx_inv;
+use crate::av1::common::mv::kZeroMv;
 use crate::av1::common::mvref_common::{
-    av1_copy_frame_mvs, av1_findSamples, av1_find_best_ref_mvs, av1_find_mv_refs, av1_selectSamples,
+    av1_copy_frame_mvs, av1_findSamples, av1_find_best_ref_mvs, av1_find_mv_refs,
+    av1_selectSamples, compound_mode_ctx_map, get_relative_dist, lower_mv_precision,
 };
 use crate::av1::common::pred_common::{
     av1_get_comp_reference_type_context, av1_get_intra_inter_context, av1_get_palette_cache,
@@ -30,7 +40,9 @@ use crate::av1::common::pred_common::{
     av1_get_pred_context_uni_comp_ref_p, av1_get_pred_context_uni_comp_ref_p1,
     av1_get_pred_context_uni_comp_ref_p2, av1_get_reference_mode_context,
 };
-use crate::av1::common::reconinter::{av1_count_overlappable_neighbors, av1_wedge_params_lookup};
+use crate::av1::common::reconinter::{
+    av1_count_overlappable_neighbors, av1_is_wedge_used, av1_wedge_params_lookup,
+};
 use crate::av1::common::warped_motion::av1_find_projection;
 use crate::av1::decoder::types::*;
 use crate::types::*;
@@ -66,67 +78,6 @@ unsafe extern "C-unwind" fn aom_ceil_log2(n: i32) -> i32 {
     }
     return get_msb((n - 1) as u32) + 1;
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static size_group_lookup: [u8; 22] = [
-    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2,
-];
-static num_pels_log2_lookup: [u8; 22] = [
-    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
-];
-static txsize_sqr_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static txsize_sqr_up_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-];
-static intra_mode_context: [i32; 13] = [0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0];
 #[inline]
 unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: i32) {
     if cfg!(debug_assertions) as i32 != 0 && !(nsymbs < 17) {
@@ -198,10 +149,6 @@ unsafe extern "C-unwind" fn set_segment_id(
         y += 1;
     }
 }
-static kZeroMv: MV = {
-    let init = mv { row: 0, col: 0 };
-    init
-};
 #[inline]
 unsafe extern "C-unwind" fn get_mv_from_fullmv(full_mv: *const FULLPEL_MV) -> MV {
     let subpel_mv: MV = {
@@ -376,14 +323,6 @@ extern "C-unwind" fn av1_unswitchable_filter(filter: InterpFilter) -> InterpFilt
         filter as i32
     }) as InterpFilter;
 }
-static av1_ext_tx_inv: [[i32; 16]; 6] = [
-    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [9, 0, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [9, 0, 10, 11, 3, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [9, 10, 11, 0, 1, 2, 4, 5, 3, 6, 7, 8, 0, 0, 0, 0],
-    [9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 4, 5, 3, 6, 7, 8],
-];
 #[inline]
 unsafe extern "C-unwind" fn av1_is_valid_scale(sf: *const scale_factors) -> i32 {
     if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
@@ -562,17 +501,6 @@ extern "C-unwind" fn is_masked_compound_type(type_0: COMPOUND_TYPE) -> i32 {
     return (type_0 as i32 == COMPOUND_WEDGE as i32 || type_0 as i32 == COMPOUND_DIFFWTD as i32)
         as i32;
 }
-static fimode_to_intradir: [PREDICTION_MODE; 5] = [
-    DC_PRED as i32 as PREDICTION_MODE,
-    V_PRED as i32 as PREDICTION_MODE,
-    H_PRED as i32 as PREDICTION_MODE,
-    D157_PRED as i32 as PREDICTION_MODE,
-    DC_PRED as i32 as PREDICTION_MODE,
-];
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
 #[inline]
 unsafe extern "C-unwind" fn get_uv_mode(mode: UV_PREDICTION_MODE) -> PREDICTION_MODE {
     if cfg!(debug_assertions) as i32 != 0 && !((mode as i32) < UV_INTRA_MODES as i32) {
@@ -604,11 +532,6 @@ unsafe extern "C-unwind" fn get_uv_mode(mode: UV_PREDICTION_MODE) -> PREDICTION_
         INTRA_INVALID as i32 as PREDICTION_MODE,
     ];
     return uv2y[mode as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn has_second_ref(mbmi: *const MB_MODE_INFO) -> i32 {
@@ -689,17 +612,6 @@ unsafe extern "C-unwind" fn is_global_mv_block(
         && type_0 as i32 > TRANSLATION as i32
         && block_size_allowed != 0) as i32;
 }
-static av1_num_ext_tx_set: [i32; 6] = [1, 2, 5, 7, 12, 16];
-static av1_ext_tx_set_lookup: [[TxSetType; 2]; 2] = [
-    [
-        EXT_TX_SET_DTT4_IDTX_1DDCT as i32 as TxSetType,
-        EXT_TX_SET_DTT4_IDTX as i32 as TxSetType,
-    ],
-    [
-        EXT_TX_SET_ALL16 as i32 as TxSetType,
-        EXT_TX_SET_DTT9_IDTX_1DDCT as i32 as TxSetType,
-    ],
-];
 #[inline]
 extern "C-unwind" fn av1_get_ext_tx_set_type(
     tx_size: TX_SIZE,
@@ -728,7 +640,6 @@ extern "C-unwind" fn av1_get_ext_tx_set_type(
     return av1_ext_tx_set_lookup[is_inter as usize]
         [(tx_size_sqr as i32 == TX_16X16 as i32) as i32 as usize];
 }
-static ext_tx_set_index: [[i32; 6]; 2] = [[0, -1, 2, 1, -1, -1], [0, 3, -1, -1, 2, 1]];
 #[inline]
 extern "C-unwind" fn get_ext_tx_set(tx_size: TX_SIZE, is_inter: i32, use_reduced_set: i32) -> i32 {
     let set_type: TxSetType =
@@ -743,50 +654,6 @@ extern "C-unwind" fn get_ext_tx_types(
 ) -> i32 {
     let set_type: i32 = av1_get_ext_tx_set_type(tx_size, is_inter, use_reduced_set) as i32;
     return av1_num_ext_tx_set[set_type as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
 }
 #[inline]
 extern "C-unwind" fn is_interintra_allowed_bsize(bsize: BLOCK_SIZE) -> i32 {
@@ -999,29 +866,6 @@ unsafe extern "C-unwind" fn get_mi_grid_idx(
     return mi_row * (*mi_params).mi_stride + mi_col;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_cfl_allowed(xd: *const MACROBLOCKD) -> CFL_ALLOWED_TYPE {
-    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
-    let bsize: BLOCK_SIZE = (*mbmi).bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.h\0" as *const u8 as *const core::ffi::c_char,
-            22 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"is_cfl_allowed\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if (*xd).lossless[(*mbmi).segment_id() as usize] != 0 {
-        let ssx: i32 = (*xd).plane[AOM_PLANE_U as usize].subsampling_x;
-        let ssy: i32 = (*xd).plane[AOM_PLANE_U as usize].subsampling_y;
-        let plane_bsize: i32 = get_plane_block_size(bsize, ssx, ssy) as i32;
-        return (plane_bsize == BLOCK_4X4 as i32) as i32 as CFL_ALLOWED_TYPE;
-    }
-    return (block_size_wide[bsize as usize] as i32 <= 32
-        && block_size_high[bsize as usize] as i32 <= 32) as i32 as CFL_ALLOWED_TYPE;
-}
-#[inline]
 unsafe extern "C-unwind" fn store_cfl_required(
     cm: *const AV1_COMMON,
     xd: *const MACROBLOCKD,
@@ -1035,60 +879,6 @@ unsafe extern "C-unwind" fn store_cfl_required(
     }
     return (is_inter_block(mbmi) == 0 && (*mbmi).uv_mode as i32 == UV_CFL_PRED as i32) as i32
         as CFL_ALLOWED_TYPE;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_relative_dist(oh: *const OrderHintInfo, a: i32, b: i32) -> i32 {
-    if (*oh).enable_order_hint == 0 {
-        return 0;
-    }
-    let bits: i32 = (*oh).order_hint_bits_minus_1 + 1;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            42 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(a >= 0 && a < 1 << bits) {
-        crate::platform::ferrisma_assert_fail(
-            b"a >= 0 && a < (1 << bits)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(b >= 0 && b < 1 << bits) {
-        crate::platform::ferrisma_assert_fail(
-            b"b >= 0 && b < (1 << bits)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            44 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    let mut diff: i32 = a - b;
-    let m: i32 = 1 << bits - 1;
-    diff = (diff & m - 1) - (diff & m);
-    return diff;
-}
-#[inline]
-unsafe extern "C-unwind" fn lower_mv_precision(mv: *mut MV, allow_hp: i32, is_integer: i32) {
-    if is_integer != 0 {
-        integer_mv_precision(mv);
-    } else if allow_hp == 0 {
-        if (*mv).row as i32 & 1 != 0 {
-            (*mv).row = ((*mv).row as i32 + if (*mv).row as i32 > 0 { -1 } else { 1 }) as i16;
-        }
-        if (*mv).col as i32 & 1 != 0 {
-            (*mv).col = ((*mv).col as i32 + if (*mv).col as i32 > 0 { -1 } else { 1 }) as i16;
-        }
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn get_uni_comp_ref_idx(rf: *const MV_REFERENCE_FRAME) -> i8 {
@@ -1145,7 +935,6 @@ unsafe extern "C-unwind" fn av1_ref_frame_type(rf: *const MV_REFERENCE_FRAME) ->
     }
     return *rf.offset(0);
 }
-static compound_mode_ctx_map: [[u16; 5]; 3] = [[0, 1, 1, 1, 1], [1, 2, 3, 4, 4], [4, 4, 5, 6, 7]];
 #[inline]
 unsafe extern "C-unwind" fn av1_mode_context_analyzer(
     mode_context: *const i16,
@@ -1735,10 +1524,6 @@ unsafe extern "C-unwind" fn is_any_masked_compound_used(sb_type: BLOCK_SIZE) -> 
         i += 1;
     }
     return 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_wedge_used(sb_type: BLOCK_SIZE) -> i32 {
-    return (av1_wedge_params_lookup[sb_type as usize].wedge_types > 0) as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn set_default_interp_filters(

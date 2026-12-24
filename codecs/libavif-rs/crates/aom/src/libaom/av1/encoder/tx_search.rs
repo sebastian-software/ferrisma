@@ -23,16 +23,26 @@ use crate::av1::common::av1_rtcd::av1_nn_fast_softmax_16;
 use crate::av1::common::av1_rtcd::{
     av1_block_error, av1_get_horver_correlation_full, av1_highbd_block_error, av1_nn_predict,
 };
+use crate::av1::common::blockd::{
+    av1_ext_tx_set_lookup, av1_ext_tx_used, fimode_to_intradir, get_plane_block_size,
+    is_inter_block, is_intrabc_block,
+};
 use crate::av1::common::cfl::cfl_store_tx;
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, max_txsize_lookup, max_txsize_rect_lookup, mi_size_high,
+    mi_size_wide, num_pels_log2_lookup, sub_tx_size_map, tx_mode_to_biggest_tx_size, tx_size_2d,
+    tx_size_high, tx_size_high_log2, tx_size_high_unit, tx_size_wide, tx_size_wide_log2,
+    tx_size_wide_unit, txsize_sqr_map, txsize_sqr_up_map, txsize_to_bsize,
+};
 use crate::av1::common::idct::{av1_get_tx_scale, av1_inverse_transform_block};
 use crate::av1::common::quant_common::{av1_ac_quant_QTX, av1_dc_quant_QTX, av1_use_qmatrix};
 use crate::av1::common::reconintra::av1_predict_intra_block_facade;
 use crate::av1::common::scan::av1_scan_orders;
+use crate::av1::common::txb_common::{kTxbCtxDcSignContexts, kTxbCtxSigns, kTxbCtxSkipContexts};
 use crate::av1::encoder::encodemb::{
-    av1_foreach_transformed_block_in_plane, av1_optimize_b, av1_quant, av1_setup_qmatrix,
-    av1_setup_quant, av1_setup_xform, av1_subtract_plane, av1_subtract_txb, av1_xform,
-    av1_xform_dc_only, av1_xform_quant,
+    av1_foreach_transformed_block_in_plane, av1_optimize_b, av1_quant, av1_set_txb_context,
+    av1_setup_qmatrix, av1_setup_quant, av1_setup_xform, av1_subtract_plane, av1_subtract_txb,
+    av1_xform, av1_xform_dc_only, av1_xform_quant, dc_coeff_scale,
 };
 use crate::av1::encoder::hash::av1_get_crc32c_value_c;
 use crate::av1::encoder::hybrid_fwd_txfm::av1_fwd_txfm;
@@ -99,172 +109,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static num_pels_log2_lookup: [u8; 22] = [
-    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
-];
-static max_txsize_lookup: [TX_SIZE; 22] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static max_txsize_rect_lookup: [TX_SIZE; 22] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X8 as i32 as TX_SIZE,
-    TX_8X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X16 as i32 as TX_SIZE,
-    TX_16X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X32 as i32 as TX_SIZE,
-    TX_32X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X64 as i32 as TX_SIZE,
-    TX_64X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X16 as i32 as TX_SIZE,
-    TX_16X4 as i32 as TX_SIZE,
-    TX_8X32 as i32 as TX_SIZE,
-    TX_32X8 as i32 as TX_SIZE,
-    TX_16X64 as i32 as TX_SIZE,
-    TX_64X16 as i32 as TX_SIZE,
-];
-static sub_tx_size_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_4X8 as i32 as TX_SIZE,
-    TX_8X4 as i32 as TX_SIZE,
-    TX_8X16 as i32 as TX_SIZE,
-    TX_16X8 as i32 as TX_SIZE,
-    TX_16X32 as i32 as TX_SIZE,
-    TX_32X16 as i32 as TX_SIZE,
-];
-static tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
-static tx_size_high: [i32; 19] = [
-    4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_wide_unit: [i32; 19] = [1, 2, 4, 8, 16, 1, 2, 2, 4, 4, 8, 8, 16, 1, 4, 2, 8, 4, 16];
-static tx_size_high_unit: [i32; 19] = [1, 2, 4, 8, 16, 2, 1, 4, 2, 8, 4, 16, 8, 4, 1, 8, 2, 16, 4];
-static tx_size_wide_log2: [i32; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6];
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
-static tx_size_2d: [i32; 20] = [
-    16, 64, 256, 1024, 4096, 32, 32, 128, 128, 512, 512, 2048, 2048, 64, 64, 256, 256, 1024, 1024,
-    0,
-];
-static txsize_to_bsize: [BLOCK_SIZE; 19] = [
-    BLOCK_4X4,
-    BLOCK_8X8,
-    BLOCK_16X16,
-    BLOCK_32X32,
-    BLOCK_64X64,
-    BLOCK_4X8,
-    BLOCK_8X4,
-    BLOCK_8X16,
-    BLOCK_16X8,
-    BLOCK_16X32,
-    BLOCK_32X16,
-    BLOCK_32X64,
-    BLOCK_64X32,
-    BLOCK_4X16,
-    BLOCK_16X4,
-    BLOCK_8X32,
-    BLOCK_32X8,
-    BLOCK_16X64,
-    BLOCK_64X16,
-];
-static txsize_sqr_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static txsize_sqr_up_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-];
-static tx_mode_to_biggest_tx_size: [TX_SIZE; 3] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-];
 #[inline]
 extern "C-unwind" fn combine_entropy_contexts(a: ENTROPY_CONTEXT, b: ENTROPY_CONTEXT) -> i32 {
     return (a as i32 != 0) as i32 + (b as i32 != 0) as i32;
@@ -382,17 +226,6 @@ extern "C-unwind" fn get_txsize_entropy_ctx(txsize: TX_SIZE) -> TX_SIZE {
     return (txsize_sqr_map[txsize as usize] as i32 + txsize_sqr_up_map[txsize as usize] as i32 + 1
         >> 1) as TX_SIZE;
 }
-static fimode_to_intradir: [PREDICTION_MODE; 5] = [
-    DC_PRED as i32 as PREDICTION_MODE,
-    V_PRED as i32 as PREDICTION_MODE,
-    H_PRED as i32 as PREDICTION_MODE,
-    D157_PRED as i32 as PREDICTION_MODE,
-    DC_PRED as i32 as PREDICTION_MODE,
-];
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
 #[inline]
 unsafe extern "C-unwind" fn get_uv_mode(mode: UV_PREDICTION_MODE) -> PREDICTION_MODE {
     if cfg!(debug_assertions) as i32 != 0 && !((mode as i32) < UV_INTRA_MODES as i32) {
@@ -424,11 +257,6 @@ unsafe extern "C-unwind" fn get_uv_mode(mode: UV_PREDICTION_MODE) -> PREDICTION_
         INTRA_INVALID as i32 as PREDICTION_MODE,
     ];
     return uv2y[mode as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
@@ -484,14 +312,6 @@ extern "C-unwind" fn is_rect_tx(tx_size: TX_SIZE) -> i32 {
 extern "C-unwind" fn block_signals_txsize(bsize: BLOCK_SIZE) -> i32 {
     return (bsize as i32 > BLOCK_4X4 as i32) as i32;
 }
-static av1_ext_tx_used: [[i32; 16]; 6] = [
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-];
 static av1_derived_intra_tx_used_flag: [u16; 13] = [
     0x209, 0x403, 0x805, 0x20f, 0x9, 0x9, 0x9, 0x805, 0x403, 0x205, 0x403, 0x805, 0x209,
 ];
@@ -499,16 +319,6 @@ static av1_reduced_intra_tx_used_flag: [u16; 13] = [
     0x80f, 0x40f, 0x80f, 0x20f, 0x80f, 0x40f, 0x80f, 0x80f, 0x40f, 0x80f, 0x40f, 0x80f, 0xc0e,
 ];
 static av1_ext_tx_used_flag: [u16; 6] = [0x1, 0x201, 0x20f, 0xe0f, 0xfff, 0xffff];
-static av1_ext_tx_set_lookup: [[TxSetType; 2]; 2] = [
-    [
-        EXT_TX_SET_DTT4_IDTX_1DDCT as i32 as TxSetType,
-        EXT_TX_SET_DTT4_IDTX as i32 as TxSetType,
-    ],
-    [
-        EXT_TX_SET_ALL16 as i32 as TxSetType,
-        EXT_TX_SET_DTT9_IDTX_1DDCT as i32 as TxSetType,
-    ],
-];
 #[inline]
 extern "C-unwind" fn av1_get_ext_tx_set_type(
     tx_size: TX_SIZE,
@@ -571,50 +381,6 @@ unsafe extern "C-unwind" fn get_default_tx_type(
         return DCT_DCT as i32 as TX_TYPE;
     }
     return intra_mode_to_tx_type(mbmi, plane_type);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_get_txb_size_index(
@@ -1131,19 +897,6 @@ unsafe extern "C-unwind" fn av1_merge_rd_stats_weighted(
     (*rd_stats_dst).skip_txfm =
         ((*rd_stats_dst).skip_txfm as i32 & (*rd_stats_src).skip_txfm as i32) as u8;
 }
-static kTxbCtxSigns: [i8; 3] = [0, -1, 1];
-static kTxbCtxDcSignContexts: [i8; 65] = [
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2,
-];
-static kTxbCtxSkipContexts: [[u8; 5]; 5] = [
-    [1, 2, 2, 2, 3],
-    [2, 4, 4, 4, 5],
-    [2, 4, 4, 4, 5],
-    [2, 4, 4, 4, 5],
-    [3, 5, 5, 5, 6],
-];
 unsafe extern "C-unwind" fn get_txb_ctx_general(
     plane_bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
@@ -1647,29 +1400,6 @@ unsafe extern "C-unwind" fn get_txb_ctx(
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_set_txb_context(
-    x: *mut MACROBLOCK,
-    plane: i32,
-    block: i32,
-    tx_size: TX_SIZE,
-    a: *mut ENTROPY_CONTEXT,
-    l: *mut ENTROPY_CONTEXT,
-) {
-    let ctx: u8 = *((*x).plane[plane as usize].txb_entropy_ctx).offset(block as isize);
-    memset(
-        a as *mut core::ffi::c_void,
-        ctx as i32,
-        (tx_size_wide_unit[tx_size as usize] as usize)
-            .wrapping_mul(::core::mem::size_of::<ENTROPY_CONTEXT>() as usize),
-    );
-    memset(
-        l as *mut core::ffi::c_void,
-        ctx as i32,
-        (tx_size_high_unit[tx_size as usize] as usize)
-            .wrapping_mul(::core::mem::size_of::<ENTROPY_CONTEXT>() as usize),
-    );
-}
-#[inline]
 extern "C-unwind" fn is_trellis_used(optimize_b: TRELLIS_OPT_TYPE, dry_run: RUN_TYPE) -> i32 {
     if optimize_b as i32 == NO_TRELLIS_OPT as i32 {
         return 0;
@@ -1680,10 +1410,6 @@ extern "C-unwind" fn is_trellis_used(optimize_b: TRELLIS_OPT_TYPE, dry_run: RUN_
     }
     return 1;
 }
-static dc_coeff_scale: [u16; 19] = [
-    1024, 2048, 4096, 4096, 0, 1448, 1448, 2896, 2896, 2896, 2896, 0, 0, 2048, 2048, 4096, 4096, 0,
-    0,
-];
 #[inline]
 unsafe extern "C-unwind" fn get_frame_update_type(
     gf_group: *const GF_GROUP,
@@ -11979,7 +11705,7 @@ static mut av1_intra_tx_split_nnconfig_8x8: NN_CONFIG = {
 };
 static av1_intra_tx_prune_nn_thresh_8x8: [f32; 2] = [-0.405465f32, 0.405465f32];
 #[inline]
-unsafe extern "C-unwind" fn tx_size_cost(
+pub(crate) unsafe extern "C-unwind" fn tx_size_cost(
     x: *const MACROBLOCK,
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,

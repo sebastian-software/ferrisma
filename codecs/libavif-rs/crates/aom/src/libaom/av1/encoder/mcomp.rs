@@ -19,9 +19,16 @@ use crate::aom_dsp::variance::{
     aom_highbd_comp_mask_pred_c,
 };
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
-use crate::av1::common::mvref_common::av1_selectSamples;
+use crate::av1::common::blockd::is_intrabc_block;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
+    mi_size_wide_log2,
+};
+use crate::av1::common::mv::kZeroFullMv;
+use crate::av1::common::mvref_common::{av1_selectSamples, lower_mv_precision};
 use crate::av1::common::reconinter::av1_setup_pre_planes;
 use crate::av1::common::warped_motion::av1_find_projection;
+use crate::av1::encoder::encodemv::av1_get_mv_joint;
 use crate::av1::encoder::hash_motion::{
     av1_get_block_hash_value, av1_hash_get_first_iterator, av1_hash_table_count,
 };
@@ -46,28 +53,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static kZeroFullMv: FULLPEL_MV = {
-    let init = fullpel_mv { row: 0, col: 0 };
-    init
-};
 #[inline]
 unsafe extern "C-unwind" fn get_fullmv_from_mv(subpel_mv: *const MV) -> FULLPEL_MV {
     let full_mv: FULLPEL_MV = {
@@ -93,31 +78,6 @@ unsafe extern "C-unwind" fn get_mv_from_fullmv(full_mv: *const FULLPEL_MV) -> MV
 #[inline]
 unsafe extern "C-unwind" fn convert_fullmv_to_mv(mv: *mut int_mv) {
     (*mv).as_mv = get_mv_from_fullmv(&raw mut (*mv).as_fullmv);
-}
-#[inline]
-unsafe extern "C-unwind" fn integer_mv_precision(mv: *mut MV) {
-    let mut mod_0: i32 = (*mv).row as i32 % 8;
-    if mod_0 != 0 {
-        (*mv).row = ((*mv).row as i32 - mod_0) as i16;
-        if abs(mod_0) > 4 {
-            if mod_0 > 0 {
-                (*mv).row = ((*mv).row as i32 + 8) as i16;
-            } else {
-                (*mv).row = ((*mv).row as i32 - 8) as i16;
-            }
-        }
-    }
-    mod_0 = (*mv).col as i32 % 8;
-    if mod_0 != 0 {
-        (*mv).col = ((*mv).col as i32 - mod_0) as i16;
-        if abs(mod_0) > 4 {
-            if mod_0 > 0 {
-                (*mv).col = ((*mv).col as i32 + 8) as i16;
-            } else {
-                (*mv).col = ((*mv).col as i32 - 8) as i16;
-            }
-        }
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn clamp_fullmv(mv: *mut FULLPEL_MV, mv_limits: *const FullMvLimits) {
@@ -155,10 +115,6 @@ unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -> i32 {
         as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
         1
@@ -178,19 +134,6 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     } else {
         MAX_MB_PLANE
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn lower_mv_precision(mv: *mut MV, allow_hp: i32, is_integer: i32) {
-    if is_integer != 0 {
-        integer_mv_precision(mv);
-    } else if allow_hp == 0 {
-        if (*mv).row as i32 & 1 != 0 {
-            (*mv).row = ((*mv).row as i32 + if (*mv).row as i32 > 0 { -1 } else { 1 }) as i16;
-        }
-        if (*mv).col as i32 & 1 != 0 {
-            (*mv).col = ((*mv).col as i32 + if (*mv).col as i32 > 0 { -1 } else { 1 }) as i16;
-        }
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_is_dv_valid(
@@ -265,7 +208,7 @@ unsafe extern "C-unwind" fn av1_is_dv_valid(
     return 1;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_set_ms_compound_refs(
+pub(crate) unsafe extern "C-unwind" fn av1_set_ms_compound_refs(
     ms_buffers: *mut MSBuffers,
     second_pred: *const u8,
     mask: *const u8,
@@ -277,7 +220,7 @@ unsafe extern "C-unwind" fn av1_set_ms_compound_refs(
     (*ms_buffers).mask_stride = mask_stride;
     (*ms_buffers).inv_mask = invert_mask;
 }
-static search_method_lookup: [SEARCH_METHODS; 9] = [
+pub(crate) static search_method_lookup: [SEARCH_METHODS; 9] = [
     DIAMOND as i32 as SEARCH_METHODS,
     NSTEP as i32 as SEARCH_METHODS,
     NSTEP_8PT as i32 as SEARCH_METHODS,
@@ -302,7 +245,7 @@ unsafe extern "C-unwind" fn av1_set_mv_search_method(
     ) as *const search_site_config;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_is_fullmv_in_range(
+pub(crate) unsafe extern "C-unwind" fn av1_is_fullmv_in_range(
     mv_limits: *const FullMvLimits,
     mv: FULLPEL_MV,
 ) -> i32 {
@@ -312,7 +255,7 @@ unsafe extern "C-unwind" fn av1_is_fullmv_in_range(
         && mv.row as i32 <= (*mv_limits).row_max) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_set_subpel_mv_search_range(
+pub(crate) unsafe extern "C-unwind" fn av1_set_subpel_mv_search_range(
     subpel_limits: *mut SubpelMvLimits,
     mv_limits: *const FullMvLimits,
     ref_mv: *const MV,
@@ -362,7 +305,7 @@ unsafe extern "C-unwind" fn av1_set_subpel_mv_search_range(
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_is_subpelmv_in_range(
+pub(crate) unsafe extern "C-unwind" fn av1_is_subpelmv_in_range(
     mv_limits: *const SubpelMvLimits,
     mv: MV,
 ) -> i32 {
@@ -372,11 +315,14 @@ unsafe extern "C-unwind" fn av1_is_subpelmv_in_range(
         && mv.row as i32 <= (*mv_limits).row_max) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_offset_from_fullmv(mv: *const FULLPEL_MV, stride: i32) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn get_offset_from_fullmv(
+    mv: *const FULLPEL_MV,
+    stride: i32,
+) -> i32 {
     return (*mv).row as i32 * stride + (*mv).col as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_buf_from_fullmv(
+pub(crate) unsafe extern "C-unwind" fn get_buf_from_fullmv(
     buf: *const buf_2d,
     mv: *const FULLPEL_MV,
 ) -> *const u8 {
@@ -403,10 +349,6 @@ unsafe extern "C-unwind" fn cond_cost_list_const(
     } else {
         0 as *const i32
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_mv_joint(mv: *const MV) -> MV_JOINT_TYPE {
-    return (((*mv).col != 0) as i32 | (((*mv).row != 0) as i32) << 1) as MV_JOINT_TYPE;
 }
 #[inline]
 unsafe extern "C-unwind" fn init_mv_cost_params(
