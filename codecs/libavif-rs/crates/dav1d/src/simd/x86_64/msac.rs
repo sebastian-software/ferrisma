@@ -91,19 +91,7 @@
 use core::arch::x86_64::*;
 use core::ffi::{c_int, c_uint};
 
-/// `struc msac` of msac.asm, which is `MsacContext` (src/msac.h) without
-/// the `symbol_adapt16` pointer the original adds on x86-64 with assembly
-/// (the port keeps the portable layout; see `simd/x86/msac.rs`): `.buf` 0,
-/// `.end` 8, `.dif` 16, `.rng` 24, `.cnt` 28, `.update_cdf` 32.
-#[repr(C)]
-pub struct MsacContext {
-    pub buf: *const u8,
-    pub end: *const u8,
-    pub dif: usize,
-    pub rng: c_uint,
-    pub cnt: c_int,
-    pub update_cdf: c_int,
-}
+pub use crate::types::MsacContext;
 
 /// `SECTION_RODATA 64`: `min_prob`, `pw_0xff00`, `pw_32`, contiguous.
 #[repr(C, align(64))]
@@ -186,8 +174,8 @@ unsafe fn renorm5(t7: *mut MsacContext, eax: u32, t1d: u32, t2d: u32, t4: u64, e
 /// (`t1d`, `t4`; `t5d`, `t4` in `HI_TOK`); `buf` is stored here.
 #[inline(always)]
 unsafe fn refill(t7: *mut MsacContext, t1d: u32, mut t4: u64) -> (u32, u64) {
-    let t2 = (*t7).buf; // mov t2, [t7+msac.buf]
-    let t5 = (*t7).end; // mov t5, [t7+msac.end]
+    let t2 = (*t7).buf_pos; // mov t2, [t7+msac.buf]
+    let t5 = (*t7).buf_end; // mov t5, [t7+msac.end]
     let rcx: u64;
     // lea rcx, [t2+gprsize] ; sub rcx, t5 ; ja .refill_eob
     if (t2 as u64).wrapping_add(8) > t5 as u64 {
@@ -240,7 +228,7 @@ unsafe fn refill(t7: *mut MsacContext, t1d: u32, mut t4: u64) -> (u32, u64) {
     // .refill_end:
     let t2 = t2.add(rcx as usize); // add t2, rcx
     let t1d = t1d.wrapping_add((rcx as u32) << 3); // lea t1d, [t1+rcx*8] ; cnt += num_bits_read
-    (*t7).buf = t2; // mov [t7+msac.buf], t2
+    (*t7).buf_pos = t2; // mov [t7+msac.buf], t2
                     // .refill_end2:
     (t1d, t4)
 }
@@ -261,7 +249,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt4_sse2(
     let mut m2 = _mm_cvtsi32_si128((*t0).rng as i32); // movd m2, [t0+msac.rng]
     let mut m1 = _mm_loadl_epi64(t1.cast()); // movq m1, [t1]
     let mut m3 = _mm_cvtsi64_si128((*t0).dif as i64); // movp m3, [t0+msac.dif]
-    let mut t3d = (*t0).update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
+    let mut t3d = (*t0).allow_update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
     let t4d = t2 as u32; // mov t4d, t2d
     t2 = !t2; // not t2 ; -(n_symbols + 1)
     m2 = _mm_shufflelo_epi16::<Q0000>(m2); // pshuflw m2, m2, q0000
@@ -327,7 +315,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt8_sse2(
     let mut m2 = _mm_cvtsi32_si128((*t0).rng as i32); // movd m2, [t0+msac.rng]
     let mut m1 = _mm_loadu_si128(t1.cast()); // mova m1, [t1]
     let mut m3 = _mm_cvtsi64_si128((*t0).dif as i64); // movp m3, [t0+msac.dif]
-    let mut t3d = (*t0).update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
+    let mut t3d = (*t0).allow_update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
     let t4d = t2 as u32; // mov t4d, t2d
     t2 = !t2; // not t2
     m2 = _mm_shufflelo_epi16::<Q0000>(m2); // pshuflw m2, m2, q0000
@@ -390,7 +378,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_bool_adapt_sse2(s: *mut MsacContext, 
     if below {
         t2d = t3d; // cmovb t2d, t3d
     }
-    t3d = (*t0).update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
+    t3d = (*t0).allow_update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
     if below {
         t4 = t6; // cmovb t4, t6
     }
@@ -561,7 +549,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_hi_tok_sse2(s: *mut MsacContext, cdf:
     let (t0, t1) = (s, cdf);
     let m0 = _mm_loadl_epi64(t1.cast()); // movq m0, [t1]
     let m2 = _mm_cvtsi32_si128((*t0).rng as i32); // movd m2, [t0+msac.rng]
-    let eax = (*t0).update_cdf; // mov eax, [t0+msac.update_cdf]
+    let eax = (*t0).allow_update_cdf; // mov eax, [t0+msac.update_cdf]
     let m4 = _mm_loadl_epi64(RODATA.0.as_ptr().add(PW_0XFF00).cast()); // movq m4, [base+pw_0xff00]
     let m3 = _mm_cvtsi64_si128((*t0).dif as i64); // movp m3, [t0+msac.dif]
     let m5 = _mm_loadl_epi64(RODATA.0.as_ptr().add(MIN_PROB + 12).cast()); // movq m5, [base+min_prob+12*2]
@@ -601,7 +589,7 @@ pub unsafe extern "C" fn dav1d_msac_decode_symbol_adapt16_avx2(
     let mut m0 = _mm256_loadu_si256(t1.cast()); // mova m0, [t1]
     let m3 = _mm256_set1_epi16(((*t0).dif as u64 >> 48) as i16); // vpbroadcastw m3, [t0+msac.dif+6]
     let m4 = _mm256_broadcastsi128_si256(_mm_loadu_si128(rax.cast())); // vbroadcasti128 m4, [rax]
-    let mut t3d = (*t0).update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
+    let mut t3d = (*t0).allow_update_cdf as u32; // mov t3d, [t0+msac.update_cdf]
     let t4d = t2 as u32; // mov t4d, t2d
     t2 = !t2; // not t2
               // mov r5, rsp ; and r5, ~31 ; %define buf r5-32

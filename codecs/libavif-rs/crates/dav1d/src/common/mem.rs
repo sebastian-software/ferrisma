@@ -25,57 +25,37 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/mem.c.
+// Ported from upstream/dav1d/src/mem.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+use crate::platform::pthread_mutexattr_t;
+use crate::types::*;
+use libc::{free, malloc};
+
 use crate::platform::{
     pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_unlock,
 };
-extern "C" {
-    fn malloc(__size: size_t) -> *mut core::ffi::c_void;
-    fn free(_: *mut core::ffi::c_void);
-}
-pub type uintptr_t = usize;
-pub type size_t = usize;
-pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMemPool {
-    pub lock: pthread_mutex_t,
-    pub buf: *mut Dav1dMemPoolBuffer,
-    pub ref_cnt: core::ffi::c_int,
-    pub end: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMemPoolBuffer {
-    pub next: *mut Dav1dMemPoolBuffer,
-    pub size: size_t,
-}
-pub type pthread_mutexattr_t = crate::platform::pthread_mutexattr_t;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 #[inline]
 unsafe extern "C" fn dav1d_alloc_aligned_internal(
-    sz: size_t,
-    align: size_t,
+    sz: usize,
+    align: usize,
 ) -> *mut core::ffi::c_void {
-    if (align & align.wrapping_sub(1 as size_t) != 0) as core::ffi::c_int
-        as core::ffi::c_long != 0
-    {
+    if (align & align.wrapping_sub(1 as usize) != 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 29],
-                [core::ffi::c_char; 29],
-            >(*b"dav1d_alloc_aligned_internal\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
+                *b"dav1d_alloc_aligned_internal\0",
+            ))
+            .as_ptr(),
             b"mem.h\0" as *const u8 as *const core::ffi::c_char,
-            90 as core::ffi::c_int,
+            90,
             b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
     return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
+unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
     crate::platform::free_aligned(ptr);
 }
 #[cold]
@@ -85,33 +65,28 @@ unsafe extern "C" fn mem_pool_destroy(pool: *mut Dav1dMemPool) {
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_push")]
-pub unsafe extern "C" fn dav1d_mem_pool_push(
-    pool: *mut Dav1dMemPool,
-    ptr: *mut core::ffi::c_void,
-) {
+pub unsafe extern "C" fn dav1d_mem_pool_push(pool: *mut Dav1dMemPool, ptr: *mut core::ffi::c_void) {
     pthread_mutex_lock(&raw mut (*pool).lock);
-    let buf: *mut Dav1dMemPoolBuffer = (ptr as uintptr_t).wrapping_sub(64 as uintptr_t)
-        as *mut Dav1dMemPoolBuffer;
+    let buf: *mut Dav1dMemPoolBuffer =
+        (ptr as usize).wrapping_sub(64 as usize) as *mut Dav1dMemPoolBuffer;
     (*pool).ref_cnt -= 1;
-    let ref_cnt: core::ffi::c_int = (*pool).ref_cnt;
+    let ref_cnt: i32 = (*pool).ref_cnt;
     if (*pool).end == 0 {
         (*buf).next = (*pool).buf as *mut Dav1dMemPoolBuffer;
         (*pool).buf = buf;
         pthread_mutex_unlock(&raw mut (*pool).lock);
-        if !(ref_cnt > 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long
-            != 0
-        {
+        if !(ref_cnt > 0) as i32 as core::ffi::c_long != 0 {
             crate::platform::assertion(
-                (::core::mem::transmute::<
-                    [u8; 20],
-                    [core::ffi::c_char; 20],
-                >(*b"dav1d_mem_pool_push\0"))
-                    .as_ptr(),
+                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
+                    *b"dav1d_mem_pool_push\0",
+                ))
+                .as_ptr(),
                 b"mem.c\0" as *const u8 as *const core::ffi::c_char,
-                232 as core::ffi::c_int,
+                232,
                 b"ref_cnt > 0\0" as *const u8 as *const core::ffi::c_char,
             );
-        } else {};
+        } else {
+        };
     } else {
         pthread_mutex_unlock(&raw mut (*pool).lock);
         dav1d_free_aligned_internal(buf as *mut core::ffi::c_void);
@@ -124,12 +99,12 @@ pub unsafe extern "C" fn dav1d_mem_pool_push(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_pop")]
 pub unsafe extern "C" fn dav1d_mem_pool_pop(
     pool: *mut Dav1dMemPool,
-    size: size_t,
+    size: usize,
 ) -> *mut core::ffi::c_void {
     pthread_mutex_lock(&raw mut (*pool).lock);
     let mut buf: *mut Dav1dMemPoolBuffer = (*pool).buf;
     (*pool).ref_cnt += 1;
-    let mut current_block_14: u64;
+    let current_block_14: u64;
     if !buf.is_null() {
         (*pool).buf = (*buf).next as *mut Dav1dMemPoolBuffer;
         pthread_mutex_unlock(&raw mut (*pool).lock);
@@ -145,47 +120,42 @@ pub unsafe extern "C" fn dav1d_mem_pool_pop(
     }
     match current_block_14 {
         0 => {
-            buf = dav1d_alloc_aligned_internal(
-                size.wrapping_add(64 as size_t),
-                64 as size_t,
-            ) as *mut Dav1dMemPoolBuffer;
+            buf = dav1d_alloc_aligned_internal(size.wrapping_add(64 as usize), 64 as usize)
+                as *mut Dav1dMemPoolBuffer;
             if buf.is_null() {
                 pthread_mutex_lock(&raw mut (*pool).lock);
                 (*pool).ref_cnt -= 1;
-                let ref_cnt: core::ffi::c_int = (*pool).ref_cnt;
+                let ref_cnt: i32 = (*pool).ref_cnt;
                 pthread_mutex_unlock(&raw mut (*pool).lock);
                 if ref_cnt == 0 {
                     mem_pool_destroy(pool);
                 }
-                return NULL;
+                return core::ptr::null_mut::<core::ffi::c_void>();
             }
             (*buf).size = size;
         }
         _ => {}
     }
-    return (buf as uintptr_t).wrapping_add(64 as uintptr_t) as *mut core::ffi::c_void;
+    return (buf as usize).wrapping_add(64 as usize) as *mut core::ffi::c_void;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_init")]
 #[cold]
-pub unsafe extern "C" fn dav1d_mem_pool_init(
-    ppool: *mut *mut Dav1dMemPool,
-) -> core::ffi::c_int {
-    let pool: *mut Dav1dMemPool = malloc(
-        ::core::mem::size_of::<Dav1dMemPool>() as size_t,
-    ) as *mut Dav1dMemPool;
+pub unsafe extern "C" fn dav1d_mem_pool_init(ppool: *mut *mut Dav1dMemPool) -> i32 {
+    let pool: *mut Dav1dMemPool =
+        malloc(::core::mem::size_of::<Dav1dMemPool>() as usize) as *mut Dav1dMemPool;
     if !pool.is_null() {
         if pthread_mutex_init(&raw mut (*pool).lock, 0 as *const pthread_mutexattr_t) == 0 {
             (*pool).buf = 0 as *mut Dav1dMemPoolBuffer;
-            (*pool).ref_cnt = 1 as core::ffi::c_int;
-            (*pool).end = 0 as core::ffi::c_int;
+            (*pool).ref_cnt = 1;
+            (*pool).end = 0;
             *ppool = pool;
-            return 0 as core::ffi::c_int;
+            return 0;
         }
         free(pool as *mut core::ffi::c_void);
     }
     *ppool = 0 as *mut Dav1dMemPool;
-    return -(12 as core::ffi::c_int);
+    return -12;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_mem_pool_end")]
@@ -195,9 +165,9 @@ pub unsafe extern "C" fn dav1d_mem_pool_end(pool: *mut Dav1dMemPool) {
         pthread_mutex_lock(&raw mut (*pool).lock);
         let mut buf: *mut Dav1dMemPoolBuffer = (*pool).buf;
         (*pool).ref_cnt -= 1;
-        let ref_cnt: core::ffi::c_int = (*pool).ref_cnt;
+        let ref_cnt: i32 = (*pool).ref_cnt;
         (*pool).buf = 0 as *mut Dav1dMemPoolBuffer;
-        (*pool).end = 1 as core::ffi::c_int;
+        (*pool).end = 1;
         pthread_mutex_unlock(&raw mut (*pool).lock);
         while !buf.is_null() {
             let ptr: *mut core::ffi::c_void = buf as *mut core::ffi::c_void;

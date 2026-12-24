@@ -1,6 +1,6 @@
 # libavif-dav1d
 
-Mechanical portable translation of dav1d 1.5.4, commit
+Rust port of the portable dav1d 1.5.4 decoder, commit
 `54706fc6bc0cdecab7e9593974a4039cc038fca7`. The complete immutable source,
 including the original tests, is under `upstream/dav1d`. The original checkasm
 framework and the decoder corpus are fetched into `build/deps`
@@ -20,7 +20,9 @@ directly as one portable owned Rust tree across Debug and Release profiles
 gated on `debug_assertions`, architecture-specific SIMD dispatch and filter
 intra tap layouts on `target_arch`, and OS runtime hooks (`stderr`, `stdout`,
 `errno`, processor count, thread naming, glibc stack headroom, and one-time
-init) live in `src/platform.rs`. ADRs 0025 to 0034 and 0059 to 0062 document
+init) live in `src/platform.rs`. The units share the C-ABI types in
+`src/types.rs`; types that depend on the pixel size are in `src/b8/types.rs` and
+`src/b16/types.rs`. Do not redeclare them in a unit. ADRs 0025 to 0034 and 0059 to 0062 document
 the original translation provenance, mechanical corrections, and test bridges.
 
 ## Alignment
@@ -76,5 +78,5 @@ the C kernels.
 
 Open work for this crate (the remaining SIMD kernels, safe wrappers, broader
 sanitizer coverage) is tracked in the GitHub issues.
-Registry publication is disabled. The BSD-2-Clause license and original authors
-are preserved in `LICENSES/` and indexed by `NOTICE.md`.
+The BSD-2-Clause license and original authors are preserved in `LICENSES/` and
+indexed by `NOTICE.md`.

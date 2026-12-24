@@ -205,7 +205,8 @@ build/dav1d-tools/bin/meson test -C build/dav1d-reference-release --no-rebuild -
 ```
 
 The owned dav1d units live in one portable Rust tree (`crates/dav1d/src/`)
-shared across Debug and Release profiles (ADR 0059, issue #627). The candidate
+shared across Debug and Release profiles (ADR 0059, issue #627). They take
+their C-ABI types from `types.rs`, `b8/types.rs`, and `b16/types.rs`. The candidate
 consumers keep the exact original Meson test definitions with only the
 executable location replaced. Run the root build with its default features
 before `python3 tools/check_dav1d_linkage.py --root-library` if the shared Cargo

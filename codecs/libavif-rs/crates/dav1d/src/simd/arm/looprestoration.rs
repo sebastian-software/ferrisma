@@ -31,11 +31,14 @@
 //! `sgr_finish_mix_neon`, so that they are zeroed once per call instead of
 //! once per pair of rows. All buffers are reached through raw pointers
 //! only.
-use core::ffi::{c_int, c_uint, c_void};
+use core::ffi::{c_int, c_uint};
 use core::ptr::{null, null_mut};
 
 use super::super::arm64::looprestoration_common::{dav1d_sgr_box3_vert_neon, dav1d_sgr_box5_vert_neon};
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
+pub use crate::b16::types::Dav1dLoopRestorationDSPContext as Dav1dLoopRestorationDSPContext16;
+pub use crate::b8::types::Dav1dLoopRestorationDSPContext;
+pub use crate::types::LooprestorationParams;
 
 // `enum LrEdgeFlags` (src/looprestoration.h).
 #[allow(dead_code)]
@@ -44,55 +47,6 @@ const LR_HAVE_LEFT: c_uint = 1 << 0;
 const LR_HAVE_RIGHT: c_uint = 1 << 1;
 const LR_HAVE_TOP: c_uint = 1 << 2;
 const LR_HAVE_BOTTOM: c_uint = 1 << 3;
-
-/// The `sgr` member of `LooprestorationParams`.
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SgrParams {
-    pub s0: u32,
-    pub s1: u32,
-    pub w0: i16,
-    pub w1: i16,
-}
-
-/// `LooprestorationParams` (src/looprestoration.h).
-#[derive(Copy, Clone)]
-#[repr(C, align(16))]
-pub union LooprestorationParams {
-    pub filter: [[i16; 8]; 2],
-    pub sgr: SgrParams,
-}
-
-/// `looprestorationfilter_fn` (src/looprestoration.h) at 8 bpc.
-pub type LrFilterFn =
-    unsafe extern "C" fn(*mut u8, isize, *const [u8; 4], *const u8, c_int, c_int, *const LooprestorationParams, c_uint);
-
-/// `Dav1dLoopRestorationDSPContext` (src/looprestoration.h) at 8 bpc.
-#[repr(C)]
-pub struct Dav1dLoopRestorationDSPContext {
-    pub wiener: [Option<LrFilterFn>; 2],
-    pub sgr: [Option<LrFilterFn>; 3],
-}
-
-/// `looprestorationfilter_fn` at 16 bpc (with `bitdepth_max`).
-pub type LrFilterFn16 = unsafe extern "C" fn(
-    *mut u16,
-    isize,
-    *const [u16; 4],
-    *const u16,
-    c_int,
-    c_int,
-    *const LooprestorationParams,
-    c_uint,
-    c_int,
-);
-
-/// `Dav1dLoopRestorationDSPContext` at 16 bpc.
-#[repr(C)]
-pub struct Dav1dLoopRestorationDSPContext16 {
-    pub wiener: [Option<LrFilterFn16>; 2],
-    pub sgr: [Option<LrFilterFn16>; 3],
-}
 
 /// `ALIGN_STK_16`
 #[repr(C, align(16))]
@@ -1240,94 +1194,39 @@ mod bpc16 {
 /// where the original calls `loop_restoration_dsp_init_arm(c, bpc)`.
 ///
 /// # Safety
-/// `c` points to the translated `Dav1dLoopRestorationDSPContext` being
-/// initialized (same layout, checked by a test), not otherwise accessed
+/// `c` points to the `Dav1dLoopRestorationDSPContext` being initialized, not otherwise accessed
 /// during the call.
-pub unsafe fn loop_restoration_dsp_init_arm_8bpc(c: *mut c_void, bpc: c_int) {
-    bpc8::loop_restoration_dsp_init_arm(&mut *(c as *mut Dav1dLoopRestorationDSPContext), bpc)
+pub unsafe fn loop_restoration_dsp_init_arm_8bpc(c: *mut Dav1dLoopRestorationDSPContext, bpc: c_int) {
+    bpc8::loop_restoration_dsp_init_arm(&mut *c, bpc)
 }
 
 /// Called at the end of the translated `dav1d_loop_restoration_dsp_init_16bpc`.
 ///
 /// # Safety
 /// As for `loop_restoration_dsp_init_arm_8bpc`.
-pub unsafe fn loop_restoration_dsp_init_arm_16bpc(c: *mut c_void, bpc: c_int) {
-    bpc16::loop_restoration_dsp_init_arm(&mut *(c as *mut Dav1dLoopRestorationDSPContext16), bpc)
+pub unsafe fn loop_restoration_dsp_init_arm_16bpc(c: *mut Dav1dLoopRestorationDSPContext16, bpc: c_int) {
+    bpc16::loop_restoration_dsp_init_arm(&mut *c, bpc)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn context_and_parameter_layouts_match_the_translation() {
-        use crate::b8::looprestoration_tmpl::{
-            Dav1dLoopRestorationDSPContext as Translated, LooprestorationParams as TranslatedParams,
-        };
-        use core::mem::{align_of, offset_of, size_of};
-        assert_eq!(size_of::<Translated>(), size_of::<Dav1dLoopRestorationDSPContext>());
-        assert_eq!(
-            offset_of!(Translated, wiener),
-            offset_of!(Dav1dLoopRestorationDSPContext, wiener)
-        );
-        assert_eq!(
-            offset_of!(Translated, sgr),
-            offset_of!(Dav1dLoopRestorationDSPContext, sgr)
-        );
-        assert_eq!(size_of::<Dav1dLoopRestorationDSPContext>(), 5 * size_of::<usize>());
-        use crate::b16::looprestoration_tmpl::{
-            Dav1dLoopRestorationDSPContext as Translated16, LooprestorationParams as TranslatedParams16,
-        };
-        assert_eq!(size_of::<Translated16>(), size_of::<Dav1dLoopRestorationDSPContext16>());
-        assert_eq!(
-            offset_of!(Translated16, wiener),
-            offset_of!(Dav1dLoopRestorationDSPContext16, wiener)
-        );
-        assert_eq!(
-            offset_of!(Translated16, sgr),
-            offset_of!(Dav1dLoopRestorationDSPContext16, sgr)
-        );
-        // `LooprestorationParams`: `filter[2][8]` aligned to 16, and the `sgr` member over its start.
-        assert_eq!(size_of::<TranslatedParams>(), size_of::<LooprestorationParams>());
-        assert_eq!(align_of::<TranslatedParams>(), align_of::<LooprestorationParams>());
-        assert_eq!(size_of::<TranslatedParams16>(), size_of::<LooprestorationParams>());
-        assert_eq!(align_of::<TranslatedParams16>(), align_of::<LooprestorationParams>());
-        assert_eq!(
-            (size_of::<LooprestorationParams>(), align_of::<LooprestorationParams>()),
-            (32, 16)
-        );
-        let translated = TranslatedParams {
-            filter: [[1, 2, 3, 4, 5, 6, 7, 8], [9, 10, 11, 12, 13, 14, 15, 16]],
-        };
-        // SAFETY: both unions are plain integers of the same size and alignment.
-        let owned: LooprestorationParams = unsafe { core::mem::transmute(translated) };
-        // SAFETY: every member is plain integers.
-        unsafe {
-            assert_eq!(owned.filter, translated.filter);
-            assert_eq!(owned.sgr.s0, translated.sgr.s0);
-            assert_eq!(owned.sgr.s1, translated.sgr.s1);
-            assert_eq!(owned.sgr.w0, translated.sgr.w0);
-            assert_eq!(owned.sgr.w1, translated.sgr.w1);
-            assert_eq!((owned.sgr.w0, owned.sgr.w1), (5, 6));
-        }
-    }
-
     /// With NEON allowed every slot `loop_restoration_dsp_init_arm` assigns
     /// holds a rebuilt kernel or wrapper, and with
     /// `dav1d_set_cpu_flags_mask(0)` none does.
     #[test]
     fn neon_selects_the_rebuilt_kernels_and_mask_zero_keeps_c() {
-        use crate::b8::looprestoration_tmpl::{
-            dav1d_loop_restoration_dsp_init_8bpc, Dav1dLoopRestorationDSPContext as Translated,
-        };
+        use crate::b8::looprestoration_tmpl::dav1d_loop_restoration_dsp_init_8bpc;
+        use crate::b8::types::Dav1dLoopRestorationDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         use crate::simd::arm64::looprestoration as kernels;
         let rebuilt = [
-            kernels::dav1d_wiener_filter7_8bpc_neon as LrFilterFn as usize,
-            kernels::dav1d_wiener_filter5_8bpc_neon as LrFilterFn as usize,
-            bpc8::sgr_filter_5x5_neon as LrFilterFn as usize,
-            bpc8::sgr_filter_3x3_neon as LrFilterFn as usize,
-            bpc8::sgr_filter_mix_neon as LrFilterFn as usize,
+            kernels::dav1d_wiener_filter7_8bpc_neon as *const () as usize,
+            kernels::dav1d_wiener_filter5_8bpc_neon as *const () as usize,
+            bpc8::sgr_filter_5x5_neon as *const () as usize,
+            bpc8::sgr_filter_3x3_neon as *const () as usize,
+            bpc8::sgr_filter_mix_neon as *const () as usize,
         ];
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()
@@ -1359,17 +1258,16 @@ mod tests {
     /// self-guided slots at 10 bit only (`BITDEPTH == 8 || bpc == 10`).
     #[test]
     fn neon_selects_the_rebuilt_16bpc_kernels_and_mask_zero_keeps_c() {
-        use crate::b16::looprestoration_tmpl::{
-            dav1d_loop_restoration_dsp_init_16bpc, Dav1dLoopRestorationDSPContext as Translated,
-        };
+        use crate::b16::looprestoration_tmpl::dav1d_loop_restoration_dsp_init_16bpc;
+        use crate::b16::types::Dav1dLoopRestorationDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         use crate::simd::arm64::looprestoration16 as kernels;
         let rebuilt = [
-            kernels::dav1d_wiener_filter7_16bpc_neon as LrFilterFn16 as usize,
-            kernels::dav1d_wiener_filter5_16bpc_neon as LrFilterFn16 as usize,
-            bpc16::sgr_filter_5x5_neon as LrFilterFn16 as usize,
-            bpc16::sgr_filter_3x3_neon as LrFilterFn16 as usize,
-            bpc16::sgr_filter_mix_neon as LrFilterFn16 as usize,
+            kernels::dav1d_wiener_filter7_16bpc_neon as *const () as usize,
+            kernels::dav1d_wiener_filter5_16bpc_neon as *const () as usize,
+            bpc16::sgr_filter_5x5_neon as *const () as usize,
+            bpc16::sgr_filter_3x3_neon as *const () as usize,
+            bpc16::sgr_filter_mix_neon as *const () as usize,
         ];
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()

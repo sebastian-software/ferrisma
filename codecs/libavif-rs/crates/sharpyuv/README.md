@@ -42,7 +42,7 @@ differential tests are new.
 Supported validation targets are macOS ARM64 and Linux x86-64. Other targets,
 SIMD implementations, safe API design, and optimization remain separate work.
 Build with `cargo build -p ferrisma-libavif-sharpyuv --locked --release`; the root package
-still has its own narrower target support. Registry publication is disabled.
+still has its own narrower target support.
 
 The BSD-3-Clause license, original authors, and separate patent grant are
 preserved verbatim in `LICENSES/` and indexed by `NOTICE.md`.

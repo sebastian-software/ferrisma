@@ -52,17 +52,7 @@
 use core::arch::aarch64::*;
 use core::ffi::{c_int, c_uint};
 
-/// `MsacContext` (src/msac.h) as the assembly sees it on AArch64: `BUF_POS`
-/// 0, `BUF_END` 8, `DIF` 16, `RNG` 24, `CNT` 28, `ALLOW_UPDATE_CDF` 32.
-#[repr(C)]
-pub struct MsacContext {
-    pub buf_pos: *const u8,
-    pub buf_end: *const u8,
-    pub dif: usize,
-    pub rng: c_uint,
-    pub cnt: c_int,
-    pub allow_update_cdf: c_int,
-}
+pub use crate::types::MsacContext;
 
 /// `coeffs`: `EC_MIN_PROB * (15 - i)`, 16 zeros, then `masks8`.
 static COEFFS: [u16; 40] = [

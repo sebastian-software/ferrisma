@@ -113,7 +113,7 @@ the libavif encoder adapter can link together. Engine all-feature checks select
 `avif-read` and `avif-write`. No codec has a Cargo configuration of its own: its
 gate builds with the code generation the engine ships. Run JXL's
 reference-sensitive checks through its script or from its directory. Rust artifacts live in the root `target/`; C/C++ reference outputs
-stay local to each codec. The libaom, dav1d, and SharpYUV crates of the AVIF port are
+stay local to each codec. The libaom and SharpYUV crates of the AVIF port and dav1d's rebuilt SIMD kernels are
 excluded from rustfmt until their units are rewritten. The shared SharpYUV core supplies
 one safe production conversion loop to WebP and AVIF through their distinct
 adapters ([ADR-0033](adr/0033-shared-sharpyuv-conversion-core.md)). The

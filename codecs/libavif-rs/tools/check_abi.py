@@ -9,7 +9,8 @@ C11 unnamed anonymous members (`c2rust_unnamed*`), file-scope static anonymous
 records, and `c2rust-bitfields` bitfield structs (verifying total size,
 alignment, non-bitfield field offsets, bit ranges, and C-vs-Rust write/read
 byte roundtrips). A shared record is probed in every C unit that defines it, and
-at least one unit must define it.
+at least one unit must define it. A record whose fields cannot be matched with C
+fails the check.
 
 Toolchain baseline of the recorded libavif runs: libavif 1.4.2
 (9b07a9d7a874b159bb4e14b80a6f08bb469d06f7) on macOS Apple silicon
@@ -159,6 +160,9 @@ def main():
     missing = sorted({record.name for record in shared} - probed_shared)
     if missing:
         raise SystemExit(f"No C unit defines these records of {TYPES}: {', '.join(missing)}")
+    # A skipped record has no field offsets checked, so it does not count as probed.
+    if skipped:
+        raise SystemExit("Records without a complete layout check:\n" + "\n".join(skipped))
     rust_fns.append("fn main() { " + " ".join(f"{name}();" for name in probe_fn_names) + " }")
     probe = work / "probe.rs"
     probe.write_text("\n".join(rust_fns) + "\n")
@@ -191,13 +195,11 @@ def main():
         "bitfield_records": bitfield_records,
         "bitfield_checks": bitfield_checks,
         "checks": len(expected),
-        "skipped": skipped,
     }
     (work / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"ABI layouts match: {checked_records} record instances "
           f"({anonymous_records} anonymous, {bitfield_records} bitfield), "
           f"{len(expected)} size/alignment/field-offset/bitfield checks")
-    print(f"Explicitly excluded anonymous/bitfield records: {len(skipped)} (see {work / 'summary.json'})")
 
 
 if __name__ == "__main__":

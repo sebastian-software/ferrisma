@@ -29,7 +29,6 @@
 
 use crate::intra_neighbors::{prepare, Block, Plane};
 pub use crate::intra_neighbors::{EdgeFlags, IntraPredMode};
-use core::ffi::c_int;
 
 /// Writes the neighbors that the predictor of the coded `mode` reads around
 /// `topleft_out` and returns this predictor. `angle` is the coded angle delta
@@ -57,21 +56,21 @@ use core::ffi::c_int;
     export_name = "ferrisma_dav1d_prepare_intra_edges_8bpc"
 )]
 pub unsafe extern "C" fn dav1d_prepare_intra_edges_8bpc(
-    x: c_int,
-    have_left: c_int,
-    y: c_int,
-    have_top: c_int,
-    w: c_int,
-    h: c_int,
+    x: i32,
+    have_left: i32,
+    y: i32,
+    have_top: i32,
+    w: i32,
+    h: i32,
     edge_flags: EdgeFlags,
     dst: *const u8,
     stride: isize,
     prefilter_toplevel_sb_edge: *const u8,
     mode: IntraPredMode,
-    angle: *mut c_int,
-    tw: c_int,
-    th: c_int,
-    filter_edge: c_int,
+    angle: *mut i32,
+    tw: i32,
+    th: i32,
+    filter_edge: i32,
     topleft_out: *mut u8,
 ) -> IntraPredMode {
     let block = Block {

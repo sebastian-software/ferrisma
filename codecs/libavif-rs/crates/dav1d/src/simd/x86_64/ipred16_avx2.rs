@@ -88,7 +88,7 @@
 #![allow(clippy::all, non_snake_case, non_upper_case_globals)]
 
 use core::arch::x86_64::*;
-use core::ffi::{c_int, c_uint};
+use core::ffi::c_int;
 
 // ---- registers, memory operands, read-only data ----
 

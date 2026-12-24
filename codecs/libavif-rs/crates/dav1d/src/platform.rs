@@ -11,9 +11,6 @@ extern "C" {}
 // Zero-length fields with these types retain C member alignment without
 // changing the member's value, indexing, or size.
 #[derive(Copy, Clone)]
-#[repr(align(2))]
-pub struct Align2;
-#[derive(Copy, Clone)]
 #[repr(align(4))]
 pub struct Align4;
 #[derive(Copy, Clone)]
@@ -32,8 +29,6 @@ pub struct Align64;
 // The single field stays at offset zero. These storage wrappers preserve
 // explicit alignment on original C local and static objects; all generated
 // value operations continue to address the field itself.
-#[repr(C, align(2))]
-pub struct Aligned2<T>(pub T);
 #[repr(C, align(4))]
 pub struct Aligned4<T>(pub T);
 #[repr(C, align(8))]
@@ -83,10 +78,7 @@ pub(crate) unsafe fn assertion(
     }
     #[cfg(all(
         debug_assertions,
-        not(any(
-            target_os = "macos",
-            all(target_os = "linux", target_env = "gnu")
-        ))
+        not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))
     ))]
     {
         // SAFETY: callers supply static NUL-terminated strings.
@@ -725,8 +717,13 @@ pub(crate) trait AtomicWord: Copy {
     unsafe fn fetch_add(p: *mut Self, value: Self, order: Ordering) -> Self;
     unsafe fn fetch_sub(p: *mut Self, value: Self, order: Ordering) -> Self;
     unsafe fn fetch_or(p: *mut Self, value: Self, order: Ordering) -> Self;
-    unsafe fn compare_exchange(p: *mut Self, current: Self, new: Self,
-                               success: Ordering, failure: Ordering) -> (Self, bool);
+    unsafe fn compare_exchange(
+        p: *mut Self,
+        current: Self,
+        new: Self,
+        success: Ordering,
+        failure: Ordering,
+    ) -> (Self, bool);
 }
 
 macro_rules! atomic_word {
@@ -757,8 +754,13 @@ macro_rules! atomic_word {
                 <$atomic>::from_ptr(p).fetch_or(value, order)
             }
             #[inline(always)]
-            unsafe fn compare_exchange(p: *mut Self, current: Self, new: Self,
-                                       success: Ordering, failure: Ordering) -> (Self, bool) {
+            unsafe fn compare_exchange(
+                p: *mut Self,
+                current: Self,
+                new: Self,
+                success: Ordering,
+                failure: Ordering,
+            ) -> (Self, bool) {
                 // The intrinsic is the strong exchange and returns the
                 // previous value with the success flag.
                 match <$atomic>::from_ptr(p).compare_exchange(current, new, success, failure) {
@@ -797,8 +799,11 @@ atomic_helpers!(atomic_load_seqcst SeqCst, atomic_load_relaxed Relaxed,
                 atomic_or_seqcst fetch_or SeqCst);
 
 #[inline(always)]
-pub(crate) unsafe fn atomic_cxchg_seqcst_seqcst<T: AtomicWord>(p: *mut T, current: T, new: T)
-                                                              -> (T, bool) {
+pub(crate) unsafe fn atomic_cxchg_seqcst_seqcst<T: AtomicWord>(
+    p: *mut T,
+    current: T,
+    new: T,
+) -> (T, bool) {
     T::compare_exchange(p, current, new, SeqCst, SeqCst)
 }
 
@@ -877,8 +882,14 @@ mod tests {
         unsafe {
             let mut shared: Shared = core::mem::zeroed();
             let shared_ptr: *mut Shared = &raw mut shared;
-            assert_eq!(pthread_mutex_init(&raw mut (*shared_ptr).lock, core::ptr::null()), 0);
-            assert_eq!(pthread_cond_init(&raw mut (*shared_ptr).cond, core::ptr::null()), 0);
+            assert_eq!(
+                pthread_mutex_init(&raw mut (*shared_ptr).lock, core::ptr::null()),
+                0
+            );
+            assert_eq!(
+                pthread_cond_init(&raw mut (*shared_ptr).cond, core::ptr::null()),
+                0
+            );
 
             let mut attr: pthread_attr_t = core::mem::zeroed();
             assert_eq!(pthread_attr_init(&raw mut attr), 0);
@@ -915,7 +926,10 @@ mod tests {
         }
     }
 
-    fn decode_fixture_planes(n_threads: c_int, max_frame_delay: c_int) -> (c_int, c_int, c_int, Vec<u8>) {
+    fn decode_fixture_planes(
+        n_threads: c_int,
+        max_frame_delay: c_int,
+    ) -> (c_int, c_int, c_int, Vec<u8>) {
         // SAFETY: exercises the full dav1d C ABI lifecycle (settings, open,
         // data_create, send_data, get_picture, picture_unref, close) on a pinned
         // AV1 OBU fixture so worker dispatch, aligned allocation, intra prediction,

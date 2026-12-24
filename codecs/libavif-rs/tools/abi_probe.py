@@ -220,12 +220,15 @@ def parse_rust_records(text, ignore_field_prefixes=()):
 
 
 def parse_rust_statics(text):
-    """Map anonymous record names referenced by file-scope statics to (var_name, wrapper_ops)."""
+    """Map the type names of file-scope statics to (var_name, wrapper_ops).
+
+    `resolve_records` uses these only for records whose name C does not know.
+    """
     refs = {}
     for match in re.finditer(r"^(?:pub\s+)?static(?:\s+mut)?\s+(\w+):\s*([^=\n]+?)\s*=", text, re.M):
         var_name, rust_ty = match.group(1), match.group(2).strip()
         target, ops = unwrap_rust_type(rust_ty)
-        if target and target.startswith("C2RustUnnamed") and target not in refs:
+        if target and target not in refs:
             refs[target] = (var_name, ops)
     return refs
 

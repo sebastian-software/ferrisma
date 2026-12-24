@@ -25,114 +25,86 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/getbits.c.
+// Ported from upstream/dav1d/src/getbits.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-}
-pub type int64_t = i64;
-pub type uint8_t = u8;
-pub type uint64_t = u64;
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GetBits {
-    pub state: uint64_t,
-    pub bits_left: core::ffi::c_int,
-    pub error: core::ffi::c_int,
-    pub ptr: *const uint8_t,
-    pub ptr_start: *const uint8_t,
-    pub ptr_end: *const uint8_t,
-}
-pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
+
+use crate::types::*;
+
 #[inline]
-unsafe extern "C" fn clz(mask: core::ffi::c_uint) -> core::ffi::c_int {
+unsafe extern "C" fn clz(mask: u32) -> i32 {
     return mask.leading_zeros() as i32;
 }
 #[inline]
-unsafe extern "C" fn ulog2(v: core::ffi::c_uint) -> core::ffi::c_int {
-    return 31 as core::ffi::c_int ^ clz(v);
+unsafe extern "C" fn ulog2(v: u32) -> i32 {
+    return 31 ^ clz(v);
 }
 #[inline]
-unsafe extern "C" fn inv_recenter(
-    r: core::ffi::c_uint,
-    v: core::ffi::c_uint,
-) -> core::ffi::c_uint {
-    if v > r << 1 as core::ffi::c_int {
-        return v
-    } else if v & 1 as core::ffi::c_uint == 0 as core::ffi::c_uint {
-        return (v >> 1 as core::ffi::c_int).wrapping_add(r)
+unsafe extern "C" fn inv_recenter(r: u32, v: u32) -> u32 {
+    if v > r << 1 {
+        return v;
+    } else if v & 1 as u32 == 0 as u32 {
+        return (v >> 1 as i32).wrapping_add(r);
     } else {
-        return r
-            .wrapping_sub(
-                v.wrapping_add(1 as core::ffi::c_uint) >> 1 as core::ffi::c_int,
-            )
+        return r.wrapping_sub(v.wrapping_add(1 as u32) >> 1);
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_get_bits")]
-pub unsafe extern "C" fn dav1d_init_get_bits(
-    c: *mut GetBits,
-    data: *const uint8_t,
-    sz: size_t,
-) {
-    if (sz == 0) as core::ffi::c_int as core::ffi::c_long != 0 {
+pub unsafe extern "C" fn dav1d_init_get_bits(c: *mut GetBits, data: *const u8, sz: usize) {
+    if (sz == 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 20],
-                [core::ffi::c_char; 20],
-            >(*b"dav1d_init_get_bits\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
+                *b"dav1d_init_get_bits\0",
+            ))
+            .as_ptr(),
             b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            39 as core::ffi::c_int,
+            39,
             b"sz\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
     (*c).ptr_start = data;
     (*c).ptr = (*c).ptr_start;
-    (*c).ptr_end = &*((*c).ptr_start).offset(sz as isize) as *const uint8_t;
-    (*c).state = 0 as uint64_t;
-    (*c).bits_left = 0 as core::ffi::c_int;
-    (*c).error = 0 as core::ffi::c_int;
+    (*c).ptr_end = &*((*c).ptr_start).offset(sz as isize) as *const u8;
+    (*c).state = 0 as u64;
+    (*c).bits_left = 0;
+    (*c).error = 0;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_bit")]
-pub unsafe extern "C" fn dav1d_get_bit(c: *mut GetBits) -> core::ffi::c_uint {
+pub unsafe extern "C" fn dav1d_get_bit(c: *mut GetBits) -> u32 {
     if (*c).bits_left == 0 {
         if (*c).ptr >= (*c).ptr_end {
-            (*c).error = 1 as core::ffi::c_int;
+            (*c).error = 1;
         } else {
             let fresh0 = (*c).ptr;
             (*c).ptr = ((*c).ptr).offset(1);
-            let state: core::ffi::c_uint = *fresh0 as core::ffi::c_uint;
-            (*c).bits_left = 7 as core::ffi::c_int;
-            (*c).state = (state as uint64_t) << 57 as core::ffi::c_int;
-            return state >> 7 as core::ffi::c_int;
+            let state: u32 = *fresh0 as u32;
+            (*c).bits_left = 7;
+            (*c).state = (state as u64) << 57;
+            return state >> 7;
         }
     }
-    let state_0: uint64_t = (*c).state;
+    let state_0: u64 = (*c).state;
     (*c).bits_left -= 1;
-    (*c).state = state_0 << 1 as core::ffi::c_int;
-    return (state_0 >> 63 as core::ffi::c_int) as core::ffi::c_uint;
+    (*c).state = state_0 << 1;
+    return (state_0 >> 63) as u32;
 }
 #[inline]
-unsafe extern "C" fn refill(c: *mut GetBits, n: core::ffi::c_int) {
-    if !((*c).bits_left >= 0 as core::ffi::c_int
-        && (*c).bits_left < 32 as core::ffi::c_int) as core::ffi::c_int
-        as core::ffi::c_long != 0
-    {
+unsafe extern "C" fn refill(c: *mut GetBits, n: i32) {
+    if !((*c).bits_left >= 0 && (*c).bits_left < 32) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 7], [core::ffi::c_char; 7]>(*b"refill\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 7], [core::ffi::c_char; 7]>(*b"refill\0")).as_ptr(),
             b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            66 as core::ffi::c_int,
-            b"c->bits_left >= 0 && c->bits_left < 32\0" as *const u8
-                as *const core::ffi::c_char,
+            66,
+            b"c->bits_left >= 0 && c->bits_left < 32\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    let mut state: core::ffi::c_uint = 0 as core::ffi::c_uint;
+    } else {
+    };
+    let mut state: u32 = 0 as u32;
     loop {
         if (*c).ptr >= (*c).ptr_end {
-            (*c).error = 1 as core::ffi::c_int;
+            (*c).error = 1;
             if state != 0 {
                 break;
             }
@@ -140,190 +112,152 @@ unsafe extern "C" fn refill(c: *mut GetBits, n: core::ffi::c_int) {
         } else {
             let fresh1 = (*c).ptr;
             (*c).ptr = ((*c).ptr).offset(1);
-            state = state << 8 as core::ffi::c_int | *fresh1 as core::ffi::c_uint;
-            (*c).bits_left += 8 as core::ffi::c_int;
+            state = state << 8 | *fresh1 as u32;
+            (*c).bits_left += 8;
             if !(n > (*c).bits_left) {
                 break;
             }
         }
     }
-    (*c).state |= (state as uint64_t) << 64 as core::ffi::c_int - (*c).bits_left;
+    (*c).state |= (state as u64) << 64 - (*c).bits_left;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_bits")]
-pub unsafe extern "C" fn dav1d_get_bits(
-    c: *mut GetBits,
-    n: core::ffi::c_int,
-) -> core::ffi::c_uint {
-    if !(n > 0 as core::ffi::c_int && n <= 32 as core::ffi::c_int) as core::ffi::c_int
-        as core::ffi::c_long != 0
-    {
+pub unsafe extern "C" fn dav1d_get_bits(c: *mut GetBits, n: i32) -> u32 {
+    if !(n > 0 && n <= 32) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 15],
-                [core::ffi::c_char; 15],
-            >(*b"dav1d_get_bits\0"))
+            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"dav1d_get_bits\0"))
                 .as_ptr(),
             b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            92 as core::ffi::c_int,
+            92,
             b"n > 0 && n <= 32\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    if n as core::ffi::c_uint > (*c).bits_left as core::ffi::c_uint {
+    } else {
+    };
+    if n as u32 > (*c).bits_left as u32 {
         refill(c, n);
     }
-    let state: uint64_t = (*c).state;
+    let state: u64 = (*c).state;
     (*c).bits_left -= n;
     (*c).state = state << n;
-    return (state >> 64 as core::ffi::c_int - n) as core::ffi::c_uint;
+    return (state >> 64 - n) as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_sbits")]
-pub unsafe extern "C" fn dav1d_get_sbits(
-    c: *mut GetBits,
-    n: core::ffi::c_int,
-) -> core::ffi::c_int {
-    if !(n > 0 as core::ffi::c_int && n <= 32 as core::ffi::c_int) as core::ffi::c_int
-        as core::ffi::c_long != 0
-    {
+pub unsafe extern "C" fn dav1d_get_sbits(c: *mut GetBits, n: i32) -> i32 {
+    if !(n > 0 && n <= 32) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 16],
-                [core::ffi::c_char; 16],
-            >(*b"dav1d_get_sbits\0"))
+            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"dav1d_get_sbits\0"))
                 .as_ptr(),
             b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            93 as core::ffi::c_int,
+            93,
             b"n > 0 && n <= 32\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    if n as core::ffi::c_uint > (*c).bits_left as core::ffi::c_uint {
+    } else {
+    };
+    if n as u32 > (*c).bits_left as u32 {
         refill(c, n);
     }
-    let state: uint64_t = (*c).state;
+    let state: u64 = (*c).state;
     (*c).bits_left -= n;
     (*c).state = state << n;
-    return (state as int64_t >> 64 as core::ffi::c_int - n) as core::ffi::c_int;
+    return (state as i64 >> 64 - n) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_uleb128")]
-pub unsafe extern "C" fn dav1d_get_uleb128(c: *mut GetBits) -> core::ffi::c_uint {
-    let mut val: uint64_t = 0 as uint64_t;
-    let mut i: core::ffi::c_uint = 0 as core::ffi::c_uint;
-    let mut more: core::ffi::c_uint = 0;
+pub unsafe extern "C" fn dav1d_get_uleb128(c: *mut GetBits) -> u32 {
+    let mut val: u64 = 0 as u64;
+    let mut i: u32 = 0 as u32;
+    let mut more: u32 = 0;
     loop {
-        let v: core::ffi::c_int = dav1d_get_bits(c, 8 as core::ffi::c_int)
-            as core::ffi::c_int;
-        more = (v & 0x80 as core::ffi::c_int) as core::ffi::c_uint;
-        val |= ((v & 0x7f as core::ffi::c_int) as uint64_t) << i;
-        i = i.wrapping_add(7 as core::ffi::c_uint);
-        if !(more != 0 && i < 56 as core::ffi::c_uint) {
+        let v: i32 = dav1d_get_bits(c, 8) as i32;
+        more = (v & 0x80) as u32;
+        val |= ((v & 0x7f) as u64) << i;
+        i = i.wrapping_add(7 as u32);
+        if !(more != 0 && i < 56 as u32) {
             break;
         }
     }
-    if val > UINT32_MAX as uint64_t || more != 0 {
-        (*c).error = 1 as core::ffi::c_int;
-        return 0 as core::ffi::c_uint;
+    if val > u32::MAX as u64 || more != 0 {
+        (*c).error = 1;
+        return 0 as u32;
     }
-    return val as core::ffi::c_uint;
+    return val as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_uniform")]
-pub unsafe extern "C" fn dav1d_get_uniform(
-    c: *mut GetBits,
-    max: core::ffi::c_uint,
-) -> core::ffi::c_uint {
-    if !(max > 1 as core::ffi::c_uint) as core::ffi::c_int as core::ffi::c_long != 0 {
+pub unsafe extern "C" fn dav1d_get_uniform(c: *mut GetBits, max: u32) -> u32 {
+    if !(max > 1 as u32) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dav1d_get_uniform\0"))
+            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_get_uniform\0"))
                 .as_ptr(),
             b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            117 as core::ffi::c_int,
+            117,
             b"max > 1\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    let l: core::ffi::c_int = ulog2(max) as core::ffi::c_int + 1 as core::ffi::c_int;
-    if !(l > 1 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
+    } else {
+    };
+    let l: i32 = ulog2(max) as i32 + 1;
+    if !(l > 1) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dav1d_get_uniform\0"))
+            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dav1d_get_uniform\0"))
                 .as_ptr(),
             b"getbits.c\0" as *const u8 as *const core::ffi::c_char,
-            119 as core::ffi::c_int,
+            119,
             b"l > 1\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    let m: core::ffi::c_uint = ((1 as core::ffi::c_uint) << l).wrapping_sub(max);
-    let v: core::ffi::c_uint = dav1d_get_bits(c, l - 1 as core::ffi::c_int)
-        as core::ffi::c_uint;
+    } else {
+    };
+    let m: u32 = ((1 as u32) << l).wrapping_sub(max);
+    let v: u32 = dav1d_get_bits(c, l - 1) as u32;
     return if v < m {
         v
     } else {
-        (v << 1 as core::ffi::c_int).wrapping_sub(m).wrapping_add(dav1d_get_bit(c))
+        (v << 1 as i32)
+            .wrapping_sub(m)
+            .wrapping_add(dav1d_get_bit(c))
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_vlc")]
-pub unsafe extern "C" fn dav1d_get_vlc(c: *mut GetBits) -> core::ffi::c_uint {
+pub unsafe extern "C" fn dav1d_get_vlc(c: *mut GetBits) -> u32 {
     if dav1d_get_bit(c) != 0 {
-        return 0 as core::ffi::c_uint;
+        return 0 as u32;
     }
-    let mut n_bits: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut n_bits: i32 = 0;
     loop {
         n_bits += 1;
-        if n_bits == 32 as core::ffi::c_int {
-            return UINT32_MAX;
+        if n_bits == 32 {
+            return u32::MAX;
         }
         if !(dav1d_get_bit(c) == 0) {
             break;
         }
     }
-    return ((1 as core::ffi::c_uint) << n_bits)
-        .wrapping_sub(1 as core::ffi::c_uint)
+    return ((1 as u32) << n_bits)
+        .wrapping_sub(1 as u32)
         .wrapping_add(dav1d_get_bits(c, n_bits));
 }
-unsafe extern "C" fn get_bits_subexp_u(
-    c: *mut GetBits,
-    ref_0: core::ffi::c_uint,
-    n: core::ffi::c_uint,
-) -> core::ffi::c_uint {
-    let mut v: core::ffi::c_uint = 0 as core::ffi::c_uint;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+unsafe extern "C" fn get_bits_subexp_u(c: *mut GetBits, ref_0: u32, n: u32) -> u32 {
+    let mut v: u32 = 0 as u32;
+    let mut i: i32 = 0;
     loop {
-        let b: core::ffi::c_int = if i != 0 {
-            3 as core::ffi::c_int + i - 1 as core::ffi::c_int
-        } else {
-            3 as core::ffi::c_int
-        };
-        if n
-            < v
-                .wrapping_add(
-                    (3 as core::ffi::c_int * ((1 as core::ffi::c_int) << b))
-                        as core::ffi::c_uint,
-                )
-        {
-            v = v
-                .wrapping_add(
-                    dav1d_get_uniform(
-                        c,
-                        n.wrapping_sub(v).wrapping_add(1 as core::ffi::c_uint),
-                    ),
-                );
+        let b: i32 = if i != 0 { 3 + i - 1 } else { 3 };
+        if n < v.wrapping_add((3 * (1 << b)) as u32) {
+            v = v.wrapping_add(dav1d_get_uniform(
+                c,
+                n.wrapping_sub(v).wrapping_add(1 as u32),
+            ));
             break;
         } else if dav1d_get_bit(c) == 0 {
             v = v.wrapping_add(dav1d_get_bits(c, b));
             break;
         } else {
-            v = v.wrapping_add(((1 as core::ffi::c_int) << b) as core::ffi::c_uint);
+            v = v.wrapping_add((1 << b) as u32);
             i += 1;
         }
     }
-    return if ref_0.wrapping_mul(2 as core::ffi::c_uint) <= n {
+    return if ref_0.wrapping_mul(2 as u32) <= n {
         inv_recenter(ref_0, v)
     } else {
         n.wrapping_sub(inv_recenter(n.wrapping_sub(ref_0), v))
@@ -331,14 +265,6 @@ unsafe extern "C" fn get_bits_subexp_u(
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_get_bits_subexp")]
-pub unsafe extern "C" fn dav1d_get_bits_subexp(
-    c: *mut GetBits,
-    ref_0: core::ffi::c_int,
-    n: core::ffi::c_uint,
-) -> core::ffi::c_int {
-    return get_bits_subexp_u(
-        c,
-        (ref_0 + ((1 as core::ffi::c_int) << n)) as core::ffi::c_uint,
-        ((2 as core::ffi::c_int) << n) as core::ffi::c_uint,
-    ) as core::ffi::c_int - ((1 as core::ffi::c_int) << n);
+pub unsafe extern "C" fn dav1d_get_bits_subexp(c: *mut GetBits, ref_0: i32, n: u32) -> i32 {
+    return get_bits_subexp_u(c, (ref_0 + (1 << n)) as u32, (2 << n) as u32) as i32 - (1 << n);
 }

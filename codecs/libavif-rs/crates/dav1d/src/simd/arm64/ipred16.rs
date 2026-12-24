@@ -1339,15 +1339,15 @@ pub unsafe extern "C" fn dav1d_ipred_smooth_16bpc_neon(
     _max_height: c_int,
     _bitdepth_max: c_int,
 ) {
-    let (mut x0, x1, mut x2, mut w3, mut w4) = (dst.cast::<u8>(), stride, topleft.cast::<u8>(), width, height);
+    let (mut x0, x1, mut x2, w3, mut w4) = (dst.cast::<u8>(), stride, topleft.cast::<u8>(), width, height);
     let x10 = core::ptr::addr_of!(crate::common::tables::dav1d_sm_weights).cast::<u8>(); // movrel x10, X(sm_weights)
     let mut x11 = x10.add(w4 as u32 as usize); // add x11, x10, w4, uxtw
-    let mut x10 = x10.add(w3 as u32 as usize); // add x10, x10, w3, uxtw
+    let x10 = x10.add(w3 as u32 as usize); // add x10, x10, w3, uxtw
     let x12 = x2.sub((w4 as u32 as usize) << 1); // sub x12, x2, w4, uxtw #1
     let v4 = vld1q_dup_u16(x12.cast()); // ld1r {v4.8h}, [x12] (bottom)
-    let mut x8 = x2.add(2); // add x8, x2, #2
+    let x8 = x2.add(2); // add x8, x2, #2
     let mut x6 = x0.wrapping_offset(x1); // add x6, x0, x1
-    let mut x1 = x1 << 1; // lsl x1, x1, #1
+    let x1 = x1 << 1; // lsl x1, x1, #1
     match pa_tbl_idx(width) {
         4 => {
             // 40:
@@ -1574,9 +1574,9 @@ pub unsafe extern "C" fn dav1d_ipred_smooth_v_16bpc_neon(
     let mut x7 = x7.add(w4 as u32 as usize); // add x7, x7, w4, uxtw
     let x8 = x2.sub((w4 as u32 as usize) << 1); // sub x8, x2, w4, uxtw #1
     let v4 = vld1q_dup_u16(x8.cast()); // ld1r {v4.8h}, [x8] (bottom)
-    let mut x2 = x2.add(2); // add x2, x2, #2
+    let x2 = x2.add(2); // add x2, x2, #2
     let mut x6 = x0.wrapping_offset(x1); // add x6, x0, x1
-    let mut x1 = x1 << 1; // lsl x1, x1, #1
+    let x1 = x1 << 1; // lsl x1, x1, #1
     match pa_tbl_idx(width) {
         4 => {
             // 40:
@@ -1744,14 +1744,14 @@ pub unsafe extern "C" fn dav1d_ipred_smooth_h_16bpc_neon(
     _max_height: c_int,
     _bitdepth_max: c_int,
 ) {
-    let (mut x0, x1, mut w3, mut w4) = (dst.cast::<u8>(), stride, width, height);
+    let (mut x0, x1, w3, mut w4) = (dst.cast::<u8>(), stride, width, height);
     let mut x2 = topleft.cast::<u8>();
     let x8 = core::ptr::addr_of!(crate::common::tables::dav1d_sm_weights).cast::<u8>(); // movrel x8, X(sm_weights)
-    let mut x8 = x8.add(w3 as u32 as usize); // add x8, x8, w3, uxtw
+    let x8 = x8.add(w3 as u32 as usize); // add x8, x8, w3, uxtw
     let x12 = x2.add((w3 as u32 as usize) << 1); // add x12, x2, w3, uxtw #1
     let v5 = vld1q_dup_u16(x12.cast()); // ld1r {v5.8h}, [x12] (right)
     let mut x6 = x0.wrapping_offset(x1); // add x6, x0, x1
-    let mut x1 = x1 << 1; // lsl x1, x1, #1
+    let x1 = x1 << 1; // lsl x1, x1, #1
     match pa_tbl_idx(width) {
         4 => {
             // 40:

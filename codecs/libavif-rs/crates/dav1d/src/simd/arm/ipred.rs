@@ -56,10 +56,12 @@
 //! filter reads instead (`crate::simd::copy_edge`), so every load stays
 //! inside memory the wrapper owns or the caller's array; test
 //! `the_kernels_read_only_the_edge_array`.
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
 use crate::common::tables::dav1d_dr_intra_derivative;
+pub use crate::b16::types::Dav1dIntraPredDSPContext as Dav1dIntraPredDSPContext16;
+pub use crate::b8::types::Dav1dIntraPredDSPContext;
 
 // `enum IntraPredMode` (src/levels.h), the indices of `intra_pred` and
 // `cfl_pred`.
@@ -81,42 +83,6 @@ const FILTER_PRED: usize = 13;
 const DAV1D_PIXEL_LAYOUT_I420: usize = 1;
 const DAV1D_PIXEL_LAYOUT_I422: usize = 2;
 const DAV1D_PIXEL_LAYOUT_I444: usize = 3;
-
-/// `angular_ipred_fn` (src/ipred.h) at 8 bpc.
-pub type AngularIpredFn = unsafe extern "C" fn(*mut u8, isize, *const u8, c_int, c_int, c_int, c_int, c_int);
-/// `cfl_ac_fn` at 8 bpc.
-pub type CflAcFn = unsafe extern "C" fn(*mut i16, *const u8, isize, c_int, c_int, c_int, c_int);
-/// `cfl_pred_fn` at 8 bpc.
-pub type CflPredFn = unsafe extern "C" fn(*mut u8, isize, *const u8, c_int, c_int, *const i16, c_int);
-/// `pal_pred_fn` at 8 bpc.
-pub type PalPredFn = unsafe extern "C" fn(*mut u8, isize, *const u8, *const u8, c_int, c_int);
-
-/// `Dav1dIntraPredDSPContext` (src/ipred.h) at 8 bpc.
-#[repr(C)]
-pub struct Dav1dIntraPredDSPContext {
-    pub intra_pred: [Option<AngularIpredFn>; 14],
-    pub cfl_ac: [Option<CflAcFn>; 3],
-    pub cfl_pred: [Option<CflPredFn>; 6],
-    pub pal_pred: Option<PalPredFn>,
-}
-
-/// `angular_ipred_fn` at 16 bpc (with `bitdepth_max`).
-pub type AngularIpredFn16 = unsafe extern "C" fn(*mut u16, isize, *const u16, c_int, c_int, c_int, c_int, c_int, c_int);
-/// `cfl_ac_fn` at 16 bpc.
-pub type CflAcFn16 = unsafe extern "C" fn(*mut i16, *const u16, isize, c_int, c_int, c_int, c_int);
-/// `cfl_pred_fn` at 16 bpc (with `bitdepth_max`).
-pub type CflPredFn16 = unsafe extern "C" fn(*mut u16, isize, *const u16, c_int, c_int, *const i16, c_int, c_int);
-/// `pal_pred_fn` at 16 bpc.
-pub type PalPredFn16 = unsafe extern "C" fn(*mut u16, isize, *const u16, *const u8, c_int, c_int);
-
-/// `Dav1dIntraPredDSPContext` at 16 bpc.
-#[repr(C)]
-pub struct Dav1dIntraPredDSPContext16 {
-    pub intra_pred: [Option<AngularIpredFn16>; 14],
-    pub cfl_ac: [Option<CflAcFn16>; 3],
-    pub cfl_pred: [Option<CflPredFn16>; 6],
-    pub pal_pred: Option<PalPredFn16>,
-}
 
 #[inline(always)]
 fn imin(a: c_int, b: c_int) -> c_int {
@@ -546,66 +512,23 @@ mod bpc16 {
 /// where the original calls `intra_pred_dsp_init_arm(c)`.
 ///
 /// # Safety
-/// `c` points to the translated `Dav1dIntraPredDSPContext` being
-/// initialized (same layout, checked by a test), not otherwise accessed
+/// `c` points to the `Dav1dIntraPredDSPContext` being initialized, not otherwise accessed
 /// during the call.
-pub unsafe fn intra_pred_dsp_init_arm_8bpc(c: *mut c_void) {
-    bpc8::intra_pred_dsp_init_arm(&mut *(c as *mut Dav1dIntraPredDSPContext))
+pub unsafe fn intra_pred_dsp_init_arm_8bpc(c: *mut Dav1dIntraPredDSPContext) {
+    bpc8::intra_pred_dsp_init_arm(&mut *c)
 }
 
 /// Called at the end of the translated `dav1d_intra_pred_dsp_init_16bpc`.
 ///
 /// # Safety
 /// As for `intra_pred_dsp_init_arm_8bpc`.
-pub unsafe fn intra_pred_dsp_init_arm_16bpc(c: *mut c_void) {
-    bpc16::intra_pred_dsp_init_arm(&mut *(c as *mut Dav1dIntraPredDSPContext16))
+pub unsafe fn intra_pred_dsp_init_arm_16bpc(c: *mut Dav1dIntraPredDSPContext16) {
+    bpc16::intra_pred_dsp_init_arm(&mut *c)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn context_layout_matches_the_translation() {
-        use crate::b8::ipred_tmpl::Dav1dIntraPredDSPContext as Translated;
-        use core::mem::{offset_of, size_of};
-        assert_eq!(size_of::<Translated>(), size_of::<Dav1dIntraPredDSPContext>());
-        assert_eq!(
-            offset_of!(Translated, intra_pred),
-            offset_of!(Dav1dIntraPredDSPContext, intra_pred)
-        );
-        assert_eq!(
-            offset_of!(Translated, cfl_ac),
-            offset_of!(Dav1dIntraPredDSPContext, cfl_ac)
-        );
-        assert_eq!(
-            offset_of!(Translated, cfl_pred),
-            offset_of!(Dav1dIntraPredDSPContext, cfl_pred)
-        );
-        assert_eq!(
-            offset_of!(Translated, pal_pred),
-            offset_of!(Dav1dIntraPredDSPContext, pal_pred)
-        );
-        assert_eq!(size_of::<Dav1dIntraPredDSPContext>(), 24 * size_of::<usize>());
-        use crate::b16::ipred_tmpl::Dav1dIntraPredDSPContext as Translated16;
-        assert_eq!(size_of::<Translated16>(), size_of::<Dav1dIntraPredDSPContext16>());
-        assert_eq!(
-            offset_of!(Translated16, intra_pred),
-            offset_of!(Dav1dIntraPredDSPContext16, intra_pred)
-        );
-        assert_eq!(
-            offset_of!(Translated16, cfl_ac),
-            offset_of!(Dav1dIntraPredDSPContext16, cfl_ac)
-        );
-        assert_eq!(
-            offset_of!(Translated16, cfl_pred),
-            offset_of!(Dav1dIntraPredDSPContext16, cfl_pred)
-        );
-        assert_eq!(
-            offset_of!(Translated16, pal_pred),
-            offset_of!(Dav1dIntraPredDSPContext16, pal_pred)
-        );
-    }
 
     /// The edge-filter decisions of `src/ipred_tmpl.c`, at the thresholds.
     #[test]
@@ -638,7 +561,8 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         {
-            use crate::b8::ipred_tmpl::{dav1d_intra_pred_dsp_init_8bpc, Dav1dIntraPredDSPContext as Translated};
+            use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+            use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
                 dav1d_set_cpu_flags_mask(mask);
@@ -666,7 +590,8 @@ mod tests {
             );
         }
         {
-            use crate::b16::ipred_tmpl::{dav1d_intra_pred_dsp_init_16bpc, Dav1dIntraPredDSPContext as Translated};
+            use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+            use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
                 dav1d_set_cpu_flags_mask(mask);
@@ -701,14 +626,15 @@ mod tests {
     /// rebuilt kernel, and with `dav1d_set_cpu_flags_mask(0)` none does.
     #[test]
     fn neon_selects_the_rebuilt_kernels_and_mask_zero_keeps_c() {
-        use crate::b8::ipred_tmpl::{dav1d_intra_pred_dsp_init_8bpc, Dav1dIntraPredDSPContext as Translated};
+        use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+        use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         use crate::simd::arm64::ipred as kernels;
         let rebuilt = [
-            kernels::dav1d_ipred_dc_8bpc_neon as AngularIpredFn as usize,
-            kernels::dav1d_ipred_cfl_ac_420_8bpc_neon as CflAcFn as usize,
-            kernels::dav1d_ipred_cfl_8bpc_neon as CflPredFn as usize,
-            kernels::dav1d_pal_pred_8bpc_neon as PalPredFn as usize,
+            kernels::dav1d_ipred_dc_8bpc_neon as *const () as usize,
+            kernels::dav1d_ipred_cfl_ac_420_8bpc_neon as *const () as usize,
+            kernels::dav1d_ipred_cfl_8bpc_neon as *const () as usize,
+            kernels::dav1d_pal_pred_8bpc_neon as *const () as usize,
         ];
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()
@@ -744,14 +670,15 @@ mod tests {
     /// The same at 16 bpc.
     #[test]
     fn neon_selects_the_rebuilt_16bpc_kernels_and_mask_zero_keeps_c() {
-        use crate::b16::ipred_tmpl::{dav1d_intra_pred_dsp_init_16bpc, Dav1dIntraPredDSPContext as Translated};
+        use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+        use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         use crate::simd::arm64::ipred16 as kernels;
         let rebuilt = [
-            kernels::dav1d_ipred_dc_16bpc_neon as AngularIpredFn16 as usize,
-            kernels::dav1d_ipred_cfl_ac_420_16bpc_neon as CflAcFn16 as usize,
-            kernels::dav1d_ipred_cfl_16bpc_neon as CflPredFn16 as usize,
-            kernels::dav1d_pal_pred_16bpc_neon as PalPredFn16 as usize,
+            kernels::dav1d_ipred_dc_16bpc_neon as *const () as usize,
+            kernels::dav1d_ipred_cfl_ac_420_16bpc_neon as *const () as usize,
+            kernels::dav1d_ipred_cfl_16bpc_neon as *const () as usize,
+            kernels::dav1d_pal_pred_16bpc_neon as *const () as usize,
         ];
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()

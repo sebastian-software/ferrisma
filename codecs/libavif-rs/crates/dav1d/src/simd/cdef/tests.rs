@@ -49,9 +49,9 @@ fn c_kernels() -> (
     unsafe {
         dav1d_init_cpu();
         dav1d_set_cpu_flags_mask(0);
-        let mut c8: crate::b8::cdef_tmpl::Dav1dCdefDSPContext = core::mem::zeroed();
+        let mut c8: crate::b8::types::Dav1dCdefDSPContext = core::mem::zeroed();
         crate::b8::cdef_tmpl::dav1d_cdef_dsp_init_8bpc(&mut c8);
-        let mut c16: crate::b16::cdef_tmpl::Dav1dCdefDSPContext = core::mem::zeroed();
+        let mut c16: crate::b16::types::Dav1dCdefDSPContext = core::mem::zeroed();
         crate::b16::cdef_tmpl::dav1d_cdef_dsp_init_16bpc(&mut c16);
         dav1d_set_cpu_flags_mask(!0);
         (

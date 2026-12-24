@@ -13,14 +13,15 @@ use core::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::b16::loopfilter_tmpl::{
-    dav1d_loop_filter_dsp_init_16bpc, Av1FilterLUT as Lut16, Dav1dLoopFilterDSPContext as Dsp16,
-};
-use crate::b8::loopfilter_tmpl::{
-    dav1d_loop_filter_dsp_init_8bpc, Av1FilterLUT as Lut8, Dav1dLoopFilterDSPContext as Dsp8,
-};
+use crate::b16::loopfilter_tmpl::dav1d_loop_filter_dsp_init_16bpc;
+use crate::b16::types::Dav1dLoopFilterDSPContext as Dsp16;
+use crate::types::Av1FilterLUT as Lut16;
+use crate::b8::loopfilter_tmpl::dav1d_loop_filter_dsp_init_8bpc;
+use crate::b8::types::Dav1dLoopFilterDSPContext as Dsp8;
+use crate::types::Av1FilterLUT as Lut8;
 use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
-use crate::common::lf_mask::{dav1d_calc_eih, Av1FilterLUT as CommonLut};
+use crate::common::lf_mask::dav1d_calc_eih;
+use crate::types::Av1FilterLUT as CommonLut;
 
 const B4_STRIDE: usize = 32;
 const LVL_ROWS: usize = 34;

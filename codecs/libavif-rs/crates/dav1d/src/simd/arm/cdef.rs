@@ -11,46 +11,11 @@
 //! pad the block into a stack buffer and call the assembly filter; the
 //! rewrite's slots do the same in one function (`simd/cdef/mod.rs`: the C
 //! `padding`, then the filter), so no wrapper is left here.
-use core::ffi::{c_int, c_uint, c_void};
+
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_ARM_CPU_FLAG_NEON};
-
-/// `cdef_dir_fn` (src/cdef.h) at 8 bpc.
-pub type CdefDirFn = unsafe extern "C" fn(*const u8, isize, *mut c_uint) -> c_int;
-/// `cdef_fn` (src/cdef.h) at 8 bpc.
-pub type CdefFn =
-    unsafe extern "C" fn(*mut u8, isize, *const [u8; 2], *const u8, *const u8, c_int, c_int, c_int, c_int, c_uint);
-
-/// `Dav1dCdefDSPContext` (src/cdef.h): `dir`, `fb[3]`.
-#[repr(C)]
-pub struct Dav1dCdefDSPContext {
-    pub dir: Option<CdefDirFn>,
-    pub fb: [Option<CdefFn>; 3],
-}
-
-/// `cdef_dir_fn` at 16 bpc (with `bitdepth_max`).
-pub type CdefDirFn16 = unsafe extern "C" fn(*const u16, isize, *mut c_uint, c_int) -> c_int;
-/// `cdef_fn` at 16 bpc (with `bitdepth_max`).
-pub type CdefFn16 = unsafe extern "C" fn(
-    *mut u16,
-    isize,
-    *const [u16; 2],
-    *const u16,
-    *const u16,
-    c_int,
-    c_int,
-    c_int,
-    c_int,
-    c_uint,
-    c_int,
-);
-
-/// `Dav1dCdefDSPContext` at 16 bpc.
-#[repr(C)]
-pub struct Dav1dCdefDSPContext16 {
-    pub dir: Option<CdefDirFn16>,
-    pub fb: [Option<CdefFn16>; 3],
-}
+pub use crate::b16::types::Dav1dCdefDSPContext as Dav1dCdefDSPContext16;
+pub use crate::b8::types::Dav1dCdefDSPContext;
 
 /// `cdef_dsp_init_arm` at 8 bpc.
 fn cdef_dsp_init_arm(c: &mut Dav1dCdefDSPContext) {
@@ -81,41 +46,30 @@ fn cdef_dsp_init_arm16(c: &mut Dav1dCdefDSPContext16) {
 /// the original calls `cdef_dsp_init_arm(c)`.
 ///
 /// # Safety
-/// `c` points to the translated `Dav1dCdefDSPContext` being initialized
-/// (same layout, checked by a test), not otherwise accessed during the
+/// `c` points to the `Dav1dCdefDSPContext` being initialized
+///, not otherwise accessed during the
 /// call.
-pub unsafe fn cdef_dsp_init_arm_8bpc(c: *mut c_void) {
-    cdef_dsp_init_arm(&mut *(c as *mut Dav1dCdefDSPContext))
+pub unsafe fn cdef_dsp_init_arm_8bpc(c: *mut Dav1dCdefDSPContext) {
+    cdef_dsp_init_arm(&mut *c)
 }
 
 /// Called at the end of the translated `dav1d_cdef_dsp_init_16bpc`.
 ///
 /// # Safety
 /// As for `cdef_dsp_init_arm_8bpc`.
-pub unsafe fn cdef_dsp_init_arm_16bpc(c: *mut c_void) {
-    cdef_dsp_init_arm16(&mut *(c as *mut Dav1dCdefDSPContext16))
+pub unsafe fn cdef_dsp_init_arm_16bpc(c: *mut Dav1dCdefDSPContext16) {
+    cdef_dsp_init_arm16(&mut *c)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
-    #[test]
-    fn context_layout_matches_the_translation() {
-        use core::mem::{offset_of, size_of};
-        use crate::b8::cdef_tmpl::Dav1dCdefDSPContext as Translated;
-        assert_eq!(size_of::<Translated>(), size_of::<Dav1dCdefDSPContext>());
-        assert_eq!(offset_of!(Translated, fb), offset_of!(Dav1dCdefDSPContext, fb));
-        use crate::b16::cdef_tmpl::Dav1dCdefDSPContext as Translated16;
-        assert_eq!(size_of::<Translated16>(), size_of::<Dav1dCdefDSPContext16>());
-        assert_eq!(offset_of!(Translated16, fb), offset_of!(Dav1dCdefDSPContext16, fb));
-        assert_eq!(size_of::<Dav1dCdefDSPContext>(), 4 * size_of::<usize>());
-    }
 
     /// The four slots after the translated init under `mask`, and whether
     /// they differ from the C kernels (`dav1d_set_cpu_flags_mask(0)`).
     fn changed8(mask: u32) -> [bool; 4] {
-        use crate::b8::cdef_tmpl::{dav1d_cdef_dsp_init_8bpc, Dav1dCdefDSPContext as Translated};
+        use crate::b8::cdef_tmpl::dav1d_cdef_dsp_init_8bpc;
+        use crate::b8::types::Dav1dCdefDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         let slots = |c: &Translated| {
             let fb = c.fb.map(|f| f.map(|f| f as usize));
@@ -135,7 +89,8 @@ mod tests {
     }
 
     fn changed16(mask: u32) -> [bool; 4] {
-        use crate::b16::cdef_tmpl::{dav1d_cdef_dsp_init_16bpc, Dav1dCdefDSPContext as Translated};
+        use crate::b16::cdef_tmpl::dav1d_cdef_dsp_init_16bpc;
+        use crate::b16::types::Dav1dCdefDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         let slots = |c: &Translated| {
             let fb = c.fb.map(|f| f.map(|f| f as usize));
