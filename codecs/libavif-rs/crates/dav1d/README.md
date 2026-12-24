@@ -78,5 +78,5 @@ the C kernels.
 
 Open work for this crate (the remaining SIMD kernels, safe wrappers, broader
 sanitizer coverage) is tracked in the GitHub issues.
-Registry publication is disabled. The BSD-2-Clause license and original authors
-are preserved in `LICENSES/` and indexed by `NOTICE.md`.
+The BSD-2-Clause license and original authors are preserved in `LICENSES/` and
+indexed by `NOTICE.md`.

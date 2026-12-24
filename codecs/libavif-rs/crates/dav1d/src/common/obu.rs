@@ -446,6 +446,11 @@ unsafe extern "C" fn parse_seq_hdr(
     }
     return -22;
 }
+/// Parses the last AV1 sequence header in `ptr` and ignores other OBUs.
+///
+/// # Safety
+/// `out` must be live aligned writable storage. `ptr` must point to `sz`
+/// readable bytes.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

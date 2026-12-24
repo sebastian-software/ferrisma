@@ -4,7 +4,8 @@
 The shared records of `types.rs`, `b8/types.rs`, and `b16/types.rs` are probed in
 every C unit that defines them, the depth-dependent ones in the units of their
 bit depth, and at least one unit must define each. Records that only one unit
-uses are probed in that unit.
+uses are probed in that unit. A record whose fields cannot be matched with C fails
+the check.
 """
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -140,6 +141,9 @@ def main():
                      - {f'{module}::{name}' for module, name in probed})
     if missing:
         raise SystemExit(f"No C unit defines these records: {', '.join(missing)}")
+    # An excluded record has no field offsets checked, so it does not count as probed.
+    if excluded:
+        raise SystemExit('Records without a complete layout check:\n' + '\n'.join(excluded))
     rust.append('fn main() {' + ''.join(f'{name}();' for name in functions) + '}')
     (work / 'probe.rs').write_text('\n'.join(rust) + '\n')
     # The workspace's dev setting for dav1d's fearless_simd kernels (root
@@ -159,11 +163,10 @@ def main():
         'bitfield_checks': totals['bitfield_checks'],
         'checks': len(expected),
         'differences': differences,
-        'excluded': excluded,
     }
     (work / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f"{totals['checked_records']} records ({totals['anonymous_records']} anonymous, {totals['bitfield_records']} bitfield), "
-          f'{len(expected)} layout checks, {len(differences)} differences, {len(excluded)} excluded')
+          f'{len(expected)} layout checks, {len(differences)} differences')
     if differences:
         raise SystemExit('\n'.join(differences[:100]))
 

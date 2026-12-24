@@ -10,7 +10,7 @@ crate is the mandatory root codec ([ADR 0049](../../docs/adr/0049-use-rust-aom-a
 acceptance follows [ADR 0048](../../docs/adr/0048-require-complete-release-and-focused-debug-aom-acceptance.md),
 and encoder output is gated on golden outputs
 ([ADR 0059](../../docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md),
-`tools/check_aom_golden.py`). Registry publication is disabled. The original
+`tools/check_aom_golden.py`). The original
 licenses, patent grant, and author notices are preserved in `LICENSES/` and
 indexed by `NOTICE.md`.
 
