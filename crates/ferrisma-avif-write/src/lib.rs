@@ -1997,8 +1997,7 @@ fn encode_image_params(
     }
     // SAFETY: an all-zero `avifRWData` is the empty buffer libavif expects.
     let mut output = Output(unsafe { std::mem::zeroed() });
-    // SAFETY: `encoder.0` and `image.0` are valid; the `avif` and `write`
-    // modules translate the same `avifImage` struct. libavif writes a newly
+    // SAFETY: `encoder.0` and `image.0` are valid. libavif writes a newly
     // allocated buffer into `output`, which `Output` frees.
     let result = unsafe { write::avifEncoderWrite(encoder.0, image.0, &raw mut output.0) };
     if result != AVIF_RESULT_OK {

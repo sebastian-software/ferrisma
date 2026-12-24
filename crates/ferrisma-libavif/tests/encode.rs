@@ -78,9 +78,7 @@ struct Decoded {
 fn decode(file: &[u8]) -> Decoded {
     use avif::{avif as image_api, read, reformat, types};
     // SAFETY (whole block): every object comes from its libavif constructor,
-    // is checked for null, and is freed exactly once at the end; the modules'
-    // `avifImage` and `avifRGBImage` types translate the same C structs, so
-    // the pointer casts keep their layout. `file` outlives the decode.
+    // is checked for null, and is freed exactly once at the end. `file` outlives the decode.
     unsafe {
         let decoder = read::avifDecoderCreate();
         let image = image_api::avifImageCreateEmpty();

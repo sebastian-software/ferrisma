@@ -965,8 +965,7 @@ impl<'a> Decoder<'a> {
             return Err(ReadError::OutputSize);
         }
         let image: *mut types::avifImage = self.next_image()?;
-        // SAFETY: Both modules reproduce the same repr(C) libavif image ABI.
-        // The decoder owns the non-null decoded image, whose planes stay valid
+        // SAFETY: The decoder owns the non-null decoded image, whose planes stay valid
         // and unmodified while `self` is borrowed here.
         let planes = unsafe {
             let decoded = &*image;
