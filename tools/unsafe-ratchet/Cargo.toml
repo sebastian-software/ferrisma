@@ -13,4 +13,4 @@ publish = false
 # on the standard library (ADR-0027) and only starts this tool.
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 quote = { version = "1.0.47", default-features = false }
-syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "printing", "visit"] }
+syn = { version = "3.0.10", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }

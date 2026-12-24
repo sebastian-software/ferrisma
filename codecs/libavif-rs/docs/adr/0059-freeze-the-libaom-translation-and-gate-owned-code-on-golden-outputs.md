@@ -507,17 +507,24 @@ merged, and requires the change to be no worse than the result:
   Those of the copy that moved are given to its new module, and nothing else
   is: other new `unsafe` code there still fails, and so does safe code that is
   deleted without being a copy.
-- If one of the copies had a `SAFETY:` comment, the one that moved needs it.
+- If a region had a `SAFETY:` comment in one of the copies, the same region
+  needs one in the copy that moved.
+- A copy gets no credit when its numbers are not its own: when a module has two
+  of them, or when it shares a source line with other code.
 
 Two copies are identical when the kind, the name and the tokens after the
-visibility are the same. Comments, line breaks, attributes and the numbers
-C2Rust gave its temporaries (`fresh12`) do not matter. `#[target_feature]` does:
-the SSE4.1 and the AVX2 version of a kernel are two functions. The tokens do not
-say whether a name means the same item in two modules; that is review.
+visibility are the same. Comments, line breaks and attributes do not matter,
+except `#[target_feature]`: the SSE4.1 and the AVX2 version of a kernel are two
+functions. Two more differences are ignored, both syntactic: the last comma of
+a parameter list or of a table, and the number in the name of a C2Rust
+temporary (`let fresh12 = ..`) within its scope and outside macro calls. The
+tokens do not say whether a name means the same item in two modules; that is
+review.
 
 The other half of the decision is that the copies do not come back. The
 baseline counts every function and `static` that stands identically in more
-than one place, by name, and no change may raise a count. What stays on purpose
+than one place, by name, and no change may raise a count. Against a revision
+from before this record, the counts come from its sources. What stays on purpose
 is listed there: `aom_once`, whose copies each have their own `Once`, the
 initializer lists `INIT_ARRAY`, and copies below `src/simd`, where each file
 mirrors one original file and `tools/x86_c2r` prints part of them. Methods,
@@ -1126,7 +1133,9 @@ Resolved:
   `aom_dsp_common.rs` and `encoder_alloc.rs`. As before, only copies with the
   same text were merged, and only when every name in them means the same item.
   Four tables that C2Rust had made `static mut`, and that nothing writes, are
-  merged too. Two functions were changed for it: `av1_zero_above_context` lost a
+  merged too. `ref_frame_map` is an ordinary `static` now, because two reads in
+  the encoder went through a mutable reference, which a table that the decoder
+  shares must not have. Two functions were changed for it: `av1_zero_above_context` lost a
   cast to the type the value already had, in two of its four copies, and
   `approx_exp` is safe Rust now, with `f32::from_bits` in the place of a union.
   The crate has 8,743 `unsafe` regions (9,768 before). The safe share is 1.05 %

@@ -358,6 +358,14 @@ fn no_worse(
     now: &Baseline,
     tree: &Tree,
 ) -> Result<Option<Merged>, String> {
+    // An older baseline does not list the copies; its sources have them.
+    let mut before = before.clone();
+    let mut sources = None;
+    if before.copies.is_none() {
+        let tree = measure_at(root, revision)?;
+        before.copies = Baseline::of(&tree).copies;
+        sources = Some(tree);
+    }
     let worse = before.regressions(now);
     if worse.is_empty() {
         return Ok(None);
@@ -371,8 +379,14 @@ fn no_worse(
     if now.regions() >= before.regions() {
         return refused(&worse, "");
     }
-    let sources = measure_at(root, revision)?;
-    let (mut allowed, merged) = with_merges(&sources, tree);
+    let sources = match sources {
+        Some(tree) => tree,
+        None => measure_at(root, revision)?,
+    };
+    let (mut allowed, merged) = match with_merges(&sources, tree) {
+        Ok(result) => result,
+        Err(lost) => return refused(&lost, ", also with the identical copies merged"),
+    };
     if merged.functions == 0 {
         return refused(&worse, "");
     }
@@ -830,27 +844,82 @@ mod tests {
         }
         let error = fixture.write_from("HEAD").unwrap_err();
         assert!(error.contains("the safe share fell"), "{error}");
-        // The one comment among the copies goes with a copy.
+    }
+
+    #[test]
+    fn a_merge_keeps_every_safety_comment() {
+        // Two blocks; one comment in one copy, the other in another.
+        let blocks = |first: &str, second: &str| {
+            format!(
+                "fn both(p: *mut u8) {{\n    {first}\n    unsafe {{ *p = 1 }};\n    {second}\n    unsafe {{ *p = 2 }};\n}}\n"
+            )
+        };
+        let said = "// SAFETY: the caller's.";
         let fixture = Fixture::new("comment");
-        let documented = COPY.replacen("    *p", "    // SAFETY: the caller's.\n    *p", 1);
         fixture.put(
             "src/lib.rs",
             "mod a;\nmod b;\nmod c;\nmod raw;\nmod safe;\n",
         );
-        fixture.put("src/a.rs", COPY);
-        fixture.put("src/b.rs", &documented);
-        fixture.put("src/c.rs", "");
+        fixture.put("src/a.rs", &blocks(said, "//"));
+        fixture.put("src/b.rs", &blocks("//", said));
+        // The module that takes the function has an undocumented region.
+        let other = "fn other(p: *mut u8) {\n    unsafe { *p = 3 };\n}\n";
+        fixture.put("src/c.rs", other);
         fixture.repository();
-        fixture.put("src/a.rs", "use crate::c::twice;\n");
-        fixture.put("src/b.rs", "use crate::c::twice;\n");
-        fixture.put("src/c.rs", COPY);
-        let error = fixture.write_from("HEAD").unwrap_err();
-        assert!(
-            error.contains("c.rs: 1 regions without a `SAFETY:` comment, 0 recorded"),
-            "{error}"
-        );
-        fixture.put("src/c.rs", &documented);
+        fixture.put("src/a.rs", "use crate::c::both;\n");
+        fixture.put("src/b.rs", "use crate::c::both;\n");
+        // Documenting that region does not make up for the lost comment.
+        let documented = other.replacen("    unsafe", "    // SAFETY: too.\n    unsafe", 1);
+        for (first, second) in [("//", "//"), (said, "//"), ("//", said)] {
+            fixture.put(
+                "src/c.rs",
+                &format!("{documented}{}", blocks(first, second)),
+            );
+            let error = fixture.write_from("HEAD").unwrap_err();
+            assert!(
+                error.contains(
+                    "c.rs: `fn both` has no `SAFETY:` comment where a copy of it had one"
+                ),
+                "{error}"
+            );
+        }
+        fixture.put("src/c.rs", &format!("{other}{}", blocks(said, said)));
         fixture.write_from("HEAD").unwrap();
+    }
+
+    #[test]
+    fn a_copy_whose_numbers_are_not_its_own_gets_no_credit() {
+        // Two variants in one module: nothing tells which of them is gone.
+        let fixture = copied("variants");
+        let long = SAFE_COPY.replacen("a / 2", "a\n        / 2", 1);
+        fixture.put(
+            "src/raw.rs",
+            &format!("{RAW}#[cfg(x)]\n{SAFE_COPY}#[cfg(not(x))]\n{long}"),
+        );
+        fixture.write_from("HEAD").unwrap_err();
+        fs::remove_file(fixture.0.join(BASELINE)).unwrap();
+        fixture.write().unwrap();
+        fixture.commit("variants");
+        merge(&fixture);
+        fixture.put("src/raw.rs", &format!("{RAW}{long}"));
+        let error = fixture.write_from("HEAD").unwrap_err();
+        assert!(error.contains("the safe share fell"), "{error}");
+        // Three functions on one line, which counts once.
+        let fixture = Fixture::new("one-line");
+        fixture.put(
+            "src/lib.rs",
+            "mod a;\nmod b;\nmod raw;\nmod safe;\nmod shared;\n",
+        );
+        let line = "unsafe fn f() { g() } fn g() {} fn h() {}\n";
+        fixture.put("src/a.rs", line);
+        fixture.put("src/b.rs", line);
+        fixture.put("src/shared.rs", "");
+        fixture.repository();
+        fixture.put("src/a.rs", "");
+        fixture.put("src/b.rs", "");
+        fixture.put("src/shared.rs", line);
+        let error = fixture.write_from("HEAD").unwrap_err();
+        assert!(error.contains("shared.rs: 1 `unsafe` regions, 0 recorded"));
     }
 
     #[test]
@@ -899,5 +968,18 @@ mod tests {
         assert_eq!(fixture.write().unwrap(), [BASELINE]);
         assert_eq!(fixture.against("HEAD"), Ok(Against::NoWorse));
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        // The sources of that revision say which copies are new since.
+        fixture.put("src/safe.rs", &format!("{SAFE}{SAFE_COPY}"));
+        fs::remove_file(&path).unwrap();
+        fixture.write().unwrap();
+        for error in [
+            fixture.write_from("HEAD").unwrap_err(),
+            fixture.against("HEAD").unwrap_err(),
+        ] {
+            assert!(
+                error.contains("`fn half`: 3 identical copies beyond the first, 2 recorded"),
+                "{error}"
+            );
+        }
     }
 }

@@ -7817,7 +7817,7 @@ unsafe extern "C-unwind" fn is_ref_frame_used_by_compound_ref(
     {
         if skip_ref_frame_mask & 1 << r == 0 {
             let rf: *const MV_REFERENCE_FRAME =
-                (ref_frame_map[(r - REF_FRAMES as i32) as usize]).as_mut_ptr();
+                (ref_frame_map[(r - REF_FRAMES as i32) as usize]).as_ptr();
             if *rf.offset(0) as i32 == ref_frame || *rf.offset(1) as i32 == ref_frame {
                 return 1;
             }
@@ -7951,7 +7951,7 @@ unsafe extern "C-unwind" fn set_params_rd_pick_inter_mode(
             (*mbmi_ext).mode_context[ref_frame_0 as usize] = 0 as i16;
             (*mbmi_ext).ref_mv_count[ref_frame_0 as usize] = (u8::MAX as i32) as u8;
             let rf: *const MV_REFERENCE_FRAME =
-                (ref_frame_map[(ref_frame_0 as i32 - REF_FRAMES as i32) as usize]).as_mut_ptr();
+                (ref_frame_map[(ref_frame_0 as i32 - REF_FRAMES as i32) as usize]).as_ptr();
             if (*cpi).ref_frame_flags & av1_ref_frame_flag_list[*rf.offset(0) as usize] as i32 != 0
                 && (*cpi).ref_frame_flags & av1_ref_frame_flag_list[*rf.offset(1) as usize] as i32
                     != 0

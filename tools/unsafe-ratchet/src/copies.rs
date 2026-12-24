@@ -49,62 +49,81 @@ pub struct Merged {
     pub moved: usize,
 }
 
-/// The copies of `these` in modules that `those` do not have one in.
-fn missing<'a, 'b>(
-    these: &'b [(&'a str, &'a ModuleItem)],
-    those: &'b [(&'a str, &'a ModuleItem)],
-) -> impl Iterator<Item = (&'a str, &'a ModuleItem)> + 'b {
-    let mut left: Vec<&str> = those.iter().map(|(path, _)| *path).collect();
-    these.iter().copied().filter(move |(path, _)| {
-        match left.iter().position(|other| other == path) {
-            Some(at) => {
-                left.swap_remove(at);
-                false
-            }
-            None => true,
-        }
-    })
+/// The copies by their module, unless a module has two: then nothing tells
+/// which of them is gone.
+fn by_module<'a>(copies: &[(&'a str, &'a ModuleItem)]) -> Option<Copies<'a>> {
+    let found: Copies = copies.iter().copied().collect();
+    (found.len() == copies.len()).then_some(found)
+}
+
+type Copies<'a> = BTreeMap<&'a str, &'a ModuleItem>;
+
+/// The copies of `these` in modules where `those` has none.
+fn missing<'a>(these: &Copies<'a>, those: &Copies<'a>) -> Copies<'a> {
+    let mut these = these.clone();
+    these.retain(|path, _| !those.contains_key(path));
+    these
 }
 
 /// What the ratchet would hold of `before` if the identical copies that
 /// `now` has merged had been merged already: the lines and regions of a copy
 /// that is gone are taken from its module, and those of the one copy that
-/// may have moved are given to its new module. If one of the copies had a
-/// `SAFETY:` comment, the one that moved needs it too.
+/// may have moved are given to its new module.
 ///
 /// A function is merged when it has fewer copies than before, but at least
-/// one, and at most one of them in a module that had none.
-pub fn with_merges(before: &Tree, now: &Tree) -> (Baseline, Merged) {
+/// one, and at most one of them in a module that had none. It gets no credit
+/// when the numbers of a copy are not its own: when a module has two copies,
+/// or a copy shares a line with other code.
+///
+/// The error lists the functions that moved without a `SAFETY:` comment that
+/// one of the copies had.
+pub fn with_merges(before: &Tree, now: &Tree) -> Result<(Baseline, Merged), Vec<String>> {
     let mut expected = Baseline::of(before);
     let mut merged = Merged::default();
+    let mut lost = Vec::new();
     let after = standing(now);
     for (key, copies) in standing(before) {
         let left = after.get(&key).map_or(&[][..], Vec::as_slice);
         if !key.0 || left.is_empty() || left.len() >= copies.len() {
             continue;
         }
-        let come: Vec<_> = missing(left, &copies).collect();
-        if come.len() > 1 {
+        let (Some(copies), Some(left)) = (by_module(&copies), by_module(left)) else {
+            continue;
+        };
+        let (gone, come) = (missing(&copies, &left), missing(&left, &copies));
+        if come.len() > 1 || gone.values().chain(come.values()).any(|copy| !copy.apart) {
             continue;
         }
         merged.functions += 1;
         merged.copies += copies.len() - left.len();
         merged.moved += come.len();
-        for (path, copy) in missing(&copies, left) {
+        let undocumented = |copy: &ModuleItem| copy.documented.iter().filter(|d| !**d).count();
+        for (path, copy) in gone {
             let counts = expected.modules.get_mut(path).unwrap();
-            counts.regions -= copy.regions;
-            counts.undocumented -= copy.undocumented;
+            counts.regions -= copy.documented.len();
+            counts.undocumented -= undocumented(copy);
             expected.safe_lines -= copy.safe_lines;
             expected.unsafe_lines -= copy.unsafe_lines;
         }
-        let undocumented = copies.iter().map(|(_, c)| c.undocumented).min().unwrap();
         for (path, copy) in come {
+            // The text is the same, so the regions are as well.
+            let had = |region: usize| copies.values().any(|old| old.documented[region]);
+            if (0..copy.documented.len()).any(|region| had(region) && !copy.documented[region]) {
+                lost.push(format!(
+                    "{path}: `fn {}` has no `SAFETY:` comment where a copy of it had one",
+                    copy.name
+                ));
+            }
             let counts = expected.modules.entry(path.to_string()).or_default();
-            counts.regions += copy.regions;
-            counts.undocumented += undocumented;
+            counts.regions += copy.documented.len();
+            counts.undocumented += undocumented(copy);
             expected.safe_lines += copy.safe_lines;
             expected.unsafe_lines += copy.unsafe_lines;
         }
     }
-    (expected, merged)
+    if lost.is_empty() {
+        Ok((expected, merged))
+    } else {
+        Err(lost)
+    }
 }

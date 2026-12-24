@@ -151,7 +151,7 @@ pub(crate) unsafe extern "C-unwind" fn lower_mv_precision(
         }
     }
 }
-pub(crate) static mut ref_frame_map: [[MV_REFERENCE_FRAME; 2]; 21] = [
+pub(crate) static ref_frame_map: [[MV_REFERENCE_FRAME; 2]; 21] = [
     [
         LAST_FRAME as i32 as MV_REFERENCE_FRAME,
         BWDREF_FRAME as i32 as MV_REFERENCE_FRAME,
