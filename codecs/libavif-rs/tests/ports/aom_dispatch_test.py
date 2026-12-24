@@ -163,6 +163,13 @@ class AomDispatchTest(unittest.TestCase):
                                 'crates/aom/src/simd/aom_dsp/x86/highbd_subtract_sse2.rs': reads('HAS_AVX2')}):
             dispatch.check()
 
+    def test_flags_may_be_combined_but_not_bound(self):
+        for use in ('let mask = HAS_SSE2 | HAS_AVX2;', 'if flags & (HAS_SSE2 | HAS_AVX2 | HAS_AVX) != 0 {}'):
+            self.assertTrue(dispatch.uses_flags_only(use), use)
+        for binding in ('let f = |HAS_SSE2| HAS_SSE2 + 1;', 'let f = |a, HAS_SSE2| 1;', 'let f = |(HAS_SSE2)| 1;',
+                        'fn f(&(HAS_SSE2): &i32) {}', 'let (HAS_SSE2) = 4;'):
+            self.assertFalse(dispatch.uses_flags_only(binding), binding)
+
     def test_a_wrong_flag_of_the_fast_paths_fails(self):
         for old, new in (('AOM_HAS_AVX2: u64 = 0x80;', 'AOM_HAS_AVX2: u64 = 0x40;'),
                          ('AOM_HAS_NEON: u64 = 1 << 0;', 'AOM_HAS_NEON: u64 = 1 << 1;'),

@@ -92,7 +92,7 @@ MACRO = re.compile(r'\b\w+!(?:\s*\w+)?\s*(?=[\[({])')
 BRACKET = re.compile(r'[\[\](){}]')
 FUNCTION = re.compile(r'(?P<public>\bpub\b[^;{}]*)?\bfn\s*$')
 FUNCTION_END = re.compile(r'(?:\[[^\]]*\]|[^;{\[])*([;{])')
-FLAG_VALUE = re.compile(r'(?:[&!={]|\|=)\s*$')
+FLAG_VALUE = re.compile(r'(?:[&!={]|\|=|\w\s*&\s*\(|\bHAS_\w+\s*\|)\s*$')
 MODULE_FILE = re.compile(r'\binclude\s*!\s*(?:[\[({]\s*r?#*"([^"]*)")?|#\s*\[[^\]]*\bpath\s*=\s*r?#*"([^"]*)"')
 
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
