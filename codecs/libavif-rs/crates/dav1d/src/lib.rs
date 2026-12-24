@@ -56,9 +56,6 @@ compile_error!(
     "ferrisma-dav1d supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, x86_64/aarch64-unknown-linux-musl, and x86_64-pc-windows-msvc"
 );
 
-#[macro_use]
-extern crate c2rust_bitfields;
-
 #[warn(
     unused_variables,
     unused_parens,
@@ -71,6 +68,22 @@ extern crate c2rust_bitfields;
     clashing_extern_declarations
 )]
 mod platform;
+/// Neighbor preparation of the intra predictors, shared by both pixel sizes.
+#[warn(
+    dead_code,
+    unused_mut,
+    unsafe_op_in_unsafe_fn,
+    unused_variables,
+    unused_parens,
+    unused_must_use,
+    unused_unsafe,
+    improper_ctypes,
+    useless_ptr_null_checks,
+    static_mut_refs,
+    unpredictable_function_pointer_comparisons,
+    clashing_extern_declarations
+)]
+mod intra_neighbors;
 /// SIMD kernels: rebuilt from the original's assembly with intrinsics, or written from the algorithm on
 /// `fearless_simd` (CDEF, inverse transforms); ADR 0062.
 #[warn(

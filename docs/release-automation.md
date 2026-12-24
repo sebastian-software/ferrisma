@@ -71,7 +71,8 @@ between first-party crates until 2026-11-16; since then `ferrisma` requires
 its kernels and its four bridges exactly (see "Pins" under configuration A). The external exact pins `libc = "=0.2.191"`
 (four AVIF packages) and `c2rust-bitfields = "=0.3.0"` (`libavif-aom`,
 `libavif-dav1d`) became caret requirements with the same minimum on
-2026-11-14 (branch `v1/release-plumbing`, #209). Six secondary lockfiles carry first-party versions: `fuzz/Cargo.lock` (all
+2026-11-14 (branch `v1/release-plumbing`, #209); the ports dropped
+`c2rust-bitfields` on 2026-12-24. Six secondary lockfiles carry first-party versions: `fuzz/Cargo.lock` (all
 fifteen), `codecs/libjpeg-turbo-rs/fuzz/Cargo.lock`,
 `codecs/libwebp-rs/fuzz/Cargo.lock`, `codecs/libjxl-rs/fuzz/Cargo.lock`,
 `codecs/libavif-rs/crates/dav1d/fuzz/Cargo.lock`, and

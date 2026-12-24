@@ -118,14 +118,13 @@ now `ferrisma-dav1d`, is the default AVIF decoder, so its code is linked and
 run by `avif-read`.) The captured JPEG manifest states
 `IJG AND Zlib`, and the port's source retains both IJG and zlib material. IJG
 remains `REVIEW` in the metadata gate. The registry packages `alloc-stdlib`
-0.2.4, `c2rust-bitfields` 0.3.0, `c2rust-bitfields-derive` 0.2.1,
-`profiling` 1.0.18, `profiling-procmacros` 1.0.18, and `simd_helpers` 0.1.0
-had no separately named license/notice file in their cached crate sources.
-For the first five, [recovered upstream files and provenance](../licenses/recovered/manifest.json)
+0.2.4, `profiling` 1.0.18, `profiling-procmacros` 1.0.18, and `simd_helpers`
+0.1.0 had no separately named license/notice file in their cached crate sources.
+For the first three, [recovered upstream files and provenance](../licenses/recovered/manifest.json)
 record exact source commits, Git blob IDs, file hashes, and package-archive
 checksums. The generator checks all three identities before using these files.
-The c2rust derive revision's root license also names an unrelated `c2rust-ast-printer`
-component; do not infer that component is in this graph. No separate license
+`c2rust-bitfields` 0.3.0 and `c2rust-bitfields-derive` 0.2.1 were in this graph
+until 2026-12-24, when the AVIF ports stopped using them. No separate license
 file appears in the [exact simd_helpers upstream revision](https://github.com/lu-zero/simd_helpers/tree/ca1a2f84aa386d758e98f8a609d990263932fb85).
 Its manifest names an author and declares MIT, but the copyright and permission
 notice remain unresolved; do not invent them. It is a proc-macro package, and

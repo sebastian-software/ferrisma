@@ -401,7 +401,7 @@ block lists it as optional.
 
 `libavif-rs`, `libavif-aom`, `libavif-dav1d` and `libavif-sharpyuv` required
 `libc = "=0.2.191"`; `libavif-aom` and `libavif-dav1d` also
-`c2rust-bitfields = "=0.3.0"`. Cargo allows one semver-compatible `libc`
+`c2rust-bitfields = "=0.3.0"` (dependency removed on 2026-12-24). Cargo allows one semver-compatible `libc`
 0.2 per graph, so any dependent needing a newer `libc` could not resolve.
 No document recorded a reason for the pins. The translations use `libc`
 only for opaque storage types passed back to `libc` functions
