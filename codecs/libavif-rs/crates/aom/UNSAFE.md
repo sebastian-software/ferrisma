@@ -24,12 +24,12 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 1.43 % |
+| Safe share of function-body lines | 1.41 % |
 | Function-body lines | 384,534 |
-| Safe function-body lines | 5,500 |
-| `unsafe` function-body lines | 379,034 |
-| `unsafe` regions | 10,131 |
-| Regions without a `SAFETY:` comment | 10,120 |
+| Safe function-body lines | 5,453 |
+| `unsafe` function-body lines | 379,081 |
+| `unsafe` regions | 10,139 |
+| Regions without a `SAFETY:` comment | 10,128 |
 | Modules | 306 |
 | Modules without an `unsafe` region | 16 |
 | Modules under `#![forbid(unsafe_code)]` | 2 |
@@ -45,9 +45,9 @@ No region is a measured exception so far.
 | Category | Regions | Without `SAFETY:` | Rule |
 | --- | ---: | ---: | --- |
 | foreign call | 6 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
-| CPU feature dispatch | 23 | 20 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
+| CPU feature dispatch | 26 | 23 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,963 | 2,961 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 7,139 | 7,139 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 7,144 | 7,144 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -79,7 +79,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom/src/aom_image.rs` | 18 | 18 | 12 | 526 | translated C |
 | `libaom/aom/src/aom_integer.rs` | 3 | 3 | 9 | 77 | translated C |
 | `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 26 | 214 | translated C |
-| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 6 | 5 | 5 | 3,972 | CPU feature dispatch |
+| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 7 | 6 | 0 | 3,977 | CPU feature dispatch |
 | `libaom/aom_dsp/avg.rs` | 26 | 26 | 0 | 554 | translated C |
 | `libaom/aom_dsp/binary_codes_reader.rs` | 7 | 7 | 13 | 50 | translated C |
 | `libaom/aom_dsp/binary_codes_writer.rs` | 11 | 11 | 15 | 84 | translated C |
@@ -116,7 +116,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/sum_squares.rs` | 5 | 5 | 0 | 79 | translated C |
 | `libaom/aom_dsp/variance.rs` | 572 | 572 | 0 | 12,541 | translated C |
 | `libaom/aom_mem/aom_mem.rs` | 9 | 9 | 0 | 99 | translated C |
-| `libaom/aom_scale/aom_scale_rtcd.rs` | 6 | 5 | 5 | 123 | CPU feature dispatch |
+| `libaom/aom_scale/aom_scale_rtcd.rs` | 7 | 6 | 0 | 128 | CPU feature dispatch |
 | `libaom/aom_scale/generic/yv12config.rs` | 7 | 7 | 1 | 285 | translated C |
 | `libaom/aom_scale/generic/yv12extend.rs` | 18 | 18 | 0 | 809 | translated C |
 | `libaom/aom_util/aom_thread.rs` | 9 | 9 | 1 | 295 | translated C |
@@ -126,7 +126,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_inv_txfm1d.rs` | 13 | 13 | 19 | 5,478 | translated C |
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 31 | 31 | 35 | 821 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 27 | 27 | 13 | 3,000 | translated C |
-| `libaom/av1/common/av1_rtcd.rs` | 6 | 5 | 5 | 846 | CPU feature dispatch |
+| `libaom/av1/common/av1_rtcd.rs` | 7 | 6 | 0 | 851 | CPU feature dispatch |
 | `libaom/av1/common/av1_txfm.rs` | 2 | 2 | 7 | 31 | translated C |
 | `libaom/av1/common/blockd.rs` | 14 | 14 | 5 | 240 | translated C |
 | `libaom/av1/common/cdef.rs` | 17 | 17 | 5 | 636 | translated C |
@@ -144,7 +144,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/pred_common.rs` | 31 | 31 | 0 | 586 | translated C |
 | `libaom/av1/common/quant_common.rs` | 9 | 9 | 14 | 155 | translated C |
 | `libaom/av1/common/reconinter.rs` | 58 | 58 | 14 | 1,919 | translated C |
-| `libaom/av1/common/reconintra.rs` | 42 | 42 | 45 | 3,869 | translated C |
+| `libaom/av1/common/reconintra.rs` | 43 | 43 | 40 | 3,874 | translated C |
 | `libaom/av1/common/resize.rs` | 36 | 36 | 77 | 1,825 | translated C |
 | `libaom/av1/common/restoration.rs` | 43 | 43 | 23 | 1,877 | translated C |
 | `libaom/av1/common/scale.rs` | 4 | 4 | 6 | 33 | translated C |
@@ -155,7 +155,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/warped_motion.rs` | 14 | 14 | 52 | 980 | translated C |
 | `libaom/av1/decoder/decodeframe.rs` | 224 | 224 | 109 | 9,577 | translated C |
 | `libaom/av1/decoder/decodemv.rs` | 129 | 129 | 110 | 3,267 | translated C |
-| `libaom/av1/decoder/decoder.rs` | 29 | 29 | 6 | 677 | translated C |
+| `libaom/av1/decoder/decoder.rs` | 30 | 30 | 1 | 682 | translated C |
 | `libaom/av1/decoder/decodetxb.rs` | 34 | 34 | 76 | 1,343 | translated C |
 | `libaom/av1/decoder/detokenize.rs` | 12 | 12 | 0 | 348 | translated C |
 | `libaom/av1/decoder/grain_synthesis.rs` | 17 | 17 | 7 | 1,728 | translated C |
@@ -180,7 +180,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encodeframe_utils.rs` | 72 | 72 | 30 | 4,105 | translated C |
 | `libaom/av1/encoder/encodemb.rs` | 56 | 56 | 60 | 2,302 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 24 | 24 | 9 | 674 | translated C |
-| `libaom/av1/encoder/encoder.rs` | 654 | 654 | 70 | 15,074 | translated C |
+| `libaom/av1/encoder/encoder.rs` | 655 | 655 | 58 | 15,086 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 50 | 50 | 17 | 1,906 | translated C |
 | `libaom/av1/encoder/encodetxb.rs` | 49 | 49 | 66 | 2,214 | translated C |
 | `libaom/av1/encoder/ethread.rs` | 148 | 148 | 10 | 5,911 | translated C |
@@ -210,8 +210,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/pickcdef.rs` | 26 | 26 | 7 | 1,622 | translated C |
 | `libaom/av1/encoder/picklpf.rs` | 11 | 11 | 7 | 568 | translated C |
 | `libaom/av1/encoder/pickrst.rs` | 52 | 52 | 20 | 2,982 | translated C |
-| `libaom/av1/encoder/ratectrl.rs` | 100 | 100 | 69 | 4,821 | translated C |
-| `libaom/av1/encoder/rd.rs` | 60 | 60 | 17 | 1,965 | translated C |
+| `libaom/av1/encoder/ratectrl.rs` | 101 | 101 | 64 | 4,826 | translated C |
+| `libaom/av1/encoder/rd.rs` | 61 | 61 | 12 | 1,970 | translated C |
 | `libaom/av1/encoder/rdopt.rs` | 224 | 224 | 117 | 12,765 | translated C |
 | `libaom/av1/encoder/reconinter_enc.rs` | 61 | 61 | 17 | 1,988 | translated C |
 | `libaom/av1/encoder/segmentation.rs` | 5 | 5 | 0 | 15 | translated C |

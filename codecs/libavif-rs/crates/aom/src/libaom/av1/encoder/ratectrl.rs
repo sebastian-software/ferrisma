@@ -57,7 +57,7 @@ extern "C-unwind" fn saturate_cast_double_to_int(d: f64) -> i32 {
     }
     return d as i32;
 }
-extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
+unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
         if let Some(routine) = func {
@@ -443,7 +443,7 @@ unsafe extern "C-unwind" fn rc_init_minq_luts() {
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rc_init_minq_luts")]
-pub extern "C-unwind" fn av1_rc_init_minq_luts() {
+pub unsafe extern "C-unwind" fn av1_rc_init_minq_luts() {
     aom_once(Some(rc_init_minq_luts));
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

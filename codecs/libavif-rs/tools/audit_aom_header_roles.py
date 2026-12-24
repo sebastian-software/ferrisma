@@ -224,6 +224,11 @@ SIMD_GUARDED_SCALAR_SOURCES = {
     'test/sse_sum_test.cc': {'dsp_golden_prefixes': ['sum_squares/sum_sse_2d_i16']},
 }
 
+# `Some(name)`, also with a cast to a function type, and what surrounds it in a pattern.
+SOME_NAME = re.compile(r'\bSome\(\s*([A-Za-z_]\w*)(?:\s*,?\s*\)|\s+as\s+(?:unsafe\s+)?extern)')
+SOME_PATTERN_START = re.compile(r'\blet\s+$')
+SOME_PATTERN_END = re.compile(r'\s*=>')
+
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -580,6 +585,19 @@ def parse_rtcd_perl_manifest(path: Path) -> set:
     return set(match.group(1).split())
 
 
+def callback_targets(text: str, defined_rust_fns: set, rel: str) -> set:
+    """The functions a unit stores in function pointers; a name that is no libaom function fails."""
+    targets = set()
+    for match in SOME_NAME.finditer(text):
+        # `Some(value) =>` and `let Some(routine) =` bind a name instead of using one.
+        if SOME_PATTERN_END.match(text, match.end()) or SOME_PATTERN_START.search(text, 0, match.start()):
+            continue
+        if match[1] not in defined_rust_fns:
+            raise SystemExit(f'Non-RTCD indirect function target not defined in libaom Rust: {rel}: {match[1]}')
+        targets.add(match[1])
+    return targets
+
+
 def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
     """Audit RTCD globals, dispatch tables, and indirect calls across all 169 libaom source files."""
     aom_crate = root / 'crates/aom'
@@ -670,8 +688,8 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
             + str(sorted(simd_targets_by_arch['x86_64'] ^ x86_expected))
         )
 
-    # 2. Audit all non-RTCD `Some(function)` targets (the compiler requires that
-    #    each exists and has the type of its pointer) and every
+    # 2. Audit all non-RTCD `Some(function)` targets (each is a libaom function; the
+    #    compiler requires that it has the type of its pointer) and every
     #    `.expect("non-null function pointer")` indirect call site across all 169 source files.
     rtcd_set = set(rtcd_files)
     non_rtcd_targets = set()
@@ -680,7 +698,6 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
     internal_indirect_calls = 0
     all_units = sorted(libaom_dir.rglob('*.rs'))
 
-    some_fn_re = re.compile(r'\bSome\(\s*([A-Za-z_]\w*)(?:\s*,?\s*\)|\s+as\s+unsafe\s+extern)')
     call_re = re.compile(r'\.expect\(\s*"non-null function pointer",?\s*\)')
     rtcd_pointer_names = {name.removesuffix('_c') for name in total_scalar_targets}
 
@@ -688,7 +705,7 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
         rel = rs_path.relative_to(libaom_dir).as_posix()
         text = rs_path.read_text()
         if rel not in rtcd_set:
-            non_rtcd_targets |= defined_rust_fns.intersection(some_fn_re.findall(text))
+            non_rtcd_targets |= callback_targets(text, defined_rust_fns, rel)
         # Count every indirect call site and classify RTCD-global vs table/callback.
         matches = list(call_re.finditer(text))
         if len(matches) != text.count('non-null function pointer'):

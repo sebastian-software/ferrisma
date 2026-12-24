@@ -202,7 +202,7 @@ unsafe extern "C-unwind" fn decrease_ref_count(buf: *mut RefCntBuffer, pool: *mu
         }
     }
 }
-extern "C-unwind" fn initialize_dec() {
+unsafe extern "C-unwind" fn initialize_dec() {
     av1_rtcd();
     aom_dsp_rtcd();
     aom_scale_rtcd();

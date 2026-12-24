@@ -167,7 +167,7 @@ unsafe extern "C-unwind" fn setup_rtcd_internal() {
 unsafe extern "C-unwind" fn setup_rtcd_internal() {
     let flags: i32 = x86_simd_caps();
 }
-extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
+unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
         if let Some(routine) = func {
@@ -177,6 +177,6 @@ extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_scale_rtcd")]
-pub extern "C-unwind" fn aom_scale_rtcd() {
+pub unsafe extern "C-unwind" fn aom_scale_rtcd() {
     aom_once(Some(setup_rtcd_internal));
 }

@@ -24,6 +24,7 @@ from abi_probe import (
     emit_rust_unit_checks,
     evaluate_c_probes,
     index_ast,
+    pair_units,
     parse_rust_records,
     parse_rust_statics,
     resolve_records,
@@ -60,6 +61,15 @@ def translated_source(path, platform, release):
         text = re.sub(r'#\[cfg\(debug_assertions\)\]\n(?:#\[[^\n]*\]\n)*pub (?:struct|union) \w+ \{.*?\n\}\n',
                       '', text, flags=re.S)
     return text
+
+
+def built_source(source, build):
+    """The file that the C build compiles for a recorded source; the build directory has the generated ones."""
+    for recorded, directory in (('upstream/aom/', ROOT / 'build/aom-native-source'),
+                                ('crates/aom/reference/one-source/generated/', build)):
+        if source.startswith(recorded):
+            return (directory / source.removeprefix(recorded)).resolve()
+    raise SystemExit(f'Unknown source in TRANSLATION.json: {source}')
 
 
 def parse_records(text):
@@ -140,12 +150,14 @@ def main():
     platform = 'linux' if sys.platform == 'linux' else 'macos'
     build = ROOT / f'build/aom-native-{profile}'
     entries = json.loads((build / 'library-compile-commands.json').read_text())
-    manifest = aom_manifest.view(platform, profile)['units']
+    units = aom_manifest.view(platform, profile)['units']
     work = ROOT / f'build/aom-abi-{profile}'
     work.mkdir(exist_ok=True)
     shared = {path: parse_records(translated_source(ROOT / aom_manifest.TREE / f'{path}.rs', platform, args.release))
               for path in SHARED}
-    jobs = [(index, entry, manifest[index], shared, platform, args.release, work) for index, entry in enumerate(entries)]
+    pairs = pair_units([((Path(entry['directory']) / entry['file']).resolve(), entry) for entry in entries],
+                       [(built_source(unit['source'], build), unit) for unit in units])
+    jobs = [(index, entry, unit, shared, platform, args.release, work) for index, (entry, unit) in enumerate(pairs)]
     # Processes, because reading Clang's JSON syntax trees keeps the interpreter busy.
     with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
         units = list(pool.map(probe_unit, jobs))

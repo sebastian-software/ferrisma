@@ -71,6 +71,9 @@ EMPTY_POINTER = re.compile(r'(?m)^pub static mut (\w+):\s*Option<\s*(unsafe exte
 DEFINITION = re.compile(r'(?m)^pub (?:unsafe )?extern "C-unwind" fn (\w+)_c\(([^{;]*?)\)\s*(->[^{;]*?)?\s*\{')
 C_FLAG = re.compile(r'(?m)^#define (HAS_\w+) (.+)$')
 RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): i32 = ([^;]+);')
+# Any other way to give a flag a value or a source: a binding of any kind or visibility, or a named import.
+FLAG_BINDING = re.compile(r'\b(?:const|static|let|mut|ref|as|fn)\s+HAS_\w+|\bHAS_\w+\s*:(?!:)|\buse\b[^;]*\bHAS_\w+')
+FLAG_IMPORT = re.compile(r'(?m)^use crate::types::\*;')
 PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
 
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
@@ -104,6 +107,12 @@ def cpu_flags(definitions):
         base, _, shift = re.sub(r'[()\s]', '', value).partition('<<')
         flags[name] = int(base, 0) << int(shift or '0', 0)
     return flags
+
+
+def flags_are_shared(source):
+    """Whether a projected unit takes its CPU flags from `types.rs` and defines none itself."""
+    source = blank(source)
+    return bool(FLAG_IMPORT.search(source)) and not FLAG_BINDING.search(source)
 
 
 def generated_header(name, platform):
@@ -236,7 +245,7 @@ def check():
             header = content.decode()
             source = project(texts[f'{tree}/{unit}'], arch)
             guards = {guard for guard, _, _ in header_setup(header)[1] if guard}
-            if not guards <= actual.keys() or RUST_FLAG.search(blank(source)):
+            if not guards <= actual.keys() or guards and not flags_are_shared(source):
                 problems.append(f'{unit} ({arch}): the CPU flags do not all come from types.rs')
             problems += setup_problems(source, header, f'{unit} ({arch})', types)
             entries = header_setup(header)[1]

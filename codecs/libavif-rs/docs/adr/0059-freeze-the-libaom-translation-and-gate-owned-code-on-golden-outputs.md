@@ -1075,7 +1075,8 @@ Resolved:
   headers still have a copy in each unit that uses them. The modules are nested like the C directories and call
   each other directly instead of through `extern` declarations.
   `modules.rs` is gone, tables that nothing writes are `static` instead of
-  `static mut`, and rustfmt covers the crate except its SIMD kernels and kernel
+  `static mut` (except the exported `OD_DIVU_SMALL_CONSTS`, which C declares
+  writable), and rustfmt covers the crate except its SIMD kernels and kernel
   tests. The crate shrank from about 1,600,000 to 849,000 lines. The exported C
   symbols did not change; the Rust paths did (`aom::types`, `aom::av1::..`).
   `tools/check_aom_abi.py` probes the shared records in every C unit that
@@ -1085,7 +1086,9 @@ Resolved:
   Without the copies the safe share would have fallen from 0.80 % to 0.65 %,
   although no `unsafe` code was added. The ratchet's rule stayed as it is:
   functions that contain no unsafe operation are no longer `unsafe fn`, and the
-  share is 1.43 % (10,131 `unsafe` regions, 10,697 before that step).
+  share is 1.41 % (10,139 `unsafe` regions, 10,697 before that step). The
+  initializers that go through `aom_once` stay `unsafe fn`: they write globals
+  that other threads may read.
 - 2026-12-24 — dav1d shares its C-ABI types the same way. `types.rs` holds the
   definitions of the original headers once. C compiles the `*_tmpl.c` units
   twice, so types that depend on the pixel size (`pixel`, `coef`, the DSP

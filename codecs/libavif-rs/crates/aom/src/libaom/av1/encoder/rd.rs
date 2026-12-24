@@ -50,7 +50,7 @@ unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     };
     return 31 ^ n.leading_zeros() as i32;
 }
-extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
+unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
         if let Some(routine) = func {
@@ -987,7 +987,7 @@ unsafe extern "C-unwind" fn init_me_luts() {
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_me_luts")]
-pub extern "C-unwind" fn av1_init_me_luts() {
+pub unsafe extern "C-unwind" fn av1_init_me_luts() {
     aom_once(Some(init_me_luts));
 }
 static rd_boost_factor: [i32; 16] = [64, 32, 32, 32, 24, 16, 12, 12, 8, 8, 4, 4, 2, 2, 1, 0];

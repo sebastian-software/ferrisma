@@ -101,6 +101,16 @@ static mut nodes: crate::platform::Aligned16<C2RustUnnamed_0> = crate::platform:
         self.assertEqual(abi_probe.bitfield_test_values(3, False), [1, 7, 5])
         self.assertEqual(abi_probe.bitfield_test_values(5, True), [1, -1, -11])
 
+    def test_compiled_units_and_recorded_units_match_one_to_one(self):
+        recorded = [("a.c", "a.rs"), ("b.c", "b.rs")]
+        self.assertEqual(abi_probe.pair_units([("b.c", 1), ("a.c", 2)], recorded), [(1, "b.rs"), (2, "a.rs")])
+        for compiled in ([("a.c", 1)], [("a.c", 1), ("b.c", 2), ("c.c", 3)], [("a.c", 1), ("c.c", 2)],
+                         [("a.c", 1), ("b.c", 2), ("b.c", 3)], []):
+            with self.assertRaises(SystemExit):
+                abi_probe.pair_units(compiled, recorded)
+        with self.assertRaises(SystemExit):
+            abi_probe.pair_units([("a.c", 1)], [("a.c", "a.rs"), ("a.c", "b.rs")])
+
     def test_parse_record_layouts_ignores_nested_subfields_and_parses_bitfields(self):
         dump = """
 *** Dumping AST Record Layout

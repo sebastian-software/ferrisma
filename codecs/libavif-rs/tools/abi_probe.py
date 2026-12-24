@@ -713,6 +713,21 @@ def resolve_records(rust_records, ast_index, rust_statics=None, c_names=None):
     return resolved
 
 
+def pair_units(compiled, recorded):
+    """The recorded unit of each compiled C file, in the order of the compile commands.
+
+    Both are lists of `(key, value)`. They must match one to one: a C file without
+    a unit would go unchecked, and so would the records of a unit without a C file.
+    """
+    for keys, what in (([key for key, _ in compiled], "The C build compiles"), ([key for key, _ in recorded], "TRANSLATION.json records")):
+        if repeated := sorted({key for key in keys if keys.count(key) > 1}):
+            raise SystemExit(f"{what} units twice: {repeated}")
+    units = dict(recorded)
+    if different := sorted(units.keys() ^ {key for key, _ in compiled}):
+        raise SystemExit(f"The C build and TRANSLATION.json have different units: {different}")
+    return [(value, units[key]) for key, value in compiled]
+
+
 def shared_records_in_unit(shared, ast, ast_index, c_names=None):
     """Return the shared records the C unit defines completely, with their nested records.
 

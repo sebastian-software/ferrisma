@@ -13762,7 +13762,7 @@ pub unsafe extern "C-unwind" fn av1_get_active_map(
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_initialize_enc")]
-pub extern "C-unwind" fn av1_initialize_enc(usage: u32, end_usage: aom_rc_mode) {
+pub unsafe extern "C-unwind" fn av1_initialize_enc(usage: u32, end_usage: aom_rc_mode) {
     let is_allintra: bool = usage == ALLINTRA as i32 as u32;
     av1_rtcd();
     aom_dsp_rtcd();

@@ -430,7 +430,7 @@ unsafe extern "C-unwind" fn get_plane_block_size(
     };
     return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
 }
-extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
+unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
         if let Some(routine) = func {
@@ -4911,6 +4911,6 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
     not(feature = "c-abi"),
     export_name = "ferrisma_av1_init_intra_predictors"
 )]
-pub extern "C-unwind" fn av1_init_intra_predictors() {
+pub unsafe extern "C-unwind" fn av1_init_intra_predictors() {
     aom_once(Some(init_intra_predictors_internal));
 }

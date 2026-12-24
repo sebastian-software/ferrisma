@@ -110,6 +110,16 @@ class AomDispatchTest(unittest.TestCase):
         self.assertEqual(original, {'HAS_NEON': 1, 'HAS_AVX2': 0x80})
         self.assertEqual(dispatch.cpu_flags(dispatch.RUST_FLAG.findall(rust)), original)
 
+    def test_a_unit_takes_its_cpu_flags_from_the_shared_module(self):
+        unit = 'use crate::types::*;\n' + UNIT
+        self.assertTrue(dispatch.flags_are_shared(unit + 'fn f() { flags |= HAS_AVX as u32; }\n// const HAS_AVX2: i32 = 1;\n'))
+        self.assertFalse(dispatch.flags_are_shared(UNIT))
+        for local in ('pub const HAS_AVX2: i32 = 0x80;', 'const HAS_AVX2: i32 = 0x80;', 'pub(crate) const HAS_AVX2: i32 = 0;',
+                      'pub static HAS_AVX2: i32 = 0;', 'static mut HAS_AVX2: i32 = 0;', 'fn f() { let HAS_AVX2 = 0; }',
+                      'fn f(HAS_AVX2: i32) {}', 'use crate::other::HAS_AVX2;', 'use crate::other::{A, HAS_AVX2};',
+                      'use crate::other::{A as HAS_AVX2};', 'use crate::types::HAS_SSE2 as HAS_AVX2;'):
+            self.assertFalse(dispatch.flags_are_shared(unit + local + '\n'), local)
+
     def test_direct_scalar_use_needs_a_counterpart_in_the_original(self):
         declaration = 'extern "C-unwind" {\n    fn foo_c(n: i32) -> i32;\n}\n'
         dispatched = {'foo', 'foo8x16'}

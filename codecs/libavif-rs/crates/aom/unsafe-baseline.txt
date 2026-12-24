@@ -6,7 +6,7 @@
 # lines <safe> <unsafe>: the function-body lines of the non-test sources.
 # module <file below src> <unsafe regions> <of these without a SAFETY: comment>
 #   [forbid]: the file is under #![forbid(unsafe_code)].
-lines 5500 379034
+lines 5453 379081
 module api.rs 0 0
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -17,7 +17,7 @@ module libaom/aom/src/aom_encoder.rs 11 11
 module libaom/aom/src/aom_image.rs 18 18
 module libaom/aom/src/aom_integer.rs 3 3
 module libaom/aom_dsp/aom_convolve.rs 16 16
-module libaom/aom_dsp/aom_dsp_rtcd.rs 6 5
+module libaom/aom_dsp/aom_dsp_rtcd.rs 7 6
 module libaom/aom_dsp/avg.rs 26 26
 module libaom/aom_dsp/binary_codes_reader.rs 7 7
 module libaom/aom_dsp/binary_codes_writer.rs 11 11
@@ -56,7 +56,7 @@ module libaom/aom_dsp/subtract.rs 2 2
 module libaom/aom_dsp/sum_squares.rs 5 5
 module libaom/aom_dsp/variance.rs 572 572
 module libaom/aom_mem/aom_mem.rs 9 9
-module libaom/aom_scale/aom_scale_rtcd.rs 6 5
+module libaom/aom_scale/aom_scale_rtcd.rs 7 6
 module libaom/aom_scale/generic/yv12config.rs 7 7
 module libaom/aom_scale/generic/yv12extend.rs 18 18
 module libaom/aom_util/aom_thread.rs 9 9
@@ -67,7 +67,7 @@ module libaom/av1/common/alloccommon.rs 20 20
 module libaom/av1/common/av1_inv_txfm1d.rs 13 13
 module libaom/av1/common/av1_inv_txfm2d.rs 31 31
 module libaom/av1/common/av1_loopfilter.rs 27 27
-module libaom/av1/common/av1_rtcd.rs 6 5
+module libaom/av1/common/av1_rtcd.rs 7 6
 module libaom/av1/common/av1_txfm.rs 2 2
 module libaom/av1/common/blockd.rs 14 14
 module libaom/av1/common/cdef.rs 17 17
@@ -86,7 +86,7 @@ module libaom/av1/common/obu_util.rs 4 4
 module libaom/av1/common/pred_common.rs 31 31
 module libaom/av1/common/quant_common.rs 9 9
 module libaom/av1/common/reconinter.rs 58 58
-module libaom/av1/common/reconintra.rs 42 42
+module libaom/av1/common/reconintra.rs 43 43
 module libaom/av1/common/resize.rs 36 36
 module libaom/av1/common/restoration.rs 43 43
 module libaom/av1/common/scale.rs 4 4
@@ -99,7 +99,7 @@ module libaom/av1/common/txb_common.rs 0 0
 module libaom/av1/common/warped_motion.rs 14 14
 module libaom/av1/decoder/decodeframe.rs 224 224
 module libaom/av1/decoder/decodemv.rs 129 129
-module libaom/av1/decoder/decoder.rs 29 29
+module libaom/av1/decoder/decoder.rs 30 30
 module libaom/av1/decoder/decodetxb.rs 34 34
 module libaom/av1/decoder/detokenize.rs 12 12
 module libaom/av1/decoder/grain_synthesis.rs 17 17
@@ -125,7 +125,7 @@ module libaom/av1/encoder/encodeframe.rs 114 114
 module libaom/av1/encoder/encodeframe_utils.rs 72 72
 module libaom/av1/encoder/encodemb.rs 56 56
 module libaom/av1/encoder/encodemv.rs 24 24
-module libaom/av1/encoder/encoder.rs 654 654
+module libaom/av1/encoder/encoder.rs 655 655
 module libaom/av1/encoder/encoder_utils.rs 50 50
 module libaom/av1/encoder/encodetxb.rs 49 49
 module libaom/av1/encoder/ethread.rs 148 148
@@ -155,8 +155,8 @@ module libaom/av1/encoder/pass2_strategy.rs 94 94
 module libaom/av1/encoder/pickcdef.rs 26 26
 module libaom/av1/encoder/picklpf.rs 11 11
 module libaom/av1/encoder/pickrst.rs 52 52
-module libaom/av1/encoder/ratectrl.rs 100 100
-module libaom/av1/encoder/rd.rs 60 60
+module libaom/av1/encoder/ratectrl.rs 101 101
+module libaom/av1/encoder/rd.rs 61 61
 module libaom/av1/encoder/rdopt.rs 224 224
 module libaom/av1/encoder/reconinter_enc.rs 61 61
 module libaom/av1/encoder/segmentation.rs 5 5

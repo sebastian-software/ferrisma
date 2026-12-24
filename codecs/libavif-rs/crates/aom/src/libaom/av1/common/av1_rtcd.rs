@@ -1908,7 +1908,7 @@ unsafe extern "C-unwind" fn setup_rtcd_internal() {
         cfl_get_subtract_average_fn = Some(cfl_get_subtract_average_fn_avx2);
     }
 }
-extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
+unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
         if let Some(routine) = func {
@@ -1918,6 +1918,6 @@ extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_rtcd")]
-pub extern "C-unwind" fn av1_rtcd() {
+pub unsafe extern "C-unwind" fn av1_rtcd() {
     aom_once(Some(setup_rtcd_internal));
 }
