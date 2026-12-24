@@ -6,7 +6,7 @@
   "complete_included_template_and_indirect_role_review": true,
   "execution_coverage_claimed_by_this_review": false,
   "provenance_manifest_sha256": "85399208db4cee40ddb3b9564e2aa7e451813f17b663982958c5d4868ba4bf5f",
-  "translation_manifest_sha256": "9beae9bc2cc6f5c8b7e9957ef674017b02546b24204a123196129b21ea4cd5e4",
+  "translation_manifest_sha256": "b1f60f1419c4d0e2590416cf7266808782d932a55eaf1ae7ede775041bf651af",
   "dsp_golden_sha256": "41665e4af6f34b9ea4587ad74e43b1454443ef3e50cd656a73d7aa04c83fcdc9",
   "inline_and_template_roles": {
     "original_test_cc_inputs": 149,
