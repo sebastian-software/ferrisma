@@ -32,6 +32,7 @@
 //! `b8/ipred_prepare_tmpl.rs` and `b16/ipred_prepare_tmpl.rs`.
 
 use core::ffi::{c_int, c_uint};
+use core::mem::MaybeUninit;
 
 /// `enum IntraPredMode` of upstream's `levels.h`. The coded mode and the
 /// implemented predictor share one numbering, in which 3 to 8 have two meanings.
@@ -202,38 +203,47 @@ fn available(size: usize, remaining: c_int) -> usize {
     size.min(remaining as usize * 4)
 }
 
-/// Copies a row of `available` samples and repeats the last one to the end.
+/// Copies a row of `available` samples, repeats the last one to the end of
+/// `out`, and returns it.
 ///
 /// # Safety
 /// `row` must be readable for `available` samples, `1 <= available <= out.len()`,
 /// and `out` must not overlap the row.
 #[inline(always)]
-unsafe fn copy_row<P: Pixel>(out: &mut [P], row: *const P, available: usize) {
+unsafe fn copy_row<P: Pixel>(out: &mut [MaybeUninit<P>], row: *const P, available: usize) -> P {
     let (inside, outside) = out.split_at_mut(available);
-    // SAFETY: the caller guarantees the readable and separate row.
-    inside.copy_from_slice(unsafe { core::slice::from_raw_parts(row, available) });
-    outside.fill(inside[available - 1]);
+    // SAFETY: the caller guarantees the readable and separate row, and
+    // `MaybeUninit<P>` has the layout of `P`.
+    let last = unsafe {
+        core::ptr::copy_nonoverlapping(row, inside.as_mut_ptr().cast::<P>(), available);
+        *row.add(available - 1)
+    };
+    outside.fill(MaybeUninit::new(last));
+    last
 }
 
-/// Copies a column of `available` samples from the end of `out` to its start
-/// and repeats the last one to the start.
+/// Copies a column of `available` samples from the end of `out` to its start,
+/// repeats the last one to the start, and returns it.
 ///
 /// # Safety
 /// `column` must be readable at `available` steps of `stride` samples,
 /// `1 <= available <= out.len()`, and `out` must not overlap the column.
 #[inline(always)]
 unsafe fn copy_column_reversed<P: Pixel>(
-    out: &mut [P],
+    out: &mut [MaybeUninit<P>],
     column: *const P,
     stride: isize,
     available: usize,
-) {
+) -> P {
     let (outside, inside) = out.split_at_mut(out.len() - available);
     for (row, sample) in inside.iter_mut().rev().enumerate() {
         // SAFETY: `row < available`, which the caller guarantees to be readable.
-        *sample = unsafe { *column.offset(row as isize * stride) };
+        *sample = MaybeUninit::new(unsafe { *column.offset(row as isize * stride) });
     }
-    outside.fill(inside[0]);
+    // SAFETY: as above, for the last of the `available` rows.
+    let last = unsafe { *column.offset((available as isize - 1) * stride) };
+    outside.fill(MaybeUninit::new(last));
+    last
 }
 
 /// Writes the neighbors that the predictor of `mode` reads around
@@ -245,9 +255,10 @@ unsafe fn copy_column_reversed<P: Pixel>(
 /// # Safety
 /// - The neighbors that `block` describes as available must be readable in
 ///   `plane`, and those above the block also in a non-null `prefilter_top`.
-/// - `top_left_out` must be valid and initialized for `8 * block.height`
-///   samples before it and `8 * block.width` samples after it, and must not
-///   overlap `plane`.
+/// - The output must not overlap `plane` and must be writable for the edges
+///   that the returned predictor reads: `4 * block.height` samples before
+///   `top_left_out` and `4 * block.width` after it, and twice as many on the
+///   side that `Z3_PRED` or `Z1_PRED` extends. It may be uninitialized.
 #[inline(always)]
 pub unsafe fn prepare<P: Pixel>(
     block: Block,
@@ -281,7 +292,7 @@ pub unsafe fn prepare<P: Pixel>(
 
     // SAFETY, for every access below: the caller guarantees that the picture is
     // readable at the neighbors that `block` declares as available, and that
-    // the output holds two block edges on either side of `top_left_out`.
+    // the output is writable for every edge in `needs`.
     let top_row = have_top.then(|| {
         if prefilter_top.is_null() {
             unsafe { dst.offset(-stride) }
@@ -293,17 +304,21 @@ pub unsafe fn prepare<P: Pixel>(
     if needs.left {
         let size = height as usize * 4;
         let len = if needs.bottom_left { 2 * size } else { size };
-        let edge = unsafe { core::slice::from_raw_parts_mut(top_left_out.sub(len), len) };
+        let edge = unsafe {
+            core::slice::from_raw_parts_mut(top_left_out.sub(len).cast::<MaybeUninit<P>>(), len)
+        };
         let (below, left) = edge.split_at_mut(len - size);
-        if have_left {
+        let last = if have_left {
             let inside = available(size, tile_height - y);
-            unsafe { copy_column_reversed(left, dst.offset(-1), stride, inside) };
+            unsafe { copy_column_reversed(left, dst.offset(-1), stride, inside) }
         } else {
-            left.fill(match top_row {
+            let sample = match top_row {
                 Some(row) => unsafe { *row },
                 None => P::from_int(mid_gray + 1),
-            });
-        }
+            };
+            left.fill(MaybeUninit::new(sample));
+            sample
+        };
         if needs.bottom_left {
             let remaining = tile_height - y - height;
             if have_left && remaining > 0 && edge_flags & EDGE_I444_LEFT_HAS_BOTTOM != 0 {
@@ -311,7 +326,7 @@ pub unsafe fn prepare<P: Pixel>(
                 let inside = available(size, remaining);
                 unsafe { copy_column_reversed(below, column, stride, inside) };
             } else {
-                below.fill(left[0]);
+                below.fill(MaybeUninit::new(last));
             }
         }
     }
@@ -319,20 +334,28 @@ pub unsafe fn prepare<P: Pixel>(
     if needs.top {
         let size = width as usize * 4;
         let len = if needs.top_right { 2 * size } else { size };
-        let edge = unsafe { core::slice::from_raw_parts_mut(top_left_out.add(1), len) };
+        let edge = unsafe {
+            core::slice::from_raw_parts_mut(top_left_out.add(1).cast::<MaybeUninit<P>>(), len)
+        };
         let (top, right) = edge.split_at_mut(size);
-        match top_row {
-            Some(row) => unsafe { copy_row(top, row, available(size, tile_width - x)) },
-            None if have_left => top.fill(unsafe { *dst.offset(-1) }),
-            None => top.fill(P::from_int(mid_gray - 1)),
-        }
+        let last = if let Some(row) = top_row {
+            unsafe { copy_row(top, row, available(size, tile_width - x)) }
+        } else {
+            let sample = if have_left {
+                unsafe { *dst.offset(-1) }
+            } else {
+                P::from_int(mid_gray - 1)
+            };
+            top.fill(MaybeUninit::new(sample));
+            sample
+        };
         if needs.top_right {
             let remaining = tile_width - x - width;
             match top_row {
                 Some(row) if remaining > 0 && edge_flags & EDGE_I444_TOP_HAS_RIGHT != 0 => unsafe {
                     copy_row(right, row.add(size), available(size, remaining));
                 },
-                _ => right.fill(top[size - 1]),
+                _ => right.fill(MaybeUninit::new(last)),
             }
         }
     }
@@ -345,6 +368,7 @@ pub unsafe fn prepare<P: Pixel>(
             None => P::from_int(mid_gray),
         };
         if mode == Z2_PRED && width + height >= 6 && filter_edge {
+            // `Z2_PRED` reads both edges, so their first samples are written.
             let (left, top): (c_int, c_int) =
                 unsafe { ((*top_left_out.sub(1)).into(), (*top_left_out.add(1)).into()) };
             corner = P::from_int(((left + top) * 5 + corner.into() * 6 + 8) >> 4);

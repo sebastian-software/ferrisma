@@ -30,9 +30,24 @@
 use crate::intra_neighbors::{prepare, Block, EdgeFlags, IntraPredMode, Plane};
 use core::ffi::c_int;
 
+/// Writes the neighbors that the predictor of the coded `mode` reads around
+/// `topleft_out` and returns this predictor. `angle` is the coded angle delta
+/// on input and the angle in degrees on output.
+///
+/// `x`, `y`, the tile end `w` and `h`, and the block size `tw` and `th` are in
+/// units of four samples; `stride` is in bytes.
+///
 /// # Safety
-/// The caller contract is that of [`prepare`], with `stride` in bytes. `angle`
-/// must be valid for reads and writes.
+/// - `dst` must point to the first sample of the block in its plane. The
+///   neighbors that `have_left`, `have_top`, and `edge_flags` declare as
+///   available must be readable up to the tile end.
+/// - `prefilter_toplevel_sb_edge` must be null or point to a row that starts at
+///   the left picture edge and is readable at the neighbors above the block.
+/// - `topleft_out` must not overlap the plane and must be writable for the
+///   edges that the returned predictor reads: `4 * th` samples before it and
+///   `4 * tw` after it, and twice as many on the side that a directional
+///   predictor extends. It may be uninitialized.
+/// - `angle` must be valid for reads and writes.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

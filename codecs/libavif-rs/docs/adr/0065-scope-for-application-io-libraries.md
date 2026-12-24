@@ -149,9 +149,10 @@ Verified at commit `fe67208b` on macOS ARM64 (`aarch64-apple-darwin`):
 3. **Cargo dependency graph (`cargo tree -p ferrisma-libavif -p
    ferrisma-avif-read -p ferrisma-avif-write`):**
    - `ferrisma-libavif` depends solely on `ferrisma-dav1d`
-     (`ferrisma-dav1d-kernels`, `fearless_simd`, `libc`),
-     `ferrisma-libaom` (`libc`),
+     (`ferrisma-dav1d-kernels`, `fearless_simd`, `c2rust-bitfields`, `libc`),
+     `ferrisma-libaom` (`c2rust-bitfields`, `libc`),
      `ferrisma-libavif-sharpyuv` (`ferrisma-sharpyuv`, `libc`), and `libc`.
+     Since 2026-12-24 neither crate depends on `c2rust-bitfields` (ADR 0059).
    - `ferrisma-avif-read` and `ferrisma-avif-write` depend solely on
      `ferrisma-libavif`.
    - Neither the AVIF crates nor the entire workspace `Cargo.lock` contain any
