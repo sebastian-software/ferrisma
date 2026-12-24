@@ -17,6 +17,8 @@ use crate::utils::avifFractionSimplify;
 #[cfg(feature = "codec-aom-encode")]
 use crate::write::avifCodecEncodeOutputAddSample;
 use aom::raw::*;
+// `avifCodecInternal` exposes the decoder context and with it this error code.
+pub use aom::raw::AOM_CODEC_MEM_ERROR;
 #[cfg(feature = "codec-aom-encode")]
 use libc::memcpy;
 use libc::{memset, strcmp, strncmp, strtol};
