@@ -11,9 +11,6 @@ extern "C" {}
 // Zero-length fields with these types retain C member alignment without
 // changing the member's value, indexing, or size.
 #[derive(Copy, Clone)]
-#[repr(align(2))]
-pub struct Align2;
-#[derive(Copy, Clone)]
 #[repr(align(4))]
 pub struct Align4;
 #[derive(Copy, Clone)]
@@ -32,8 +29,6 @@ pub struct Align64;
 // The single field stays at offset zero. These storage wrappers preserve
 // explicit alignment on original C local and static objects; all generated
 // value operations continue to address the field itself.
-#[repr(C, align(2))]
-pub struct Aligned2<T>(pub T);
 #[repr(C, align(4))]
 pub struct Aligned4<T>(pub T);
 #[repr(C, align(8))]

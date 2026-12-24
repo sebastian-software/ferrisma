@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/thread_task.c.
+// Ported from upstream/dav1d/src/thread_task.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::b16::fg_apply_tmpl::{dav1d_apply_grain_row_16bpc, dav1d_prep_grain_16bpc};
@@ -75,7 +75,7 @@ unsafe extern "C" fn reset_task_cur(
 ) -> i32 {
     let mut min_frame_idx: u32 = 0;
     let mut cur_frame_idx: u32 = 0;
-    let mut current_block: u64;
+    let current_block: u64;
     let first: u32 = crate::platform::atomic_load_seqcst(&raw mut (*ttd).first);
     let mut reset_frame_idx: u32 = crate::platform::atomic_xchg_seqcst(
         &raw mut (*ttd).reset_task_cur,
@@ -153,7 +153,7 @@ unsafe extern "C" fn reset_task_cur(
 unsafe extern "C" fn reset_task_cur_async(
     ttd: *mut TaskThreadData,
     mut frame_idx: u32,
-    mut n_frames: u32,
+    n_frames: u32,
 ) {
     let first: u32 = crate::platform::atomic_load_seqcst(&raw mut (*ttd).first);
     if frame_idx < first {
@@ -394,7 +394,7 @@ unsafe extern "C" fn merge_pending(c: *const Dav1dContext) -> i32 {
 unsafe extern "C" fn create_filter_sbrow(
     f: *mut Dav1dFrameContext,
     pass: i32,
-    mut res_t: *mut *mut Dav1dTask,
+    res_t: *mut *mut Dav1dTask,
 ) -> i32 {
     let has_deblock: i32 = ((*(*f).frame_hdr).loopfilter.level_y[0] as i32 != 0
         || (*(*f).frame_hdr).loopfilter.level_y[1] as i32 != 0) as i32;
@@ -403,7 +403,7 @@ unsafe extern "C" fn create_filter_sbrow(
     let has_lr: i32 = (*f).lf.restore_planes;
     let mut tasks: *mut Dav1dTask = (*f).task_thread.tasks as *mut Dav1dTask;
     let uses_2pass: i32 = ((*(*f).c).n_fc > 1 as u32) as i32;
-    let mut num_tasks: i32 = (*f).sbh * (1 + uses_2pass);
+    let num_tasks: i32 = (*f).sbh * (1 + uses_2pass);
     if num_tasks > (*f).task_thread.num_tasks {
         let size: usize =
             (::core::mem::size_of::<Dav1dTask>() as usize).wrapping_mul(num_tasks as usize);
@@ -446,7 +446,7 @@ unsafe extern "C" fn create_filter_sbrow(
         crate::platform::atomic_store_seqcst(&raw mut (*f).frame_thread.deblock_progress, 0);
     }
     (*f).frame_thread.next_tile_row[(pass & 1) as usize] = 0;
-    let mut t: *mut Dav1dTask = &raw mut *tasks.offset(0) as *mut Dav1dTask;
+    let t: *mut Dav1dTask = &raw mut *tasks.offset(0) as *mut Dav1dTask;
     (*t).sby = 0;
     (*t).recon_progress = 1;
     (*t).deblock_progress = 0;
@@ -526,7 +526,7 @@ pub unsafe extern "C" fn dav1d_task_create_tile_sbrow(
     while tile_idx < n_tasks_per_pass {
         let ts: *mut Dav1dTileState =
             &raw mut *((*f).ts).offset(tile_idx as isize) as *mut Dav1dTileState;
-        let mut t: *mut Dav1dTask = &raw mut *tasks.offset(tile_idx as isize) as *mut Dav1dTask;
+        let t: *mut Dav1dTask = &raw mut *tasks.offset(tile_idx as isize) as *mut Dav1dTask;
         (*t).sby = (*ts).tiling.row_start >> (*f).sb_shift;
         if !pf_t.is_null() && (*t).sby != 0 {
             (*prev_t).next = pf_t as *mut Dav1dTask;
@@ -630,7 +630,7 @@ unsafe extern "C" fn ensure_progress(
     state: *mut atomic_int,
     target: *mut i32,
 ) -> i32 {
-    let mut p1: i32 = crate::platform::atomic_load_seqcst(state);
+    let p1: i32 = crate::platform::atomic_load_seqcst(state);
     if p1 < (*t).sby {
         (*t).type_0 = type_0;
         (*t).deblock_progress = 0;
@@ -672,7 +672,7 @@ unsafe extern "C" fn check_tile(
         error |= crate::platform::atomic_or_seqcst(&raw mut (*f).task_thread.error, error);
     }
     if error == 0 && frame_mt != 0 && (*(*f).frame_hdr).frame_type as u32 & 1 as u32 != 0 {
-        let mut p: *const Dav1dThreadPicture = &raw mut (*f).sr_cur;
+        let p: *const Dav1dThreadPicture = &raw mut (*f).sr_cur;
         let ss_ver: i32 = ((*p).p.p.layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
         let p_b: u32 = (((*t).sby + 1) << (*f).sb_shift + 2) as u32;
         let tile_sby: i32 = (*t).sby - ((*ts).tiling.row_start >> (*f).sb_shift);
@@ -735,7 +735,7 @@ unsafe extern "C" fn get_frame_progress(
     c: *const Dav1dContext,
     f: *const Dav1dFrameContext,
 ) -> i32 {
-    let mut frame_prog: u32 = if (*c).n_fc > 1 as u32 {
+    let frame_prog: u32 = if (*c).n_fc > 1 as u32 {
         crate::platform::atomic_load_seqcst(
             &raw mut *((*f).sr_cur.progress).offset(1) as *mut atomic_uint
         )
@@ -748,7 +748,7 @@ unsafe extern "C" fn get_frame_progress(
     let mut idx: i32 = (frame_prog >> (*f).sb_shift + 7) as i32;
     let mut prog: i32 = 0;
     loop {
-        let mut state: *mut atomic_uint =
+        let state: *mut atomic_uint =
             &raw mut *((*f).frame_thread.frame_progress).offset(idx as isize) as *mut atomic_uint;
         let val: u32 = !crate::platform::atomic_load_seqcst(state);
         prog = if val != 0 { ctz(val) } else { 32 };
@@ -942,9 +942,7 @@ unsafe extern "C" fn delayed_fg_task(c: *const Dav1dContext, ttd: *mut TaskThrea
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_worker_task")]
-pub unsafe extern "C" fn dav1d_worker_task(
-    mut data: *mut core::ffi::c_void,
-) -> *mut core::ffi::c_void {
+pub unsafe extern "C" fn dav1d_worker_task(data: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
     let mut flush: i32 = 0;
     let mut error_0: i32 = 0;
     let mut sby: i32 = 0;
@@ -1045,10 +1043,9 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                             let p: i32 = ((*t).type_0 as u32
                                                 == DAV1D_TASK_TYPE_ENTROPY_PROGRESS as i32 as u32)
                                                 as i32;
-                                            let mut error: i32 =
-                                                crate::platform::atomic_load_seqcst(
-                                                    &raw mut (*f).task_thread.error,
-                                                );
+                                            let error: i32 = crate::platform::atomic_load_seqcst(
+                                                &raw mut (*f).task_thread.error,
+                                            );
                                             if !(crate::platform::atomic_load_seqcst(
                                                 &raw mut *((*f).task_thread.done)
                                                     .as_mut_ptr()
@@ -1130,7 +1127,7 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                                         8 => {}
                                                         _ => {
                                                             if ((*t).sby + 1) < (*f).sbh {
-                                                                let mut next_t: *mut Dav1dTask =
+                                                                let next_t: *mut Dav1dTask =
                                                                     &raw mut *t.offset(1)
                                                                         as *mut Dav1dTask;
                                                                 *next_t = *t;
@@ -1162,7 +1159,7 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                         } else if (*t).type_0 as u32
                                             == DAV1D_TASK_TYPE_CDEF as i32 as u32
                                         {
-                                            let mut prog_0: *mut atomic_uint =
+                                            let prog_0: *mut atomic_uint =
                                                 (*f).frame_thread.copy_lpf_progress;
                                             let p1_1: i32 = crate::platform::atomic_load_seqcst(
                                                 &raw mut *prog_0
@@ -1280,13 +1277,12 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                         );
                                     } else {
                                     };
-                                    let mut res: i32 = dav1d_decode_frame_init(f);
-                                    let mut p1_3: i32 = (if !((*f).in_cdf.progress).is_null() {
+                                    let res: i32 = dav1d_decode_frame_init(f);
+                                    let p1_3: i32 = (if !((*f).in_cdf.progress).is_null() {
                                         crate::platform::atomic_load_seqcst((*f).in_cdf.progress)
                                     } else {
                                         1 as u32
-                                    })
-                                        as i32;
+                                    }) as i32;
                                     if res != 0 || p1_3 == TILE_ERROR {
                                         pthread_mutex_lock(&raw mut (*ttd).lock);
                                         abort_frame(f, if res != 0 { res } else { -22 });
@@ -1615,7 +1611,7 @@ pub unsafe extern "C" fn dav1d_worker_task(
                                         (1 as u32) << (sby & 31),
                                     );
                                     if sby != 0 {
-                                        let mut prog_1: i32 = crate::platform::atomic_load_seqcst(
+                                        let prog_1: i32 = crate::platform::atomic_load_seqcst(
                                             &raw mut *((*f).frame_thread.copy_lpf_progress)
                                                 .offset((sby - 1 >> 5) as isize)
                                                 as *mut atomic_uint,

@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/itx_1d.c.
+// Ported from upstream/dav1d/src/itx_1d.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::types::*;
@@ -155,7 +155,7 @@ unsafe extern "C" fn inv_dct16_1d_internal_c(
     stride: isize,
     min: i32,
     max: i32,
-    mut tx64: i32,
+    tx64: i32,
 ) {
     if !(stride > 0 as isize) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
@@ -205,14 +205,14 @@ unsafe extern "C" fn inv_dct16_1d_internal_c(
         t14a = in9 * 1299 + in7 * 1583 + 1024 >> 11;
         t15a = (in1 * (4076 - 4096) + in15 * 401 + 2048 >> 12) + in1;
     }
-    let mut t8: i32 = iclip(t8a + t9a, min, max);
+    let t8: i32 = iclip(t8a + t9a, min, max);
     let mut t9: i32 = iclip(t8a - t9a, min, max);
     let mut t10: i32 = iclip(t11a - t10a, min, max);
     let mut t11: i32 = iclip(t11a + t10a, min, max);
     let mut t12: i32 = iclip(t12a + t13a, min, max);
     let mut t13: i32 = iclip(t12a - t13a, min, max);
     let mut t14: i32 = iclip(t15a - t14a, min, max);
-    let mut t15: i32 = iclip(t15a + t14a, min, max);
+    let t15: i32 = iclip(t15a + t14a, min, max);
     t9a = (t14 * 1567 - t9 * (3784 - 4096) + 2048 >> 12) - t9;
     t14a = (t14 * (3784 - 4096) + t9 * 1567 + 2048 >> 12) + t14;
     t10a = (-(t13 * (3784 - 4096) + t10 * 1567) + 2048 >> 12) - t13;
@@ -978,8 +978,8 @@ unsafe extern "C" fn inv_adst16_1d_internal_c(
     let mut t13: i32 = (in3 * (3857 - 4096) - in12 * 1380 + 2048 >> 12) + in3;
     let mut t14: i32 = (in1 * 601 + in14 * (4052 - 4096) + 2048 >> 12) + in14;
     let mut t15: i32 = (in1 * (4052 - 4096) - in14 * 601 + 2048 >> 12) + in1;
-    let mut t0a: i32 = iclip(t0 + t8, min, max);
-    let mut t1a: i32 = iclip(t1 + t9, min, max);
+    let t0a: i32 = iclip(t0 + t8, min, max);
+    let t1a: i32 = iclip(t1 + t9, min, max);
     let mut t2a: i32 = iclip(t2 + t10, min, max);
     let mut t3a: i32 = iclip(t3 + t11, min, max);
     let mut t4a: i32 = iclip(t4 + t12, min, max);
@@ -1168,30 +1168,28 @@ unsafe extern "C" fn inv_identity32_1d_c(c: *mut i32, stride: isize, min: i32, m
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_tx1d_fns")]
-pub static dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5] = unsafe {
+pub static dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5] = [
     [
-        [
-            Some(inv_dct4_1d_c),
-            Some(inv_adst4_1d_c),
-            Some(inv_identity4_1d_c),
-            Some(inv_flipadst4_1d_c),
-        ],
-        [
-            Some(inv_dct8_1d_c),
-            Some(inv_adst8_1d_c),
-            Some(inv_identity8_1d_c),
-            Some(inv_flipadst8_1d_c),
-        ],
-        [
-            Some(inv_dct16_1d_c),
-            Some(inv_adst16_1d_c),
-            Some(inv_identity16_1d_c),
-            Some(inv_flipadst16_1d_c),
-        ],
-        [Some(inv_dct32_1d_c), None, Some(inv_identity32_1d_c), None],
-        [Some(inv_dct64_1d_c), None, None, None],
-    ]
-};
+        Some(inv_dct4_1d_c),
+        Some(inv_adst4_1d_c),
+        Some(inv_identity4_1d_c),
+        Some(inv_flipadst4_1d_c),
+    ],
+    [
+        Some(inv_dct8_1d_c),
+        Some(inv_adst8_1d_c),
+        Some(inv_identity8_1d_c),
+        Some(inv_flipadst8_1d_c),
+    ],
+    [
+        Some(inv_dct16_1d_c),
+        Some(inv_adst16_1d_c),
+        Some(inv_identity16_1d_c),
+        Some(inv_flipadst16_1d_c),
+    ],
+    [Some(inv_dct32_1d_c), None, Some(inv_identity32_1d_c), None],
+    [Some(inv_dct64_1d_c), None, None, None],
+];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_tx1d_types")]
 pub static dav1d_tx1d_types: [[u8; 2]; 16] = [

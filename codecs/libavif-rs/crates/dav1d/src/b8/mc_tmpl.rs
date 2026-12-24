@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/mc_tmpl.c.
+// Ported from upstream/dav1d/src/mc_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -107,9 +107,9 @@ unsafe extern "C" fn prep_c(
 #[inline(never)]
 unsafe extern "C" fn put_8tap_c(
     mut dst: *mut pixel,
-    mut dst_stride: isize,
+    dst_stride: isize,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
     mut h: i32,
     mx: i32,
@@ -133,8 +133,6 @@ unsafe extern "C" fn put_8tap_c(
         (dav1d_mc_subpel_filters.0[(3 + (filter_type >> 2 & 1)) as usize][(my - 1) as usize])
             .as_ptr()
     };
-    dst_stride = dst_stride;
-    src_stride = src_stride;
     if !fh.is_null() {
         if !fv.is_null() {
             let mut tmp_h: i32 = h + 7;
@@ -266,9 +264,9 @@ unsafe extern "C" fn put_8tap_scaled_c(
     mut dst: *mut pixel,
     dst_stride: isize,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
-    mut h: i32,
+    h: i32,
     mx: i32,
     mut my: i32,
     dx: i32,
@@ -280,7 +278,6 @@ unsafe extern "C" fn put_8tap_scaled_c(
     let mut mid: [i16; 1024] = [0; 1024];
     let mut mid_ptrs: [*mut i16; 8] = [0 as *mut i16; 8];
     let mut in_y: i32 = -8;
-    src_stride = src_stride;
     let mut i: i32 = 0;
     while i < 8 {
         mid_ptrs[i as usize] = &raw mut *mid.as_mut_ptr().offset((128 * i) as isize) as *mut i16;
@@ -290,7 +287,7 @@ unsafe extern "C" fn put_8tap_scaled_c(
     let mut y: i32 = 0;
     while y < h {
         let mut x: i32 = 0;
-        let mut src_y: i32 = my >> 10;
+        let src_y: i32 = my >> 10;
         let fv: *const i8 = if (my & 0x3ff) >> 6 == 0 {
             0 as *const i8
         } else if h > 4 {
@@ -305,7 +302,7 @@ unsafe extern "C" fn put_8tap_scaled_c(
         while in_y < src_y {
             let mut imx: i32 = mx;
             let mut ioff: i32 = 0;
-            let mut mid_ptr: *mut i16 = mid_ptrs[0];
+            let mid_ptr: *mut i16 = mid_ptrs[0];
             let mut i_0: i32 = 0;
             while i_0 < 7 {
                 mid_ptrs[i_0 as usize] = mid_ptrs[(i_0 + 1) as usize];
@@ -379,7 +376,7 @@ unsafe extern "C" fn put_8tap_scaled_c(
 unsafe extern "C" fn prep_8tap_c(
     mut tmp: *mut i16,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
     mut h: i32,
     mx: i32,
@@ -402,7 +399,6 @@ unsafe extern "C" fn prep_8tap_c(
         (dav1d_mc_subpel_filters.0[(3 + (filter_type >> 2 & 1)) as usize][(my - 1) as usize])
             .as_ptr()
     };
-    src_stride = src_stride;
     if !fh.is_null() {
         if !fv.is_null() {
             let mut tmp_h: i32 = h + 7;
@@ -436,7 +432,7 @@ unsafe extern "C" fn prep_8tap_c(
             loop {
                 let mut x_0: i32 = 0;
                 while x_0 < w {
-                    let mut t: i32 = (*fv.offset(0) as i32
+                    let t: i32 = (*fv.offset(0) as i32
                         * *mid_ptr.offset((x_0 + -3 * 128) as isize) as i32
                         + *fv.offset(1) as i32 * *mid_ptr.offset((x_0 + -2 * 128) as isize) as i32
                         + *fv.offset(2) as i32 * *mid_ptr.offset((x_0 + -1 * 128) as isize) as i32
@@ -537,9 +533,9 @@ unsafe extern "C" fn prep_8tap_c(
 unsafe extern "C" fn prep_8tap_scaled_c(
     mut tmp: *mut i16,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
-    mut h: i32,
+    h: i32,
     mx: i32,
     mut my: i32,
     dx: i32,
@@ -550,7 +546,6 @@ unsafe extern "C" fn prep_8tap_scaled_c(
     let mut mid: [i16; 1024] = [0; 1024];
     let mut mid_ptrs: [*mut i16; 8] = [0 as *mut i16; 8];
     let mut in_y: i32 = -8;
-    src_stride = src_stride;
     let mut i: i32 = 0;
     while i < 8 {
         mid_ptrs[i as usize] = &raw mut *mid.as_mut_ptr().offset((128 * i) as isize) as *mut i16;
@@ -560,7 +555,7 @@ unsafe extern "C" fn prep_8tap_scaled_c(
     let mut y: i32 = 0;
     while y < h {
         let mut x: i32 = 0;
-        let mut src_y: i32 = my >> 10;
+        let src_y: i32 = my >> 10;
         let fv: *const i8 = if (my & 0x3ff) >> 6 == 0 {
             0 as *const i8
         } else if h > 4 {
@@ -575,7 +570,7 @@ unsafe extern "C" fn prep_8tap_scaled_c(
         while in_y < src_y {
             let mut imx: i32 = mx;
             let mut ioff: i32 = 0;
-            let mut mid_ptr: *mut i16 = mid_ptrs[0];
+            let mid_ptr: *mut i16 = mid_ptrs[0];
             let mut i_0: i32 = 0;
             while i_0 < 7 {
                 mid_ptrs[i_0 as usize] = mid_ptrs[(i_0 + 1) as usize];
@@ -1470,9 +1465,9 @@ unsafe extern "C" fn put_8tap_sharp_smooth_c(
 }
 unsafe extern "C" fn put_bilin_c(
     mut dst: *mut pixel,
-    mut dst_stride: isize,
+    dst_stride: isize,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
     mut h: i32,
     mx: i32,
@@ -1480,8 +1475,6 @@ unsafe extern "C" fn put_bilin_c(
 ) {
     let intermediate_bits: i32 = 4;
     let intermediate_rnd: i32 = 1 << intermediate_bits >> 1;
-    dst_stride = dst_stride;
-    src_stride = src_stride;
     if mx != 0 {
         if my != 0 {
             let mut mid: [i16; 16512] = [0; 16512];
@@ -1572,9 +1565,9 @@ unsafe extern "C" fn put_bilin_c(
 }
 unsafe extern "C" fn put_bilin_scaled_c(
     mut dst: *mut pixel,
-    mut dst_stride: isize,
+    dst_stride: isize,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
     mut h: i32,
     mx: i32,
@@ -1587,16 +1580,16 @@ unsafe extern "C" fn put_bilin_scaled_c(
     let mut in_y: i32 = -2;
     loop {
         let mut x: i32 = 0;
-        let mut y: i32 = my >> 10;
-        let mut mid1: *mut i16 =
+        let y: i32 = my >> 10;
+        let mid1: *mut i16 =
             &raw mut *mid.as_mut_ptr().offset(((y & 1) * 128) as isize) as *mut i16;
-        let mut mid2: *mut i16 =
+        let mid2: *mut i16 =
             &raw mut *mid.as_mut_ptr().offset(((y + 1 & 1) * 128) as isize) as *mut i16;
-        let mut dmy: i32 = my & 0x3ff;
+        let dmy: i32 = my & 0x3ff;
         while in_y < y {
             let mut imx: i32 = mx;
             let mut ioff: i32 = 0;
-            let mut mid_ptr: *mut i16 =
+            let mid_ptr: *mut i16 =
                 &raw mut *mid.as_mut_ptr().offset(((in_y & 1) * 128) as isize) as *mut i16;
             x = 0;
             while x < w {
@@ -1636,14 +1629,13 @@ unsafe extern "C" fn put_bilin_scaled_c(
 unsafe extern "C" fn prep_bilin_c(
     mut tmp: *mut i16,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
     mut h: i32,
     mx: i32,
     my: i32,
 ) {
     let intermediate_bits: i32 = 4;
-    src_stride = src_stride;
     if mx != 0 {
         if my != 0 {
             let mut mid: [i16; 16512] = [0; 16512];
@@ -1732,7 +1724,7 @@ unsafe extern "C" fn prep_bilin_c(
 unsafe extern "C" fn prep_bilin_scaled_c(
     mut tmp: *mut i16,
     mut src: *const pixel,
-    mut src_stride: isize,
+    src_stride: isize,
     w: i32,
     mut h: i32,
     mx: i32,
@@ -1745,16 +1737,16 @@ unsafe extern "C" fn prep_bilin_scaled_c(
     let mut in_y: i32 = -2;
     loop {
         let mut x: i32 = 0;
-        let mut y: i32 = my >> 10;
-        let mut mid1: *mut i16 =
+        let y: i32 = my >> 10;
+        let mid1: *mut i16 =
             &raw mut *mid.as_mut_ptr().offset(((y & 1) * 128) as isize) as *mut i16;
-        let mut mid2: *mut i16 =
+        let mid2: *mut i16 =
             &raw mut *mid.as_mut_ptr().offset(((y + 1 & 1) * 128) as isize) as *mut i16;
-        let mut dmy: i32 = my & 0x3ff;
+        let dmy: i32 = my & 0x3ff;
         while in_y < y {
             let mut imx: i32 = mx;
             let mut ioff: i32 = 0;
-            let mut mid_ptr: *mut i16 =
+            let mid_ptr: *mut i16 =
                 &raw mut *mid.as_mut_ptr().offset(((in_y & 1) * 128) as isize) as *mut i16;
             x = 0;
             while x < w {
@@ -2029,7 +2021,7 @@ unsafe extern "C" fn w_mask_444_c(
     tmp2: *const i16,
     w: i32,
     h: i32,
-    mut mask: *mut u8,
+    mask: *mut u8,
     sign: i32,
 ) {
     w_mask_c(dst, dst_stride, tmp1, tmp2, w, h, mask, sign, 0, 0);
@@ -2041,7 +2033,7 @@ unsafe extern "C" fn w_mask_422_c(
     tmp2: *const i16,
     w: i32,
     h: i32,
-    mut mask: *mut u8,
+    mask: *mut u8,
     sign: i32,
 ) {
     w_mask_c(dst, dst_stride, tmp1, tmp2, w, h, mask, sign, 1, 0);
@@ -2053,7 +2045,7 @@ unsafe extern "C" fn w_mask_420_c(
     tmp2: *const i16,
     w: i32,
     h: i32,
-    mut mask: *mut u8,
+    mask: *mut u8,
     sign: i32,
 ) {
     w_mask_c(dst, dst_stride, tmp1, tmp2, w, h, mask, sign, 1, 1);

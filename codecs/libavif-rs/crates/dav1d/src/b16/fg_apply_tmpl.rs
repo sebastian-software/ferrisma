@@ -26,7 +26,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/fg_apply_tmpl.c.
+// Ported from upstream/dav1d/src/fg_apply_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -52,9 +52,9 @@ unsafe extern "C" fn PXSTRIDE(x: isize) -> isize {
 }
 unsafe extern "C" fn generate_scaling(
     bitdepth: i32,
-    mut points: *const [u8; 2],
+    points: *const [u8; 2],
     num: i32,
-    mut scaling: *mut u8,
+    scaling: *mut u8,
 ) {
     if !(bitdepth > 8) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
@@ -146,8 +146,8 @@ pub unsafe extern "C" fn dav1d_prep_grain_16bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
     in_0: *const Dav1dPicture,
-    mut scaling: *mut [u8; 4096],
-    mut grain_lut: *mut [[entry; 82]; 74],
+    scaling: *mut [u8; 4096],
+    grain_lut: *mut [[entry; 82]; 74],
 ) {
     let data: *const Dav1dFilmGrainData = &raw mut (*(*out).frame_hdr).film_grain.data;
     let bitdepth_max: i32 = (1 << (*out).p.bpc) - 1;
@@ -291,8 +291,8 @@ pub unsafe extern "C" fn dav1d_apply_grain_row_16bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
     in_0: *const Dav1dPicture,
-    mut scaling: *const [u8; 4096],
-    mut grain_lut: *const [[entry; 82]; 74],
+    scaling: *const [u8; 4096],
+    grain_lut: *const [[entry; 82]; 74],
     row: i32,
 ) {
     let data: *const Dav1dFilmGrainData = &raw mut (*(*out).frame_hdr).film_grain.data;

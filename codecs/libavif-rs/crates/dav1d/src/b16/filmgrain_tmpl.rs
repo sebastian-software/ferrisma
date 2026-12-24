@@ -26,7 +26,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/filmgrain_tmpl.c.
+// Ported from upstream/dav1d/src/filmgrain_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -69,7 +69,7 @@ pub const SUB_GRAIN_HEIGHT: i32 = 38;
 #[inline]
 unsafe extern "C" fn get_random_number(bits: i32, state: *mut u32) -> i32 {
     let r: i32 = *state as i32;
-    let mut bit: u32 = ((r >> 0 ^ r >> 1 ^ r >> 3 ^ r >> 12) & 1) as u32;
+    let bit: u32 = ((r >> 0 ^ r >> 1 ^ r >> 3 ^ r >> 12) & 1) as u32;
     *state = (r >> 1) as u32 | bit << 15;
     return (*state >> 16 - bits & ((1 << bits) - 1) as u32) as i32;
 }
@@ -78,7 +78,7 @@ unsafe extern "C" fn round2(x: i32, shift: u64) -> i32 {
     return x + (1 << shift >> 1) >> shift;
 }
 unsafe extern "C" fn generate_grain_y_c(
-    mut buf: *mut [entry; 82],
+    buf: *mut [entry; 82],
     data: *const Dav1dFilmGrainData,
     bitdepth_max: i32,
 ) {
@@ -132,8 +132,8 @@ unsafe extern "C" fn generate_grain_y_c(
 }
 #[inline(never)]
 unsafe extern "C" fn generate_grain_uv_c(
-    mut buf: *mut [entry; 82],
-    mut buf_y: *const [entry; 82],
+    buf: *mut [entry; 82],
+    buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
     uv: isize,
     subx: i32,
@@ -218,8 +218,8 @@ unsafe extern "C" fn generate_grain_uv_c(
     }
 }
 unsafe extern "C" fn generate_grain_uv_420_c(
-    mut buf: *mut [entry; 82],
-    mut buf_y: *const [entry; 82],
+    buf: *mut [entry; 82],
+    buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
     uv: isize,
     bitdepth_max: i32,
@@ -227,8 +227,8 @@ unsafe extern "C" fn generate_grain_uv_420_c(
     generate_grain_uv_c(buf, buf_y, data, uv, 1, 1, bitdepth_max);
 }
 unsafe extern "C" fn generate_grain_uv_422_c(
-    mut buf: *mut [entry; 82],
-    mut buf_y: *const [entry; 82],
+    buf: *mut [entry; 82],
+    buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
     uv: isize,
     bitdepth_max: i32,
@@ -236,8 +236,8 @@ unsafe extern "C" fn generate_grain_uv_422_c(
     generate_grain_uv_c(buf, buf_y, data, uv, 1, 0, bitdepth_max);
 }
 unsafe extern "C" fn generate_grain_uv_444_c(
-    mut buf: *mut [entry; 82],
-    mut buf_y: *const [entry; 82],
+    buf: *mut [entry; 82],
+    buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
     uv: isize,
     bitdepth_max: i32,
@@ -246,8 +246,8 @@ unsafe extern "C" fn generate_grain_uv_444_c(
 }
 #[inline]
 unsafe extern "C" fn sample_lut(
-    mut grain_lut: *const [entry; 82],
-    mut offsets: *const [i32; 2],
+    grain_lut: *const [entry; 82],
+    offsets: *const [i32; 2],
     subx: i32,
     suby: i32,
     bx: i32,
@@ -267,8 +267,8 @@ unsafe extern "C" fn fgy_32x32xn_c(
     stride: isize,
     data: *const Dav1dFilmGrainData,
     pw: usize,
-    mut scaling: *const u8,
-    mut grain_lut: *const [entry; 82],
+    scaling: *const u8,
+    grain_lut: *const [entry; 82],
     bh: i32,
     row_num: i32,
     bitdepth_max: i32,
@@ -342,7 +342,7 @@ unsafe extern "C" fn fgy_32x32xn_c(
         while y < bh {
             let mut x: i32 = xstart;
             while x < bw {
-                let mut grain: i32 = sample_lut(
+                let grain: i32 = sample_lut(
                     grain_lut,
                     offsets.as_mut_ptr() as *const [i32; 2],
                     0,
@@ -379,7 +379,7 @@ unsafe extern "C" fn fgy_32x32xn_c(
                     x_0,
                     y,
                 ) as i32;
-                let mut old: i32 = sample_lut(
+                let old: i32 = sample_lut(
                     grain_lut,
                     offsets.as_mut_ptr() as *const [i32; 2],
                     0,
@@ -425,7 +425,7 @@ unsafe extern "C" fn fgy_32x32xn_c(
                     x_1,
                     y_0,
                 ) as i32;
-                let mut old_0: i32 = sample_lut(
+                let old_0: i32 = sample_lut(
                     grain_lut,
                     offsets.as_mut_ptr() as *const [i32; 2],
                     0,
@@ -539,8 +539,8 @@ unsafe extern "C" fn fguv_32x32xn_c(
     stride: isize,
     data: *const Dav1dFilmGrainData,
     pw: usize,
-    mut scaling: *const u8,
-    mut grain_lut: *const [entry; 82],
+    scaling: *const u8,
+    grain_lut: *const [entry; 82],
     bh: i32,
     row_num: i32,
     luma_row: *const pixel,
@@ -620,7 +620,7 @@ unsafe extern "C" fn fguv_32x32xn_c(
         while y < bh {
             let mut x: i32 = xstart;
             while x < bw {
-                let mut grain: i32 = sample_lut(
+                let grain: i32 = sample_lut(
                     grain_lut,
                     offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
@@ -674,7 +674,7 @@ unsafe extern "C" fn fguv_32x32xn_c(
                     x_0,
                     y,
                 ) as i32;
-                let mut old: i32 = sample_lut(
+                let old: i32 = sample_lut(
                     grain_lut,
                     offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
@@ -738,7 +738,7 @@ unsafe extern "C" fn fguv_32x32xn_c(
                     x_1,
                     y_0,
                 ) as i32;
-                let mut old_0: i32 = sample_lut(
+                let old_0: i32 = sample_lut(
                     grain_lut,
                     offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
@@ -883,19 +883,19 @@ unsafe extern "C" fn fguv_32x32xn_c(
     }
 }
 unsafe extern "C" fn fguv_32x32xn_420_c(
-    mut dst_row: *mut pixel,
-    mut src_row: *const pixel,
-    mut stride: isize,
-    mut data: *const Dav1dFilmGrainData,
-    mut pw: usize,
-    mut scaling: *const u8,
-    mut grain_lut: *const [entry; 82],
-    mut bh: i32,
-    mut row_num: i32,
-    mut luma_row: *const pixel,
-    mut luma_stride: isize,
-    mut uv_pl: i32,
-    mut is_id: i32,
+    dst_row: *mut pixel,
+    src_row: *const pixel,
+    stride: isize,
+    data: *const Dav1dFilmGrainData,
+    pw: usize,
+    scaling: *const u8,
+    grain_lut: *const [entry; 82],
+    bh: i32,
+    row_num: i32,
+    luma_row: *const pixel,
+    luma_stride: isize,
+    uv_pl: i32,
+    is_id: i32,
     bitdepth_max: i32,
 ) {
     fguv_32x32xn_c(
@@ -918,19 +918,19 @@ unsafe extern "C" fn fguv_32x32xn_420_c(
     );
 }
 unsafe extern "C" fn fguv_32x32xn_422_c(
-    mut dst_row: *mut pixel,
-    mut src_row: *const pixel,
-    mut stride: isize,
-    mut data: *const Dav1dFilmGrainData,
-    mut pw: usize,
-    mut scaling: *const u8,
-    mut grain_lut: *const [entry; 82],
-    mut bh: i32,
-    mut row_num: i32,
-    mut luma_row: *const pixel,
-    mut luma_stride: isize,
-    mut uv_pl: i32,
-    mut is_id: i32,
+    dst_row: *mut pixel,
+    src_row: *const pixel,
+    stride: isize,
+    data: *const Dav1dFilmGrainData,
+    pw: usize,
+    scaling: *const u8,
+    grain_lut: *const [entry; 82],
+    bh: i32,
+    row_num: i32,
+    luma_row: *const pixel,
+    luma_stride: isize,
+    uv_pl: i32,
+    is_id: i32,
     bitdepth_max: i32,
 ) {
     fguv_32x32xn_c(
@@ -953,19 +953,19 @@ unsafe extern "C" fn fguv_32x32xn_422_c(
     );
 }
 unsafe extern "C" fn fguv_32x32xn_444_c(
-    mut dst_row: *mut pixel,
-    mut src_row: *const pixel,
-    mut stride: isize,
-    mut data: *const Dav1dFilmGrainData,
-    mut pw: usize,
-    mut scaling: *const u8,
-    mut grain_lut: *const [entry; 82],
-    mut bh: i32,
-    mut row_num: i32,
-    mut luma_row: *const pixel,
-    mut luma_stride: isize,
-    mut uv_pl: i32,
-    mut is_id: i32,
+    dst_row: *mut pixel,
+    src_row: *const pixel,
+    stride: isize,
+    data: *const Dav1dFilmGrainData,
+    pw: usize,
+    scaling: *const u8,
+    grain_lut: *const [entry; 82],
+    bh: i32,
+    row_num: i32,
+    luma_row: *const pixel,
+    luma_stride: isize,
+    uv_pl: i32,
+    is_id: i32,
     bitdepth_max: i32,
 ) {
     fguv_32x32xn_c(

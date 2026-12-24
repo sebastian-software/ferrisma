@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/cdef_tmpl.c.
+// Ported from upstream/dav1d/src/cdef_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -92,7 +92,7 @@ unsafe extern "C" fn padding(
     tmp_stride: isize,
     mut src: *const pixel,
     src_stride: isize,
-    mut left: *const [pixel; 2],
+    left: *const [pixel; 2],
     mut top: *const pixel,
     mut bottom: *const pixel,
     w: i32,
@@ -191,7 +191,7 @@ unsafe extern "C" fn padding(
 unsafe extern "C" fn cdef_filter_block_c(
     mut dst: *mut pixel,
     dst_stride: isize,
-    mut left: *const [pixel; 2],
+    left: *const [pixel; 2],
     top: *const pixel,
     bottom: *const pixel,
     pri_strength: i32,
@@ -361,7 +361,7 @@ unsafe extern "C" fn cdef_filter_block_c(
 unsafe extern "C" fn cdef_filter_block_4x4_c(
     dst: *mut pixel,
     stride: isize,
-    mut left: *const [pixel; 2],
+    left: *const [pixel; 2],
     top: *const pixel,
     bottom: *const pixel,
     pri_strength: i32,
@@ -388,7 +388,7 @@ unsafe extern "C" fn cdef_filter_block_4x4_c(
 unsafe extern "C" fn cdef_filter_block_4x8_c(
     dst: *mut pixel,
     stride: isize,
-    mut left: *const [pixel; 2],
+    left: *const [pixel; 2],
     top: *const pixel,
     bottom: *const pixel,
     pri_strength: i32,
@@ -415,7 +415,7 @@ unsafe extern "C" fn cdef_filter_block_4x8_c(
 unsafe extern "C" fn cdef_filter_block_8x8_c(
     dst: *mut pixel,
     stride: isize,
-    mut left: *const [pixel; 2],
+    left: *const [pixel; 2],
     top: *const pixel,
     bottom: *const pixel,
     pri_strength: i32,

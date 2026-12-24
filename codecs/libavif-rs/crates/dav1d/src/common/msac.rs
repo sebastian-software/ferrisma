@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/msac.c.
+// Ported from upstream/dav1d/src/msac.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::types::*;
@@ -63,7 +63,7 @@ pub const EC_WIN_SIZE: usize = (::core::mem::size_of::<ec_win>() as usize) << 3;
 #[inline]
 unsafe extern "C" fn ctx_refill(s: *mut MsacContext) {
     let mut buf_pos: *const u8 = (*s).buf_pos;
-    let mut buf_end: *const u8 = (*s).buf_end;
+    let buf_end: *const u8 = (*s).buf_end;
     let mut c: i32 = EC_WIN_SIZE
         .wrapping_sub((*s).cnt as usize)
         .wrapping_sub(24 as usize) as i32;

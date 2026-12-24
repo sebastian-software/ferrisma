@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/dequant_tables.c.
+// Ported from upstream/dav1d/src/dequant_tables.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 #[cfg_attr(feature = "c-abi", no_mangle)]

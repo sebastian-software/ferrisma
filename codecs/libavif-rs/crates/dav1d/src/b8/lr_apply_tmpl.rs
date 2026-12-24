@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/lr_apply_tmpl.c.
+// Ported from upstream/dav1d/src/lr_apply_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -41,7 +41,7 @@ unsafe extern "C" fn lr_stripe(
     f: *const Dav1dFrameContext,
     mut p: *mut pixel,
     mut left: *const [pixel; 4],
-    mut x: i32,
+    x: i32,
     mut y: i32,
     plane: i32,
     unit_w: i32,
@@ -273,7 +273,7 @@ unsafe extern "C" fn lr_sbrow(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_lr_sbrow_8bpc")]
 pub unsafe extern "C" fn dav1d_lr_sbrow_8bpc(
     f: *mut Dav1dFrameContext,
-    mut dst: *const *mut pixel,
+    dst: *const *mut pixel,
     sby: i32,
 ) {
     let offset_y: i32 = 8 * (sby != 0) as i32;

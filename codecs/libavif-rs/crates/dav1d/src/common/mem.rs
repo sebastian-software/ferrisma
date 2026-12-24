@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/mem.c.
+// Ported from upstream/dav1d/src/mem.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::platform::pthread_mutexattr_t;
@@ -55,7 +55,7 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
+unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
     crate::platform::free_aligned(ptr);
 }
 #[cold]
@@ -104,7 +104,7 @@ pub unsafe extern "C" fn dav1d_mem_pool_pop(
     pthread_mutex_lock(&raw mut (*pool).lock);
     let mut buf: *mut Dav1dMemPoolBuffer = (*pool).buf;
     (*pool).ref_cnt += 1;
-    let mut current_block_14: u64;
+    let current_block_14: u64;
     if !buf.is_null() {
         (*pool).buf = (*buf).next as *mut Dav1dMemPoolBuffer;
         pthread_mutex_unlock(&raw mut (*pool).lock);

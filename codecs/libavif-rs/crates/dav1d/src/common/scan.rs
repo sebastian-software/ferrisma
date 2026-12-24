@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/scan.c.
+// Ported from upstream/dav1d/src/scan.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 #[inline]
@@ -234,29 +234,27 @@ static scan_32x32: crate::platform::Aligned32<[u16; 1024]> = crate::platform::Al
 ]);
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_scans")]
-pub static mut dav1d_scans: [*const u16; 19] = unsafe {
-    [
-        core::ptr::addr_of!(scan_4x4.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_8x8.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_16x16.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_4x8.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_8x4.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_8x16.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_16x8.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_16x32.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_32x16.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_4x16.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_16x4.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_8x32.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_32x8.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_16x32.0).cast::<u16>(),
-        core::ptr::addr_of!(scan_32x16.0).cast::<u16>(),
-    ]
-};
+pub static mut dav1d_scans: [*const u16; 19] = [
+    core::ptr::addr_of!(scan_4x4.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_8x8.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_16x16.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_4x8.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_8x4.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_8x16.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_16x8.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_16x32.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_32x16.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_32x32.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_4x16.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_16x4.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_8x32.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_32x8.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_16x32.0).cast::<u16>(),
+    core::ptr::addr_of!(scan_32x16.0).cast::<u16>(),
+];
 static mut last_nonzero_col_from_eob_4x4: [u8; 16] = [0; 16];
 static mut last_nonzero_col_from_eob_8x8: [u8; 64] = [0; 64];
 static mut last_nonzero_col_from_eob_16x16: [u8; 256] = [0; 256];
@@ -396,26 +394,24 @@ pub unsafe extern "C" fn dav1d_init_last_nonzero_col_from_eob_tables() {
     not(feature = "c-abi"),
     export_name = "ferrisma_dav1d_last_nonzero_col_from_eob"
 )]
-pub static mut dav1d_last_nonzero_col_from_eob: [*const u8; 19] = unsafe {
-    [
-        core::ptr::addr_of!(last_nonzero_col_from_eob_4x4).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_8x8).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_16x16).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_4x8).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_8x4).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_8x16).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_16x8).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_16x32).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_32x16).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_4x16).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_16x4).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_8x32).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_32x8).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_16x32).cast::<u8>() as *const u8,
-        core::ptr::addr_of!(last_nonzero_col_from_eob_32x16).cast::<u8>() as *const u8,
-    ]
-};
+pub static mut dav1d_last_nonzero_col_from_eob: [*const u8; 19] = [
+    core::ptr::addr_of!(last_nonzero_col_from_eob_4x4).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_8x8).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_16x16).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_4x8).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_8x4).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_8x16).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_16x8).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_16x32).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_32x16).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_32x32).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_4x16).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_16x4).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_8x32).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_32x8).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_16x32).cast::<u8>() as *const u8,
+    core::ptr::addr_of!(last_nonzero_col_from_eob_32x16).cast::<u8>() as *const u8,
+];

@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/decode.c.
+// Ported from upstream/dav1d/src/decode.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::b16::cdef_tmpl::dav1d_cdef_dsp_init_16bpc;
@@ -159,12 +159,12 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
+unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
     crate::platform::free_aligned(ptr);
 }
 #[inline]
-unsafe extern "C" fn dav1d_freep_aligned(mut ptr: *mut core::ffi::c_void) {
-    let mut mem: *mut *mut core::ffi::c_void = ptr as *mut *mut core::ffi::c_void;
+unsafe extern "C" fn dav1d_freep_aligned(ptr: *mut core::ffi::c_void) {
+    let mem: *mut *mut core::ffi::c_void = ptr as *mut *mut core::ffi::c_void;
     if !(*mem).is_null() {
         dav1d_free_aligned_internal(*mem);
         *mem = core::ptr::null_mut::<core::ffi::c_void>();
@@ -242,7 +242,7 @@ unsafe extern "C" fn dav1d_refmvs_save_tmvs(
     col_end8 = imin(col_end8, (*rf).iw8);
     let stride: isize = (*rf).rp_stride;
     let ref_sign: *const u8 = ((*rf).mfmv_sign).as_ptr();
-    let mut rp: *mut refmvs_temporal_block = &raw mut *((*rf).rp)
+    let rp: *mut refmvs_temporal_block = &raw mut *((*rf).rp)
         .offset((row_start8 as isize * stride) as isize)
         as *mut refmvs_temporal_block;
     ((*dsp).save_tmvs).expect("non-null function pointer")(
@@ -535,8 +535,8 @@ unsafe extern "C" fn av1_get_ref_ctx(
     l: *const BlockContext,
     yb4: i32,
     xb4: i32,
-    mut have_top: i32,
-    mut have_left: i32,
+    have_top: i32,
+    have_left: i32,
 ) -> i32 {
     let mut cnt: [i32; 2] = [0; 2];
     if have_top != 0 && (*a).intra[xb4 as usize] == 0 {
@@ -877,7 +877,7 @@ unsafe extern "C" fn get_gmv_2d(
         1 => {
             let mut res_0: mv = mv {
                 c2rust_unnamed: {
-                    let mut init = mv_yx {
+                    let init = mv_yx {
                         y: ((*gmv).matrix[0] >> 13) as i16,
                         x: ((*gmv).matrix[1] >> 13) as i16,
                     };
@@ -892,7 +892,7 @@ unsafe extern "C" fn get_gmv_2d(
         0 => {
             return mv {
                 c2rust_unnamed: {
-                    let mut init = mv_yx {
+                    let init = mv_yx {
                         y: 0 as i16,
                         x: 0 as i16,
                     };
@@ -910,7 +910,7 @@ unsafe extern "C" fn get_gmv_2d(
     let round: i32 = 1 << shift >> 1;
     let mut res: mv = mv {
         c2rust_unnamed: {
-            let mut init = mv_yx {
+            let init = mv_yx {
                 y: apply_sign(abs(yc) + round >> shift << ((*hdr).hp == 0) as i32, yc) as i16,
                 x: apply_sign(abs(xc) + round >> shift << ((*hdr).hp == 0) as i32, xc) as i16,
             };
@@ -976,7 +976,7 @@ unsafe extern "C" fn init_quant_tables(
     seq_hdr: *const Dav1dSequenceHeader,
     frame_hdr: *const Dav1dFrameHeader,
     qidx: i32,
-    mut dq: *mut [[u16; 2]; 3],
+    dq: *mut [[u16; 2]; 3],
 ) {
     let mut i: i32 = 0;
     while i
@@ -1155,7 +1155,7 @@ unsafe extern "C" fn read_tx_tree(
         );
     };
 }
-unsafe extern "C" fn neg_deinterleave(mut diff: i32, mut ref_0: i32, mut max: i32) -> i32 {
+unsafe extern "C" fn neg_deinterleave(diff: i32, ref_0: i32, max: i32) -> i32 {
     if ref_0 == 0 {
         return diff;
     }
@@ -1192,9 +1192,9 @@ unsafe extern "C" fn find_matching_ref(
     have_left: i32,
     have_top: i32,
     ref_0: i32,
-    mut masks: *mut u64,
+    masks: *mut u64,
 ) {
-    let mut r: *const *mut refmvs_block =
+    let r: *const *mut refmvs_block =
         &*((*t).rt.r).as_ptr().offset((((*t).by & 31) + 5) as isize) as *const *mut refmvs_block;
     let mut count: i32 = 0;
     let mut have_topleft: i32 = (have_top != 0 && have_left != 0) as i32;
@@ -1324,13 +1324,13 @@ unsafe extern "C" fn derive_warpmv(
     t: *const Dav1dTaskContext,
     bw4: i32,
     bh4: i32,
-    mut masks: *const u64,
+    masks: *const u64,
     mv: mv,
     wmp: *mut Dav1dWarpedMotionParams,
 ) {
     let mut pts: [[[i32; 2]; 2]; 8] = [[[0; 2]; 2]; 8];
     let mut np: i32 = 0;
-    let mut r: *const *mut refmvs_block =
+    let r: *const *mut refmvs_block =
         &*((*t).rt.r).as_ptr().offset((((*t).by & 31) + 5) as isize) as *const *mut refmvs_block;
     if *masks.offset(0) as u32 == 1 as u32 && *masks.offset(1) >> 32 == 0 {
         let off: i32 = (*t).bx
@@ -1599,7 +1599,7 @@ unsafe extern "C" fn derive_warpmv(
     };
 }
 #[inline]
-unsafe extern "C" fn findoddzero(mut buf: *const u8, mut len: i32) -> i32 {
+unsafe extern "C" fn findoddzero(buf: *const u8, len: i32) -> i32 {
     let mut n: i32 = 0;
     while n < len {
         if *buf.offset((n * 2) as isize) == 0 {
@@ -2123,7 +2123,7 @@ unsafe extern "C" fn splat_oneref_mv(
 ) {
     let mode: InterPredMode = (*b).c2rust_unnamed.c2rust_unnamed_0.inter_mode as InterPredMode;
     let tmpl: crate::platform::Aligned16<refmvs_block> = crate::platform::Aligned16({
-        let mut init = refmvs_block {
+        let init = refmvs_block {
             mv: refmvs_mvpair {
                 mv: [
                     (*b).c2rust_unnamed
@@ -2172,7 +2172,7 @@ unsafe extern "C" fn splat_intrabc_mv(
     bh4: i32,
 ) {
     let tmpl: crate::platform::Aligned16<refmvs_block> = crate::platform::Aligned16({
-        let mut init = refmvs_block {
+        let init = refmvs_block {
             mv: refmvs_mvpair {
                 mv: [
                     (*b).c2rust_unnamed
@@ -2225,7 +2225,7 @@ unsafe extern "C" fn splat_tworef_mv(
     let mode: CompInterPredMode =
         (*b).c2rust_unnamed.c2rust_unnamed_0.inter_mode as CompInterPredMode;
     let tmpl: crate::platform::Aligned16<refmvs_block> = crate::platform::Aligned16({
-        let mut init = refmvs_block {
+        let init = refmvs_block {
             mv: refmvs_mvpair {
                 mv: [
                     (*b).c2rust_unnamed
@@ -2271,7 +2271,7 @@ unsafe extern "C" fn splat_intraref(
     bh4: i32,
 ) {
     let tmpl: crate::platform::Aligned16<refmvs_block> = crate::platform::Aligned16({
-        let mut init = refmvs_block {
+        let init = refmvs_block {
             mv: refmvs_mvpair {
                 mv: [
                     mv { n: INVALID_MV },
@@ -2424,7 +2424,7 @@ unsafe extern "C" fn obmc_lowest_px(
     } else {
     };
     let f: *const Dav1dFrameContext = (*t).f;
-    let mut r: *mut *mut refmvs_block = &raw mut *((*t).rt.r)
+    let r: *mut *mut refmvs_block = &raw mut *((*t).rt.r)
         .as_mut_ptr()
         .offset((((*t).by & 31) + 5) as isize)
         as *mut *mut refmvs_block;
@@ -2667,7 +2667,7 @@ unsafe extern "C" fn decode_b(
                     (*r.offset(x as isize)).bs = bs as u8;
                     x += 1;
                 }
-                let mut rr: *const *mut refmvs_block = &raw mut *((*t).rt.r)
+                let rr: *const *mut refmvs_block = &raw mut *((*t).rt.r)
                     .as_mut_ptr()
                     .offset((((*t).by & 31) + 5) as isize)
                     as *mut *mut refmvs_block;
@@ -2681,7 +2681,7 @@ unsafe extern "C" fn decode_b(
                 }
             }
             if has_chroma != 0 {
-                let mut uv_mode: u8 = (*b).c2rust_unnamed.c2rust_unnamed.uv_mode;
+                let uv_mode: u8 = (*b).c2rust_unnamed.c2rust_unnamed.uv_mode;
                 (dav1d_memset_pow2[ulog2(cbw4 as u32) as usize])
                     .expect("non-null function pointer")(
                     &raw mut *((*(*t).a).uvmode).as_mut_ptr().offset(cbx4 as isize) as *mut u8
@@ -3023,7 +3023,7 @@ unsafe extern "C" fn decode_b(
                     (*r_0.offset(x_0 as isize)).bs = bs as u8;
                     x_0 += 1;
                 }
-                let mut rr_0: *const *mut refmvs_block = &raw mut *((*t).rt.r)
+                let rr_0: *const *mut refmvs_block = &raw mut *((*t).rt.r)
                     .as_mut_ptr()
                     .offset((((*t).by & 31) + 5) as isize)
                     as *mut *mut refmvs_block;
@@ -3067,7 +3067,7 @@ unsafe extern "C" fn decode_b(
     if (*(*f).frame_hdr).segmentation.enabled != 0 {
         if (*(*f).frame_hdr).segmentation.update_map == 0 {
             if !((*f).prev_segmap).is_null() {
-                let mut seg_id: u32 = get_prev_frame_segid(
+                let seg_id: u32 = get_prev_frame_segid(
                     f,
                     (*t).by,
                     (*t).bx,
@@ -3098,7 +3098,7 @@ unsafe extern "C" fn decode_b(
                 seg_pred != 0
             } {
                 if !((*f).prev_segmap).is_null() {
-                    let mut seg_id_0: u32 = get_prev_frame_segid(
+                    let seg_id_0: u32 = get_prev_frame_segid(
                         f,
                         (*t).by,
                         (*t).bx,
@@ -3227,7 +3227,7 @@ unsafe extern "C" fn decode_b(
             seg_pred != 0
         } {
             if !((*f).prev_segmap).is_null() {
-                let mut seg_id_1: u32 = get_prev_frame_segid(
+                let seg_id_1: u32 = get_prev_frame_segid(
                     f,
                     (*t).by,
                     (*t).bx,
@@ -3339,7 +3339,7 @@ unsafe extern "C" fn decode_b(
                     BS_64x64 as i32
                 }) as u32
                 || (*b).skip == 0)) as i32;
-        let mut prev_delta_lf: u32 = (*ts).last_delta_lf.u32_0;
+        let prev_delta_lf: u32 = (*ts).last_delta_lf.u32_0;
         if have_delta_q != 0 {
             let mut delta_q: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
                 &raw mut (*ts).msac,
@@ -3955,8 +3955,7 @@ unsafe extern "C" fn decode_b(
         let mut i_2: i32 = 0;
         let mut off_1: i32 = bx4;
         while i_2 < 2 {
-            let mut t_lsz: i32 =
-                *(&(*t_dim).lw as *const u8 as *mut u8).offset(i_2 as isize) as i32;
+            let t_lsz: i32 = *(&(*t_dim).lw as *const u8 as *mut u8).offset(i_2 as isize) as i32;
             match *b_dim.offset((2 + i_2) as isize) as i32 {
                 0 => {
                     (*(&raw mut *((*edge_1).tx_intra).as_mut_ptr().offset(off_1 as isize)
@@ -4466,7 +4465,7 @@ unsafe extern "C" fn decode_b(
             );
         }
         if has_chroma != 0 {
-            let mut uv_mode_0: u8 = (*b).c2rust_unnamed.c2rust_unnamed.uv_mode;
+            let uv_mode_0: u8 = (*b).c2rust_unnamed.c2rust_unnamed.uv_mode;
             (dav1d_memset_pow2[ulog2(cbw4 as u32) as usize]).expect("non-null function pointer")(
                 &raw mut *((*(*t).a).uvmode).as_mut_ptr().offset(cbx4 as isize) as *mut u8
                     as *mut core::ffi::c_void,
@@ -9714,9 +9713,9 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
                                                                                 * 3) as usize,
                                                                             64 as usize,
                                                                         ) as *mut u8);
-                                                                        let mut ptr_1: *mut u8 =
-                                                                            (*f).ipred_edge[0]
-                                                                                .cast::<u8>();
+                                                                        let ptr_1: *mut u8 = (*f)
+                                                                            .ipred_edge[0]
+                                                                            .cast::<u8>();
                                                                         if ptr_1.is_null() {
                                                                             (*f).ipred_edge_sz = 0;
                                                                             current_block = 2;
@@ -10001,7 +10000,7 @@ pub unsafe extern "C" fn dav1d_decode_frame_init(f: *mut Dav1dFrameContext) -> i
     export_name = "ferrisma_dav1d_decode_frame_init_cdf"
 )]
 pub unsafe extern "C" fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) -> i32 {
-    let mut current_block: u64;
+    let current_block: u64;
     let c: *const Dav1dContext = (*f).c;
     let mut retval: i32 = -22;
     if (*(*f).frame_hdr).refresh_context != 0 {
@@ -10103,7 +10102,7 @@ pub unsafe extern "C" fn dav1d_decode_frame_init_cdf(f: *mut Dav1dFrameContext) 
     export_name = "ferrisma_dav1d_decode_frame_main"
 )]
 pub unsafe extern "C" fn dav1d_decode_frame_main(f: *mut Dav1dFrameContext) -> i32 {
-    let mut current_block: u64;
+    let current_block: u64;
     let c: *const Dav1dContext = (*f).c;
     let mut retval: i32 = -22;
     if !((*(*f).c).n_tc == 1 as u32) as i32 as core::ffi::c_long != 0 {

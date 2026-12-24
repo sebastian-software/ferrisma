@@ -5,7 +5,7 @@ edition = "2021"
 # C-variadic definitions and core::ffi::VaList are stable since 1.99 (port ADR 0060).
 rust-version = "1.99"
 license = "BSD-2-Clause"
-description = "Mechanical portable Rust translation of dav1d 1.5.4"
+description = "Rust port of the portable dav1d 1.5.4 decoder"
 homepage = "https://ferrisma.dev"
 repository = "https://github.com/sebastian-software/ferrisma"
 include = ["/Cargo.toml", "/build.rs", "/README.md", "/NOTICE.md", "/LICENSES/**", "/src/**"]

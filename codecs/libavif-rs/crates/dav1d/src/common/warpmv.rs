@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/warpmv.c.
+// Ported from upstream/dav1d/src/warpmv.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::types::*;
@@ -91,7 +91,7 @@ static div_lut: [u16; 257] = [
 ];
 #[inline]
 unsafe extern "C" fn iclip_wmp(v: i32) -> i32 {
-    let cv: i32 = iclip(v, (i16::MIN as i32), (i16::MAX as i32)) as i32;
+    let cv: i32 = iclip(v, i16::MIN as i32, i16::MAX as i32) as i32;
     return apply_sign(abs(cv) + 32 >> 6, cv) * (1 << 6);
 }
 #[inline]
@@ -217,7 +217,7 @@ pub unsafe extern "C" fn dav1d_set_affine_mv2d(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_find_affine_int")]
 pub unsafe extern "C" fn dav1d_find_affine_int(
-    mut pts: *const [[i32; 2]; 2],
+    pts: *const [[i32; 2]; 2],
     np: i32,
     bw4: i32,
     bh4: i32,

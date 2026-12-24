@@ -25,16 +25,13 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/data.c.
+// Ported from upstream/dav1d/src/data.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::r#ref::{dav1d_ref_create, dav1d_ref_dec};
 use crate::types::*;
 use libc::{malloc, memset};
 
-extern "C" {
-    fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> i32;
-}
 pub const INT64_MIN: i64 = -i64::MAX - 1 as i64;
 #[inline]
 unsafe extern "C" fn dav1d_ref_init(

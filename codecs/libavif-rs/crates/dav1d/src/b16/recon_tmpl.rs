@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/recon_tmpl.c.
+// Ported from upstream/dav1d/src/recon_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -70,12 +70,12 @@ unsafe extern "C" fn PXSTRIDE(x: isize) -> isize {
 }
 #[inline]
 unsafe extern "C" fn hex_fdump(
-    mut out: *mut FILE,
+    out: *mut FILE,
     mut buf: *const pixel,
-    mut stride: isize,
-    mut w: i32,
+    stride: isize,
+    w: i32,
     mut h: i32,
-    mut what: *const core::ffi::c_char,
+    what: *const core::ffi::c_char,
 ) {
     fprintf(
         out,
@@ -104,11 +104,11 @@ unsafe extern "C" fn hex_fdump(
 }
 #[inline]
 unsafe extern "C" fn hex_dump(
-    mut buf: *const pixel,
-    mut stride: isize,
-    mut w: i32,
-    mut h: i32,
-    mut what: *const core::ffi::c_char,
+    buf: *const pixel,
+    stride: isize,
+    w: i32,
+    h: i32,
+    what: *const core::ffi::c_char,
 ) {
     hex_fdump(crate::platform::stdout(), buf, stride, w, h, what);
 }
@@ -118,7 +118,7 @@ unsafe extern "C" fn coef_dump(
     w: i32,
     h: i32,
     len: i32,
-    mut what: *const core::ffi::c_char,
+    what: *const core::ffi::c_char,
 ) {
     let mut y: i32 = 0;
     printf(b"%s\n\0" as *const u8 as *const core::ffi::c_char, what);
@@ -142,9 +142,9 @@ unsafe extern "C" fn coef_dump(
 #[inline]
 unsafe extern "C" fn ac_dump(
     mut buf: *const i16,
-    mut w: i32,
+    w: i32,
     mut h: i32,
-    mut what: *const core::ffi::c_char,
+    what: *const core::ffi::c_char,
 ) {
     printf(b"%s\n\0" as *const u8 as *const core::ffi::c_char, what);
     loop {
@@ -315,7 +315,7 @@ unsafe extern "C" fn get_skip_ctx(
                 > (*t_dim).lh as i32) as i32;
         let mut ca: u32 = 0;
         let mut cl: u32 = 0;
-        let mut current_block_4: u64;
+        let current_block_4: u64;
         match (*t_dim).lw as i32 {
             0 => {
                 current_block_4 = 0;
@@ -354,7 +354,7 @@ unsafe extern "C" fn get_skip_ctx(
             }
             _ => {}
         }
-        let mut current_block_10: u64;
+        let current_block_10: u64;
         match (*t_dim).lh as i32 {
             0 => {
                 current_block_10 = 2;
@@ -403,7 +403,7 @@ unsafe extern "C" fn get_skip_ctx(
     } else {
         let mut la: u32 = 0;
         let mut ll: u32 = 0;
-        let mut current_block_71: u64;
+        let current_block_71: u64;
         match (*t_dim).lw as i32 {
             0 => {
                 current_block_71 = 4;
@@ -525,7 +525,7 @@ unsafe extern "C" fn get_skip_ctx(
             }
             _ => {}
         }
-        let mut current_block_128: u64;
+        let current_block_128: u64;
         match (*t_dim).lh as i32 {
             0 => {
                 current_block_128 = 6;
@@ -653,10 +653,10 @@ unsafe extern "C" fn get_skip_ctx(
 }
 #[inline]
 unsafe extern "C" fn get_dc_sign_ctx(tx: i32, a: *const u8, l: *const u8) -> u32 {
-    let mut mask: u64 = 0xc0c0c0c0c0c0c0c0 as u64;
-    let mut mul: u64 = 0x101010101010101 as u64;
+    let mask: u64 = 0xc0c0c0c0c0c0c0c0 as u64;
+    let mul: u64 = 0x101010101010101 as u64;
     let mut s: i32 = 0;
-    let mut current_block_62: u64;
+    let current_block_62: u64;
     match tx {
         0 => {
             current_block_62 = 8;
@@ -853,21 +853,17 @@ unsafe extern "C" fn get_lo_ctx(
                 + *levels.offset((0 as isize * stride + 4 as isize) as isize) as i32)
                 as u32,
         );
-        offset = (26 as u32).wrapping_add(
-            (if y > 1 as u32 {
-                10 as u32
-            } else {
-                y.wrapping_mul(5 as u32)
-            }),
-        );
-    }
-    return offset.wrapping_add(
-        (if mag > 512 as u32 {
-            4 as u32
+        offset = (26 as u32).wrapping_add(if y > 1 as u32 {
+            10 as u32
         } else {
-            mag.wrapping_add(64 as u32) >> 7
-        }),
-    );
+            y.wrapping_mul(5 as u32)
+        });
+    }
+    return offset.wrapping_add(if mag > 512 as u32 {
+        4 as u32
+    } else {
+        mag.wrapping_add(64 as u32) >> 7
+    });
 }
 unsafe extern "C" fn decode_coefs(
     t: *mut Dav1dTaskContext,
@@ -878,15 +874,15 @@ unsafe extern "C" fn decode_coefs(
     b: *const Av1Block,
     intra: i32,
     plane: i32,
-    mut cf: *mut coef,
+    cf: *mut coef,
     txtp: *mut TxfmType,
-    mut res_ctx: *mut u8,
+    res_ctx: *mut u8,
 ) -> i32 {
     let mut dc_sign_ctx: i32 = 0;
     let mut dc_sign_cdf: *mut u16 = 0 as *mut u16;
     let mut dc_sign: i32 = 0;
     let mut dc_dq: i32 = 0;
-    let mut current_block: u64;
+    let current_block: u64;
     let ts: *mut Dav1dTileState = (*t).ts;
     let chroma: i32 = (plane != 0) as i32;
     let f: *const Dav1dFrameContext = (*t).f;
@@ -1162,7 +1158,7 @@ unsafe extern "C" fn decode_coefs(
         let levels: *mut u8 = ((*t).scratch.c2rust_unnamed_0.c2rust_unnamed.levels).as_mut_ptr();
         let mut ctx: u32 =
             (1 + (eob > 2 << tx2dszctx) as i32 + (eob > 4 << tx2dszctx) as i32) as u32;
-        let mut eob_tok: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
+        let eob_tok: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
             &raw mut (*ts).msac,
             (*eob_cdf.offset(ctx as isize)).as_mut_ptr(),
             2 as usize,
@@ -1328,13 +1324,11 @@ unsafe extern "C" fn decode_coefs(
                         } else {
                             7
                         }) as u32)
-                            .wrapping_add(
-                                (if mag > 12 as u32 {
-                                    6 as u32
-                                } else {
-                                    mag.wrapping_add(1 as u32) >> 1
-                                }),
-                            );
+                            .wrapping_add(if mag > 12 as u32 {
+                                6 as u32
+                            } else {
+                                mag.wrapping_add(1 as u32) >> 1
+                            });
                         tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                             &raw mut (*ts).msac,
                             (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
@@ -1575,13 +1569,11 @@ unsafe extern "C" fn decode_coefs(
                         } else {
                             7
                         }) as u32)
-                            .wrapping_add(
-                                (if mag > 12 as u32 {
-                                    6 as u32
-                                } else {
-                                    mag.wrapping_add(1 as u32) >> 1
-                                }),
-                            );
+                            .wrapping_add(if mag > 12 as u32 {
+                                6 as u32
+                            } else {
+                                mag.wrapping_add(1 as u32) >> 1
+                            });
                         tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                             &raw mut (*ts).msac,
                             (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
@@ -1822,13 +1814,11 @@ unsafe extern "C" fn decode_coefs(
                         } else {
                             7
                         }) as u32)
-                            .wrapping_add(
-                                (if mag > 12 as u32 {
-                                    6 as u32
-                                } else {
-                                    mag.wrapping_add(1 as u32) >> 1
-                                }),
-                            );
+                            .wrapping_add(if mag > 12 as u32 {
+                                6 as u32
+                            } else {
+                                mag.wrapping_add(1 as u32) >> 1
+                            });
                         tok = crate::simd::msac::dav1d_msac_decode_hi_tok(
                             &raw mut (*ts).msac,
                             (*hi_cdf.offset(ctx as isize)).as_mut_ptr(),
@@ -1934,7 +1924,7 @@ unsafe extern "C" fn decode_coefs(
             }
         }
     } else {
-        let mut tok_br: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
+        let tok_br: i32 = crate::simd::msac::dav1d_msac_decode_symbol_adapt4(
             &raw mut (*ts).msac,
             (*eob_cdf.offset(0)).as_mut_ptr(),
             2 as usize,
@@ -2547,10 +2537,8 @@ pub unsafe extern "C" fn dav1d_read_coef_blocks_16bpc(
             0x40,
         );
         if has_chroma != 0 {
-            let mut memset_cw: dav1d_memset_pow2_fn =
-                dav1d_memset_pow2[ulog2(cbw4 as u32) as usize];
-            let mut memset_ch: dav1d_memset_pow2_fn =
-                dav1d_memset_pow2[ulog2(cbh4 as u32) as usize];
+            let memset_cw: dav1d_memset_pow2_fn = dav1d_memset_pow2[ulog2(cbw4 as u32) as usize];
+            let memset_ch: dav1d_memset_pow2_fn = dav1d_memset_pow2[ulog2(cbh4 as u32) as usize];
             memset_cw.expect("non-null function pointer")(
                 &raw mut *(*((*a).ccoef).as_mut_ptr().offset(0))
                     .as_mut_ptr()
@@ -2772,9 +2760,9 @@ pub unsafe extern "C" fn dav1d_read_coef_blocks_16bpc(
                                 BitDepthPtr::new(((*ts).frame_thread[1].cf.cast::<coef>()).offset(
                                     ((*uv_t_dim).w as i32 * (*uv_t_dim).h as i32 * 16) as isize,
                                 ));
-                            let mut ctw: i32 =
+                            let ctw: i32 =
                                 imin((*uv_t_dim).w as i32, (*f).bw - (*t).bx + ss_hor >> ss_hor);
-                            let mut cth: i32 =
+                            let cth: i32 =
                                 imin((*uv_t_dim).h as i32, (*f).bh - (*t).by + ss_ver >> ss_ver);
                             dav1d_memset_likely_pow2(
                                 &raw mut *(*((*(*t).a).ccoef).as_mut_ptr().offset(pl as isize))
@@ -3049,7 +3037,7 @@ unsafe extern "C" fn obmc(
     } else {
     };
     let f: *const Dav1dFrameContext = (*t).f;
-    let mut r: *mut *mut refmvs_block = &raw mut *((*t).rt.r)
+    let r: *mut *mut refmvs_block = &raw mut *((*t).rt.r)
         .as_mut_ptr()
         .offset((((*t).by & 31) + 5) as isize)
         as *mut *mut refmvs_block;
@@ -3346,7 +3334,7 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
         let mut init_x: i32 = 0;
         while init_x < w4 {
             if (*b).c2rust_unnamed.c2rust_unnamed.pal_sz[0] != 0 {
-                let mut dst: *mut pixel = ((*f).cur.data[0] as *mut pixel).offset(
+                let dst: *mut pixel = ((*f).cur.data[0] as *mut pixel).offset(
                     (4 as isize
                         * ((*t).by as isize * PXSTRIDE((*f).cur.stride[0]) + (*t).bx as isize))
                         as isize,
@@ -3693,7 +3681,7 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
                     };
                     let ac: *mut i16 =
                         ((*t).scratch.c2rust_unnamed_0.c2rust_unnamed_0.ac).as_mut_ptr();
-                    let mut y_src: *mut pixel = ((*f).cur.data[0] as *mut pixel)
+                    let y_src: *mut pixel = ((*f).cur.data[0] as *mut pixel)
                         .offset((4 * ((*t).bx & !ss_hor)) as isize)
                         .offset(
                             ((4 * ((*t).by & !ss_ver)) as isize * PXSTRIDE((*f).cur.stride[0]))
@@ -4109,11 +4097,11 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_16bpc(
                                             cbx4,
                                         );
                                     }
-                                    let mut ctw: i32 = imin(
+                                    let ctw: i32 = imin(
                                         (*uv_t_dim).w as i32,
                                         (*f).bw - (*t).bx + ss_hor >> ss_hor,
                                     );
-                                    let mut cth: i32 = imin(
+                                    let cth: i32 = imin(
                                         (*uv_t_dim).h as i32,
                                         (*f).bh - (*t).by + ss_ver >> ss_ver,
                                     );
@@ -4936,7 +4924,7 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
         (*t).tl_4x4_filter = filter_2d;
     } else {
         let filter_2d_0: Filter2d = (*b).c2rust_unnamed.c2rust_unnamed_0.filter2d as Filter2d;
-        let mut tmp_1: *mut [i16; 16384] = ((*t)
+        let tmp_1: *mut [i16; 16384] = ((*t)
             .scratch
             .c2rust_unnamed
             .c2rust_unnamed
@@ -5300,10 +5288,8 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
             0x40,
         );
         if has_chroma != 0 {
-            let mut memset_cw: dav1d_memset_pow2_fn =
-                dav1d_memset_pow2[ulog2(cbw4 as u32) as usize];
-            let mut memset_ch: dav1d_memset_pow2_fn =
-                dav1d_memset_pow2[ulog2(cbh4 as u32) as usize];
+            let memset_cw: dav1d_memset_pow2_fn = dav1d_memset_pow2[ulog2(cbw4 as u32) as usize];
+            let memset_ch: dav1d_memset_pow2_fn = dav1d_memset_pow2[ulog2(cbh4 as u32) as usize];
             memset_cw.expect("non-null function pointer")(
                 &raw mut *(*((*a).ccoef).as_mut_ptr().offset(0))
                     .as_mut_ptr()
@@ -5459,9 +5445,9 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_16bpc(
                                         (*ts).msac.rng,
                                     );
                                 }
-                                let mut ctw: i32 =
+                                let ctw: i32 =
                                     imin((*uvtx).w as i32, (*f).bw - (*t).bx + ss_hor >> ss_hor);
-                                let mut cth: i32 =
+                                let cth: i32 =
                                     imin((*uvtx).h as i32, (*f).bh - (*t).by + ss_ver >> ss_ver);
                                 dav1d_memset_likely_pow2(
                                     &raw mut *(*((*(*t).a).ccoef)
@@ -5571,7 +5557,7 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_cols_16bpc(
         ((*f).lf.p[2].cast::<pixel>())
             .offset((y as isize * PXSTRIDE((*f).cur.stride[1]) >> ss_ver) as isize),
     ];
-    let mut mask: *mut Av1Filter = ((*f).lf.mask)
+    let mask: *mut Av1Filter = ((*f).lf.mask)
         .offset(((sby >> ((*(*f).seq_hdr).sb128 == 0) as i32) * (*f).sb128w) as isize);
     dav1d_loopfilter_sbrow_cols_16bpc(
         f,
@@ -5599,7 +5585,7 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_deblock_rows_16bpc(
         ((*f).lf.p[2].cast::<pixel>())
             .offset((y as isize * PXSTRIDE((*f).cur.stride[1]) >> ss_ver) as isize),
     ];
-    let mut mask: *mut Av1Filter = ((*f).lf.mask)
+    let mask: *mut Av1Filter = ((*f).lf.mask)
         .offset(((sby >> ((*(*f).seq_hdr).sb128 == 0) as i32) * (*f).sb128w) as isize);
     if (*(*f).c).inloop_filters as u32 & DAV1D_INLOOPFILTER_DEBLOCK as i32 as u32 != 0
         && ((*(*f).frame_hdr).loopfilter.level_y[0] as i32 != 0
@@ -5631,9 +5617,9 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_cdef_16bpc(tc: *mut Dav1dTaskContext
         ((*f).lf.p[2].cast::<pixel>())
             .offset((y as isize * PXSTRIDE((*f).cur.stride[1]) >> ss_ver) as isize),
     ];
-    let mut prev_mask: *mut Av1Filter = ((*f).lf.mask)
+    let prev_mask: *mut Av1Filter = ((*f).lf.mask)
         .offset(((sby - 1 >> ((*(*f).seq_hdr).sb128 == 0) as i32) * (*f).sb128w) as isize);
-    let mut mask: *mut Av1Filter = ((*f).lf.mask)
+    let mask: *mut Av1Filter = ((*f).lf.mask)
         .offset(((sby >> ((*(*f).seq_hdr).sb128 == 0) as i32) * (*f).sb128w) as isize);
     let start: i32 = sby * sbsz;
     if sby != 0 {
@@ -5693,10 +5679,10 @@ pub unsafe extern "C" fn dav1d_filter_sbrow_resize_16bpc(f: *mut Dav1dFrameConte
             (pl != 0 && (*f).cur.p.layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
         let h_start: i32 = 8 * (sby != 0) as i32 >> ss_ver_0;
         let dst_stride: isize = (*f).sr_cur.p.stride[(pl != 0) as i32 as usize];
-        let mut dst: *mut pixel =
+        let dst: *mut pixel =
             (sr_p[pl as usize]).offset(-((h_start as isize * PXSTRIDE(dst_stride)) as isize));
         let src_stride: isize = (*f).cur.stride[(pl != 0) as i32 as usize];
-        let mut src: *const pixel =
+        let src: *const pixel =
             (p[pl as usize]).offset(-((h_start as isize * PXSTRIDE(src_stride)) as isize));
         let h_end: i32 = 4 * (sbsz - 2 * ((sby + 1) < (*f).sbh) as i32) >> ss_ver_0;
         let ss_hor: i32 =

@@ -1068,6 +1068,20 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-24 — dav1d shares its C-ABI types the same way. `types.rs` holds the
+  definitions of the original headers once. C compiles the `*_tmpl.c` units
+  twice, so types that depend on the pixel size (`pixel`, `coef`, the DSP
+  contexts) are in `b8/types.rs` and `b16/types.rs`. Two places need a type that
+  C does not have: `BitDepthPtr` for the `pixel *` and `coef *` fields of
+  records that both sizes use, and the union `Dav1dDSPTables` for
+  `Dav1dDSPContext`. The SIMD modules and the dav1d adapter of libavif use the
+  same types, and the tests that compared the layouts of their copies are gone.
+  Tables that nothing writes are `static` instead of `static mut`.
+  `modules.rs` is gone, and rustfmt covers the crate except its SIMD kernels.
+  The crate shrank from about 320,000 to 146,000 lines.
+  `tools/check_dav1d_abi.py` probes the shared records in every C unit that
+  defines them (3,173 record instances, 1,980 before). The exported C symbols
+  did not change; the Rust paths of the raw types did (`dav1d::types`).
 - 2026-12-24 — libavif shares its C-ABI types. C2Rust gave every unit its own
   copy of the structs, constants, and prototypes it used, so modules called each
   other through `extern "C"` declarations as if they were separate C files.

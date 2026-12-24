@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/lib.c.
+// Ported from upstream/dav1d/src/lib.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::b16::fg_apply_tmpl::dav1d_apply_grain_16bpc;
@@ -63,9 +63,6 @@ use crate::platform::{
     pthread_cond_destroy, pthread_cond_init, pthread_cond_wait, pthread_create, pthread_join,
     pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_unlock,
 };
-extern "C" {
-    fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> i32;
-}
 pub const DAV1D_VERSION: [core::ffi::c_char; 6] =
     unsafe { ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"1.5.4\0") };
 pub const _PTHREAD_ONCE_SIG_init: i32 = 0x30b1bcba;
@@ -89,12 +86,12 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
+unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
     crate::platform::free_aligned(ptr);
 }
 #[inline]
-unsafe extern "C" fn dav1d_freep_aligned(mut ptr: *mut core::ffi::c_void) {
-    let mut mem: *mut *mut core::ffi::c_void = ptr as *mut *mut core::ffi::c_void;
+unsafe extern "C" fn dav1d_freep_aligned(ptr: *mut core::ffi::c_void) {
+    let mem: *mut *mut core::ffi::c_void = ptr as *mut *mut core::ffi::c_void;
     if !(*mem).is_null() {
         dav1d_free_aligned_internal(*mem);
         *mem = core::ptr::null_mut::<core::ffi::c_void>();
@@ -162,8 +159,8 @@ pub unsafe extern "C" fn dav1d_default_settings(s: *mut Dav1dSettings) {
 unsafe extern "C" fn get_num_threads(
     c: *mut Dav1dContext,
     s: *const Dav1dSettings,
-    mut n_tc: *mut u32,
-    mut n_fc: *mut u32,
+    n_tc: *mut u32,
+    n_fc: *mut u32,
 ) {
     static fc_lut: [u8; 49] = [
         1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6,
@@ -313,7 +310,7 @@ pub unsafe extern "C" fn dav1d_open(c_out: *mut *mut Dav1dContext, s: *const Dav
     if pthread_attr_init(&raw mut thread_attr) != 0 {
         return -12;
     }
-    let mut stack_size: usize = ((1024 * 1024) as usize).wrapping_add(
+    let stack_size: usize = ((1024 * 1024) as usize).wrapping_add(
         crate::platform::glibc_extra_stack_size(&raw mut thread_attr),
     );
     pthread_attr_setstacksize(&raw mut thread_attr, stack_size);
@@ -616,7 +613,7 @@ pub unsafe extern "C" fn dav1d_open(c_out: *mut *mut Dav1dContext, s: *const Dav
     return -12;
 }
 unsafe extern "C" fn has_grain(pic: *const Dav1dPicture) -> i32 {
-    let mut fgdata: *const Dav1dFilmGrainData = &raw mut (*(*pic).frame_hdr).film_grain.data;
+    let fgdata: *const Dav1dFilmGrainData = &raw mut (*(*pic).frame_hdr).film_grain.data;
     return ((*fgdata).num_y_points != 0
         || (*fgdata).num_uv_points[0] != 0
         || (*fgdata).num_uv_points[1] != 0
@@ -829,7 +826,7 @@ pub unsafe extern "C" fn dav1d_send_data(c: *mut Dav1dContext, in_0: *mut Dav1dD
         return -libc::EAGAIN;
     }
     dav1d_data_ref(&raw mut (*c).in_0, in_0);
-    let mut res: i32 = gen_picture(c);
+    let res: i32 = gen_picture(c);
     if res == 0 {
         dav1d_data_unref_internal(in_0);
     }
@@ -858,7 +855,7 @@ pub unsafe extern "C" fn dav1d_get_picture(c: *mut Dav1dContext, out: *mut Dav1d
     }
     let drain: i32 = (*c).drain;
     (*c).drain = 1;
-    let mut res: i32 = gen_picture(c);
+    let res: i32 = gen_picture(c);
     if res < 0 {
         return res;
     }
@@ -913,7 +910,7 @@ pub unsafe extern "C" fn dav1d_apply_grain(
         dav1d_picture_ref(out, in_0);
         return 0;
     }
-    let mut res: i32 = dav1d_picture_alloc_copy(c, out, (*in_0).p.w, in_0);
+    let res: i32 = dav1d_picture_alloc_copy(c, out, (*in_0).p.w, in_0);
     if res < 0 {
         dav1d_picture_unref_internal(out);
         return res;
@@ -1047,7 +1044,7 @@ pub unsafe extern "C" fn dav1d_flush(c: *mut Dav1dContext) {
             (*f).n_tile_data = 0;
             (*f).task_thread.retval = 0;
             (*f).task_thread.error = 0;
-            let mut out_delayed: *mut Dav1dThreadPicture = &raw mut *((*c).frame_thread.out_delayed)
+            let out_delayed: *mut Dav1dThreadPicture = &raw mut *((*c).frame_thread.out_delayed)
                 .offset(next as isize)
                 as *mut Dav1dThreadPicture;
             if !((*out_delayed).p.frame_hdr).is_null() {
@@ -1076,7 +1073,7 @@ pub unsafe extern "C" fn dav1d_close(c_out: *mut *mut Dav1dContext) {
     close_internal(c_out, 1);
 }
 #[cold]
-unsafe extern "C" fn close_internal(c_out: *mut *mut Dav1dContext, mut flush: i32) {
+unsafe extern "C" fn close_internal(c_out: *mut *mut Dav1dContext, flush: i32) {
     let c: *mut Dav1dContext = *c_out;
     if c.is_null() {
         return;
@@ -1085,7 +1082,7 @@ unsafe extern "C" fn close_internal(c_out: *mut *mut Dav1dContext, mut flush: i3
         dav1d_flush(c);
     }
     if !((*c).tc).is_null() {
-        let mut ttd: *mut TaskThreadData = &raw mut (*c).task_thread;
+        let ttd: *mut TaskThreadData = &raw mut (*c).task_thread;
         if (*ttd).inited != 0 {
             pthread_mutex_lock(&raw mut (*ttd).lock);
             let mut n: u32 = 0 as u32;

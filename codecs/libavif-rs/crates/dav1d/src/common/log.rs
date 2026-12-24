@@ -24,7 +24,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/log.c.
+// Ported from upstream/dav1d/src/log.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::types::*;
@@ -41,7 +41,7 @@ extern "C" {
 pub unsafe extern "C" fn dav1d_log_default_callback(
     cookie: *mut core::ffi::c_void,
     format: *const core::ffi::c_char,
-    mut ap: core::ffi::VaList,
+    ap: core::ffi::VaList,
 ) {
     vfprintf(crate::platform::stderr(), format, ap);
 }
@@ -51,7 +51,7 @@ pub unsafe extern "C" fn dav1d_log_default_callback(
 pub unsafe extern "C" fn dav1d_log(
     c: *mut Dav1dContext,
     format: *const core::ffi::c_char,
-    mut args: ...
+    args: ...
 ) {
     if c.is_null() as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(

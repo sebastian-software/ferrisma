@@ -1,33 +1,25 @@
-//! Mechanical portable dav1d 1.5.4 translation.
+//! Rust port of the portable dav1d 1.5.4 decoder.
+//!
+//! The modules follow the C units. They share the C-ABI types in [`types`];
+//! the types that depend on the pixel size are in `b8::types` and `b16::types`.
 //!
 //! # Safety
 //! The original headers define pointer validity, alignment, allocation sizes,
 //! packet/frame ownership, callback lifetimes, and synchronization requirements.
-//! Exported entry points retain those unsafe caller contracts. No safe wrapper
-//! or alternative decoder algorithm is introduced by this crate.
+//! Exported entry points retain those unsafe caller contracts. This crate adds
+//! no safe wrapper.
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
-// Mechanically translated C2Rust units (`include!("modules*.rs")`, ADR 0059 /
-// issue #533). Every `clashing_extern_declarations` hit (6 in this crate on
-// `aarch64-apple-darwin`) was audited on 2026-12-16 and confirmed to be
-// identical C signatures differing only in C2Rust's per-unit module path;
-// `improper_ctypes` comes from the zero-sized `platform::Align*` markers.
-// Hand-maintained modules (`platform`, `simd`) restore warnings explicitly
-// below.
+// Names follow the C source.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
+// C2Rust left declarations with a placeholder value and unused variables in
+// functions that nobody has rewritten yet. `static_mut_refs`: tables that
+// `dav1d_init_*` fills once at startup.
 #![allow(
-    dead_code,
     unused_assignments,
-    unused_mut,
     unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
     static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
+    unpredictable_function_pointer_comparisons
 )]
 
 #[cfg(not(any(
@@ -58,45 +50,27 @@ compile_error!(
 
 /// Neighbor preparation of the intra predictors, shared by both pixel sizes.
 #[warn(
-    dead_code,
-    unused_mut,
     unsafe_op_in_unsafe_fn,
     unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
     static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
+    unpredictable_function_pointer_comparisons
 )]
 mod intra_neighbors;
 #[warn(
     unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
     static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
+    unpredictable_function_pointer_comparisons
 )]
 mod platform;
 /// SIMD kernels: rebuilt from the original's assembly with intrinsics, or written from the algorithm on
 /// `fearless_simd` (CDEF, inverse transforms); ADR 0062.
 #[warn(
     unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
     static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
+    unpredictable_function_pointer_comparisons
 )]
+// The rebuilt kernels keep the constants and variables of the assembly.
+#[allow(dead_code, unused_mut)]
 pub mod simd;
 // One portable owned Rust tree for both Debug and Release across targets
 // (issue #627). Debug-only assertions and input validation checks are gated

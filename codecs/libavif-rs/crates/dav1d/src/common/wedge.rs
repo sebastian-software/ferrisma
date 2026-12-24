@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/wedge.c.
+// Ported from upstream/dav1d/src/wedge.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::types::*;
@@ -59,7 +59,7 @@ unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
 }
 static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -67,7 +67,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -75,7 +75,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -83,7 +83,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -91,7 +91,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_HORIZONTAL as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -99,7 +99,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_HORIZONTAL as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -107,7 +107,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_HORIZONTAL as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -115,7 +115,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_VERTICAL as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -123,7 +123,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -131,7 +131,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -139,7 +139,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -147,7 +147,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -155,7 +155,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -163,7 +163,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -171,7 +171,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -179,7 +179,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -189,7 +189,7 @@ static wedge_codebook_16_hgtw: [wedge_code_type; 16] = [
 ];
 static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -197,7 +197,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -205,7 +205,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -213,7 +213,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -221,7 +221,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_VERTICAL as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -229,7 +229,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_VERTICAL as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -237,7 +237,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_VERTICAL as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -245,7 +245,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_HORIZONTAL as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -253,7 +253,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -261,7 +261,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -269,7 +269,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -277,7 +277,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -285,7 +285,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -293,7 +293,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -301,7 +301,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -309,7 +309,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -319,7 +319,7 @@ static wedge_codebook_16_hltw: [wedge_code_type; 16] = [
 ];
 static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -327,7 +327,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -335,7 +335,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -343,7 +343,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 4,
@@ -351,7 +351,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_HORIZONTAL as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -359,7 +359,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_HORIZONTAL as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -367,7 +367,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_VERTICAL as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -375,7 +375,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_VERTICAL as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -383,7 +383,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -391,7 +391,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE27 as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -399,7 +399,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 2,
@@ -407,7 +407,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE153 as i32 as u8,
             x_offset: 4,
             y_offset: 6,
@@ -415,7 +415,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -423,7 +423,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE63 as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -431,7 +431,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 2,
             y_offset: 4,
@@ -439,7 +439,7 @@ static wedge_codebook_16_heqw: [wedge_code_type; 16] = [
         init
     },
     {
-        let mut init = wedge_code_type {
+        let init = wedge_code_type {
             direction: WEDGE_OBLIQUE117 as i32 as u8,
             x_offset: 6,
             y_offset: 4,
@@ -577,7 +577,7 @@ unsafe extern "C" fn hflip(dst: *mut u8, src: *const u8) {
 unsafe extern "C" fn copy2d(
     mut dst: *mut u8,
     mut src: *const u8,
-    mut sign: i32,
+    sign: i32,
     w: i32,
     h: i32,
     x_off: i32,

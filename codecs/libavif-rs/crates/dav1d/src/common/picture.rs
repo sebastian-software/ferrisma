@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/picture.c.
+// Ported from upstream/dav1d/src/picture.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::data::{dav1d_data_props_copy, dav1d_data_props_set_defaults};
@@ -35,9 +35,6 @@ use crate::common::r#ref::dav1d_ref_dec;
 use crate::types::*;
 use libc::{free, memset};
 
-extern "C" {
-    fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> i32;
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct pic_ctx_context {
@@ -131,7 +128,7 @@ pub unsafe extern "C" fn dav1d_default_picture_release(
     dav1d_mem_pool_push(cookie as *mut Dav1dMemPool, (*p).allocator_data);
 }
 unsafe extern "C" fn free_buffer(data: *const u8, user_data: *mut core::ffi::c_void) {
-    let mut pic_ctx: *mut pic_ctx_context = data as *mut pic_ctx_context;
+    let pic_ctx: *mut pic_ctx_context = data as *mut pic_ctx_context;
     ((*pic_ctx).allocator.release_picture_callback).expect("non-null function pointer")(
         &raw mut (*pic_ctx).pic,
         (*pic_ctx).allocator.cookie,
@@ -150,7 +147,7 @@ pub unsafe extern "C" fn dav1d_picture_free_itut_t35(
     data: *const u8,
     user_data: *mut core::ffi::c_void,
 ) {
-    let mut itut_t35_ctx: *mut itut_t35_ctx_context = user_data as *mut itut_t35_ctx_context;
+    let itut_t35_ctx: *mut itut_t35_ctx_context = user_data as *mut itut_t35_ctx_context;
     let mut i: usize = 0 as usize;
     while i < (*itut_t35_ctx).n_itut_t35 {
         free((*((*itut_t35_ctx).itut_t35).offset(i as isize)).payload as *mut core::ffi::c_void);
@@ -190,12 +187,12 @@ unsafe extern "C" fn picture_alloc(
         );
     } else {
     };
-    let mut extra: usize = if (*c).n_fc > 1 as u32 {
+    let extra: usize = if (*c).n_fc > 1 as u32 {
         (::core::mem::size_of::<atomic_int>() as usize).wrapping_mul(2 as usize)
     } else {
         0 as usize
     };
-    let mut pic_ctx: *mut pic_ctx_context = dav1d_mem_pool_pop(
+    let pic_ctx: *mut pic_ctx_context = dav1d_mem_pool_pop(
         (*c).pic_ctx_pool,
         extra.wrapping_add(::core::mem::size_of::<pic_ctx_context>() as usize),
     ) as *mut pic_ctx_context;
@@ -252,8 +249,8 @@ pub unsafe extern "C" fn dav1d_picture_copy_props(
     mastering_display: *mut Dav1dMasteringDisplay,
     mastering_display_ref: *mut Dav1dRef,
     itut_t35: *mut Dav1dITUTT35,
-    mut itut_t35_ref: *mut Dav1dRef,
-    mut n_itut_t35: usize,
+    itut_t35_ref: *mut Dav1dRef,
+    n_itut_t35: usize,
     props: *const Dav1dDataProps,
 ) {
     dav1d_data_props_copy(&raw mut (*p).m, props);

@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/ctx.c.
+// Ported from upstream/dav1d/src/ctx.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::types::*;
@@ -62,13 +62,11 @@ unsafe extern "C" fn memset_w32(ptr: *mut core::ffi::c_void, value: i32) {
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_memset_pow2")]
-pub static dav1d_memset_pow2: [dav1d_memset_pow2_fn; 6] = unsafe {
-    [
-        Some(memset_w1),
-        Some(memset_w2),
-        Some(memset_w4),
-        Some(memset_w8),
-        Some(memset_w16),
-        Some(memset_w32),
-    ]
-};
+pub static dav1d_memset_pow2: [dav1d_memset_pow2_fn; 6] = [
+    Some(memset_w1),
+    Some(memset_w2),
+    Some(memset_w4),
+    Some(memset_w8),
+    Some(memset_w16),
+    Some(memset_w32),
+];

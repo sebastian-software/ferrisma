@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/loopfilter_tmpl.c.
+// Ported from upstream/dav1d/src/loopfilter_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -88,10 +88,10 @@ unsafe extern "C" fn loop_filter(
         let mut p4: i32 = 0;
         let mut p3: i32 = 0;
         let mut p2: i32 = 0;
-        let mut p1: i32 = *dst.offset((strideb * -2 as isize) as isize) as i32;
-        let mut p0: i32 = *dst.offset((strideb * -1 as isize) as isize) as i32;
-        let mut q0: i32 = *dst.offset((strideb * 0 as isize) as isize) as i32;
-        let mut q1: i32 = *dst.offset((strideb * 1 as isize) as isize) as i32;
+        let p1: i32 = *dst.offset((strideb * -2 as isize) as isize) as i32;
+        let p0: i32 = *dst.offset((strideb * -1 as isize) as isize) as i32;
+        let q0: i32 = *dst.offset((strideb * 0 as isize) as isize) as i32;
+        let q1: i32 = *dst.offset((strideb * 1 as isize) as isize) as i32;
         let mut q2: i32 = 0;
         let mut q3: i32 = 0;
         let mut q4: i32 = 0;
@@ -245,8 +245,8 @@ unsafe extern "C" fn loop_filter_h_sb128y_c(
     stride: isize,
     vmask: *const u32,
     mut l: *const [u8; 4],
-    mut b4_stride: isize,
-    mut lut: *const Av1FilterLUT,
+    b4_stride: isize,
+    lut: *const Av1FilterLUT,
     h: i32,
     bitdepth_max: i32,
 ) {
@@ -290,8 +290,8 @@ unsafe extern "C" fn loop_filter_v_sb128y_c(
     stride: isize,
     vmask: *const u32,
     mut l: *const [u8; 4],
-    mut b4_stride: isize,
-    mut lut: *const Av1FilterLUT,
+    b4_stride: isize,
+    lut: *const Av1FilterLUT,
     w: i32,
     bitdepth_max: i32,
 ) {
@@ -335,8 +335,8 @@ unsafe extern "C" fn loop_filter_h_sb128uv_c(
     stride: isize,
     vmask: *const u32,
     mut l: *const [u8; 4],
-    mut b4_stride: isize,
-    mut lut: *const Av1FilterLUT,
+    b4_stride: isize,
+    lut: *const Av1FilterLUT,
     h: i32,
     bitdepth_max: i32,
 ) {
@@ -376,8 +376,8 @@ unsafe extern "C" fn loop_filter_v_sb128uv_c(
     stride: isize,
     vmask: *const u32,
     mut l: *const [u8; 4],
-    mut b4_stride: isize,
-    mut lut: *const Av1FilterLUT,
+    b4_stride: isize,
+    lut: *const Av1FilterLUT,
     w: i32,
     bitdepth_max: i32,
 ) {

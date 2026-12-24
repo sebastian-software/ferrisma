@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/cdef_apply_tmpl.c.
+// Ported from upstream/dav1d/src/cdef_apply_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -48,9 +48,9 @@ unsafe extern "C" fn ulog2(v: u32) -> i32 {
     return 31 ^ clz(v);
 }
 unsafe extern "C" fn backup2lines(
-    mut dst: *const *mut pixel,
-    mut src: *const *mut pixel,
-    mut stride: *const isize,
+    dst: *const *mut pixel,
+    src: *const *mut pixel,
+    stride: *const isize,
     layout: Dav1dPixelLayout,
 ) {
     let y_stride: isize = *stride.offset(0);
@@ -109,9 +109,9 @@ unsafe extern "C" fn backup2lines(
     }
 }
 unsafe extern "C" fn backup2x8(
-    mut dst: *mut [[pixel; 2]; 8],
-    mut src: *const *mut pixel,
-    mut src_stride: *const isize,
+    dst: *mut [[pixel; 2]; 8],
+    src: *const *mut pixel,
+    src_stride: *const isize,
     mut x_off: i32,
     layout: Dav1dPixelLayout,
     flag: Backup2x8Flags,
@@ -172,7 +172,7 @@ unsafe extern "C" fn adjust_strength(strength: i32, var: u32) -> i32 {
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_cdef_brow_8bpc")]
 pub unsafe extern "C" fn dav1d_cdef_brow_8bpc(
     tc: *mut Dav1dTaskContext,
-    mut p: *const *mut pixel,
+    p: *const *mut pixel,
     lflvl: *const Av1Filter,
     by_start: i32,
     by_end: i32,
@@ -197,7 +197,7 @@ pub unsafe extern "C" fn dav1d_cdef_brow_8bpc(
     let ss_ver: i32 = (layout as u32 == DAV1D_PIXEL_LAYOUT_I420 as i32 as u32) as i32;
     let ss_hor: i32 = (layout as u32 != DAV1D_PIXEL_LAYOUT_I444 as i32 as u32) as i32;
     static uv_dirs: [[u8; 8]; 2] = [[0, 1, 2, 3, 4, 5, 6, 7], [7, 0, 2, 4, 5, 6, 6, 6]];
-    let mut uv_dir: *const u8 = (uv_dirs
+    let uv_dir: *const u8 = (uv_dirs
         [(layout as u32 == DAV1D_PIXEL_LAYOUT_I422 as i32 as u32) as i32 as usize])
         .as_ptr();
     let have_tt: i32 = ((*(*f).c).n_tc > 1 as u32) as i32;
@@ -290,7 +290,7 @@ pub unsafe extern "C" fn dav1d_cdef_brow_8bpc(
                     let mut top: *const pixel = 0 as *const pixel;
                     let mut bot: *const pixel = 0 as *const pixel;
                     let mut offset: isize = 0;
-                    let mut current_block_80: u64;
+                    let current_block_80: u64;
                     if bx + 2 >= (*f).bw {
                         edges = ::core::mem::transmute::<u32, CdefEdgeFlags>(
                             edges as u32 & !(CDEF_HAVE_RIGHT as i32) as u32,
@@ -460,7 +460,7 @@ pub unsafe extern "C" fn dav1d_cdef_brow_8bpc(
                             };
                             let mut pl: i32 = 1;
                             while pl <= 2 {
-                                let mut current_block_74: u64;
+                                let current_block_74: u64;
                                 if have_tt == 0 {
                                     current_block_74 = 2;
                                 } else if sbrow_start != 0 && by == by_start {

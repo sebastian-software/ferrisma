@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/looprestoration_tmpl.c.
+// Ported from upstream/dav1d/src/looprestoration_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -70,10 +70,10 @@ unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
 }
 pub const REST_UNIT_STRIDE: i32 = 390;
 unsafe extern "C" fn wiener_filter_h(
-    mut dst: *mut u16,
-    mut left: *const [pixel; 4],
-    mut src: *const pixel,
-    mut fh: *const i16,
+    dst: *mut u16,
+    left: *const [pixel; 4],
+    src: *const pixel,
+    fh: *const i16,
     w: i32,
     edges: LrEdgeFlags,
     bitdepth_max: i32,
@@ -88,7 +88,7 @@ unsafe extern "C" fn wiener_filter_h(
             let mut sum: i32 = 1 << bitdepth + 6;
             let mut i: i32 = 0;
             while i < 7 {
-                let mut idx: i32 = x + i - 3;
+                let idx: i32 = x + i - 3;
                 if idx < 0 {
                     if edges as u32 & LR_HAVE_LEFT as i32 as u32 == 0 {
                         sum += *src.offset(0) as i32 * *fh.offset(i as isize) as i32;
@@ -118,7 +118,7 @@ unsafe extern "C" fn wiener_filter_h(
             let mut sum_0: i32 = 1 << bitdepth + 6;
             let mut i_0: i32 = 0;
             while i_0 < 7 {
-                let mut idx_0: i32 = x_0 + i_0 - 3;
+                let idx_0: i32 = x_0 + i_0 - 3;
                 if idx_0 < 0 {
                     sum_0 += *src.offset(0) as i32 * *fh.offset(i_0 as isize) as i32;
                 } else {
@@ -136,7 +136,7 @@ unsafe extern "C" fn wiener_filter_h(
             let mut sum_1: i32 = 1 << bitdepth + 6;
             let mut i_1: i32 = 0;
             while i_1 < 7 {
-                let mut idx_1: i32 = x_1 + i_1 - 3;
+                let idx_1: i32 = x_1 + i_1 - 3;
                 if idx_1 < 0 {
                     sum_1 += (*left.offset(0 as isize))[(4 + idx_1) as usize] as i32
                         * *fh.offset(i_1 as isize) as i32;
@@ -161,7 +161,7 @@ unsafe extern "C" fn wiener_filter_h(
         let mut sum_2: i32 = 1 << bitdepth + 6;
         let mut i_2: i32 = 0;
         while i_2 < 7 {
-            let mut idx_2: i32 = x_2 + i_2 - 3;
+            let idx_2: i32 = x_2 + i_2 - 3;
             sum_2 += *src.offset(idx_2 as isize) as i32 * *fh.offset(i_2 as isize) as i32;
             i_2 += 1;
         }
@@ -174,7 +174,7 @@ unsafe extern "C" fn wiener_filter_h(
         let mut sum_3: i32 = 1 << bitdepth + 6;
         let mut i_3: i32 = 0;
         while i_3 < 7 {
-            let mut idx_3: i32 = x_3 + i_3 - 3;
+            let idx_3: i32 = x_3 + i_3 - 3;
             if idx_3 >= w {
                 sum_3 += *src.offset((w - 1) as isize) as i32 * *fh.offset(i_3 as isize) as i32;
             } else {
@@ -188,9 +188,9 @@ unsafe extern "C" fn wiener_filter_h(
     }
 }
 unsafe extern "C" fn wiener_filter_v(
-    mut p: *mut pixel,
-    mut ptrs: *mut *mut u16,
-    mut fv: *const i16,
+    p: *mut pixel,
+    ptrs: *mut *mut u16,
+    fv: *const i16,
     w: i32,
     bitdepth_max: i32,
 ) {
@@ -220,11 +220,11 @@ unsafe extern "C" fn wiener_filter_v(
     }
 }
 unsafe extern "C" fn wiener_filter_hv(
-    mut p: *mut pixel,
-    mut ptrs: *mut *mut u16,
-    mut left: *const [pixel; 4],
-    mut src: *const pixel,
-    mut filter: *const [i16; 8],
+    p: *mut pixel,
+    ptrs: *mut *mut u16,
+    left: *const [pixel; 4],
+    src: *const pixel,
+    filter: *const [i16; 8],
     w: i32,
     edges: LrEdgeFlags,
     bitdepth_max: i32,
@@ -233,8 +233,8 @@ unsafe extern "C" fn wiener_filter_hv(
     let round_bits_v: i32 = 11 - (bitdepth == 12) as i32 * 2;
     let rounding_off_v: i32 = 1 << round_bits_v - 1;
     let round_offset: i32 = 1 << bitdepth + (round_bits_v - 1);
-    let mut fh: *const i16 = (*filter.offset(0)).as_ptr();
-    let mut fv: *const i16 = (*filter.offset(1)).as_ptr();
+    let fh: *const i16 = (*filter.offset(0)).as_ptr();
+    let fv: *const i16 = (*filter.offset(1)).as_ptr();
     let mut tmp: [u16; 390] = [0; 390];
     wiener_filter_h(
         tmp.as_mut_ptr(),
@@ -295,8 +295,8 @@ unsafe extern "C" fn wiener_c(
         i += 1;
     }
     let filter: *const [i16; 8] = ((*params).filter).as_ptr() as *const [i16; 8];
-    let mut fh: *const i16 = ((*params).filter[0]).as_ptr();
-    let mut fv: *const i16 = ((*params).filter[1]).as_ptr();
+    let fh: *const i16 = ((*params).filter[0]).as_ptr();
+    let fv: *const i16 = ((*params).filter[1]).as_ptr();
     let mut lpf_bottom: *const pixel = lpf.offset((6 as isize * PXSTRIDE(stride)) as isize);
     let mut src: *const pixel = p;
     if edges as u32 & LR_HAVE_TOP as i32 as u32 != 0 {
@@ -498,13 +498,9 @@ unsafe extern "C" fn wiener_c(
     wiener_filter_v(p, ptrs.as_mut_ptr(), fv as *const i16, w, bitdepth_max);
 }
 #[inline(never)]
-unsafe extern "C" fn rotate(
-    mut sumsq_ptrs: *mut *mut i32,
-    mut sum_ptrs: *mut *mut coef,
-    mut n: i32,
-) {
-    let mut tmp32: *mut i32 = *sumsq_ptrs.offset(0);
-    let mut tmpc: *mut coef = *sum_ptrs.offset(0);
+unsafe extern "C" fn rotate(sumsq_ptrs: *mut *mut i32, sum_ptrs: *mut *mut coef, n: i32) {
+    let tmp32: *mut i32 = *sumsq_ptrs.offset(0);
+    let tmpc: *mut coef = *sum_ptrs.offset(0);
     let mut i: i32 = 0;
     while i < n - 1 {
         let fresh0 = &raw mut *sumsq_ptrs.offset(i as isize);
@@ -519,7 +515,7 @@ unsafe extern "C" fn rotate(
     *fresh3 = tmpc;
 }
 #[inline(never)]
-unsafe extern "C" fn rotate5_x2(mut sumsq_ptrs: *mut *mut i32, mut sum_ptrs: *mut *mut coef) {
+unsafe extern "C" fn rotate5_x2(sumsq_ptrs: *mut *mut i32, sum_ptrs: *mut *mut coef) {
     let mut tmp32: [*mut i32; 2] = [0 as *mut i32; 2];
     let mut tmpc: [*mut coef; 2] = [0 as *mut coef; 2];
     let mut i: i32 = 0;
@@ -549,8 +545,8 @@ unsafe extern "C" fn rotate5_x2(mut sumsq_ptrs: *mut *mut i32, mut sum_ptrs: *mu
 unsafe extern "C" fn sgr_box3_row_h(
     mut sumsq: *mut i32,
     mut sum: *mut coef,
-    mut left: *const [pixel; 4],
-    mut src: *const pixel,
+    left: *const [pixel; 4],
+    src: *const pixel,
     w: i32,
     edges: LrEdgeFlags,
 ) {
@@ -576,7 +572,7 @@ unsafe extern "C" fn sgr_box3_row_h(
     };
     let mut x: i32 = -1;
     while x < w + 1 {
-        let mut c: i32 = if (x + 1) < w || edges as u32 & LR_HAVE_RIGHT as i32 as u32 != 0 {
+        let c: i32 = if (x + 1) < w || edges as u32 & LR_HAVE_RIGHT as i32 as u32 != 0 {
             *src.offset((x + 1) as isize) as i32
         } else {
             *src.offset((w - 1) as isize) as i32
@@ -592,8 +588,8 @@ unsafe extern "C" fn sgr_box3_row_h(
 unsafe extern "C" fn sgr_box5_row_h(
     mut sumsq: *mut i32,
     mut sum: *mut coef,
-    mut left: *const [pixel; 4],
-    mut src: *const pixel,
+    left: *const [pixel; 4],
+    src: *const pixel,
     w: i32,
     edges: LrEdgeFlags,
 ) {
@@ -629,7 +625,7 @@ unsafe extern "C" fn sgr_box5_row_h(
     let mut d: i32 = *src.offset(0) as i32;
     let mut x: i32 = -1;
     while x < w + 1 {
-        let mut e: i32 = if (x + 2) < w || edges as u32 & LR_HAVE_RIGHT as i32 as u32 != 0 {
+        let e: i32 = if (x + 2) < w || edges as u32 & LR_HAVE_RIGHT as i32 as u32 != 0 {
             *src.offset((x + 2) as isize) as i32
         } else {
             *src.offset((w - 1) as isize) as i32
@@ -644,12 +640,12 @@ unsafe extern "C" fn sgr_box5_row_h(
     }
 }
 unsafe extern "C" fn sgr_box35_row_h(
-    mut sumsq3: *mut i32,
-    mut sum3: *mut coef,
-    mut sumsq5: *mut i32,
-    mut sum5: *mut coef,
-    mut left: *const [pixel; 4],
-    mut src: *const pixel,
+    sumsq3: *mut i32,
+    sum3: *mut coef,
+    sumsq5: *mut i32,
+    sum5: *mut coef,
+    left: *const [pixel; 4],
+    src: *const pixel,
     w: i32,
     edges: LrEdgeFlags,
 ) {
@@ -658,20 +654,20 @@ unsafe extern "C" fn sgr_box35_row_h(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_box3_row_v(
-    mut sumsq: *mut *mut i32,
-    mut sum: *mut *mut coef,
-    mut sumsq_out: *mut i32,
-    mut sum_out: *mut coef,
+    sumsq: *mut *mut i32,
+    sum: *mut *mut coef,
+    sumsq_out: *mut i32,
+    sum_out: *mut coef,
     w: i32,
 ) {
     let mut x: i32 = 0;
     while x < w + 2 {
-        let mut sq_a: i32 = *(*sumsq.offset(0)).offset(x as isize);
-        let mut sq_b: i32 = *(*sumsq.offset(1)).offset(x as isize);
-        let mut sq_c: i32 = *(*sumsq.offset(2)).offset(x as isize);
-        let mut s_a: i32 = *(*sum.offset(0)).offset(x as isize);
-        let mut s_b: i32 = *(*sum.offset(1)).offset(x as isize);
-        let mut s_c: i32 = *(*sum.offset(2)).offset(x as isize);
+        let sq_a: i32 = *(*sumsq.offset(0)).offset(x as isize);
+        let sq_b: i32 = *(*sumsq.offset(1)).offset(x as isize);
+        let sq_c: i32 = *(*sumsq.offset(2)).offset(x as isize);
+        let s_a: i32 = *(*sum.offset(0)).offset(x as isize);
+        let s_b: i32 = *(*sum.offset(1)).offset(x as isize);
+        let s_c: i32 = *(*sum.offset(2)).offset(x as isize);
         *sumsq_out.offset(x as isize) = (sq_a + sq_b + sq_c) as i32;
         *sum_out.offset(x as isize) = (s_a + s_b + s_c) as coef;
         x += 1;
@@ -679,24 +675,24 @@ unsafe extern "C" fn sgr_box3_row_v(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_box5_row_v(
-    mut sumsq: *mut *mut i32,
-    mut sum: *mut *mut coef,
-    mut sumsq_out: *mut i32,
-    mut sum_out: *mut coef,
+    sumsq: *mut *mut i32,
+    sum: *mut *mut coef,
+    sumsq_out: *mut i32,
+    sum_out: *mut coef,
     w: i32,
 ) {
     let mut x: i32 = 0;
     while x < w + 2 {
-        let mut sq_a: i32 = *(*sumsq.offset(0)).offset(x as isize);
-        let mut sq_b: i32 = *(*sumsq.offset(1)).offset(x as isize);
-        let mut sq_c: i32 = *(*sumsq.offset(2)).offset(x as isize);
-        let mut sq_d: i32 = *(*sumsq.offset(3)).offset(x as isize);
-        let mut sq_e: i32 = *(*sumsq.offset(4)).offset(x as isize);
-        let mut s_a: i32 = *(*sum.offset(0)).offset(x as isize);
-        let mut s_b: i32 = *(*sum.offset(1)).offset(x as isize);
-        let mut s_c: i32 = *(*sum.offset(2)).offset(x as isize);
-        let mut s_d: i32 = *(*sum.offset(3)).offset(x as isize);
-        let mut s_e: i32 = *(*sum.offset(4)).offset(x as isize);
+        let sq_a: i32 = *(*sumsq.offset(0)).offset(x as isize);
+        let sq_b: i32 = *(*sumsq.offset(1)).offset(x as isize);
+        let sq_c: i32 = *(*sumsq.offset(2)).offset(x as isize);
+        let sq_d: i32 = *(*sumsq.offset(3)).offset(x as isize);
+        let sq_e: i32 = *(*sumsq.offset(4)).offset(x as isize);
+        let s_a: i32 = *(*sum.offset(0)).offset(x as isize);
+        let s_b: i32 = *(*sum.offset(1)).offset(x as isize);
+        let s_c: i32 = *(*sum.offset(2)).offset(x as isize);
+        let s_d: i32 = *(*sum.offset(3)).offset(x as isize);
+        let s_e: i32 = *(*sum.offset(4)).offset(x as isize);
         *sumsq_out.offset(x as isize) = (sq_a + sq_b + sq_c + sq_d + sq_e) as i32;
         *sum_out.offset(x as isize) = (s_a + s_b + s_c + s_d + s_e) as coef;
         x += 1;
@@ -704,13 +700,13 @@ unsafe extern "C" fn sgr_box5_row_v(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_calc_row_ab(
-    mut AA: *mut i32,
-    mut BB: *mut coef,
-    mut w: i32,
-    mut s: i32,
-    mut bitdepth_max: i32,
-    mut n: i32,
-    mut sgr_one_by_x: i32,
+    AA: *mut i32,
+    BB: *mut coef,
+    w: i32,
+    s: i32,
+    bitdepth_max: i32,
+    n: i32,
+    sgr_one_by_x: i32,
 ) {
     let bitdepth_min_8: i32 = 32 - clz(bitdepth_max as u32) as i32 - 8;
     let mut i: i32 = 0;
@@ -730,10 +726,10 @@ unsafe extern "C" fn sgr_calc_row_ab(
     }
 }
 unsafe extern "C" fn sgr_box3_vert(
-    mut sumsq: *mut *mut i32,
-    mut sum: *mut *mut coef,
-    mut sumsq_out: *mut i32,
-    mut sum_out: *mut coef,
+    sumsq: *mut *mut i32,
+    sum: *mut *mut coef,
+    sumsq_out: *mut i32,
+    sum_out: *mut coef,
     w: i32,
     s: i32,
     bitdepth_max: i32,
@@ -743,10 +739,10 @@ unsafe extern "C" fn sgr_box3_vert(
     rotate(sumsq, sum, 3);
 }
 unsafe extern "C" fn sgr_box5_vert(
-    mut sumsq: *mut *mut i32,
-    mut sum: *mut *mut coef,
-    mut sumsq_out: *mut i32,
-    mut sum_out: *mut coef,
+    sumsq: *mut *mut i32,
+    sum: *mut *mut coef,
+    sumsq_out: *mut i32,
+    sum_out: *mut coef,
     w: i32,
     s: i32,
     bitdepth_max: i32,
@@ -756,12 +752,12 @@ unsafe extern "C" fn sgr_box5_vert(
     rotate5_x2(sumsq, sum);
 }
 unsafe extern "C" fn sgr_box3_hv(
-    mut sumsq: *mut *mut i32,
-    mut sum: *mut *mut coef,
-    mut AA: *mut i32,
-    mut BB: *mut coef,
-    mut left: *const [pixel; 4],
-    mut src: *const pixel,
+    sumsq: *mut *mut i32,
+    sum: *mut *mut coef,
+    AA: *mut i32,
+    BB: *mut coef,
+    left: *const [pixel; 4],
+    src: *const pixel,
     w: i32,
     s: i32,
     edges: LrEdgeFlags,
@@ -772,10 +768,10 @@ unsafe extern "C" fn sgr_box3_hv(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_finish_filter_row1(
-    mut tmp: *mut coef,
-    mut src: *const pixel,
-    mut A_ptrs: *mut *mut i32,
-    mut B_ptrs: *mut *mut coef,
+    tmp: *mut coef,
+    src: *const pixel,
+    A_ptrs: *mut *mut i32,
+    B_ptrs: *mut *mut coef,
     w: i32,
 ) {
     let mut i: i32 = 0;
@@ -812,8 +808,8 @@ unsafe extern "C" fn sgr_finish_filter2(
     mut tmp: *mut coef,
     mut src: *const pixel,
     src_stride: isize,
-    mut A_ptrs: *mut *mut i32,
-    mut B_ptrs: *mut *mut coef,
+    A_ptrs: *mut *mut i32,
+    B_ptrs: *mut *mut coef,
     w: i32,
     h: i32,
 ) {
@@ -843,8 +839,8 @@ unsafe extern "C" fn sgr_finish_filter2(
     }
     tmp = tmp.offset(FILTER_OUT_STRIDE as isize);
     src = src.offset(PXSTRIDE(src_stride) as isize);
-    let mut A: *const i32 = &raw mut *(*A_ptrs.offset(1)).offset(1) as *mut i32;
-    let mut B: *const coef = &raw mut *(*B_ptrs.offset(1)).offset(1) as *mut coef;
+    let A: *const i32 = &raw mut *(*A_ptrs.offset(1)).offset(1) as *mut i32;
+    let B: *const coef = &raw mut *(*B_ptrs.offset(1)).offset(1) as *mut coef;
     let mut i_0: i32 = 0;
     while i_0 < w {
         let a_0: i32 = *B.offset(i_0 as isize) * 6
@@ -858,8 +854,8 @@ unsafe extern "C" fn sgr_finish_filter2(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_weighted_row1(
-    mut dst: *mut pixel,
-    mut t1: *const coef,
+    dst: *mut pixel,
+    t1: *const coef,
     w: i32,
     w1: i32,
     bitdepth_max: i32,
@@ -907,10 +903,10 @@ unsafe extern "C" fn sgr_weighted2(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_finish1(
-    mut dst: *mut *mut pixel,
+    dst: *mut *mut pixel,
     stride: isize,
-    mut A_ptrs: *mut *mut i32,
-    mut B_ptrs: *mut *mut coef,
+    A_ptrs: *mut *mut i32,
+    B_ptrs: *mut *mut coef,
     w: i32,
     w1: i32,
     bitdepth_max: i32,
@@ -923,10 +919,10 @@ unsafe extern "C" fn sgr_finish1(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_finish2(
-    mut dst: *mut *mut pixel,
+    dst: *mut *mut pixel,
     stride: isize,
-    mut A_ptrs: *mut *mut i32,
-    mut B_ptrs: *mut *mut coef,
+    A_ptrs: *mut *mut i32,
+    B_ptrs: *mut *mut coef,
     w: i32,
     h: i32,
     w1: i32,
@@ -950,12 +946,12 @@ unsafe extern "C" fn sgr_finish2(
 }
 #[inline(never)]
 unsafe extern "C" fn sgr_finish_mix(
-    mut dst: *mut *mut pixel,
+    dst: *mut *mut pixel,
     stride: isize,
-    mut A5_ptrs: *mut *mut i32,
-    mut B5_ptrs: *mut *mut coef,
-    mut A3_ptrs: *mut *mut i32,
-    mut B3_ptrs: *mut *mut coef,
+    A5_ptrs: *mut *mut i32,
+    B5_ptrs: *mut *mut coef,
+    A3_ptrs: *mut *mut i32,
+    B3_ptrs: *mut *mut coef,
     w: i32,
     h: i32,
     w0: i32,

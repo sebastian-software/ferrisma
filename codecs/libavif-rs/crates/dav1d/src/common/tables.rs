@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/tables.c.
+// Ported from upstream/dav1d/src/tables.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::types::*;
@@ -233,7 +233,7 @@ pub static dav1d_block_dimensions: [[u8; 4]; 22] = [
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_txfm_dimensions")]
 pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 1,
             h: 1,
             lw: 0,
@@ -246,7 +246,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 2,
             h: 2,
             lw: 1,
@@ -259,7 +259,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 4,
             h: 4,
             lw: 2,
@@ -272,7 +272,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 8,
             h: 8,
             lw: 3,
@@ -285,7 +285,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 16,
             h: 16,
             lw: 4,
@@ -298,7 +298,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 1,
             h: 2,
             lw: 0,
@@ -311,7 +311,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 2,
             h: 1,
             lw: 1,
@@ -324,7 +324,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 2,
             h: 4,
             lw: 1,
@@ -337,7 +337,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 4,
             h: 2,
             lw: 2,
@@ -350,7 +350,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 4,
             h: 8,
             lw: 2,
@@ -363,7 +363,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 8,
             h: 4,
             lw: 3,
@@ -376,7 +376,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 8,
             h: 16,
             lw: 3,
@@ -389,7 +389,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 16,
             h: 8,
             lw: 4,
@@ -402,7 +402,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 1,
             h: 4,
             lw: 0,
@@ -415,7 +415,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 4,
             h: 1,
             lw: 2,
@@ -428,7 +428,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 2,
             h: 8,
             lw: 1,
@@ -441,7 +441,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 8,
             h: 2,
             lw: 3,
@@ -454,7 +454,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 4,
             h: 16,
             lw: 2,
@@ -467,7 +467,7 @@ pub static dav1d_txfm_dimensions: [TxfmInfo; 19] = [
         init
     },
     {
-        let mut init = TxfmInfo {
+        let init = TxfmInfo {
             w: 16,
             h: 4,
             lw: 4,
@@ -873,12 +873,12 @@ pub static dav1d_wedge_ctx_lut: [u8; 22] = [
     export_name = "ferrisma_dav1d_default_wm_params"
 )]
 pub static dav1d_default_wm_params: Dav1dWarpedMotionParams = {
-    let mut init = Dav1dWarpedMotionParams {
+    let init = Dav1dWarpedMotionParams {
         type_0: DAV1D_WM_TYPE_IDENTITY,
         matrix: [0, 0, 1 << 16, 0, 0, 1 << 16],
         u: Dav1dWarpedMotionParamsUnion {
             p: {
-                let mut init = Dav1dWarpedMotionParamsShear {
+                let init = Dav1dWarpedMotionParamsShear {
                     alpha: 0,
                     beta: 0,
                     gamma: 0,

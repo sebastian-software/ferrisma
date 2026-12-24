@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/cdf.c.
+// Ported from upstream/dav1d/src/cdf.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::r#ref::{dav1d_ref_create_using_pool, dav1d_ref_dec};
@@ -56,10 +56,10 @@ unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
     return if a < b { a } else { b };
 }
 static default_cdf: CdfDefaultContext = {
-    let mut init = CdfDefaultContext {
+    let init = CdfDefaultContext {
         __dav1d_align_kfym: [],
         m: {
-            let mut init = CdfModeContext {
+            let init = CdfModeContext {
                 __dav1d_align_uv_mode: [],
                 __dav1d_align_partition: [],
                 __dav1d_align_cfl_alpha: [],
@@ -3480,10 +3480,10 @@ static default_cdf: CdfDefaultContext = {
             init
         },
         mv: {
-            let mut init = CdfDefaultContextMv {
+            let init = CdfDefaultContextMv {
                 __dav1d_align_joint: [],
                 comp: {
-                    let mut init = CdfMvComponent {
+                    let init = CdfMvComponent {
                         __dav1d_align_classes: [],
                         __dav1d_align_sign: [],
                         __dav1d_align_class0: [],
@@ -4025,7 +4025,7 @@ static default_cdf: CdfDefaultContext = {
 };
 static default_coef_cdf: [CdfCoefContext; 4] = [
     {
-        let mut init = CdfCoefContext {
+        let init = CdfCoefContext {
             __dav1d_align_eob_bin_16: [],
             __dav1d_align_eob_bin_32: [],
             __dav1d_align_eob_bin_64: [],
@@ -8190,7 +8190,7 @@ static default_coef_cdf: [CdfCoefContext; 4] = [
         init
     },
     {
-        let mut init = CdfCoefContext {
+        let init = CdfCoefContext {
             __dav1d_align_eob_bin_16: [],
             __dav1d_align_eob_bin_32: [],
             __dav1d_align_eob_bin_64: [],
@@ -12355,7 +12355,7 @@ static default_coef_cdf: [CdfCoefContext; 4] = [
         init
     },
     {
-        let mut init = CdfCoefContext {
+        let init = CdfCoefContext {
             __dav1d_align_eob_bin_16: [],
             __dav1d_align_eob_bin_32: [],
             __dav1d_align_eob_bin_64: [],
@@ -16520,7 +16520,7 @@ static default_coef_cdf: [CdfCoefContext; 4] = [
         init
     },
     {
-        let mut init = CdfCoefContext {
+        let init = CdfCoefContext {
             __dav1d_align_eob_bin_16: [],
             __dav1d_align_eob_bin_32: [],
             __dav1d_align_eob_bin_64: [],

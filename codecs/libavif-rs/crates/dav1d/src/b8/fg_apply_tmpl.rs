@@ -26,7 +26,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/fg_apply_tmpl.c.
+// Ported from upstream/dav1d/src/fg_apply_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -39,9 +39,9 @@ unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
 }
 unsafe extern "C" fn generate_scaling(
     bitdepth: i32,
-    mut points: *const [u8; 2],
+    points: *const [u8; 2],
     num: i32,
-    mut scaling: *mut u8,
+    scaling: *mut u8,
 ) {
     let shift_x: i32 = 0;
     let scaling_size: i32 = SCALING_SIZE;
@@ -97,8 +97,8 @@ pub unsafe extern "C" fn dav1d_prep_grain_8bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
     in_0: *const Dav1dPicture,
-    mut scaling: *mut [u8; 256],
-    mut grain_lut: *mut [[entry; 82]; 74],
+    scaling: *mut [u8; 256],
+    grain_lut: *mut [[entry; 82]; 74],
 ) {
     let data: *const Dav1dFilmGrainData = &raw mut (*(*out).frame_hdr).film_grain.data;
     ((*dsp).generate_grain_y).expect("non-null function pointer")(
@@ -238,8 +238,8 @@ pub unsafe extern "C" fn dav1d_apply_grain_row_8bpc(
     dsp: *const Dav1dFilmGrainDSPContext,
     out: *mut Dav1dPicture,
     in_0: *const Dav1dPicture,
-    mut scaling: *const [u8; 256],
-    mut grain_lut: *const [[entry; 82]; 74],
+    scaling: *const [u8; 256],
+    grain_lut: *const [[entry; 82]; 74],
     row: i32,
 ) {
     let data: *const Dav1dFilmGrainData = &raw mut (*(*out).frame_hdr).film_grain.data;

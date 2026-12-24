@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/lf_mask.c.
+// Ported from upstream/dav1d/src/lf_mask.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::ctx::dav1d_memset_pow2;
@@ -575,7 +575,7 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_intra(
     lflvl: *mut Av1Filter,
     level_cache: *mut [u8; 4],
     b4_stride: isize,
-    mut filter_level: *const [[u8; 2]; 8],
+    filter_level: *const [[u8; 2]; 8],
     bx: i32,
     by: i32,
     iw: i32,
@@ -699,7 +699,7 @@ pub unsafe extern "C" fn dav1d_create_lf_mask_inter(
     lflvl: *mut Av1Filter,
     level_cache: *mut [u8; 4],
     b4_stride: isize,
-    mut filter_level: *const [[u8; 2]; 8],
+    filter_level: *const [[u8; 2]; 8],
     bx: i32,
     by: i32,
     iw: i32,
@@ -893,7 +893,7 @@ unsafe extern "C" fn calc_lf_value_chroma(
 pub unsafe extern "C" fn dav1d_calc_lf_values(
     lflvl_values: *mut [[[u8; 2]; 8]; 4],
     hdr: *const Dav1dFrameHeader,
-    mut lf_delta: *const i8,
+    lf_delta: *const i8,
 ) {
     let n_seg: i32 = if (*hdr).segmentation.enabled as i32 != 0 {
         8

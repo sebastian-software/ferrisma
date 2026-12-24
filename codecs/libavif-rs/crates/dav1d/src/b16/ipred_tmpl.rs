@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/ipred_tmpl.c.
+// Ported from upstream/dav1d/src/ipred_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -150,7 +150,7 @@ unsafe extern "C" fn dc_gen_top(topleft: *const pixel, width: i32) -> u32 {
     return dc >> ctz(width as u32);
 }
 unsafe extern "C" fn ipred_dc_top_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
@@ -170,12 +170,12 @@ unsafe extern "C" fn ipred_dc_top_c(
     );
 }
 unsafe extern "C" fn ipred_cfl_top_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
     height: i32,
-    mut ac: *const i16,
+    ac: *const i16,
     alpha: i32,
     bitdepth_max: i32,
 ) {
@@ -200,7 +200,7 @@ unsafe extern "C" fn dc_gen_left(topleft: *const pixel, height: i32) -> u32 {
     return dc >> ctz(height as u32);
 }
 unsafe extern "C" fn ipred_dc_left_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
@@ -220,12 +220,12 @@ unsafe extern "C" fn ipred_dc_left_c(
     );
 }
 unsafe extern "C" fn ipred_cfl_left_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
     height: i32,
-    mut ac: *const i16,
+    ac: *const i16,
     alpha: i32,
     bitdepth_max: i32,
 ) {
@@ -270,7 +270,7 @@ unsafe extern "C" fn dc_gen(topleft: *const pixel, width: i32, height: i32) -> u
     return dc;
 }
 unsafe extern "C" fn ipred_dc_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
@@ -290,12 +290,12 @@ unsafe extern "C" fn ipred_dc_c(
     );
 }
 unsafe extern "C" fn ipred_cfl_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
     height: i32,
-    mut ac: *const i16,
+    ac: *const i16,
     alpha: i32,
     bitdepth_max: i32,
 ) {
@@ -312,7 +312,7 @@ unsafe extern "C" fn ipred_cfl_c(
     );
 }
 unsafe extern "C" fn ipred_dc_128_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
@@ -326,12 +326,12 @@ unsafe extern "C" fn ipred_dc_128_c(
     splat_dc(dst, stride, width, height, dc, bitdepth_max);
 }
 unsafe extern "C" fn ipred_cfl_128_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft: *const pixel,
     width: i32,
     height: i32,
-    mut ac: *const i16,
+    ac: *const i16,
     alpha: i32,
     bitdepth_max: i32,
 ) {
@@ -870,7 +870,7 @@ unsafe extern "C" fn ipred_z2_c(
     }
 }
 unsafe extern "C" fn ipred_z3_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     topleft_in: *const pixel,
     width: i32,

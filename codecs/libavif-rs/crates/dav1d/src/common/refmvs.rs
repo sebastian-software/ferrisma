@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/refmvs.c.
+// Ported from upstream/dav1d/src/refmvs.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::tables::dav1d_block_dimensions;
@@ -122,7 +122,7 @@ unsafe extern "C" fn get_gmv_2d(
         1 => {
             let mut res_0: mv = mv {
                 c2rust_unnamed: {
-                    let mut init = mv_yx {
+                    let init = mv_yx {
                         y: ((*gmv).matrix[0] >> 13) as i16,
                         x: ((*gmv).matrix[1] >> 13) as i16,
                     };
@@ -137,7 +137,7 @@ unsafe extern "C" fn get_gmv_2d(
         0 => {
             return mv {
                 c2rust_unnamed: {
-                    let mut init = mv_yx {
+                    let init = mv_yx {
                         y: 0 as i16,
                         x: 0 as i16,
                     };
@@ -155,7 +155,7 @@ unsafe extern "C" fn get_gmv_2d(
     let round: i32 = 1 << shift >> 1;
     let mut res: mv = mv {
         c2rust_unnamed: {
-            let mut init = mv_yx {
+            let init = mv_yx {
                 y: apply_sign(abs(yc) + round >> shift << ((*hdr).hp == 0) as i32, yc) as i16,
                 x: apply_sign(abs(xc) + round >> shift << ((*hdr).hp == 0) as i32, xc) as i16,
             };
@@ -187,7 +187,7 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
+unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
     crate::platform::free_aligned(ptr);
 }
 unsafe extern "C" fn add_spatial_candidate(
@@ -196,7 +196,7 @@ unsafe extern "C" fn add_spatial_candidate(
     weight: i32,
     b: *const refmvs_block,
     ref_0: refmvs_refpair,
-    mut gmv: *const mv,
+    gmv: *const mv,
     have_newmv_match: *mut i32,
     have_refmv_match: *mut i32,
 ) {
@@ -270,8 +270,8 @@ unsafe extern "C" fn scan_row(
     mvstack: *mut refmvs_candidate,
     cnt: *mut i32,
     ref_0: refmvs_refpair,
-    mut gmv: *const mv,
-    mut b: *const refmvs_block,
+    gmv: *const mv,
+    b: *const refmvs_block,
     bw4: i32,
     w4: i32,
     max_rows: i32,
@@ -337,8 +337,8 @@ unsafe extern "C" fn scan_col(
     mvstack: *mut refmvs_candidate,
     cnt: *mut i32,
     ref_0: refmvs_refpair,
-    mut gmv: *const mv,
-    mut b: *const *mut refmvs_block,
+    gmv: *const mv,
+    b: *const *mut refmvs_block,
     bh4: i32,
     h4: i32,
     bx4: i32,
@@ -433,7 +433,7 @@ unsafe extern "C" fn mv_projection(mv: mv, num: i32, den: i32) -> mv {
     let x: i32 = mv.c2rust_unnamed.x as i32 * frac;
     return mv {
         c2rust_unnamed: {
-            let mut init = mv_yx {
+            let init = mv_yx {
                 y: iclip(y + 8192 + (y >> 31) >> 14, -(0x3fff), 0x3fff) as i16,
                 x: iclip(x + 8192 + (x >> 31) >> 14, -(0x3fff), 0x3fff) as i16,
             };
@@ -448,7 +448,7 @@ unsafe extern "C" fn add_temporal_candidate(
     rb: *const refmvs_temporal_block,
     ref_0: refmvs_refpair,
     globalmv_ctx: *mut i32,
-    mut gmv: *const mv,
+    gmv: *const mv,
 ) {
     if (*rb).mv.n == INVALID_MV as u32 {
         return;
@@ -560,9 +560,9 @@ unsafe extern "C" fn add_compound_extended_candidate(
                 (*diff.offset(fresh12 as isize)).mv.mv[0] = cand_mv;
             }
         } else {
-            let mut i_cand_mv: mv = mv {
+            let i_cand_mv: mv = mv {
                 c2rust_unnamed: {
-                    let mut init = mv_yx {
+                    let init = mv_yx {
                         y: -(cand_mv.c2rust_unnamed.y as i32) as i16,
                         x: -(cand_mv.c2rust_unnamed.x as i32) as i16,
                     };
@@ -596,7 +596,7 @@ unsafe extern "C" fn add_compound_extended_candidate(
     }
 }
 unsafe extern "C" fn add_single_extended_candidate(
-    mut mvstack: *mut refmvs_candidate,
+    mvstack: *mut refmvs_candidate,
     cnt: *mut i32,
     cand_b: *const refmvs_block,
     sign: i32,
@@ -634,7 +634,7 @@ unsafe extern "C" fn add_single_extended_candidate(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_refmvs_find")]
 pub unsafe extern "C" fn dav1d_refmvs_find(
     rt: *const refmvs_tile,
-    mut mvstack: *mut refmvs_candidate,
+    mvstack: *mut refmvs_candidate,
     cnt: *mut i32,
     ctx: *mut i32,
     ref_0: refmvs_refpair,
@@ -955,7 +955,7 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
         while n_1 < len {
             if (*mvstack.offset((n_1 - 1) as isize)).weight < (*mvstack.offset(n_1 as isize)).weight
             {
-                let mut tmp: refmvs_candidate = *mvstack.offset((n_1 - 1) as isize);
+                let tmp: refmvs_candidate = *mvstack.offset((n_1 - 1) as isize);
                 *mvstack.offset((n_1 - 1) as isize) = *mvstack.offset(n_1 as isize);
                 *mvstack.offset(n_1 as isize) = tmp;
                 last = n_1;
@@ -971,7 +971,7 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
         while n_2 < len {
             if (*mvstack.offset((n_2 - 1) as isize)).weight < (*mvstack.offset(n_2 as isize)).weight
             {
-                let mut tmp_0: refmvs_candidate = *mvstack.offset((n_2 - 1) as isize);
+                let tmp_0: refmvs_candidate = *mvstack.offset((n_2 - 1) as isize);
                 *mvstack.offset((n_2 - 1) as isize) = *mvstack.offset(n_2 as isize);
                 *mvstack.offset(n_2 as isize) = tmp_0;
                 last_0 = n_2;
@@ -1163,7 +1163,7 @@ pub unsafe extern "C" fn dav1d_refmvs_find(
         );
     } else {
     };
-    let mut n_refmvs_0: i32 = *cnt;
+    let n_refmvs_0: i32 = *cnt;
     if n_refmvs_0 != 0 {
         let left_0: i32 = -(bx4 + bw4 + 4) * 4 * 8;
         let right_0: i32 = ((*rf).iw4 - bx4 + 4) * 4 * 8;
@@ -1416,7 +1416,7 @@ unsafe extern "C" fn save_tmvs_c(
                     < 4096
             {
                 let tmv: refmvs_temporal_block = {
-                    let mut init = refmvs_temporal_block {
+                    let init = refmvs_temporal_block {
                         mv: (*cand_b).mv.mv[1],
                         ref_0: (*cand_b).ref_0.ref_0[1] as u8,
                     };
@@ -1435,7 +1435,7 @@ unsafe extern "C" fn save_tmvs_c(
                     < 4096
             {
                 let tmv_0: refmvs_temporal_block = {
-                    let mut init = refmvs_temporal_block {
+                    let init = refmvs_temporal_block {
                         mv: (*cand_b).mv.mv[0],
                         ref_0: (*cand_b).ref_0.ref_0[0] as u8,
                     };
@@ -1449,7 +1449,7 @@ unsafe extern "C" fn save_tmvs_c(
                 }
             } else {
                 let tmv_1: refmvs_temporal_block = {
-                    let mut init = refmvs_temporal_block {
+                    let init = refmvs_temporal_block {
                         mv: mv { n: 0 as u32 },
                         ref_0: 0 as u8,
                     };
@@ -1476,10 +1476,10 @@ pub unsafe extern "C" fn dav1d_refmvs_init_frame(
     rf: *mut refmvs_frame,
     seq_hdr: *const Dav1dSequenceHeader,
     frm_hdr: *const Dav1dFrameHeader,
-    mut ref_poc: *const u8,
+    ref_poc: *const u8,
     rp: *mut refmvs_temporal_block,
-    mut ref_ref_poc: *const [u8; 7],
-    mut rp_ref: *const *mut refmvs_temporal_block,
+    ref_ref_poc: *const [u8; 7],
+    rp_ref: *const *mut refmvs_temporal_block,
     n_tile_threads: i32,
     n_frame_threads: i32,
 ) -> i32 {

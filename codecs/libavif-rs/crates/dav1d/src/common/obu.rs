@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/obu.c.
+// Ported from upstream/dav1d/src/obu.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::cdf::{dav1d_cdf_thread_ref, dav1d_cdf_thread_unref};
@@ -46,9 +46,6 @@ use crate::types::*;
 use libc::{malloc, memcmp, memcpy, memset, realloc};
 
 use crate::platform::{pthread_cond_wait, pthread_mutex_lock, pthread_mutex_unlock};
-extern "C" {
-    fn fprintf(_: *mut FILE, _: *const core::ffi::c_char, ...) -> i32;
-}
 #[inline]
 unsafe extern "C" fn clz(mask: u32) -> i32 {
     return mask.leading_zeros() as i32;
@@ -114,7 +111,7 @@ unsafe extern "C" fn get_poc_diff(order_hint_n_bits: i32, poc0: i32, poc1: i32) 
     return (diff & mask - 1) - (diff & mask);
 }
 #[inline]
-unsafe extern "C" fn dav1d_bytealign_get_bits(mut c: *mut GetBits) {
+unsafe extern "C" fn dav1d_bytealign_get_bits(c: *mut GetBits) {
     if !((*c).bits_left <= 7) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
             (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
@@ -622,7 +619,7 @@ unsafe extern "C" fn tile_log2(sz: i32, tgt: i32) -> i32 {
     return k;
 }
 static default_mode_ref_deltas: Dav1dLoopfilterModeRefDeltas = {
-    let mut init = Dav1dLoopfilterModeRefDeltas {
+    let init = Dav1dLoopfilterModeRefDeltas {
         mode_delta: [0, 0],
         ref_delta: [1, 0, 0, 0, -1, 0, -1, -1],
     };
@@ -742,9 +739,9 @@ unsafe extern "C" fn parse_frame_hdr(c: *mut Dav1dContext, gb: *mut GetBits) -> 
                         &raw mut *((*hdr).operating_points).as_mut_ptr().offset(i as isize)
                             as *mut Dav1dFrameHeaderOperatingPoint;
                     if (*seqop).decoder_model_param_present != 0 {
-                        let mut in_temporal_layer: i32 =
+                        let in_temporal_layer: i32 =
                             (*seqop).idc as i32 >> (*hdr).temporal_id as i32 & 1;
-                        let mut in_spatial_layer: i32 =
+                        let in_spatial_layer: i32 =
                             (*seqop).idc as i32 >> (*hdr).spatial_id as i32 + 8 & 1;
                         if (*seqop).idc == 0 || in_temporal_layer != 0 && in_spatial_layer != 0 {
                             (*op).buffer_removal_time =
@@ -2138,7 +2135,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                             if ref_0.is_null() {
                                 return -12 as isize;
                             }
-                            let mut seq_hdr: *mut Dav1dSequenceHeader =
+                            let seq_hdr: *mut Dav1dSequenceHeader =
                                 (*ref_0).data as *mut Dav1dSequenceHeader;
                             res = parse_seq_hdr(seq_hdr, &raw mut gb, (*c).strict_std_compliance);
                             if res < 0 {
@@ -2359,7 +2356,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                         {
                                             current_block = 22;
                                         } else {
-                                            let mut itut_t35: *mut Dav1dITUTT35 = realloc(
+                                            let itut_t35: *mut Dav1dITUTT35 = realloc(
                                                 (*c).itut_t35 as *mut core::ffi::c_void,
                                                 (((*c).n_itut_t35 + 1) as usize).wrapping_mul(
                                                     ::core::mem::size_of::<Dav1dITUTT35>() as usize,
@@ -2677,7 +2674,7 @@ pub unsafe extern "C" fn dav1d_parse_obus(c: *mut Dav1dContext, in_0: *mut Dav1d
                                                     {
                                                         current_block = 22;
                                                     } else {
-                                                        let mut tile: *mut Dav1dTileGroup = realloc(
+                                                        let tile: *mut Dav1dTileGroup = realloc(
                                                             (*c).tile as *mut core::ffi::c_void,
                                                             (((*c).n_tile_data + 1) as usize)
                                                                 .wrapping_mul(

@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/ref.c.
+// Ported from upstream/dav1d/src/ref.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::common::mem::{dav1d_mem_pool_pop, dav1d_mem_pool_push};
@@ -52,7 +52,7 @@ unsafe extern "C" fn dav1d_alloc_aligned_internal(
     return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
-unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
+unsafe extern "C" fn dav1d_free_aligned_internal(ptr: *mut core::ffi::c_void) {
     crate::platform::free_aligned(ptr);
 }
 unsafe extern "C" fn default_free_callback(data: *const u8, user_data: *mut core::ffi::c_void) {
@@ -103,7 +103,7 @@ unsafe extern "C" fn pool_free_callback(data: *const u8, user_data: *mut core::f
 )]
 pub unsafe extern "C" fn dav1d_ref_create_using_pool(
     pool: *mut Dav1dMemPool,
-    mut size: usize,
+    size: usize,
 ) -> *mut Dav1dRef {
     let buf: *mut core::ffi::c_void = dav1d_mem_pool_pop(pool, size) as *mut core::ffi::c_void;
     if buf.is_null() {

@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/itx_tmpl.c.
+// Ported from upstream/dav1d/src/itx_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -237,7 +237,7 @@ unsafe extern "C" fn inv_txfm_add_c(
     }
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -255,7 +255,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -273,7 +273,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -291,7 +291,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -309,7 +309,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -327,7 +327,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -345,7 +345,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -363,7 +363,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -381,7 +381,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -399,7 +399,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -417,7 +417,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -435,7 +435,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -453,7 +453,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -471,7 +471,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -489,7 +489,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -507,7 +507,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_4x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -525,7 +525,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_4x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -543,7 +543,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -561,7 +561,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -579,7 +579,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -597,7 +597,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -615,7 +615,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -633,7 +633,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -651,7 +651,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -669,7 +669,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -687,7 +687,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -705,7 +705,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -723,7 +723,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -741,7 +741,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -759,7 +759,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -777,7 +777,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -795,7 +795,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_4x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -813,7 +813,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_4x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -831,7 +831,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -849,7 +849,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -867,7 +867,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -885,7 +885,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -903,7 +903,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -921,7 +921,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -939,7 +939,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -957,7 +957,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -975,7 +975,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -993,7 +993,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1011,7 +1011,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1029,7 +1029,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1047,7 +1047,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1065,7 +1065,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1083,7 +1083,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_4x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1101,7 +1101,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_4x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1119,7 +1119,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1137,7 +1137,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1155,7 +1155,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1173,7 +1173,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1191,7 +1191,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1209,7 +1209,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1227,7 +1227,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1245,7 +1245,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1263,7 +1263,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1281,7 +1281,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1299,7 +1299,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1317,7 +1317,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1335,7 +1335,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1353,7 +1353,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1371,7 +1371,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1389,7 +1389,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_8x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1407,7 +1407,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1425,7 +1425,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1443,7 +1443,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1461,7 +1461,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1479,7 +1479,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1497,7 +1497,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1515,7 +1515,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1533,7 +1533,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1551,7 +1551,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1569,7 +1569,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1587,7 +1587,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1605,7 +1605,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1623,7 +1623,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1641,7 +1641,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1659,7 +1659,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1677,7 +1677,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_8x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1695,7 +1695,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1713,7 +1713,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1731,7 +1731,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1749,7 +1749,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1767,7 +1767,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1785,7 +1785,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1803,7 +1803,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1821,7 +1821,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1839,7 +1839,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1857,7 +1857,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1875,7 +1875,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1893,7 +1893,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1911,7 +1911,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1929,7 +1929,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1947,7 +1947,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1965,7 +1965,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x32_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -1983,7 +1983,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_8x32_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x32_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2001,7 +2001,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_8x32_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2019,7 +2019,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2037,7 +2037,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2055,7 +2055,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2073,7 +2073,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2091,7 +2091,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2109,7 +2109,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2127,7 +2127,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2145,7 +2145,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2163,7 +2163,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2181,7 +2181,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2199,7 +2199,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2217,7 +2217,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2235,7 +2235,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2253,7 +2253,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2271,7 +2271,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_16x4_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2289,7 +2289,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_16x4_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2307,7 +2307,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2325,7 +2325,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2343,7 +2343,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2361,7 +2361,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2379,7 +2379,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2397,7 +2397,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2415,7 +2415,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2433,7 +2433,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2451,7 +2451,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2469,7 +2469,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2487,7 +2487,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2505,7 +2505,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_identity_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2523,7 +2523,7 @@ unsafe extern "C" fn inv_txfm_add_adst_identity_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2541,7 +2541,7 @@ unsafe extern "C" fn inv_txfm_add_identity_adst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2559,7 +2559,7 @@ unsafe extern "C" fn inv_txfm_add_identity_flipadst_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_16x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2577,7 +2577,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_16x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2595,7 +2595,7 @@ unsafe extern "C" fn inv_txfm_add_identity_dct_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2613,7 +2613,7 @@ unsafe extern "C" fn inv_txfm_add_dct_identity_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2631,7 +2631,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2649,7 +2649,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2667,7 +2667,7 @@ unsafe extern "C" fn inv_txfm_add_adst_adst_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2685,7 +2685,7 @@ unsafe extern "C" fn inv_txfm_add_adst_dct_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2703,7 +2703,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2721,7 +2721,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2739,7 +2739,7 @@ unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2757,7 +2757,7 @@ unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2775,7 +2775,7 @@ unsafe extern "C" fn inv_txfm_add_dct_adst_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2793,7 +2793,7 @@ unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x32_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2811,7 +2811,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_16x32_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x32_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2829,7 +2829,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_16x32_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x64_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2847,7 +2847,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_16x64_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2865,7 +2865,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_32x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_32x8_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2883,7 +2883,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_32x8_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_32x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2901,7 +2901,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_32x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2919,7 +2919,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_32x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x32_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2937,7 +2937,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_32x32_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_32x32_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2955,7 +2955,7 @@ unsafe extern "C" fn inv_txfm_add_identity_identity_32x32_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x64_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2973,7 +2973,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_32x64_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_64x16_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -2991,7 +2991,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_64x16_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_64x32_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -3009,7 +3009,7 @@ unsafe extern "C" fn inv_txfm_add_dct_dct_64x32_c(
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_64x64_c(
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     stride: isize,
     coeff: *mut coef,
     eob: i32,
@@ -3079,7 +3079,7 @@ unsafe extern "C" fn inv_txfm_add_wht_wht_4x4_c(
     export_name = "ferrisma_dav1d_itx_dsp_init_16bpc"
 )]
 #[cold]
-pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(c: *mut Dav1dInvTxfmDSPContext, mut bpc: i32) {
+pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(c: *mut Dav1dInvTxfmDSPContext, bpc: i32) {
     (*c).itxfm_add[TX_4X4 as i32 as usize][WHT_WHT as i32 as usize] =
         Some(inv_txfm_add_wht_wht_4x4_c);
     (*c).itxfm_add[TX_4X4 as i32 as usize][DCT_DCT as i32 as usize] =

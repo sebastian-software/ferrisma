@@ -25,7 +25,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Mechanically translated from upstream/dav1d/src/lf_apply_tmpl.c.
+// Ported from upstream/dav1d/src/lf_apply_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use super::types::*;
@@ -182,7 +182,7 @@ unsafe extern "C" fn backup_lpf(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_copy_lpf_16bpc")]
 pub unsafe extern "C" fn dav1d_copy_lpf_16bpc(
     f: *mut Dav1dFrameContext,
-    mut src: *const *mut pixel,
+    src: *const *mut pixel,
     sby: i32,
 ) {
     let have_tt: i32 = ((*(*f).c).n_tc > 1 as u32) as i32;
@@ -342,10 +342,10 @@ pub unsafe extern "C" fn dav1d_copy_lpf_16bpc(
 unsafe extern "C" fn filter_plane_cols_y(
     f: *const Dav1dFrameContext,
     have_left: i32,
-    mut lvl: *const [u8; 4],
+    lvl: *const [u8; 4],
     b4_stride: isize,
     mask: *const [[u16; 2]; 3],
-    mut dst: *mut pixel,
+    dst: *mut pixel,
     ls: isize,
     w: i32,
     starty4: i32,
@@ -434,7 +434,7 @@ unsafe extern "C" fn filter_plane_rows_y(
 unsafe extern "C" fn filter_plane_cols_uv(
     f: *const Dav1dFrameContext,
     have_left: i32,
-    mut lvl: *const [u8; 4],
+    lvl: *const [u8; 4],
     b4_stride: isize,
     mask: *const [[u16; 2]; 2],
     u: *mut pixel,
@@ -550,9 +550,9 @@ unsafe extern "C" fn filter_plane_rows_uv(
 )]
 pub unsafe extern "C" fn dav1d_loopfilter_sbrow_cols_16bpc(
     f: *const Dav1dFrameContext,
-    mut p: *const *mut pixel,
+    p: *const *mut pixel,
     lflvl: *mut Av1Filter,
-    mut sby: i32,
+    sby: i32,
     start_of_tile_row: i32,
 ) {
     let mut x: i32 = 0;
@@ -751,9 +751,9 @@ pub unsafe extern "C" fn dav1d_loopfilter_sbrow_cols_16bpc(
 )]
 pub unsafe extern "C" fn dav1d_loopfilter_sbrow_rows_16bpc(
     f: *const Dav1dFrameContext,
-    mut p: *const *mut pixel,
+    p: *const *mut pixel,
     lflvl: *mut Av1Filter,
-    mut sby: i32,
+    sby: i32,
 ) {
     let mut x: i32 = 0;
     let have_top: i32 = (sby > 0) as i32;
