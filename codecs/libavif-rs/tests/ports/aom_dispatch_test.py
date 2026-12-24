@@ -80,6 +80,12 @@ class AomDispatchTest(unittest.TestCase):
             (declaration + 'fn g() { foo_c(0) }', 'int g(void) { return foo_c(0); }', []),
             ('fn g() { foo8x16_c(0) }', '#define V(W, H) foo##W##x##H##_c(0)', []),
             ('fn g() { bar_c(0) }', original, []),
+            # A definition, prototype or comment in the original is no use.
+            ('fn foo_c() {}\nfn g() { foo_c(0) }', 'int foo_c(int n) { return n; }\n' + original, ['foo']),
+            ('fn g() { foo_c(0) }', 'static INLINE const int *foo_c(int n);\n// foo_c(0)\n/* foo_c(0) */\n', ['foo']),
+            ('fn g() { foo_c(0) }', 'int\nfoo_c(int n) {}', ['foo']),
+            ('fn g() { foo8x16_c(0) }', '#define V(W, H) \\\n  int foo##W##x##H##_c(int n) {}', ['foo8x16']),
+            ("fn g() { q = b'\"'; foo_c(0); q = b'\"'; }", original, ['foo']),
         ):
             self.assertEqual(dispatch.bypassed(source, c_source, dispatched), expected, source)
 

@@ -594,6 +594,25 @@ class DebugReferenceGuards(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+        patcher = patch.object(validator, 'REFERENCES', self.root / 'references')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make_references(self, profile):
+        """The dav1d, SharpYUV and AOM settings of a build with recorded original archives."""
+        directory = self.root / f'references/root-references-{root_production.native_target()}-{profile}'
+        archives = {'dav1d': directory / 'dav1d/src/libdav1d.a', 'sharpyuv': directory / 'sharpyuv/libsharpyuv.a'}
+        for name, path in archives.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'{name} {profile}')
+        (directory / 'reference-profile.json').write_text(json.dumps(dict(
+            target=root_production.native_target(), profile=profile, original_dav1d_units=51, original_sharpyuv_units=7,
+            references={name: dict(path=str(path), sha256=root_production.digest(path)) for name, path in archives.items()},
+            source_manifests_sha256={})))
+        return (f'DAV1D_LIBRARY:FILEPATH={archives["dav1d"]}\n'
+                f'LIBSHARPYUV_LIBRARY:FILEPATH={archives["sharpyuv"]}\n'
+                f'LIBAVIF_RS_AOM_REFERENCE_BUILD:UNINITIALIZED={self.root}/references/aom-native-{profile}\n'
+                'LIBAVIF_RS_AOM_IN_RUST:UNINITIALIZED=ON\n')
 
     def make_build(self, name, profile='debug', units=28, c_flags='-ffp-contract=off',
                    extra_unit_flags=(), drop_flag=None, build_type=None, include_ref_profile=False):
@@ -609,6 +628,7 @@ class DebugReferenceGuards(unittest.TestCase):
             f'CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG\n'
             + ''.join(f'{option}:BOOL=OFF\n' for option in [
                 *root_variants.CONTAINER_OPTIONS.values(), *root_variants.CMAKE_OPTIONS.values()])
+            + self.make_references(profile)
             + ''.join(f'{option}:STRING={value}\n' for option, value in root_variants.REQUIRED_OPTIONS.items())
         )
         sources = [str(REPOSITORY / source) for source in root_variants.sources('default')]
@@ -747,6 +767,30 @@ class DebugReferenceGuards(unittest.TestCase):
             validator.verify_c_reference(baseline, port, dict(record, variant='rav1e',
                                                               original_translation_units=engine_units))
         cache.write_text(original)
+        # Host libraries in place of the pinned original archives are rejected in both builds.
+        for build in [baseline, port]:
+            cache = build / 'CMakeCache.txt'
+            original = cache.read_text()
+            settings = validator.parse_cmake_cache(original)
+            for setting in ['DAV1D_LIBRARY', 'LIBSHARPYUV_LIBRARY']:
+                for changed in [original.replace(settings[setting], '/opt/homebrew/lib/libhost.dylib'),
+                                original.replace(settings[setting], settings[setting].replace('-release', '-debug')),
+                                original.replace(f'{setting}:', 'OTHER:')]:
+                    cache.write_text(changed)
+                    with self.assertRaisesRegex(SystemExit, f'pinned original .* archive: {setting}'):
+                        validator.verify_c_reference(baseline, port, record)
+            setting = 'LIBAVIF_RS_AOM_REFERENCE_BUILD' if build == baseline else 'LIBAVIF_RS_AOM_IN_RUST'
+            cache.write_text(original.replace(f'{setting}:', 'OTHER:'))
+            with self.assertRaisesRegex(SystemExit, 'AOM'):
+                validator.verify_c_reference(baseline, port, record)
+            cache.write_text(original)
+        # An archive that differs from its record is rejected.
+        archive = Path(validator.parse_cmake_cache(original)['DAV1D_LIBRARY'])
+        content = archive.read_text()
+        archive.write_text('other')
+        with self.assertRaisesRegex(SystemExit, 'identity differs: dav1d'):
+            validator.verify_c_reference(baseline, port, record)
+        archive.write_text(content)
         # A substituted source with the same unit count is rejected.
         database = baseline / 'compile_commands.json'
         entries = json.loads(database.read_text())

@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import subprocess
 import shlex
@@ -134,21 +133,8 @@ def main():
         parser.error('--instrumented-aom-reference requires the ASan original C baseline')
     root_references = args.root_references.resolve() if args.root_references else None
     if root_references:
-        record = json.loads((root_references / 'reference-profile.json').read_text())
-        expected_target = ('aarch64-apple-darwin' if sys.platform == 'darwin' and platform.machine() == 'arm64'
-                           else 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' and platform.machine() == 'x86_64'
-                           else None)
-        expected_profile = c_profile
-        if (record['target'] != expected_target or record['profile'] != expected_profile
-                or record['original_dav1d_units'] != 51 or record['original_sharpyuv_units'] != 7):
-            raise SystemExit('Original root references have a different target, C profile, or source closure')
-        for name, item in record['references'].items():
-            path = Path(item['path']).resolve()
-            if not path.is_relative_to(root_references) or hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']:
-                raise SystemExit(f'Original root reference identity differs: {name}')
-        for name, expected in record['source_manifests_sha256'].items():
-            if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != expected:
-                raise SystemExit(f'Original root reference source changed: {name}')
+        from root_production import verify_root_references
+        verify_root_references(root_references, c_profile)
     if args.aom_reference_build:
         if args.implementation != 'baseline' or args.asan:
             parser.error('--aom-reference-build requires a nonsanitized original C baseline; ASan needs a separately instrumented AOM reference')

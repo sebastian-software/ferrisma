@@ -38,12 +38,14 @@ import tempfile
 
 from check_aom_root_linkage import dynamic_info, elf_dynamic_graph
 from compare_results import results
-from root_production import ROOT, digest, native_target, verify_owned_build
+from root_production import ROOT, digest, native_target, verify_owned_build, verify_root_references
 import root_variants
 
 SMOKE = ['avif16bittest', 'avifallocationtest', 'avifbasictest', 'avifchangesettingtest',
          'avifcodectest', 'avifdecodetest', 'avifimagetest', 'avifsize0test']
 REGRESSION = ['avif16bittest', 'avifaltrtest', 'avifsampletransformtest']
+# Where build_root_references.py and build_aom.py put the original C archives.
+REFERENCES = ROOT / 'build'
 
 
 def run(command):
@@ -153,7 +155,8 @@ def has_debug_symbols(flags):
     return any(flag == '-g' or (flag.startswith('-g') and not flag.startswith('-g0')) for flag in flags)
 
 
-def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, dependency_root=None):
+def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, dependency_root=None,
+                       aom_reference=None):
     """Verify both C baseline and Rust consumer builds match the profile's C preprocessing."""
     profile = record.get('preprocessing_profile')
     if profile not in ('debug', 'release'):
@@ -178,6 +181,13 @@ def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, 
         if '-ffp-contract=off' not in shlex.split(cache.get('CMAKE_C_FLAGS', '')):
             raise SystemExit(f'The {label} lacks the ADR 0024 -ffp-contract=off contract')
         check_configuration(cache, record['variant'], label, dependency_root)
+        check_reference_archives(cache, profile, label)
+    if port_cache.get('LIBAVIF_RS_AOM_IN_RUST') != 'ON':
+        raise SystemExit('The Rust consumer does not take AOM from the Rust archive')
+    # A sanitized baseline links the instrumented AOM closure, which main() verifies.
+    aom_reference = Path(aom_reference or REFERENCES / f'aom-native-{profile}').resolve()
+    if Path(generating_cache.get('LIBAVIF_RS_AOM_REFERENCE_BUILD', '/')).resolve() != aom_reference:
+        raise SystemExit(f'The original C reference does not link the pinned original AOM archive: {aom_reference}')
 
     commands = library_commands(generating, units=units)
     if set(commands) != {str(ROOT / source) for source in root_variants.sources(record['variant'])}:
@@ -223,6 +233,14 @@ def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, 
         cmake_cache_sha256=digest(generating / 'CMakeCache.txt'),
         port_cmake_cache_sha256=digest(port / 'CMakeCache.txt'),
     )
+
+
+def check_reference_archives(settings, profile, label):
+    """Verify that a build links the pinned original dav1d and SharpYUV archives of `profile`."""
+    archives = verify_root_references(REFERENCES / f'root-references-{native_target()}-{profile}', profile)
+    for name, setting in [('dav1d', 'DAV1D_LIBRARY'), ('sharpyuv', 'LIBSHARPYUV_LIBRARY')]:
+        if Path(settings.get(setting, '/')).resolve() != archives[name]:
+            raise SystemExit(f'The {label} does not link the pinned original {name} archive: {setting}')
 
 
 def check_configuration(settings, variant, label, dependency_root=None):
@@ -371,7 +389,8 @@ def main():
     if args.sanitizer and record['preprocessing_profile'] != 'release':
         parser.error('The sanitizer configuration uses original Release preprocessing')
     generating = args.reference_baseline.resolve() if args.sanitizer else baseline
-    c_reference = verify_c_reference(baseline, port, record, sanitizer=args.sanitizer, generating=generating)
+    c_reference = verify_c_reference(baseline, port, record, sanitizer=args.sanitizer, generating=generating,
+                                     aom_reference=args.aom_reference_build)
     sanitizer_record = None
     if args.sanitizer:
         units = record['original_translation_units']

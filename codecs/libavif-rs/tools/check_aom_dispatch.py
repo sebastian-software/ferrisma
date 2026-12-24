@@ -1,29 +1,39 @@
 #!/usr/bin/env python3
 """Compare the owned libaom kernel selection with the generated C headers.
 
-Usage: python3 tools/check_aom_dispatch.py
+Usage: python3 tools/check_aom_dispatch.py [--write-headers]
 
 The Rust sources are maintained directly (ADR 0059). For each target this check
 requires that
 
-1. each `setup_rtcd_internal` holds exactly the assignments of the committed
-   generated header (`crates/aom/reference/one-source/<platform>/dispatch`), in
+1. the committed dispatch headers (`crates/aom/reference/one-source/<platform>/dispatch`)
+   are what the original `cmake/rtcd.pl` generates for the kernels listed in
+   `crates/aom/rtcd/*.pl`;
+2. each `setup_rtcd_internal` holds exactly the assignments of its header, in
    order and with the same CPU guard, and nothing else;
-2. no other unit uses the scalar `<function>_c` of a dispatched function,
-   except where the original C unit names that scalar function itself.
+3. no other unit uses the scalar `<function>_c` of a dispatched function,
+   except where the original C unit uses that scalar function itself.
+
+`--write-headers` first regenerates the headers and their digests, after a
+change of the lists in `crates/aom/rtcd/*.pl`.
 """
+import argparse
 import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 
 from aom_platform_projection import project
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / 'crates/aom/TRANSLATION.json'
+REFERENCE = ROOT / 'crates/aom/reference/one-source'
 TARGETS = {'macos': 'aarch64', 'linux': 'x86_64'}
-RTCD_UNITS = {'aom_dsp_rtcd.h': 'aom_dsp/aom_dsp_rtcd.rs',
-              'av1_rtcd.h': 'av1/common/av1_rtcd.rs',
-              'aom_scale_rtcd.h': 'aom_scale/aom_scale_rtcd.rs'}
+# header -> (owned Rust unit, original definitions)
+RTCD_UNITS = {'aom_dsp_rtcd': ('aom_dsp/aom_dsp_rtcd.rs', 'aom_dsp/aom_dsp_rtcd_defs.pl'),
+              'av1_rtcd': ('av1/common/av1_rtcd.rs', 'av1/common/av1_rtcd_defs.pl'),
+              'aom_scale_rtcd': ('aom_scale/aom_scale_rtcd.rs', 'aom_scale/aom_scale_rtcd.pl')}
 
 HEADER_SETUP = re.compile(r'static void setup_rtcd_internal\(void\)\n\{\n(.*?)\n\}\n', re.S)
 HEADER_CAPS = re.compile(r'int flags = (\w+)\(\);')
@@ -35,9 +45,17 @@ RUST_CAPS = re.compile(r'let mut flags: core::ffi::c_int = (\w+)\(\);')
 ASSIGN = r'(\w+) = Some\(\s*(\w+)\s+as unsafe extern "C-unwind" fn\([^;{}]*;'
 RUST_STATEMENT = re.compile(rf'\s*(?:if flags & (HAS_\w+) != 0 \{{\s*{ASSIGN}\s*\}}|{ASSIGN})')
 
-LITERAL_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*', re.S)
+LITERAL_OR_COMMENT = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*.*?\*/''', re.S)
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
+
+
+def generated_header(name, dispatch, reference):
+    """The dispatch header the original generator writes for the listed kernels."""
+    return subprocess.run(
+        ['perl', ROOT / dispatch['generator'], f'--arch={dispatch["arch"]}', f'--sym={name}', *dispatch['options'],
+         f'--config={reference / "config/aom_config.h"}', ROOT / 'upstream/aom' / RTCD_UNITS[name][1],
+         ROOT / dispatch['overlay']], check=True, capture_output=True).stdout
 
 
 def header_setup(header):
@@ -94,12 +112,18 @@ def setup_problems(source, header, label):
 
 
 def scalar_names(c_source):
-    """A pattern for the `_c` functions a C unit names, also through token pasting.
+    """A pattern for the `_c` functions a C unit uses, also through token pasting.
 
-    An uppercase segment next to `##` is a macro parameter.
+    An uppercase segment next to `##` is a macro parameter. A name that starts
+    its line, or follows only a return type there, is a definition or prototype.
     """
+    c_source = LITERAL_OR_COMMENT.sub('""', c_source)
     patterns = set()
     for match in C_SCALAR_NAME.finditer(c_source):
+        before = c_source[c_source.rfind('\n', 0, match.start()) + 1:match.start()]
+        if re.fullmatch(r'(?:\s*(?!return\b)[A-Za-z_]\w*[\s*]+)?(?:[A-Za-z_]\w*[\s*]+)*', before) \
+                and re.match(r'\s*\(', c_source[match.end():]):
+            continue
         parts = [part.strip() for part in match[0].split('##')]
         patterns.add(''.join(r'\w+' if len(parts) > 1 and re.fullmatch('[A-Z][A-Z0-9_]*', part) else re.escape(part)
                              for part in parts))
@@ -114,18 +138,21 @@ def bypassed(source, c_source, dispatched):
 
 
 def check():
-    record = json.loads((ROOT / 'crates/aom/TRANSLATION.json').read_text())
+    record = json.loads(MANIFEST.read_text())
     units = record['units']
     tree = 'crates/aom/src/libaom'
     problems, counts = [], {}
     for platform, arch in TARGETS.items():
-        headers = ROOT / 'crates/aom/reference/one-source' / platform / 'dispatch/config'
+        reference = REFERENCE / platform
+        dispatch = record['targets'][platform]['rtcd_dispatch']
         dispatched, assignments = set(), 0
-        for name, unit in RTCD_UNITS.items():
-            header = (headers / name).read_text()
-            recorded = record['targets'][platform]['rtcd_dispatch']['headers'][f'config/{name}']
-            if hashlib.sha256(header.encode()).hexdigest() != recorded:
-                problems.append(f'{platform} {name}: differs from the digest in TRANSLATION.json')
+        for name, (unit, _) in RTCD_UNITS.items():
+            content = (reference / f'dispatch/config/{name}.h').read_bytes()
+            if content != generated_header(name, dispatch, reference):
+                problems.append(f'{platform} {name}.h: differs from the output of {dispatch["generator"]}')
+            if hashlib.sha256(content).hexdigest() != dispatch['headers'][f'config/{name}.h']:
+                problems.append(f'{platform} {name}.h: differs from the digest in TRANSLATION.json')
+            header = content.decode()
             source = project((ROOT / tree / unit).read_text(), arch)
             problems += setup_problems(source, header, f'{unit} ({arch})')
             entries = header_setup(header)[1]
@@ -133,7 +160,7 @@ def check():
             assignments += len(entries)
         for unit in units:
             rust = unit['rust']
-            if rust.removeprefix(tree + '/') in RTCD_UNITS.values():
+            if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
                 continue
             text = (ROOT / rust).read_text()
             if not dispatched & {match[1] for match in SCALAR_USE.finditer(text)}:
@@ -146,7 +173,24 @@ def check():
     return counts
 
 
+def write_headers():
+    record = json.loads(MANIFEST.read_text())
+    for platform in TARGETS:
+        target = record['targets'][platform]
+        for name in RTCD_UNITS:
+            content = generated_header(name, target['rtcd_dispatch'], REFERENCE / platform)
+            (REFERENCE / platform / f'dispatch/config/{name}.h').write_bytes(content)
+            digest = hashlib.sha256(content).hexdigest()
+            target['rtcd_dispatch']['headers'][f'config/{name}.h'] = digest
+            target['presentation_headers'][f'dispatch/config/{name}.h'] = digest
+    MANIFEST.write_text(json.dumps(record, indent=2) + '\n')
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--write-headers', action='store_true', help='regenerate the committed dispatch headers first')
+    if parser.parse_args().write_headers:
+        write_headers()
     for arch, (functions, assignments) in check().items():
         print(f'{arch}: {functions} dispatched functions, {assignments} assignments match the generated headers')
 

@@ -16,14 +16,49 @@ FAMILIES = {
     'looprestoration': ('loop_restoration', 'loop_restoration_dsp_init', 'c.cast(), bpc'),
 }
 MSAC_UNITS = ('common/decode.rs', 'b8/recon_tmpl.rs', 'b16/recon_tmpl.rs', 'common/msac.rs')
+LITERAL_OR_COMMENT = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*.*?\*/''', re.S)
 SYMBOL_ADAPT = re.compile(r'dav1d_msac_decode_symbol_adapt(4|8|16|##ns)\(')
 OS_SPECIFIC = ('__stderrp', '__stdoutp', '__error(', 'sysctlbyname', 'pthread_setname_np', 'pthread_once(',
                'pub type va_list = __darwin_va_list;')
 
 
+def code(source, literals=True):
+    """The source without comments and blank lines, and optionally without string contents."""
+    def replace(match):
+        return match[0] if literals and not match[0].startswith('/') else '""' if match[0][0] != '/' else ' '
+    source = LITERAL_OR_COMMENT.sub(replace, source)
+    return '\n'.join(line.rstrip() for line in source.splitlines() if line.strip()) + '\n'
+
+
 def function_body(source, name):
+    if source.count(f'fn {name}(') != 1:
+        raise AssertionError(f'Expected one definition of {name}')
     start = source.index(f'fn {name}(')
-    return source[start:source.index('\n}\n', start)]
+    return source[start:source.index('\n}\n', start) + 3]
+
+
+def kernel_init_problems(source, name, calls):
+    """Whether the function `name` makes exactly the (cfg, call) kernel initializations."""
+    source = code(source)
+    body = function_body(source, name)
+    # Each pair follows a finished statement, so no further attribute applies to it.
+    problems = [call for cfg, call in calls if not re.search(rf'[;}}]\n    {re.escape(cfg)}\n    {re.escape(call)}\n', body)]
+    if source.count('simd::') != len(calls):
+        problems.append('another use of a kernel module')
+    return problems
+
+
+def symbol_reader_problems(source, sizes):
+    """Whether a unit calls the entropy-decoder kernels, and those with the original symbol sizes."""
+    source = code(source, literals=False)
+    problems = []
+    if [int(size) for size in re.findall(r'dav1d_msac_decode_symbol_adapt(\d+)\b', source)] != sizes:
+        problems.append('symbol sizes differ')
+    if len(re.findall(r'\bsimd\b', source)) != len(re.findall(r'crate::simd::msac::dav1d_msac_decode_\w+\(', source)):
+        problems.append('a kernel is used other than by a direct call')
+    if re.search(r'(?<!fn )\bdav1d_msac_decode_\w+_c\b', source):
+        problems.append('a scalar function is used')
+    return problems
 
 
 def original_symbol_sizes():
@@ -44,39 +79,60 @@ def original_symbol_sizes():
 
 class Dav1dDispatchTest(unittest.TestCase):
     def test_cpu_flags_come_from_the_native_probe(self):
-        body = function_body((SRC / 'common/cpu.rs').read_text(), 'dav1d_init_cpu')
-        self.assertIn('\n    dav1d_cpu_flags = crate::simd::cpu::dav1d_get_cpu_flags_native();', body)
+        body = function_body(code((SRC / 'common/cpu.rs').read_text()), 'dav1d_init_cpu')
+        self.assertEqual(body, 'fn dav1d_init_cpu() {\n'
+                               '    dav1d_cpu_flags = crate::simd::cpu::dav1d_get_cpu_flags_native();\n}\n')
 
     def test_every_family_calls_its_kernel_init_per_target(self):
         for family, (unit, init, arguments) in FAMILIES.items():
             for bpc in (8, 16):
                 source = (SRC / f'b{bpc}/{family}_tmpl.rs').read_text()
-                body = function_body(source, f'dav1d_{unit}_dsp_init_{bpc}bpc')
-                expected = [
-                    f'    {cfg}\n    crate::simd::{arch}::{family}::{init}_{arch}_{bpc}bpc({arguments});'
-                    for arch, cfg in ARCH_CFG.items()
-                    # The x86 loop-restoration kernels are not ported.
-                    if (family, arch) != ('looprestoration', 'x86')
-                ]
+                calls = [(cfg, f'crate::simd::{arch}::{family}::{init}_{arch}_{bpc}bpc({arguments});')
+                         for arch, cfg in ARCH_CFG.items()
+                         # The x86 loop-restoration kernels are not ported.
+                         if (family, arch) != ('looprestoration', 'x86')]
                 with self.subTest(family=family, bpc=bpc):
-                    for call in expected:
-                        self.assertIn(call, body)
-                    self.assertEqual(source.count('crate::simd::'), len(expected))
+                    self.assertEqual(kernel_init_problems(source, f'dav1d_{unit}_dsp_init_{bpc}bpc', calls), [])
+
+    def test_changed_kernel_init_is_found(self):
+        cfg, call = ARCH_CFG['arm'], 'crate::simd::arm::cdef::init(c.cast());'
+        source = f'fn init(c: C) {{\n    a = 1;\n    {cfg}\n    {call} // Kernels.\n}}\n'
+        self.assertEqual(kernel_init_problems(source, 'init', [(cfg, call)]), [])
+        for changed in (
+            source.replace(f'    {cfg}', f'    #[cfg(debug_assertions)]\n    {cfg}'),
+            source.replace(f'    {cfg}', f'    #[cfg(debug_assertions)]\n\n    // Comment.\n    {cfg}'),
+            source.replace(f'    {call}', f'    #[cfg(debug_assertions)]\n    {call}'),
+            source.replace(f'    {call}', f'    // {call}'),
+            source.replace(f'    {cfg}\n    {call}', f'    /*\n    {cfg}\n    {call}\n    */'),
+            source.replace('aarch64', 'x86_64'),
+            source.replace(call, call + '\n    crate::simd::arm::cdef::other();'),
+        ):
+            self.assertNotEqual(changed, source)
+            self.assertNotEqual(kernel_init_problems(changed, 'init', [(cfg, call)]), [], changed)
 
     def test_symbol_reader_uses_the_kernels_with_the_original_sizes(self):
         original = original_symbol_sizes()
         self.assertEqual({unit: len(sizes) for unit, sizes in original.items()},
                          dict(zip(MSAC_UNITS, [27, 20, 20, 4])))
-        kernel = re.compile(r'crate::simd::msac::dav1d_msac_decode_symbol_adapt(4|8|16)\(')
-        # A quote directly before the name is one of the assertion strings.
-        scalar = re.compile(r'(?<![\w"])(?<!fn )dav1d_msac_decode_\w+_c\(')
         for unit, sizes in original.items():
-            source = (SRC / unit).read_text()
             with self.subTest(unit=unit):
-                self.assertEqual([int(size) for size in kernel.findall(source)], sizes)
-                self.assertNotRegex(source, r'crate::simd::(?:arm|x86)::msac::')
-                self.assertEqual([line for line in source.splitlines()
-                                  if scalar.search(line) and '"' not in line], [])
+                self.assertEqual(symbol_reader_problems((SRC / unit).read_text(), sizes), [])
+
+    def test_changed_symbol_reader_is_found(self):
+        call = 'crate::simd::msac::dav1d_msac_decode_symbol_adapt16(s, cdf, 10);'
+        source = f'fn f() {{\n    {call}\n    log("dav1d_msac_decode_bool_c");\n}}\n'
+        self.assertEqual(symbol_reader_problems(source, [16]), [])
+        for changed in (
+            source.replace('adapt16', 'adapt8'),
+            source.replace(call, f'// {call}\n    let read = {call.split("(")[0].replace("16", "8")};\n    read(s, cdf, 10);'),
+            source.replace(call, f'/* {call} */ read(s, cdf, 10);'),
+            source.replace(call, f'{call}\n    dav1d_msac_decode_symbol_adapt_c (s, cdf, 10);'),
+            source.replace(call, f'{call}\n    let read = dav1d_msac_decode_bool_c;'),
+            'use crate::simd::msac::*;\n' + source,
+            source.replace('simd::msac', 'simd::arm::msac'),
+        ):
+            self.assertNotEqual(changed, source)
+            self.assertNotEqual(symbol_reader_problems(changed, [16]), [], changed)
 
     def test_shared_units_use_no_symbol_of_one_operating_system(self):
         for path in (path for group in ('common', 'b8', 'b16') for path in sorted((SRC / group).glob('*.rs'))):

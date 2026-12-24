@@ -1,6 +1,8 @@
-"""Every C symbol the AVIF crates export carries the `ferrisma_` prefix by default (issue #497).
+"""The C symbol attributes of the AVIF crates (issue #497).
 
-`tools/check_symbol_isolation.py` checks the compiled objects; this is the fast source check.
+By default every exported symbol is `ferrisma_<item name>`, and every
+declaration links the symbol of its own name. `tools/check_symbol_isolation.py`
+checks the compiled objects; this is the fast source check.
 """
 from pathlib import Path
 import re
@@ -10,19 +12,33 @@ ROOT = Path(__file__).resolve().parents[2]
 UNPREFIXED = re.compile(r'#\[cfg_attr\((?:feature = "c-abi"|all\(debug_assertions, feature = "c-abi"\)), no_mangle\)\]')
 PREFIXED = re.compile(
     r'#\[cfg_attr\(\s*(?:not\(feature = "c-abi"\)|all\(debug_assertions, not\(feature = "c-abi"\)\)),'
-    r'\s*export_name = (?:"ferrisma_\w+"|concat!\("ferrisma_", [^\]]*\))\s*\)\]')
-EXPORT = re.compile(r'(?m)^\s*#\[[^\]]*\b(?:no_mangle|export_name)\b[^\]]*\]')
+    r'\s*(?:export|link)_name = (?:"ferrisma_(\w+)"|concat!\("ferrisma_", stringify!\((\$\w+)\)\))\s*\)\]')
+ATTRIBUTE = re.compile(r'(?m)^[ \t]*(#\[[^\]]*\b(?:no_mangle|export_name|link_name)\b[^\]]*\])')
+OTHER_ATTRIBUTES = re.compile(r'(?:\s*(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]|//[^\n]*))*\s*')
+ITEM = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?'
+                  r'(?:fn|static(?:\s+mut)?)\s+(\$?\w+)')
+# The allocation tests of the SharpYUV adapter replace these two libc functions.
+SUBSTITUTED = {'sharp_test_malloc': 'malloc', 'sharp_test_free': 'free'}
 
 
-def stray_exports(source):
-    """Export attributes other than the two feature-dependent forms."""
-    attributes = [match[0].strip() for match in EXPORT.finditer(source)]
-    return [attribute for attribute in attributes
-            if not UNPREFIXED.fullmatch(attribute) and not PREFIXED.fullmatch(attribute)]
+def attribute_problems(source):
+    """Symbol attributes of another form, or for another name than their item's."""
+    problems = []
+    for match in ATTRIBUTE.finditer(source):
+        attribute = match[1]
+        if UNPREFIXED.fullmatch(attribute):
+            continue
+        item = ITEM.match(source, OTHER_ATTRIBUTES.match(source, match.end()).end())
+        prefixed = PREFIXED.fullmatch(attribute)
+        substituted = re.search(r'link_name = "(\w+)"', attribute)
+        symbol = (prefixed[1] or prefixed[2]) if prefixed else SUBSTITUTED.get(substituted and substituted[1])
+        if symbol is None or not item or item[1] != symbol:
+            problems.append(attribute)
+    return problems
 
 
 class CAbiSymbolsTest(unittest.TestCase):
-    def test_owned_sources_export_only_prefixed_symbols(self):
+    def test_owned_sources_name_every_symbol_after_its_item(self):
         sources = [path for tree in [ROOT / 'src', *sorted((ROOT / 'crates').glob('*/src'))]
                    for path in sorted(tree.rglob('*.rs'))]
         self.assertGreater(len(sources), 300)
@@ -30,16 +46,21 @@ class CAbiSymbolsTest(unittest.TestCase):
         for path in sources:
             source = path.read_text()
             exports += len(UNPREFIXED.findall(source))
-            self.assertEqual(stray_exports(source), [], path.relative_to(ROOT))
+            self.assertEqual(attribute_problems(source), [], path.relative_to(ROOT))
         self.assertGreater(exports, 5000)
 
-    def test_stray_exports_are_found(self):
-        self.assertEqual(stray_exports('#[cfg_attr(feature = "c-abi", no_mangle)]\n'
-                                       '#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_f")]'), [])
-        for stray in ('#[no_mangle]', '#[unsafe(no_mangle)]', '#[export_name = "f"]',
-                      '#[cfg_attr(not(feature = "c-abi"), export_name = "f")]',
+    def test_other_symbol_names_are_found(self):
+        export = '#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_f")]'
+        link = export.replace('export_name', 'link_name')
+        for source in (f'#[cfg_attr(feature = "c-abi", no_mangle)]\n{export}\npub unsafe extern "C" fn f() {{}}',
+                       f'{export}\n#[inline(never)] // Comment.\nfn f() {{}}', f'{export}\npub static mut f: i32 = 0;',
+                       f'extern "C" {{\n    {link}\n    fn f();\n}}'):
+            self.assertEqual(attribute_problems(source), [], source)
+            for changed in (source.replace('ferrisma_f', 'ferrisma_g'), source.replace('ferrisma_f', 'f')):
+                self.assertEqual(len(attribute_problems(changed)), 1, changed)
+        for stray in ('#[no_mangle]', '#[unsafe(no_mangle)]', '#[export_name = "f"]', '#[link_name = "g"]',
                       '#[cfg_attr(target_arch = "aarch64", no_mangle)]'):
-            self.assertEqual(stray_exports(f'    {stray}\nfn f() {{}}'), [stray])
+            self.assertEqual(attribute_problems(f'    {stray}\n    fn f() {{}}'), [stray])
 
 
 if __name__ == '__main__':

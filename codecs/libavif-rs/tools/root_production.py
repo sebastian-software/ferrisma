@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prove which sources the production root package compiled (ADR 0054)."""
 import hashlib
+import json
 from pathlib import Path
 import platform
 
@@ -22,6 +23,24 @@ def native_target():
     system, machine = platform.system(), platform.machine()
     return (LINUX if (system, machine) == ('Linux', 'x86_64')
             else MACOS if (system, machine) == ('Darwin', 'arm64') else None)
+
+
+def verify_root_references(directory, profile):
+    """Return the pinned original dav1d and SharpYUV archives below `directory` after checking their record."""
+    directory = Path(directory).resolve()
+    record = json.loads((directory / 'reference-profile.json').read_text())
+    if (record['target'] != native_target() or record['profile'] != profile
+            or record['original_dav1d_units'] != 51 or record['original_sharpyuv_units'] != 7):
+        raise SystemExit('Original root references have a different target, C profile, or source closure')
+    archives = {'dav1d': directory / 'dav1d/src/libdav1d.a', 'sharpyuv': directory / 'sharpyuv/libsharpyuv.a'}
+    for name, path in archives.items():
+        item = record['references'][name]
+        if Path(item['path']).resolve() != path or digest(path) != item['sha256']:
+            raise SystemExit(f'Original root reference identity differs: {name}')
+    for name, expected in record['source_manifests_sha256'].items():
+        if digest(ROOT / name) != expected:
+            raise SystemExit(f'Original root reference source changed: {name}')
+    return archives
 
 
 def cargo_target(features):
