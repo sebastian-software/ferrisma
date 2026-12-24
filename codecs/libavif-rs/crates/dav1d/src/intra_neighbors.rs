@@ -157,6 +157,31 @@ pub struct Plane<P> {
     pub mid_gray: c_int,
 }
 
+/// Returns the row above the superblock row of `by` as it was before the loop
+/// filters, or null if `by` is not at the top of a superblock or has no
+/// superblock above it.
+///
+/// `rows` holds one such row of `128 * sb128w` samples for each superblock row.
+/// `subsampling` is 1 for a plane with half the rows, else 0.
+///
+/// # Safety
+/// `rows` must point to the rows of all superblock rows above that of `by`.
+pub unsafe fn prefilter_row<P>(
+    rows: *const P,
+    by: c_int,
+    subsampling: c_int,
+    sb_step: c_int,
+    sb_shift: c_int,
+    sb128w: c_int,
+) -> *const P {
+    let superblock_row = by >> sb_shift;
+    if by & !subsampling & (sb_step - 1) != 0 || superblock_row == 0 {
+        return core::ptr::null();
+    }
+    // SAFETY: the row of the superblock row above is inside `rows`.
+    unsafe { rows.offset(sb128w as isize * 128 * (superblock_row as isize - 1)) }
+}
+
 /// Selects the predictor that implements the coded `mode` with the available
 /// neighbors, and turns the coded angle delta of a directional mode into its
 /// angle in degrees.
@@ -253,6 +278,7 @@ unsafe fn copy_column_reversed<P: Pixel>(
 /// next to the first row. The row above starts at `top_left_out[1]`.
 ///
 /// # Safety
+/// - `block.width` and `block.height` must be positive.
 /// - The neighbors that `block` describes as available must be readable in
 ///   `plane`, and those above the block also in a non-null `prefilter_top`.
 /// - The output must not overlap `plane` and must be writable for the edges
@@ -430,6 +456,22 @@ mod tests {
             )
         };
         (predictor, edge)
+    }
+
+    #[test]
+    fn prefilter_rows_exist_below_the_first_superblock_row() {
+        let rows = [0u8; 3 * 128];
+        let offset = |by, subsampling| {
+            // SAFETY: `rows` holds the rows of three superblock rows of 64 samples.
+            let row = unsafe { prefilter_row(rows.as_ptr(), by, subsampling, 16, 4, 1) };
+            (!row.is_null()).then(|| row as usize - rows.as_ptr() as usize)
+        };
+        assert_eq!(offset(0, 0), None);
+        assert_eq!(offset(1, 1), None);
+        assert_eq!(offset(16, 0), Some(0));
+        assert_eq!(offset(17, 0), None);
+        assert_eq!(offset(17, 1), Some(0));
+        assert_eq!(offset(48, 0), Some(256));
     }
 
     #[test]

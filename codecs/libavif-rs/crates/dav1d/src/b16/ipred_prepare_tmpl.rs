@@ -27,7 +27,8 @@
 
 //! C entry point of upstream's `src/ipred_prepare_tmpl.c` for 10-bit and 12-bit content.
 
-use crate::intra_neighbors::{prepare, Block, EdgeFlags, IntraPredMode, Plane};
+use crate::intra_neighbors::{prepare, Block, Plane};
+pub use crate::intra_neighbors::{EdgeFlags, IntraPredMode};
 use core::ffi::c_int;
 
 /// Writes the neighbors that the predictor of the coded `mode` reads around
@@ -38,6 +39,7 @@ use core::ffi::c_int;
 /// units of four samples; `stride` is in bytes.
 ///
 /// # Safety
+/// - `tw` and `th` must be positive.
 /// - `dst` must point to the first sample of the block in its plane. The
 ///   neighbors that `have_left`, `have_top`, and `edge_flags` declare as
 ///   available must be readable up to the tile end.
@@ -47,7 +49,8 @@ use core::ffi::c_int;
 ///   edges that the returned predictor reads: `4 * th` samples before it and
 ///   `4 * tw` after it, and twice as many on the side that a directional
 ///   predictor extends. It may be uninitialized.
-/// - `angle` must be valid for reads and writes.
+/// - `angle` must be valid for reads and writes and must not overlap the plane
+///   or the output.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

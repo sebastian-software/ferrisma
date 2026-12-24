@@ -27,6 +27,7 @@
 
 // Mechanically translated from upstream/dav1d/src/recon_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+use crate::intra_neighbors::prefilter_row;
 extern "C" {
     fn memcpy(
         __dst: *mut core::ffi::c_void,
@@ -6596,17 +6597,14 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                             } else {
                                 EDGE_I444_LEFT_HAS_BOTTOM as core::ffi::c_int
                             })) as EdgeFlags;
-                        top_sb_edge = 0 as *const pixel;
-                        if (*t).by & (*f).sb_step - 1 as core::ffi::c_int == 0 {
-                            top_sb_edge = (*f)
-                                .ipred_edge[0 as core::ffi::c_int as usize];
-                            let sby: core::ffi::c_int = (*t).by >> (*f).sb_shift;
-                            top_sb_edge = top_sb_edge
-                                .offset(
-                                    ((*f).sb128w * 128 as core::ffi::c_int
-                                        * (sby - 1 as core::ffi::c_int)) as isize,
-                                );
-                        }
+                        top_sb_edge = prefilter_row(
+                            (*f).ipred_edge[0],
+                            (*t).by,
+                            0,
+                            (*f).sb_step,
+                            (*f).sb_shift,
+                            (*f).sb128w,
+                        );
                         m = dav1d_prepare_intra_edges_8bpc(
                             (*t).bx,
                             ((*t).bx > (*ts).tiling.col_start) as core::ffi::c_int,
@@ -6909,19 +6907,14 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                             == 0)
                         {
                             let mut angle_0: core::ffi::c_int = 0 as core::ffi::c_int;
-                            let mut top_sb_edge_0: *const pixel = 0 as *const pixel;
-                            if (*t).by & !ss_ver & (*f).sb_step - 1 as core::ffi::c_int
-                                == 0
-                            {
-                                top_sb_edge_0 = (*f)
-                                    .ipred_edge[(pl + 1 as core::ffi::c_int) as usize];
-                                let sby_0: core::ffi::c_int = (*t).by >> (*f).sb_shift;
-                                top_sb_edge_0 = top_sb_edge_0
-                                    .offset(
-                                        ((*f).sb128w * 128 as core::ffi::c_int
-                                            * (sby_0 - 1 as core::ffi::c_int)) as isize,
-                                    );
-                            }
+                            let top_sb_edge_0: *const pixel = prefilter_row(
+                                (*f).ipred_edge[(pl + 1) as usize],
+                                (*t).by,
+                                ss_ver,
+                                (*f).sb_step,
+                                (*f).sb_shift,
+                                (*f).sb128w,
+                            );
                             let xpos: core::ffi::c_int = (*t).bx >> ss_hor;
                             let ypos: core::ffi::c_int = (*t).by >> ss_ver;
                             let xstart: core::ffi::c_int = (*ts).tiling.col_start
@@ -7177,19 +7170,14 @@ pub unsafe extern "C" fn dav1d_recon_b_intra_8bpc(
                                     } else {
                                         EDGE_I444_LEFT_HAS_BOTTOM as core::ffi::c_int
                                     })) as EdgeFlags;
-                                top_sb_edge_1 = 0 as *const pixel;
-                                if (*t).by & !ss_ver & (*f).sb_step - 1 as core::ffi::c_int
-                                    == 0
-                                {
-                                    top_sb_edge_1 = (*f)
-                                        .ipred_edge[(1 as core::ffi::c_int + pl_0) as usize];
-                                    let sby_1: core::ffi::c_int = (*t).by >> (*f).sb_shift;
-                                    top_sb_edge_1 = top_sb_edge_1
-                                        .offset(
-                                            ((*f).sb128w * 128 as core::ffi::c_int
-                                                * (sby_1 - 1 as core::ffi::c_int)) as isize,
-                                        );
-                                }
+                                top_sb_edge_1 = prefilter_row(
+                                    (*f).ipred_edge[(pl_0 + 1) as usize],
+                                    (*t).by,
+                                    ss_ver,
+                                    (*f).sb_step,
+                                    (*f).sb_shift,
+                                    (*f).sb128w,
+                                );
                                 uv_mode = (if (*b).c2rust_unnamed.c2rust_unnamed.uv_mode
                                     as core::ffi::c_int == CFL_PRED as core::ffi::c_int
                                 {
@@ -7712,16 +7700,14 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_8bpc(
                 .interintra_8bpc)
                 .as_mut_ptr() as *mut pixel;
             let mut angle: core::ffi::c_int = 0 as core::ffi::c_int;
-            let mut top_sb_edge: *const pixel = 0 as *const pixel;
-            if (*t).by & (*f).sb_step - 1 as core::ffi::c_int == 0 {
-                top_sb_edge = (*f).ipred_edge[0 as core::ffi::c_int as usize];
-                let sby: core::ffi::c_int = (*t).by >> (*f).sb_shift;
-                top_sb_edge = top_sb_edge
-                    .offset(
-                        ((*f).sb128w * 128 as core::ffi::c_int
-                            * (sby - 1 as core::ffi::c_int)) as isize,
-                    );
-            }
+            let top_sb_edge: *const pixel = prefilter_row(
+                (*f).ipred_edge[0],
+                (*t).by,
+                0,
+                (*f).sb_step,
+                (*f).sb_shift,
+                (*f).sb128w,
+            );
             m = dav1d_prepare_intra_edges_8bpc(
                 (*t).bx,
                 ((*t).bx > (*ts).tiling.col_start) as core::ffi::c_int,
@@ -8258,17 +8244,14 @@ pub unsafe extern "C" fn dav1d_recon_b_inter_8bpc(
                             .cur
                             .data[(1 as core::ffi::c_int + pl_6) as usize] as *mut pixel)
                             .offset(uvdstoff as isize);
-                        let mut top_sb_edge_0: *const pixel = 0 as *const pixel;
-                        if (*t).by & (*f).sb_step - 1 as core::ffi::c_int == 0 {
-                            top_sb_edge_0 = (*f)
-                                .ipred_edge[(pl_6 + 1 as core::ffi::c_int) as usize];
-                            let sby_0: core::ffi::c_int = (*t).by >> (*f).sb_shift;
-                            top_sb_edge_0 = top_sb_edge_0
-                                .offset(
-                                    ((*f).sb128w * 128 as core::ffi::c_int
-                                        * (sby_0 - 1 as core::ffi::c_int)) as isize,
-                                );
-                        }
+                        let top_sb_edge_0: *const pixel = prefilter_row(
+                            (*f).ipred_edge[(pl_6 + 1) as usize],
+                            (*t).by,
+                            0,
+                            (*f).sb_step,
+                            (*f).sb_shift,
+                            (*f).sb128w,
+                        );
                         m_0 = dav1d_prepare_intra_edges_8bpc(
                             (*t).bx >> ss_hor,
                             ((*t).bx >> ss_hor > (*ts).tiling.col_start >> ss_hor)
