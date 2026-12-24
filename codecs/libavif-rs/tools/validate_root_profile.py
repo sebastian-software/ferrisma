@@ -231,19 +231,28 @@ def check_configuration(settings, variant, label, dependency_root=None):
     Each selected external engine must be the pinned task-local build, never an
     unrelated host package found earlier on the default search path.
     """
-    deps = (Path(dependency_root) if dependency_root is not None else ROOT).resolve() / 'build/deps'
+    root = (Path(dependency_root) if dependency_root is not None else ROOT).resolve()
+    deps = root / 'build/deps'
     selected_engines = root_variants.engines(variant)
     selected = root_variants.features(variant)
     for feature, setting in root_variants.CONTAINER_OPTIONS.items():
         if settings.get(setting) != ('ON' if feature in selected else 'OFF'):
             raise SystemExit(f'The {label} container configuration differs: {setting}')
-    if settings.get('AVIF_CODEC_AVM') != 'OFF':
-        raise SystemExit(f'The {label} enables AVM/AV2, a separate configuration')
+    for setting, value in root_variants.REQUIRED_OPTIONS.items():
+        if settings.get(setting) != value:
+            raise SystemExit(f'The {label} codec configuration differs: {setting} is not {value}')
     for engine, setting in root_variants.CMAKE_OPTIONS.items():
         if settings.get(setting) != ('SYSTEM' if engine in selected_engines else 'OFF'):
             raise SystemExit(f'The {label} engine configuration differs: {setting}')
     for engine, setting in [('rav1e', 'RAV1E_LIBRARY'), ('svt', 'SVT_LIBRARY')]:
         if engine in selected_engines and not Path(settings.get(setting, '/')).resolve().is_relative_to(deps):
+            raise SystemExit(f'The {label} did not link the pinned task-local {engine} build')
+    for engine, (archive, setting) in root_variants.IMPORTED_ENGINES.items():
+        # CMake searches the host, and then records what it found in `setting`,
+        # only if local-dependencies.cmake did not import the pinned archive.
+        if engine in selected_engines and (
+                Path(settings.get('LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT', '/')).resolve() != root
+                or not (deps / archive).is_file() or setting in settings):
             raise SystemExit(f'The {label} did not link the pinned task-local {engine} build')
     return selected_engines
 

@@ -48,6 +48,7 @@ jobs:
       run: |
         cargo xtask provenance --codec avif --tracked
         python3 tools/generate_licenses.py --check
+        python3 tests/ports/aom_dispatch_test.py
         python3 tools/review_aom_header_roles.py --check
     - name: Build both original profiles and all three original test consumers
       run: |

@@ -1,7 +1,8 @@
 # Arm specializations implemented by the hand-translated kernels in
 # crates/aom/src/simd (ADR 0056). The RTCD units dispatch exactly the listed
 # functions, and tools/audit_aom_header_roles.py checks that they do: to add a
-# kernel, list it here and assign it in its RTCD unit. The file began as an
+# kernel, list it here, assign it in its RTCD unit, and add the assignment to
+# the dispatch header that tools/check_aom_dispatch.py compares. The file began as an
 # overlay for the original cmake/rtcd.pl, which withdrew every other Neon
 # specialization. Every listed function must have a `<name>_neon` definition that
 # is bit-exact with `<name>_c` for the same arguments. The per-size

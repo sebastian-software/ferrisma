@@ -1,7 +1,8 @@
 # x86-64 specializations implemented by the hand-translated kernels in
 # crates/aom/src/simd (ADR 0056, ADR 0058). The RTCD units dispatch exactly the
 # listed functions, and tools/audit_aom_header_roles.py checks that they do: to
-# add a kernel, list it here and assign it in its RTCD unit. The file began as
+# add a kernel, list it here, assign it in its RTCD unit, and add the assignment
+# to the dispatch header that tools/check_aom_dispatch.py compares. The file began as
 # an overlay for the original cmake/rtcd.pl, which withdrew every other SSE2,
 # SSE3, SSSE3, SSE4.1 and AVX2 specialization. Every listed
 # `<name>_<extension>` must be bit-exact with `<name>_c` for the same

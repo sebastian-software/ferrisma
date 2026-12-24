@@ -276,6 +276,11 @@ class SanitizerReferenceGuards(unittest.TestCase):
         svt.parent.mkdir(parents=True)
         rav1e.touch()
         svt.touch()
+        imported = [deps / archive for archive, _ in root_variants.IMPORTED_ENGINES.values()]
+        for archive in imported:
+            archive.parent.mkdir(parents=True)
+            archive.touch()
+
         def check(cache, variant):
             settings = validator.parse_cmake_cache(cache)
             return validator.check_configuration(settings, variant, 'consumer', self.root)
@@ -283,7 +288,8 @@ class SanitizerReferenceGuards(unittest.TestCase):
         container_off = (
             'AVIF_ENABLE_EXPERIMENTAL_MINI:BOOL=OFF\n'
             'AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI:BOOL=OFF\n'
-            'AVIF_CODEC_AVM:STRING=OFF\n'
+            + ''.join(f'{option}:STRING={value}\n' for option, value in root_variants.REQUIRED_OPTIONS.items())
+            + f'LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT:UNINITIALIZED={self.root}\n'
         )
         valid = container_off + (
             'AVIF_CODEC_LIBGAV1:STRING=SYSTEM\n'
@@ -303,6 +309,17 @@ class SanitizerReferenceGuards(unittest.TestCase):
         system_rav1e.touch()
         with self.assertRaisesRegex(SystemExit, 'pinned task-local rav1e'):
             check(valid.replace(str(rav1e), str(system_rav1e)), 'libgav1-rav1e-svt-libyuv')
+        # A libgav1 or libyuv that CMake found on the host is rejected.
+        for setting in ['LIBGAV1_LIBRARY:FILEPATH=/usr/lib/libgav1.a', 'LIBYUV_LIBRARY:FILEPATH=/usr/lib/libyuv.a']:
+            with self.assertRaisesRegex(SystemExit, 'pinned task-local lib'):
+                check(valid + setting + '\n', 'libgav1-rav1e-svt-libyuv')
+        with self.assertRaisesRegex(SystemExit, 'pinned task-local libgav1'):
+            check(valid.replace(f'ROOT:UNINITIALIZED={self.root}', 'ROOT:UNINITIALIZED=/other'), 'libgav1-rav1e-svt-libyuv')
+        for archive in imported:
+            archive.unlink()
+            with self.assertRaisesRegex(SystemExit, f'pinned task-local {archive.stem}'):
+                check(valid, 'libgav1-rav1e-svt-libyuv')
+            archive.touch()
         # Disabled engine when requested is rejected.
         with self.assertRaisesRegex(SystemExit, 'AVIF_CODEC_SVT'):
             check(valid.replace('AVIF_CODEC_SVT:STRING=SYSTEM', 'AVIF_CODEC_SVT:STRING=OFF'),
@@ -325,6 +342,8 @@ class SanitizerReferenceGuards(unittest.TestCase):
             (mini, 'default', 'EXPERIMENTAL_MINI'),
             (container, 'extended-pixi', 'EXPERIMENTAL_EXTENDED_PIXI'),
             (container.replace('AVM:STRING=OFF', 'AVM:STRING=SYSTEM'), 'default', 'AVM'),
+            *((container.replace(f'{option}:STRING={value}\n', f'{option}:STRING=OTHER\n'), 'default', option)
+              for option, value in root_variants.REQUIRED_OPTIONS.items()),
         ]:
             with self.assertRaisesRegex(SystemExit, setting):
                 check(cache, variant)
@@ -589,7 +608,8 @@ class DebugReferenceGuards(unittest.TestCase):
             f'CMAKE_C_FLAGS_DEBUG:STRING=-g\n'
             f'CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG\n'
             + ''.join(f'{option}:BOOL=OFF\n' for option in [
-                *root_variants.CONTAINER_OPTIONS.values(), *root_variants.CMAKE_OPTIONS.values(), 'AVIF_CODEC_AVM'])
+                *root_variants.CONTAINER_OPTIONS.values(), *root_variants.CMAKE_OPTIONS.values()])
+            + ''.join(f'{option}:STRING={value}\n' for option, value in root_variants.REQUIRED_OPTIONS.items())
         )
         sources = [str(REPOSITORY / source) for source in root_variants.sources('default')]
         entries = []

@@ -185,6 +185,10 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
         export = '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
         for broken in (commented, f'/*\n{source}*/\n', f'/* /* */\n{source}*/\n',
                        source.replace(export, '#[cfg(test)]\n' + export),
+                       source.replace(export, '#[cfg(test)]\n\n' + export),
+                       source.replace(export, '#[cfg(test)]\n// A comment.\n\n' + export),
+                       source.replace(export, '#[cfg(test)] // A comment.\n' + export),
+                       source.replace(export, '#[cfg(any(\n    test,\n))]\n' + export),
                        source.replace(export, export + '#[cfg(test)]\n'),
                        source.replace('pub extern', '#[cfg(test)]\npub extern'),
                        '#![cfg(test)]\n' + source, source.replace(', no_mangle)', ', inline)'),

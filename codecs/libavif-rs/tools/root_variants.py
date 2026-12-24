@@ -16,6 +16,12 @@ ADAPTERS = {name: f'upstream/libavif/src/codec_{name}.c' for name in ['libgav1',
 CONTAINER_OPTIONS = {'mini': 'AVIF_ENABLE_EXPERIMENTAL_MINI', 'extended-pixi': 'AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI'}
 CMAKE_OPTIONS = {'libgav1': 'AVIF_CODEC_LIBGAV1', 'rav1e': 'AVIF_CODEC_RAV1E', 'svt': 'AVIF_CODEC_SVT',
                  'libyuv': 'AVIF_LIBYUV'}
+# Set by tools/build.py for every configuration.
+REQUIRED_OPTIONS = {'AVIF_CODEC_AOM': 'SYSTEM', 'AVIF_CODEC_AOM_DECODE': 'ON', 'AVIF_CODEC_AOM_ENCODE': 'ON',
+                    'AVIF_CODEC_DAV1D': 'SYSTEM', 'AVIF_LIBSHARPYUV': 'SYSTEM', 'AVIF_CODEC_AVM': 'OFF'}
+# Engines that tools/local-dependencies.cmake imports from the pinned task-local build.
+IMPORTED_ENGINES = {'libgav1': ('libgav1-build/libgav1.a', 'LIBGAV1_LIBRARY'),
+                    'libyuv': ('libyuv-build/libyuv.a', 'LIBYUV_LIBRARY')}
 BUNDLED_SCALER = '/third_party/libyuv/'
 # Configurations admitted to the production package on GNU Linux x86-64 after
 # final consumer checks with the real package in Release and Debug (ADR 0054).
