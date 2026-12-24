@@ -18,7 +18,7 @@
 //! kernels (ADR 0056).
 use std::time::Instant;
 
-use avif::{avif as image_api, rawdata, reformat, write};
+use avif::{avif as image_api, rawdata, reformat, types, write};
 
 const AVIF_RESULT_OK: u32 = 0;
 const AVIF_PIXEL_FORMAT_YUV444: u32 = 1;
@@ -60,7 +60,9 @@ fn parse() -> Options {
         let (key, value) = argument.split_once('=').unwrap_or((&argument, ""));
         match key {
             "--quality" => options.quality = value.parse().expect("quality"),
-            "--alpha-quality" => options.alpha_quality = Some(value.parse().expect("alpha quality")),
+            "--alpha-quality" => {
+                options.alpha_quality = Some(value.parse().expect("alpha quality"))
+            }
             "--speed" => options.speed = value.parse().expect("speed"),
             "--threads" => options.threads = value.parse().expect("threads"),
             "--depth" => options.depth = value.parse().expect("depth"),
@@ -72,7 +74,11 @@ fn parse() -> Options {
             _ => positional.push(argument),
         }
     }
-    assert_eq!(positional.len(), 2, "usage: encode_still input.bmp output.avif [options]");
+    assert_eq!(
+        positional.len(),
+        2,
+        "usage: encode_still input.bmp output.avif [options]"
+    );
     options.output = positional.pop().unwrap();
     options.input = positional.pop().unwrap();
     if options.threads == 0 {
@@ -91,19 +97,29 @@ fn read_bmp(path: &str, alpha: bool) -> (u32, u32, Vec<u8>) {
     let width = word(18) as i32;
     let height = word(22) as i32;
     let bits = u16::from_le_bytes([data[28], data[29]]);
-    assert!(bits == 24 || bits == 32, "BMP input must have 24 or 32 bits per pixel");
+    assert!(
+        bits == 24 || bits == 32,
+        "BMP input must have 24 or 32 bits per pixel"
+    );
     // Uncompressed (BI_RGB, B G R [X]) or 32-bit BI_BITFIELDS with byte masks.
     let channel = |mask: u32| mask.trailing_zeros() as usize / 8;
     let order = match word(30) {
         0 => [2, 1, 0, 3],
         3 if bits == 32 => {
             let alpha = if word(14) >= 56 { word(66) } else { 0 };
-            [channel(word(54)), channel(word(58)), channel(word(62)), channel(alpha)]
+            [
+                channel(word(54)),
+                channel(word(58)),
+                channel(word(62)),
+                channel(alpha),
+            ]
         }
         _ => panic!("compressed BMP input is not supported"),
     };
-    assert!(!alpha || (bits == 32 && word(30) == 3 && word(14) >= 56 && word(66) != 0),
-            "--alpha requires a 32-bit BMP with an alpha mask");
+    assert!(
+        !alpha || (bits == 32 && word(30) == 3 && word(14) >= 56 && word(66) != 0),
+        "--alpha requires a 32-bit BMP with an alpha mask"
+    );
     let channels = if alpha { 4 } else { 3 };
     let (width, top_down) = (width as u32, height < 0);
     let height = height.unsigned_abs();
@@ -124,7 +140,11 @@ fn read_bmp(path: &str, alpha: bool) -> (u32, u32, Vec<u8>) {
 fn main() {
     let options = parse();
     let (width, height, mut rgb) = read_bmp(&options.input, options.alpha);
-    let format = if options.yuv444 { AVIF_PIXEL_FORMAT_YUV444 } else { AVIF_PIXEL_FORMAT_YUV420 };
+    let format = if options.yuv444 {
+        AVIF_PIXEL_FORMAT_YUV444
+    } else {
+        AVIF_PIXEL_FORMAT_YUV420
+    };
     let mut last = Vec::new();
     for _ in 0..options.repeat {
         // SAFETY: the libavif C ABI is used as documented in `avif.h`; every
@@ -137,14 +157,18 @@ fn main() {
             (*image).transferCharacteristics = 13;
             (*image).matrixCoefficients = 6;
             (*image).yuvRange = AVIF_RANGE_FULL;
-            let mut rgb_image: reformat::avifRGBImage = std::mem::zeroed();
-            image_api::avifRGBImageSetDefaults((&raw mut rgb_image).cast(), image.cast());
-            rgb_image.format = if options.alpha { AVIF_RGB_FORMAT_RGBA } else { AVIF_RGB_FORMAT_RGB };
+            let mut rgb_image: types::avifRGBImage = std::mem::zeroed();
+            image_api::avifRGBImageSetDefaults(&raw mut rgb_image, image);
+            rgb_image.format = if options.alpha {
+                AVIF_RGB_FORMAT_RGBA
+            } else {
+                AVIF_RGB_FORMAT_RGB
+            };
             rgb_image.depth = 8;
             rgb_image.alphaPremultiplied = 0;
             rgb_image.pixels = rgb.as_mut_ptr();
             rgb_image.rowBytes = width * if options.alpha { 4 } else { 3 };
-            let result = reformat::avifImageRGBToYUV(image.cast(), &raw const rgb_image);
+            let result = reformat::avifImageRGBToYUV(image, &raw const rgb_image);
             assert_eq!(result, AVIF_RESULT_OK, "avifImageRGBToYUV");
 
             let encoder = write::avifEncoderCreate();
@@ -154,14 +178,14 @@ fn main() {
             (*encoder).speed = options.speed;
             (*encoder).maxThreads = options.threads;
             (*encoder).autoTiling = i32::from(options.threads != 1);
-            let mut output: write::avifRWData = std::mem::zeroed();
+            let mut output: types::avifRWData = std::mem::zeroed();
             let start = Instant::now();
-            let result = write::avifEncoderWrite(encoder, image.cast(), &raw mut output);
+            let result = write::avifEncoderWrite(encoder, image, &raw mut output);
             let elapsed = start.elapsed();
             assert_eq!(result, AVIF_RESULT_OK, "avifEncoderWrite");
             println!("encode_us={} bytes={}", elapsed.as_micros(), output.size);
             last = std::slice::from_raw_parts(output.data, output.size).to_vec();
-            rawdata::avifRWDataFree((&raw mut output).cast());
+            rawdata::avifRWDataFree(&raw mut output);
             write::avifEncoderDestroy(encoder);
             image_api::avifImageDestroy(image);
         }
@@ -186,7 +210,11 @@ fn rtcd_selection() -> &'static str {
     // SAFETY: setup_rtcd_internal() assigned the pointer during encoder
     // initialization, which happened-before this read on this thread.
     let selected = unsafe { av1_highbd_quantize_fp };
-    if selected == av1_highbd_quantize_fp_neon as *const () as usize { "simd(neon)" } else { "c" }
+    if selected == av1_highbd_quantize_fp_neon as *const () as usize {
+        "simd(neon)"
+    } else {
+        "c"
+    }
 }
 
 /// On x86-64 GNU Linux (ADR 0058), `av1_block_error` has only an AVX2 kernel
@@ -201,14 +229,19 @@ fn rtcd_selection() -> &'static str {
         // dispatch); only their address values are read.
         #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_block_error")]
         static av1_block_error: usize;
-        #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_filter_intra_predictor")]
+        #[cfg_attr(
+            not(feature = "c-abi"),
+            link_name = "ferrisma_av1_filter_intra_predictor"
+        )]
         static av1_filter_intra_predictor: usize;
     }
     // SAFETY: setup_rtcd_internal() assigned the pointers during encoder
     // initialization, which happened-before these reads on this thread.
     let (avx2, sse4) = unsafe {
-        (av1_block_error == av1_block_error_avx2 as *const () as usize,
-         av1_filter_intra_predictor == av1_filter_intra_predictor_sse4_1 as *const () as usize)
+        (
+            av1_block_error == av1_block_error_avx2 as *const () as usize,
+            av1_filter_intra_predictor == av1_filter_intra_predictor_sse4_1 as *const () as usize,
+        )
     };
     match (avx2, sse4) {
         (true, true) => "simd(avx2)",

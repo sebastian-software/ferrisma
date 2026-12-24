@@ -24,12 +24,8 @@ pub unsafe extern "C" fn CopyPlane(
     mut height: i32,
 ) {
     let mut y: i32 = 0;
-    let mut CopyRow: Option<
-        unsafe extern "C" fn(*const u8, *mut u8, i32) -> (),
-    > = Some(
-        CopyRow_C
-            as unsafe extern "C" fn(*const u8, *mut u8, i32) -> (),
-    );
+    let mut CopyRow: Option<unsafe extern "C" fn(*const u8, *mut u8, i32) -> ()> =
+        Some(CopyRow_C as unsafe extern "C" fn(*const u8, *mut u8, i32) -> ());
     if width <= 0 as i32 || height == 0 as i32 {
         return;
     }

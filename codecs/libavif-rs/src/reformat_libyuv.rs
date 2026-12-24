@@ -7,7 +7,10 @@
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageRGBToYUVLibYUV")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageRGBToYUVLibYUV"
+)]
 pub unsafe extern "C" fn avifImageRGBToYUVLibYUV(
     mut image: *mut avifImage,
     mut rgb: *const avifRGBImage,
@@ -15,7 +18,10 @@ pub unsafe extern "C" fn avifImageRGBToYUVLibYUV(
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageYUVToRGBLibYUV")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageYUVToRGBLibYUV"
+)]
 pub unsafe extern "C" fn avifImageYUVToRGBLibYUV(
     mut image: *const avifImage,
     mut rgb: *mut avifRGBImage,
@@ -26,24 +32,31 @@ pub unsafe extern "C" fn avifImageYUVToRGBLibYUV(
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImagePremultiplyAlphaLibYUV")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRGBImagePremultiplyAlphaLibYUV"
+)]
 pub unsafe extern "C" fn avifRGBImagePremultiplyAlphaLibYUV(
     mut rgb: *mut avifRGBImage,
 ) -> avifResult {
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImageUnpremultiplyAlphaLibYUV")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRGBImageUnpremultiplyAlphaLibYUV"
+)]
 pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlphaLibYUV(
     mut rgb: *mut avifRGBImage,
 ) -> avifResult {
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImageToF16LibYUV")]
-pub unsafe extern "C" fn avifRGBImageToF16LibYUV(
-    mut rgb: *mut avifRGBImage,
-) -> avifResult {
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRGBImageToF16LibYUV"
+)]
+pub unsafe extern "C" fn avifRGBImageToF16LibYUV(mut rgb: *mut avifRGBImage) -> avifResult {
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

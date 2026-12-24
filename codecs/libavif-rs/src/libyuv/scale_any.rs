@@ -11,28 +11,28 @@
 // Ported from upstream/libavif/third_party/libyuv/source/scale_any.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::libyuv::scale_common::{ScaleRowUp2_Bilinear_16_C, ScaleRowUp2_Bilinear_C, ScaleRowUp2_Linear_16_C, ScaleRowUp2_Linear_C};
+use crate::libyuv::scale_common::{
+    ScaleRowUp2_Bilinear_16_C, ScaleRowUp2_Bilinear_C, ScaleRowUp2_Linear_16_C,
+    ScaleRowUp2_Linear_C,
+};
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Linear_Any_C")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_ScaleRowUp2_Linear_Any_C"
+)]
 pub unsafe extern "C" fn ScaleRowUp2_Linear_Any_C(
     mut src_ptr: *const u8,
     mut dst_ptr: *mut u8,
     mut dst_width: i32,
 ) {
-    let mut work_width: i32 = dst_width - 1 as i32
-        & !(1 as i32);
+    let mut work_width: i32 = dst_width - 1 as i32 & !(1 as i32);
     let mut r: i32 = work_width & 0 as i32;
     let mut n: i32 = work_width & !(0 as i32);
-    *dst_ptr.offset(0 as i32 as isize) = *src_ptr
-        .offset(0 as i32 as isize);
+    *dst_ptr.offset(0 as i32 as isize) = *src_ptr.offset(0 as i32 as isize);
     if work_width > 0 as i32 {
         if n != 0 as i32 {
-            ScaleRowUp2_Linear_C(
-                src_ptr,
-                dst_ptr.offset(1 as i32 as isize),
-                n,
-            );
+            ScaleRowUp2_Linear_C(src_ptr, dst_ptr.offset(1 as i32 as isize), n);
         }
         ScaleRowUp2_Linear_C(
             src_ptr.offset((n / 2 as i32) as isize),
@@ -40,29 +40,26 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_Any_C(
             r,
         );
     }
-    *dst_ptr.offset((dst_width - 1 as i32) as isize) = *src_ptr
-        .offset(((dst_width - 1 as i32) / 2 as i32) as isize);
+    *dst_ptr.offset((dst_width - 1 as i32) as isize) =
+        *src_ptr.offset(((dst_width - 1 as i32) / 2 as i32) as isize);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Linear_16_Any_C")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_ScaleRowUp2_Linear_16_Any_C"
+)]
 pub unsafe extern "C" fn ScaleRowUp2_Linear_16_Any_C(
     mut src_ptr: *const u16,
     mut dst_ptr: *mut u16,
     mut dst_width: i32,
 ) {
-    let mut work_width: i32 = dst_width - 1 as i32
-        & !(1 as i32);
+    let mut work_width: i32 = dst_width - 1 as i32 & !(1 as i32);
     let mut r: i32 = work_width & 0 as i32;
     let mut n: i32 = work_width & !(0 as i32);
-    *dst_ptr.offset(0 as i32 as isize) = *src_ptr
-        .offset(0 as i32 as isize);
+    *dst_ptr.offset(0 as i32 as isize) = *src_ptr.offset(0 as i32 as isize);
     if work_width > 0 as i32 {
         if n != 0 as i32 {
-            ScaleRowUp2_Linear_16_C(
-                src_ptr,
-                dst_ptr.offset(1 as i32 as isize),
-                n,
-            );
+            ScaleRowUp2_Linear_16_C(src_ptr, dst_ptr.offset(1 as i32 as isize), n);
         }
         ScaleRowUp2_Linear_16_C(
             src_ptr.offset((n / 2 as i32) as isize),
@@ -70,11 +67,14 @@ pub unsafe extern "C" fn ScaleRowUp2_Linear_16_Any_C(
             r,
         );
     }
-    *dst_ptr.offset((dst_width - 1 as i32) as isize) = *src_ptr
-        .offset(((dst_width - 1 as i32) / 2 as i32) as isize);
+    *dst_ptr.offset((dst_width - 1 as i32) as isize) =
+        *src_ptr.offset(((dst_width - 1 as i32) / 2 as i32) as isize);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Bilinear_Any_C")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_ScaleRowUp2_Bilinear_Any_C"
+)]
 pub unsafe extern "C" fn ScaleRowUp2_Bilinear_Any_C(
     mut src_ptr: *const u8,
     mut src_stride: isize,
@@ -82,23 +82,21 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_Any_C(
     mut dst_stride: isize,
     mut dst_width: i32,
 ) {
-    let mut work_width: i32 = dst_width - 1 as i32
-        & !(1 as i32);
+    let mut work_width: i32 = dst_width - 1 as i32 & !(1 as i32);
     let mut r: i32 = work_width & 0 as i32;
     let mut n: i32 = work_width & !(0 as i32);
     let mut sa: *const u8 = src_ptr;
     let mut sb: *const u8 = src_ptr.offset(src_stride as isize);
     let mut da: *mut u8 = dst_ptr;
     let mut db: *mut u8 = dst_ptr.offset(dst_stride as isize);
-    *da.offset(0 as i32 as isize) = (3 as i32
-        * *sa.offset(0 as i32 as isize) as i32
+    *da.offset(0 as i32 as isize) = (3 as i32 * *sa.offset(0 as i32 as isize) as i32
         + *sb.offset(0 as i32 as isize) as i32
-        + 2 as i32 >> 2 as i32) as u8;
-    *db.offset(0 as i32 as isize) = (*sa
-        .offset(0 as i32 as isize) as i32
-        + 3 as i32
-            * *sb.offset(0 as i32 as isize) as i32
-        + 2 as i32 >> 2 as i32) as u8;
+        + 2 as i32
+        >> 2 as i32) as u8;
+    *db.offset(0 as i32 as isize) = (*sa.offset(0 as i32 as isize) as i32
+        + 3 as i32 * *sb.offset(0 as i32 as isize) as i32
+        + 2 as i32
+        >> 2 as i32) as u8;
     if work_width > 0 as i32 {
         if n != 0 as i32 {
             ScaleRowUp2_Bilinear_C(
@@ -118,28 +116,21 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_Any_C(
         );
     }
     *da.offset((dst_width - 1 as i32) as isize) = (3 as i32
-        * *sa
-            .offset(
-                ((dst_width - 1 as i32) / 2 as i32) as isize,
-            ) as i32
-        + *sb
-            .offset(
-                ((dst_width - 1 as i32) / 2 as i32) as isize,
-            ) as i32 + 2 as i32 >> 2 as i32)
-        as u8;
-    *db.offset((dst_width - 1 as i32) as isize) = (*sa
-        .offset(((dst_width - 1 as i32) / 2 as i32) as isize)
-        as i32
-        + 3 as i32
-            * *sb
-                .offset(
-                    ((dst_width - 1 as i32) / 2 as i32)
-                        as isize,
-                ) as i32 + 2 as i32 >> 2 as i32)
-        as u8;
+        * *sa.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+        + *sb.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+        + 2 as i32
+        >> 2 as i32) as u8;
+    *db.offset((dst_width - 1 as i32) as isize) =
+        (*sa.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+            + 3 as i32 * *sb.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+            + 2 as i32
+            >> 2 as i32) as u8;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Bilinear_16_Any_C")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_ScaleRowUp2_Bilinear_16_Any_C"
+)]
 pub unsafe extern "C" fn ScaleRowUp2_Bilinear_16_Any_C(
     mut src_ptr: *const u16,
     mut src_stride: isize,
@@ -147,23 +138,21 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_16_Any_C(
     mut dst_stride: isize,
     mut dst_width: i32,
 ) {
-    let mut work_width: i32 = dst_width - 1 as i32
-        & !(1 as i32);
+    let mut work_width: i32 = dst_width - 1 as i32 & !(1 as i32);
     let mut r: i32 = work_width & 0 as i32;
     let mut n: i32 = work_width & !(0 as i32);
     let mut sa: *const u16 = src_ptr;
     let mut sb: *const u16 = src_ptr.offset(src_stride as isize);
     let mut da: *mut u16 = dst_ptr;
     let mut db: *mut u16 = dst_ptr.offset(dst_stride as isize);
-    *da.offset(0 as i32 as isize) = (3 as i32
-        * *sa.offset(0 as i32 as isize) as i32
+    *da.offset(0 as i32 as isize) = (3 as i32 * *sa.offset(0 as i32 as isize) as i32
         + *sb.offset(0 as i32 as isize) as i32
-        + 2 as i32 >> 2 as i32) as u16;
-    *db.offset(0 as i32 as isize) = (*sa
-        .offset(0 as i32 as isize) as i32
-        + 3 as i32
-            * *sb.offset(0 as i32 as isize) as i32
-        + 2 as i32 >> 2 as i32) as u16;
+        + 2 as i32
+        >> 2 as i32) as u16;
+    *db.offset(0 as i32 as isize) = (*sa.offset(0 as i32 as isize) as i32
+        + 3 as i32 * *sb.offset(0 as i32 as isize) as i32
+        + 2 as i32
+        >> 2 as i32) as u16;
     if work_width > 0 as i32 {
         if n != 0 as i32 {
             ScaleRowUp2_Bilinear_16_C(
@@ -183,23 +172,13 @@ pub unsafe extern "C" fn ScaleRowUp2_Bilinear_16_Any_C(
         );
     }
     *da.offset((dst_width - 1 as i32) as isize) = (3 as i32
-        * *sa
-            .offset(
-                ((dst_width - 1 as i32) / 2 as i32) as isize,
-            ) as i32
-        + *sb
-            .offset(
-                ((dst_width - 1 as i32) / 2 as i32) as isize,
-            ) as i32 + 2 as i32 >> 2 as i32)
-        as u16;
-    *db.offset((dst_width - 1 as i32) as isize) = (*sa
-        .offset(((dst_width - 1 as i32) / 2 as i32) as isize)
-        as i32
-        + 3 as i32
-            * *sb
-                .offset(
-                    ((dst_width - 1 as i32) / 2 as i32)
-                        as isize,
-                ) as i32 + 2 as i32 >> 2 as i32)
-        as u16;
+        * *sa.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+        + *sb.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+        + 2 as i32
+        >> 2 as i32) as u16;
+    *db.offset((dst_width - 1 as i32) as isize) =
+        (*sa.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+            + 3 as i32 * *sb.offset(((dst_width - 1 as i32) / 2 as i32) as isize) as i32
+            + 2 as i32
+            >> 2 as i32) as u16;
 }

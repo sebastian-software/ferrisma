@@ -56,11 +56,7 @@ unsafe extern "C" fn avifBitsReadPos(mut bits: *const avifBits) -> u32 {
         .wrapping_mul(8 as u32)
         .wrapping_sub((*bits).bitsLeft);
 }
-unsafe extern "C" fn avifBitsInit(
-    bits: *mut avifBits,
-    data: *const u8,
-    size: usize,
-) {
+unsafe extern "C" fn avifBitsInit(bits: *mut avifBits, data: *const u8, size: usize) {
     (*bits).start = data;
     (*bits).ptr = (*bits).start;
     (*bits).end = &*((*bits).start).offset(size as isize) as *const u8;
@@ -149,11 +145,8 @@ unsafe extern "C" fn parseSequenceHeaderLevelIdxAndTier(
     mut header: *mut avifSequenceHeader,
 ) -> avifBool {
     let mut still_picture: u32 = avifBitsRead(bits, 1 as u32);
-    (*header).reduced_still_picture_header = avifBitsRead(bits, 1 as u32)
-        as u8;
-    if (*header).reduced_still_picture_header as i32 != 0
-        && still_picture == 0
-    {
+    (*header).reduced_still_picture_header = avifBitsRead(bits, 1 as u32) as u8;
+    if (*header).reduced_still_picture_header as i32 != 0 && still_picture == 0 {
         return AVIF_FALSE;
     }
     if (*header).reduced_still_picture_header != 0 {
@@ -175,18 +168,13 @@ unsafe extern "C" fn parseSequenceHeaderLevelIdxAndTier(
             }
             decoder_model_info_present_flag = avifBitsRead(bits, 1 as u32);
             if decoder_model_info_present_flag != 0 {
-                buffer_delay_length = (avifBitsRead(bits, 5 as u32))
-                    .wrapping_add(1 as u32);
+                buffer_delay_length = (avifBitsRead(bits, 5 as u32)).wrapping_add(1 as u32);
                 avifBitsRead(bits, 32 as u32);
                 avifBitsRead(bits, 10 as u32);
             }
         }
-        let mut initial_display_delay_present_flag: u32 = avifBitsRead(
-            bits,
-            1 as u32,
-        );
-        let mut operating_points_cnt: u32 = (avifBitsRead(bits, 5 as u32))
-            .wrapping_add(1 as u32);
+        let mut initial_display_delay_present_flag: u32 = avifBitsRead(bits, 1 as u32);
+        let mut operating_points_cnt: u32 = (avifBitsRead(bits, 5 as u32)).wrapping_add(1 as u32);
         let mut i: u32 = 0 as u32;
         while i < operating_points_cnt {
             avifBitsRead(bits, 12 as u32);
@@ -202,10 +190,7 @@ unsafe extern "C" fn parseSequenceHeaderLevelIdxAndTier(
                 }
             }
             if decoder_model_info_present_flag != 0 {
-                let mut decoder_model_present_for_this_op: u32 = avifBitsRead(
-                    bits,
-                    1 as u32,
-                );
+                let mut decoder_model_present_for_this_op: u32 = avifBitsRead(bits, 1 as u32);
                 if decoder_model_present_for_this_op != 0 {
                     avifBitsRead(bits, buffer_delay_length);
                     avifBitsRead(bits, buffer_delay_length);
@@ -213,10 +198,8 @@ unsafe extern "C" fn parseSequenceHeaderLevelIdxAndTier(
                 }
             }
             if initial_display_delay_present_flag != 0 {
-                let mut initial_display_delay_present_for_this_op: u32 = avifBitsRead(
-                    bits,
-                    1 as u32,
-                );
+                let mut initial_display_delay_present_for_this_op: u32 =
+                    avifBitsRead(bits, 1 as u32);
                 if initial_display_delay_present_for_this_op != 0 {
                     avifBitsRead(bits, 4 as u32);
                 }
@@ -230,14 +213,10 @@ unsafe extern "C" fn parseSequenceHeaderFrameMaxDimensions(
     mut bits: *mut avifBits,
     mut header: *mut avifSequenceHeader,
 ) -> avifBool {
-    let mut frame_width_bits: u32 = (avifBitsRead(bits, 4 as u32))
-        .wrapping_add(1 as u32);
-    let mut frame_height_bits: u32 = (avifBitsRead(bits, 4 as u32))
-        .wrapping_add(1 as u32);
-    (*header).maxWidth = (avifBitsRead(bits, frame_width_bits))
-        .wrapping_add(1 as u32);
-    (*header).maxHeight = (avifBitsRead(bits, frame_height_bits))
-        .wrapping_add(1 as u32);
+    let mut frame_width_bits: u32 = (avifBitsRead(bits, 4 as u32)).wrapping_add(1 as u32);
+    let mut frame_height_bits: u32 = (avifBitsRead(bits, 4 as u32)).wrapping_add(1 as u32);
+    (*header).maxWidth = (avifBitsRead(bits, frame_width_bits)).wrapping_add(1 as u32);
+    (*header).maxHeight = (avifBitsRead(bits, frame_height_bits)).wrapping_add(1 as u32);
     let mut frame_id_numbers_present_flag: u32 = 0 as u32;
     if (*header).reduced_still_picture_header == 0 {
         frame_id_numbers_present_flag = avifBitsRead(bits, 1 as u32);
@@ -259,10 +238,7 @@ unsafe extern "C" fn parseSequenceHeaderEnabledFeatures(
             avifBitsRead(bits, 2 as u32);
         }
         let mut seq_force_screen_content_tools: u32 = 0 as u32;
-        let mut seq_choose_screen_content_tools: u32 = avifBitsRead(
-            bits,
-            1 as u32,
-        );
+        let mut seq_choose_screen_content_tools: u32 = avifBitsRead(bits, 1 as u32);
         if seq_choose_screen_content_tools != 0 {
             seq_force_screen_content_tools = 2 as u32;
         } else {
@@ -289,9 +265,7 @@ unsafe extern "C" fn parseAV1SequenceHeaderColorConfig(
     (*header).av1C.chromaSamplePosition = (*header).chromaSamplePosition as u8;
     let mut high_bitdepth: u32 = avifBitsRead(bits, 1 as u32);
     (*header).av1C.highBitdepth = high_bitdepth as u8;
-    if (*header).av1C.seqProfile as i32 == 2 as i32
-        && high_bitdepth != 0
-    {
+    if (*header).av1C.seqProfile as i32 == 2 as i32 && high_bitdepth != 0 {
         let mut twelve_bit: u32 = avifBitsRead(bits, 1 as u32);
         (*header).bitDepth = (if twelve_bit != 0 {
             12 as i32
@@ -314,19 +288,16 @@ unsafe extern "C" fn parseAV1SequenceHeaderColorConfig(
     (*header).av1C.monochrome = mono_chrome as u8;
     let mut color_description_present_flag: u32 = avifBitsRead(bits, 1 as u32);
     if color_description_present_flag != 0 {
-        (*header).colorPrimaries = avifBitsRead(bits, 8 as u32)
-            as avifColorPrimaries;
-        (*header).transferCharacteristics = avifBitsRead(bits, 8 as u32)
-            as avifTransferCharacteristics;
-        (*header).matrixCoefficients = avifBitsRead(bits, 8 as u32)
-            as avifMatrixCoefficients;
+        (*header).colorPrimaries = avifBitsRead(bits, 8 as u32) as avifColorPrimaries;
+        (*header).transferCharacteristics =
+            avifBitsRead(bits, 8 as u32) as avifTransferCharacteristics;
+        (*header).matrixCoefficients = avifBitsRead(bits, 8 as u32) as avifMatrixCoefficients;
     } else {
-        (*header).colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32
-            as avifColorPrimaries;
-        (*header).transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED
-            as i32 as avifTransferCharacteristics;
-        (*header).matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED
-            as i32 as avifMatrixCoefficients;
+        (*header).colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32 as avifColorPrimaries;
+        (*header).transferCharacteristics =
+            AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32 as avifTransferCharacteristics;
+        (*header).matrixCoefficients =
+            AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED as i32 as avifMatrixCoefficients;
     }
     if mono_chrome != 0 {
         (*header).range = (if avifBitsRead(bits, 1 as u32) != 0 {
@@ -337,12 +308,9 @@ unsafe extern "C" fn parseAV1SequenceHeaderColorConfig(
         (*header).av1C.chromaSubsamplingX = 1 as u8;
         (*header).av1C.chromaSubsamplingY = 1 as u8;
         (*header).yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
-    } else if (*header).colorPrimaries as i32
-        == AVIF_COLOR_PRIMARIES_BT709 as i32
-        && (*header).transferCharacteristics as i32
-            == AVIF_TRANSFER_CHARACTERISTICS_SRGB as i32
-        && (*header).matrixCoefficients as i32
-            == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
+    } else if (*header).colorPrimaries as i32 == AVIF_COLOR_PRIMARIES_BT709 as i32
+        && (*header).transferCharacteristics as i32 == AVIF_TRANSFER_CHARACTERISTICS_SRGB as i32
+        && (*header).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
     {
         (*header).range = AVIF_RANGE_FULL;
         (*header).av1C.chromaSubsamplingX = 0 as u8;
@@ -390,10 +358,9 @@ unsafe extern "C" fn parseAV1SequenceHeaderColorConfig(
             _ => return AVIF_FALSE,
         }
         if subsampling_x != 0 && subsampling_y != 0 {
-            (*header).chromaSamplePosition = avifBitsRead(bits, 2 as u32)
-                as avifChromaSamplePosition;
-            (*header).av1C.chromaSamplePosition = (*header).chromaSamplePosition
-                as u8;
+            (*header).chromaSamplePosition =
+                avifBitsRead(bits, 2 as u32) as avifChromaSamplePosition;
+            (*header).av1C.chromaSamplePosition = (*header).chromaSamplePosition as u8;
         }
         (*header).av1C.chromaSubsamplingX = subsampling_x as u8;
         (*header).av1C.chromaSubsamplingY = subsampling_y as u8;
@@ -443,16 +410,13 @@ unsafe extern "C" fn av1SequenceHeaderParse(
             end: 0 as *const u8,
         };
         avifBitsInit(&mut bits, obus.data, obus.size);
-        let obu_forbidden_bit: u32 = avifBitsRead(&mut bits, 1 as u32)
-            as u32;
+        let obu_forbidden_bit: u32 = avifBitsRead(&mut bits, 1 as u32) as u32;
         if obu_forbidden_bit != 0 as u32 {
             return AVIF_FALSE;
         }
         let obu_type: u32 = avifBitsRead(&mut bits, 4 as u32) as u32;
-        let obu_extension_flag: u32 = avifBitsRead(&mut bits, 1 as u32)
-            as u32;
-        let obu_has_size_field: u32 = avifBitsRead(&mut bits, 1 as u32)
-            as u32;
+        let obu_extension_flag: u32 = avifBitsRead(&mut bits, 1 as u32) as u32;
+        let obu_has_size_field: u32 = avifBitsRead(&mut bits, 1 as u32) as u32;
         avifBitsRead(&mut bits, 1 as u32);
         if obu_extension_flag != 0 {
             avifBitsRead(&mut bits, 8 as u32);
@@ -461,9 +425,7 @@ unsafe extern "C" fn av1SequenceHeaderParse(
         if obu_has_size_field != 0 {
             obu_size = avifBitsReadUleb128(&mut bits);
         } else {
-            obu_size = ((obus.size as i32 - 1 as i32)
-                as u32)
-                .wrapping_sub(obu_extension_flag);
+            obu_size = ((obus.size as i32 - 1 as i32) as u32).wrapping_sub(obu_extension_flag);
         }
         if bits.error != 0 {
             return AVIF_FALSE;
@@ -490,15 +452,18 @@ unsafe extern "C" fn av1SequenceHeaderParse(
             );
             return parseAV1SequenceHeader(&mut seqHdrBits, header);
         }
-        obus.data = (obus.data)
-            .offset((obu_size as usize).wrapping_add(init_byte_pos as usize) as isize);
-        obus.size = (obus.size)
-            .wrapping_sub((obu_size as usize).wrapping_add(init_byte_pos as usize));
+        obus.data =
+            (obus.data).offset((obu_size as usize).wrapping_add(init_byte_pos as usize) as isize);
+        obus.size =
+            (obus.size).wrapping_sub((obu_size as usize).wrapping_add(init_byte_pos as usize));
     }
     return AVIF_FALSE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSequenceHeaderParse")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSequenceHeaderParse"
+)]
 pub unsafe extern "C" fn avifSequenceHeaderParse(
     mut header: *mut avifSequenceHeader,
     mut sample: *const avifROData,

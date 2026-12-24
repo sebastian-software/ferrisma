@@ -4,16 +4,30 @@
 // Ported from upstream/libavif/src/write.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
-use crate::avif::{avifAreGridDimensionsValid, avifCodecCreate, avifCodecDestroy, avifCodecName, avifCodecSpecificOptionsClear, avifCodecSpecificOptionsCreate, avifCodecSpecificOptionsDestroy, avifCodecSpecificOptionsSet, avifCodecTypeFromChoice, avifCropRectFromCleanApertureBox, avifImageAllocatePlanes, avifImageCopy, avifImageCreate, avifImageCreateEmpty, avifImageDestroy, avifImageIsOpaque, avifImagePlane, avifImagePlaneHeight, avifImagePlaneRowBytes, avifImagePlaneWidth, avifImageUsesU16, avifIsAlpha};
+use crate::avif::{
+    avifAreGridDimensionsValid, avifCodecCreate, avifCodecDestroy, avifCodecName,
+    avifCodecSpecificOptionsClear, avifCodecSpecificOptionsCreate, avifCodecSpecificOptionsDestroy,
+    avifCodecSpecificOptionsSet, avifCodecTypeFromChoice, avifCropRectFromCleanApertureBox,
+    avifImageAllocatePlanes, avifImageCopy, avifImageCreate, avifImageCreateEmpty,
+    avifImageDestroy, avifImageIsOpaque, avifImagePlane, avifImagePlaneHeight,
+    avifImagePlaneRowBytes, avifImagePlaneWidth, avifImageUsesU16, avifIsAlpha,
+};
 use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::exif::avifGetExifTiffHeaderOffset;
-use crate::gainmap::{avifGainMapValidateMetadata, avifSameGainMapAltMetadata, avifSameGainMapMetadata};
+use crate::gainmap::{
+    avifGainMapValidateMetadata, avifSameGainMapAltMetadata, avifSameGainMapMetadata,
+};
 use crate::mem::{avifAlloc, avifFree};
 use crate::obu::avifSequenceHeaderParse;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet};
 use crate::sampletransform::{avifImageApplyOperations, avifSampleTransformRecipeToExpression};
-use crate::stream::{avifRWStreamFinishBox, avifRWStreamFinishWrite, avifRWStreamOffset, avifRWStreamSetOffset, avifRWStreamStart, avifRWStreamWrite, avifRWStreamWriteBits, avifRWStreamWriteBox, avifRWStreamWriteChars, avifRWStreamWriteFullBox, avifRWStreamWriteU16, avifRWStreamWriteU32, avifRWStreamWriteU64, avifRWStreamWriteU8, avifRWStreamWriteZeros};
+use crate::stream::{
+    avifRWStreamFinishBox, avifRWStreamFinishWrite, avifRWStreamOffset, avifRWStreamSetOffset,
+    avifRWStreamStart, avifRWStreamWrite, avifRWStreamWriteBits, avifRWStreamWriteBox,
+    avifRWStreamWriteChars, avifRWStreamWriteFullBox, avifRWStreamWriteU16, avifRWStreamWriteU32,
+    avifRWStreamWriteU64, avifRWStreamWriteU8, avifRWStreamWriteZeros,
+};
+use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush, avifHTONL};
 use libc::{memcmp, memcpy, memset, strlen};
 
@@ -159,13 +173,11 @@ pub struct avifEncoderItemReferenceArray {
 }
 pub type avifEncoderItemReference = *mut avifEncoderItem;
 static mut alphaURN: [core::ffi::c_char; 44] = AVIF_URN_ALPHA0;
-static mut alphaURNSize: usize = unsafe {
-    ::core::mem::size_of::<[core::ffi::c_char; 44]>() as usize
-};
+static mut alphaURNSize: usize =
+    unsafe { ::core::mem::size_of::<[core::ffi::c_char; 44]>() as usize };
 static mut xmpContentType: [core::ffi::c_char; 20] = AVIF_CONTENT_TYPE_XMP;
-static mut xmpContentTypeSize: usize = unsafe {
-    ::core::mem::size_of::<[core::ffi::c_char; 20]>() as usize
-};
+static mut xmpContentTypeSize: usize =
+    unsafe { ::core::mem::size_of::<[core::ffi::c_char; 20]>() as usize };
 unsafe extern "C" fn floorLog2(mut n: u32) -> i32 {
     let mut count: i32 = 0 as i32;
     while n != 0 as u32 {
@@ -191,7 +203,10 @@ unsafe extern "C" fn splitTilesLog2(
     *tileDim1Log2 = tilesLog2 - *tileDim2Log2;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSetTileConfiguration")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSetTileConfiguration"
+)]
 pub unsafe extern "C" fn avifSetTileConfiguration(
     mut threads: i32,
     mut width: u32,
@@ -202,8 +217,7 @@ pub unsafe extern "C" fn avifSetTileConfiguration(
     *tileRowsLog2 = 0 as i32;
     *tileColsLog2 = 0 as i32;
     if threads > 1 as i32 {
-        let kMinTileArea: u32 = (512 as i32 * 512 as i32)
-            as u32;
+        let kMinTileArea: u32 = (512 as i32 * 512 as i32) as u32;
         let kMaxTiles: u32 = 32 as u32;
         let imageArea: u64 = (width as u64).wrapping_mul(height as u64);
         let mut tiles: u32 = imageArea
@@ -225,11 +239,14 @@ pub unsafe extern "C" fn avifSetTileConfiguration(
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecEncodeOutputCreate")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecEncodeOutputCreate"
+)]
 pub unsafe extern "C" fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOutput {
-    let mut encodeOutput: *mut avifCodecEncodeOutput = avifAlloc(
-        ::core::mem::size_of::<avifCodecEncodeOutput>() as usize,
-    ) as *mut avifCodecEncodeOutput;
+    let mut encodeOutput: *mut avifCodecEncodeOutput =
+        avifAlloc(::core::mem::size_of::<avifCodecEncodeOutput>() as usize)
+            as *mut avifCodecEncodeOutput;
     if encodeOutput.is_null() {
         return 0 as *mut avifCodecEncodeOutput;
     }
@@ -239,8 +256,7 @@ pub unsafe extern "C" fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOu
         ::core::mem::size_of::<avifCodecEncodeOutput>() as usize,
     );
     if avifArrayCreate(
-        &mut (*encodeOutput).samples as *mut avifEncodeSampleArray
-            as *mut core::ffi::c_void,
+        &mut (*encodeOutput).samples as *mut avifEncodeSampleArray as *mut core::ffi::c_void,
         ::core::mem::size_of::<avifEncodeSample>() as u32,
         1 as u32,
     ) == 0
@@ -251,7 +267,10 @@ pub unsafe extern "C" fn avifCodecEncodeOutputCreate() -> *mut avifCodecEncodeOu
     return encodeOutput;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecEncodeOutputAddSample")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecEncodeOutputAddSample"
+)]
 pub unsafe extern "C" fn avifCodecEncodeOutputAddSample(
     mut encodeOutput: *mut avifCodecEncodeOutput,
     mut data: *const u8,
@@ -259,19 +278,15 @@ pub unsafe extern "C" fn avifCodecEncodeOutputAddSample(
     mut sync: avifBool,
 ) -> avifResult {
     let mut sample: *mut avifEncodeSample = avifArrayPush(
-        &mut (*encodeOutput).samples as *mut avifEncodeSampleArray
-            as *mut core::ffi::c_void,
+        &mut (*encodeOutput).samples as *mut avifEncodeSampleArray as *mut core::ffi::c_void,
     ) as *mut avifEncodeSample;
     if sample.is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
     let result: avifResult = avifRWDataSet(&mut (*sample).data, data, len) as avifResult;
-    if result as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result as u32 != AVIF_RESULT_OK as i32 as u32 {
         avifArrayPop(
-            &mut (*encodeOutput).samples as *mut avifEncodeSampleArray
-                as *mut core::ffi::c_void,
+            &mut (*encodeOutput).samples as *mut avifEncodeSampleArray as *mut core::ffi::c_void,
         );
         return result;
     }
@@ -279,27 +294,26 @@ pub unsafe extern "C" fn avifCodecEncodeOutputAddSample(
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecEncodeOutputDestroy")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecEncodeOutputDestroy"
+)]
 pub unsafe extern "C" fn avifCodecEncodeOutputDestroy(
     mut encodeOutput: *mut avifCodecEncodeOutput,
 ) {
     let mut sampleIndex: u32 = 0 as u32;
     while sampleIndex < (*encodeOutput).samples.count {
-        avifRWDataFree(
-            &mut (*((*encodeOutput).samples.sample).offset(sampleIndex as isize)).data,
-        );
+        avifRWDataFree(&mut (*((*encodeOutput).samples.sample).offset(sampleIndex as isize)).data);
         sampleIndex = sampleIndex.wrapping_add(1);
     }
     avifArrayDestroy(
-        &mut (*encodeOutput).samples as *mut avifEncodeSampleArray
-            as *mut core::ffi::c_void,
+        &mut (*encodeOutput).samples as *mut avifEncodeSampleArray as *mut core::ffi::c_void,
     );
     avifFree(encodeOutput as *mut core::ffi::c_void);
 }
 unsafe extern "C" fn avifEncoderDataCreate() -> *mut avifEncoderData {
-    let mut data: *mut avifEncoderData = avifAlloc(
-        ::core::mem::size_of::<avifEncoderData>() as usize,
-    ) as *mut avifEncoderData;
+    let mut data: *mut avifEncoderData =
+        avifAlloc(::core::mem::size_of::<avifEncoderData>() as usize) as *mut avifEncoderData;
     if data.is_null() {
         return 0 as *mut avifEncoderData;
     }
@@ -313,15 +327,13 @@ unsafe extern "C" fn avifEncoderDataCreate() -> *mut avifEncoderData {
         (*data).altImageMetadata = avifImageCreateEmpty();
         if !((*data).altImageMetadata).is_null() {
             if !(avifArrayCreate(
-                &mut (*data).items as *mut avifEncoderItemArray
-                    as *mut core::ffi::c_void,
+                &mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void,
                 ::core::mem::size_of::<avifEncoderItem>() as u32,
                 8 as u32,
             ) == 0)
             {
                 if !(avifArrayCreate(
-                    &mut (*data).frames as *mut avifEncoderFrameArray
-                        as *mut core::ffi::c_void,
+                    &mut (*data).frames as *mut avifEncoderFrameArray as *mut core::ffi::c_void,
                     ::core::mem::size_of::<avifEncoderFrame>() as u32,
                     1 as u32,
                 ) == 0)
@@ -353,9 +365,9 @@ unsafe extern "C" fn avifEncoderDataCreateItem(
     if !((*data).lastItemID != 4294967295 as u32) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    let mut item: *mut avifEncoderItem = avifArrayPush(
-        &mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void,
-    ) as *mut avifEncoderItem;
+    let mut item: *mut avifEncoderItem =
+        avifArrayPush(&mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void)
+            as *mut avifEncoderItem;
     if item.is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
@@ -372,8 +384,7 @@ unsafe extern "C" fn avifEncoderDataCreateItem(
     if !((*item).encodeOutput).is_null() {
         (*item).cellIndex = cellIndex;
         if !(avifArrayCreate(
-            &mut (*item).mdatFixups as *mut avifOffsetFixupArray
-                as *mut core::ffi::c_void,
+            &mut (*item).mdatFixups as *mut avifOffsetFixupArray as *mut core::ffi::c_void,
             ::core::mem::size_of::<avifOffsetFixup>() as u32,
             4 as u32,
         ) == 0)
@@ -397,9 +408,7 @@ unsafe extern "C" fn avifEncoderDataCreateItem(
         &mut (*item).mdatFixups as *mut avifOffsetFixupArray as *mut core::ffi::c_void,
     );
     (*data).lastItemID = ((*data).lastItemID).wrapping_sub(1);
-    avifArrayPop(
-        &mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void,
-    );
+    avifArrayPop(&mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void);
     return AVIF_RESULT_OUT_OF_MEMORY;
 }
 unsafe extern "C" fn avifEncoderDataFindItemByID(
@@ -408,8 +417,8 @@ unsafe extern "C" fn avifEncoderDataFindItemByID(
 ) -> *mut avifEncoderItem {
     let mut itemIndex: u32 = 0 as u32;
     while itemIndex < (*data).items.count {
-        let mut item: *mut avifEncoderItem = &mut *((*data).items.item)
-            .offset(itemIndex as isize) as *mut avifEncoderItem;
+        let mut item: *mut avifEncoderItem =
+            &mut *((*data).items.item).offset(itemIndex as isize) as *mut avifEncoderItem;
         if (*item).id == id {
             return item;
         }
@@ -420,16 +429,15 @@ unsafe extern "C" fn avifEncoderDataFindItemByID(
 unsafe extern "C" fn avifEncoderDataDestroy(mut data: *mut avifEncoderData) {
     let mut i: u32 = 0 as u32;
     while i < (*data).items.count {
-        let mut item: *mut avifEncoderItem = &mut *((*data).items.item)
-            .offset(i as isize) as *mut avifEncoderItem;
+        let mut item: *mut avifEncoderItem =
+            &mut *((*data).items.item).offset(i as isize) as *mut avifEncoderItem;
         if !((*item).codec).is_null() {
             avifCodecDestroy((*item).codec);
         }
         avifCodecEncodeOutputDestroy((*item).encodeOutput);
         avifRWDataFree(&mut (*item).metadataPayload);
         avifArrayDestroy(
-            &mut (*item).mdatFixups as *mut avifOffsetFixupArray
-                as *mut core::ffi::c_void,
+            &mut (*item).mdatFixups as *mut avifOffsetFixupArray as *mut core::ffi::c_void,
         );
         avifArrayDestroy(
             &mut (*item).associations as *mut avifItemPropertyAssociationArray
@@ -443,15 +451,10 @@ unsafe extern "C" fn avifEncoderDataDestroy(mut data: *mut avifEncoderData) {
     if !((*data).altImageMetadata).is_null() {
         avifImageDestroy((*data).altImageMetadata);
     }
+    avifArrayDestroy(&mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void);
+    avifArrayDestroy(&mut (*data).frames as *mut avifEncoderFrameArray as *mut core::ffi::c_void);
     avifArrayDestroy(
-        &mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void,
-    );
-    avifArrayDestroy(
-        &mut (*data).frames as *mut avifEncoderFrameArray as *mut core::ffi::c_void,
-    );
-    avifArrayDestroy(
-        &mut (*data).alternativeItemIDs as *mut avifEncoderItemIdArray
-            as *mut core::ffi::c_void,
+        &mut (*data).alternativeItemIDs as *mut avifEncoderItemIdArray as *mut core::ffi::c_void,
     );
     avifFree(data as *mut core::ffi::c_void);
 }
@@ -469,9 +472,9 @@ unsafe extern "C" fn avifEncoderItemAddMdatFixup(
     return AVIF_RESULT_OK;
 }
 unsafe extern "C" fn avifItemPropertyDedupCreate() -> *mut avifItemPropertyDedup {
-    let mut dedup: *mut avifItemPropertyDedup = avifAlloc(
-        ::core::mem::size_of::<avifItemPropertyDedup>() as usize,
-    ) as *mut avifItemPropertyDedup;
+    let mut dedup: *mut avifItemPropertyDedup = avifAlloc(::core::mem::size_of::<
+        avifItemPropertyDedup,
+    >() as usize) as *mut avifItemPropertyDedup;
     if dedup.is_null() {
         return 0 as *mut avifItemPropertyDedup;
     }
@@ -489,21 +492,17 @@ unsafe extern "C" fn avifItemPropertyDedupCreate() -> *mut avifItemPropertyDedup
         avifFree(dedup as *mut core::ffi::c_void);
         return 0 as *mut avifItemPropertyDedup;
     }
-    if avifRWDataRealloc(&mut (*dedup).buffer, 2048 as usize) as u32
-        != AVIF_RESULT_OK as i32 as u32
+    if avifRWDataRealloc(&mut (*dedup).buffer, 2048 as usize) as u32 != AVIF_RESULT_OK as i32 as u32
     {
         avifArrayDestroy(
-            &mut (*dedup).properties as *mut avifItemPropertyArray
-                as *mut core::ffi::c_void,
+            &mut (*dedup).properties as *mut avifItemPropertyArray as *mut core::ffi::c_void,
         );
         avifFree(dedup as *mut core::ffi::c_void);
         return 0 as *mut avifItemPropertyDedup;
     }
     return dedup;
 }
-unsafe extern "C" fn avifItemPropertyDedupDestroy(
-    mut dedup: *mut avifItemPropertyDedup,
-) {
+unsafe extern "C" fn avifItemPropertyDedupDestroy(mut dedup: *mut avifItemPropertyDedup) {
     avifArrayDestroy(
         &mut (*dedup).properties as *mut avifItemPropertyArray as *mut core::ffi::c_void,
     );
@@ -523,12 +522,12 @@ unsafe extern "C" fn avifItemPropertyDedupFinish(
     let newPropertySize: usize = avifRWStreamOffset(&mut (*dedup).s) as usize;
     let mut i: usize = 0 as usize;
     while i < (*dedup).properties.count as usize {
-        let mut property: *mut avifItemProperty = &mut *((*dedup).properties.property)
-            .offset(i as isize) as *mut avifItemProperty;
+        let mut property: *mut avifItemProperty =
+            &mut *((*dedup).properties.property).offset(i as isize) as *mut avifItemProperty;
         if (*property).size == newPropertySize
             && memcmp(
-                &mut *((*(*outputStream).raw).data).offset((*property).offset as isize)
-                    as *mut u8 as *const core::ffi::c_void,
+                &mut *((*(*outputStream).raw).data).offset((*property).offset as isize) as *mut u8
+                    as *const core::ffi::c_void,
                 (*dedup).buffer.data as *const core::ffi::c_void,
                 newPropertySize,
             ) == 0
@@ -544,15 +543,12 @@ unsafe extern "C" fn avifItemPropertyDedupFinish(
     }
     if propertyIndex as i32 == 0 as i32 {
         let mut property_0: *mut avifItemProperty = avifArrayPush(
-            &mut (*dedup).properties as *mut avifItemPropertyArray
-                as *mut core::ffi::c_void,
+            &mut (*dedup).properties as *mut avifItemPropertyArray as *mut core::ffi::c_void,
         ) as *mut avifItemProperty;
         if property_0.is_null() {
             return AVIF_RESULT_OUT_OF_MEMORY;
         }
-        if !(((*dedup).nextIndex as i32)
-            < ((1 as i32) << 7 as i32) - 1 as i32)
-        {
+        if !(((*dedup).nextIndex as i32) < ((1 as i32) << 7 as i32) - 1 as i32) {
             return AVIF_RESULT_INVALID_ARGUMENT;
         }
         (*dedup).nextIndex = ((*dedup).nextIndex).wrapping_add(1);
@@ -564,16 +560,13 @@ unsafe extern "C" fn avifItemPropertyDedupFinish(
             (*dedup).buffer.data as *const core::ffi::c_void,
             newPropertySize,
         ) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
         propertyIndex = (*property_0).index;
     }
-    let mut association: *mut avifItemPropertyAssociation = avifArrayPush(
-        associations as *mut core::ffi::c_void,
-    ) as *mut avifItemPropertyAssociation;
+    let mut association: *mut avifItemPropertyAssociation =
+        avifArrayPush(associations as *mut core::ffi::c_void) as *mut avifItemPropertyAssociation;
     if association.is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
@@ -601,8 +594,7 @@ static mut noScaling: avifScalingMode = {
     init
 };
 unsafe extern "C" fn avifEncoderSizeIsSet(mut encoder: *const avifEncoder) -> avifBool {
-    return ((*encoder).width != 0 as u32 || (*encoder).height != 0 as u32)
-        as i32;
+    return ((*encoder).width != 0 as u32 || (*encoder).height != 0 as u32) as i32;
 }
 unsafe extern "C" fn avifScalingModeIsNoScaling(
     mut scalingMode: *const avifScalingMode,
@@ -660,9 +652,8 @@ unsafe extern "C" fn avifImageHasEquivalentTransformProperties(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderCreate")]
 pub unsafe extern "C" fn avifEncoderCreate() -> *mut avifEncoder {
-    let mut encoder: *mut avifEncoder = avifAlloc(
-        ::core::mem::size_of::<avifEncoder>() as usize,
-    ) as *mut avifEncoder;
+    let mut encoder: *mut avifEncoder =
+        avifAlloc(::core::mem::size_of::<avifEncoder>() as usize) as *mut avifEncoder;
     if encoder.is_null() {
         return 0 as *mut avifEncoder;
     }
@@ -689,14 +680,12 @@ pub unsafe extern "C" fn avifEncoderCreate() -> *mut avifEncoder {
     (*encoder).autoTiling = AVIF_FALSE;
     (*encoder).scalingMode = noScaling;
     (*encoder).data = avifEncoderDataCreate() as *mut avifEncoderData;
-    (*encoder).csOptions = avifCodecSpecificOptionsCreate()
-        as *mut avifCodecSpecificOptions;
+    (*encoder).csOptions = avifCodecSpecificOptionsCreate() as *mut avifCodecSpecificOptions;
     if ((*encoder).data).is_null() || ((*encoder).csOptions).is_null() {
         avifEncoderDestroy(encoder);
         return 0 as *mut avifEncoder;
     }
-    (*encoder).headerFormat = AVIF_HEADER_DEFAULT as i32
-        as avifHeaderFormatFlags;
+    (*encoder).headerFormat = AVIF_HEADER_DEFAULT as i32 as avifHeaderFormatFlags;
     (*encoder).creationTime = 0 as u64;
     (*encoder).modificationTime = 0 as u64;
     (*encoder).sampleTransformRecipe = AVIF_SAMPLE_TRANSFORM_NONE;
@@ -708,9 +697,7 @@ pub unsafe extern "C" fn avifEncoderCreate() -> *mut avifEncoder {
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderDestroy")]
 pub unsafe extern "C" fn avifEncoderDestroy(mut encoder: *mut avifEncoder) {
     if !((*encoder).csOptions).is_null() {
-        avifCodecSpecificOptionsDestroy(
-            (*encoder).csOptions as *mut avifCodecSpecificOptions,
-        );
+        avifCodecSpecificOptionsDestroy((*encoder).csOptions as *mut avifCodecSpecificOptions);
     }
     if !((*encoder).data).is_null() {
         avifEncoderDataDestroy((*encoder).data as *mut avifEncoderData);
@@ -718,7 +705,10 @@ pub unsafe extern "C" fn avifEncoderDestroy(mut encoder: *mut avifEncoder) {
     avifFree(encoder as *mut core::ffi::c_void);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderSetCodecSpecificOption")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifEncoderSetCodecSpecificOption"
+)]
 pub unsafe extern "C" fn avifEncoderSetCodecSpecificOption(
     mut encoder: *mut avifEncoder,
     mut key: *const core::ffi::c_char,
@@ -762,8 +752,7 @@ unsafe extern "C" fn avifEncoderDetectChanges(
     if ((*lastEncoder).data).is_null() {
         return AVIF_TRUE;
     }
-    if (*lastEncoder).codecChoice as u32
-        != (*encoder).codecChoice as u32
+    if (*lastEncoder).codecChoice as u32 != (*encoder).codecChoice as u32
         || (*lastEncoder).maxThreads != (*encoder).maxThreads
         || (*lastEncoder).speed != (*encoder).speed
         || (*lastEncoder).keyframeInterval != (*encoder).keyframeInterval
@@ -800,8 +789,7 @@ unsafe extern "C" fn avifEncoderDetectChanges(
         *encoderChanges |= AVIF_ENCODER_CHANGE_TILE_COLS_LOG2 as i32;
     }
     if memcmp(
-        &(*lastEncoder).scalingMode as *const avifScalingMode
-            as *const core::ffi::c_void,
+        &(*lastEncoder).scalingMode as *const avifScalingMode as *const core::ffi::c_void,
         &(*encoder).scalingMode as *const avifScalingMode as *const core::ffi::c_void,
         ::core::mem::size_of::<avifScalingMode>() as usize,
     ) != 0 as i32
@@ -811,9 +799,7 @@ unsafe extern "C" fn avifEncoderDetectChanges(
     if (*(*encoder).csOptions).count > 0 as u32 {
         *encoderChanges |= AVIF_ENCODER_CHANGE_CODEC_SPECIFIC as i32;
     }
-    if (*lastEncoder).sampleTransformRecipe as u32
-        != (*encoder).sampleTransformRecipe as u32
-    {
+    if (*lastEncoder).sampleTransformRecipe as u32 != (*encoder).sampleTransformRecipe as u32 {
         return AVIF_FALSE;
     }
     return AVIF_TRUE;
@@ -835,9 +821,7 @@ unsafe extern "C" fn avifEncoderWriteNclxProperty(
         0 as usize,
         &mut colr,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let result___0: avifResult = avifRWStreamWriteChars(
@@ -845,80 +829,51 @@ unsafe extern "C" fn avifEncoderWriteNclxProperty(
         b"nclx\0" as *const u8 as *const core::ffi::c_char,
         4 as usize,
     ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
-    let result___1: avifResult = avifRWStreamWriteU16(
-        dedupStream,
-        (*imageMetadata).colorPrimaries as u16,
-    ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___1: avifResult =
+        avifRWStreamWriteU16(dedupStream, (*imageMetadata).colorPrimaries as u16) as avifResult;
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
-    let result___2: avifResult = avifRWStreamWriteU16(
-        dedupStream,
-        (*imageMetadata).transferCharacteristics as u16,
-    ) as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___2: avifResult =
+        avifRWStreamWriteU16(dedupStream, (*imageMetadata).transferCharacteristics as u16)
+            as avifResult;
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
-    let result___3: avifResult = avifRWStreamWriteU16(
-        dedupStream,
-        (*imageMetadata).matrixCoefficients as u16,
-    ) as avifResult;
-    if result___3 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___3: avifResult =
+        avifRWStreamWriteU16(dedupStream, (*imageMetadata).matrixCoefficients as u16) as avifResult;
+    if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___3;
     }
     let result___4: avifResult = avifRWStreamWriteBits(
         dedupStream,
-        (if (*imageMetadata).yuvRange as u32
-            == AVIF_RANGE_FULL as i32 as u32
-        {
+        (if (*imageMetadata).yuvRange as u32 == AVIF_RANGE_FULL as i32 as u32 {
             1 as i32
         } else {
             0 as i32
         }) as u32,
         1 as usize,
     ) as avifResult;
-    if result___4 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___4;
     }
-    let result___5: avifResult = avifRWStreamWriteBits(
-        dedupStream,
-        0 as u32,
-        7 as usize,
-    ) as avifResult;
-    if result___5 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___5: avifResult =
+        avifRWStreamWriteBits(dedupStream, 0 as u32, 7 as usize) as avifResult;
+    if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___5;
     }
     let result___6: avifResult = avifRWStreamFinishBox(dedupStream, colr) as avifResult;
-    if result___6 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___6;
     }
     if !dedup.is_null() {
-        let result___7: avifResult = avifItemPropertyDedupFinish(
-            dedup,
-            outputStream,
-            associations,
-            0 as avifBool,
-        ) as avifResult;
-        if result___7 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___7: avifResult =
+            avifItemPropertyDedupFinish(dedup, outputStream, associations, 0 as avifBool)
+                as avifResult;
+        if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___7;
         }
     }
@@ -948,9 +903,7 @@ unsafe extern "C" fn avifEncoderWriteColorProperties(
             0 as usize,
             &mut colr,
         ) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
         let result___0: avifResult = avifRWStreamWriteChars(
@@ -958,9 +911,7 @@ unsafe extern "C" fn avifEncoderWriteColorProperties(
             b"prof\0" as *const u8 as *const core::ffi::c_char,
             4 as usize,
         ) as avifResult;
-        if result___0 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___0;
         }
         let result___1: avifResult = avifRWStreamWrite(
@@ -968,28 +919,18 @@ unsafe extern "C" fn avifEncoderWriteColorProperties(
             (*imageMetadata).icc.data as *const core::ffi::c_void,
             (*imageMetadata).icc.size,
         ) as avifResult;
-        if result___1 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___1;
         }
-        let result___2: avifResult = avifRWStreamFinishBox(dedupStream, colr)
-            as avifResult;
-        if result___2 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___2: avifResult = avifRWStreamFinishBox(dedupStream, colr) as avifResult;
+        if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___2;
         }
         if !dedup.is_null() {
-            let result___3: avifResult = avifItemPropertyDedupFinish(
-                dedup,
-                outputStream,
-                associations,
-                0 as avifBool,
-            ) as avifResult;
-            if result___3 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___3: avifResult =
+                avifItemPropertyDedupFinish(dedup, outputStream, associations, 0 as avifBool)
+                    as avifResult;
+            if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___3;
             }
         }
@@ -1001,9 +942,7 @@ unsafe extern "C" fn avifEncoderWriteColorProperties(
         associations,
         dedup,
     ) as avifResult;
-    if result___4 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___4;
     }
     let result___5: avifResult = avifEncoderWritePaspProperty(
@@ -1013,9 +952,7 @@ unsafe extern "C" fn avifEncoderWriteColorProperties(
         associations,
         dedup,
     ) as avifResult;
-    if result___5 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___5;
     }
     return AVIF_RESULT_OK;
@@ -1024,24 +961,14 @@ unsafe extern "C" fn avifEncoderWriteContentLightLevelInformation(
     mut outputStream: *mut avifRWStream,
     mut clli: *const avifContentLightLevelInformationBox,
 ) -> avifResult {
-    let result__: avifResult = avifRWStreamWriteBits(
-        outputStream,
-        (*clli).maxCLL as u32,
-        16 as usize,
-    ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result__: avifResult =
+        avifRWStreamWriteBits(outputStream, (*clli).maxCLL as u32, 16 as usize) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
-    let result___0: avifResult = avifRWStreamWriteBits(
-        outputStream,
-        (*clli).maxPALL as u32,
-        16 as usize,
-    ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult =
+        avifRWStreamWriteBits(outputStream, (*clli).maxPALL as u32, 16 as usize) as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     return AVIF_RESULT_OK;
@@ -1053,9 +980,7 @@ unsafe extern "C" fn avifEncoderWriteHDRProperties(
     mut associations: *mut avifItemPropertyAssociationArray,
     mut dedup: *mut avifItemPropertyDedup,
 ) -> avifResult {
-    if (*imageMetadata).clli.maxCLL as i32 != 0
-        || (*imageMetadata).clli.maxPALL as i32 != 0
-    {
+    if (*imageMetadata).clli.maxCLL as i32 != 0 || (*imageMetadata).clli.maxPALL as i32 != 0 {
         if !dedup.is_null() {
             avifItemPropertyDedupStart(dedup);
         }
@@ -1066,37 +991,24 @@ unsafe extern "C" fn avifEncoderWriteHDRProperties(
             0 as usize,
             &mut clli,
         ) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
-        let result___0: avifResult = avifEncoderWriteContentLightLevelInformation(
-            dedupStream,
-            &(*imageMetadata).clli,
-        ) as avifResult;
-        if result___0 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___0: avifResult =
+            avifEncoderWriteContentLightLevelInformation(dedupStream, &(*imageMetadata).clli)
+                as avifResult;
+        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___0;
         }
-        let result___1: avifResult = avifRWStreamFinishBox(dedupStream, clli)
-            as avifResult;
-        if result___1 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___1: avifResult = avifRWStreamFinishBox(dedupStream, clli) as avifResult;
+        if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___1;
         }
         if !dedup.is_null() {
-            let result___2: avifResult = avifItemPropertyDedupFinish(
-                dedup,
-                outputStream,
-                associations,
-                0 as avifBool,
-            ) as avifResult;
-            if result___2 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___2: avifResult =
+                avifItemPropertyDedupFinish(dedup, outputStream, associations, 0 as avifBool)
+                    as avifResult;
+            if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___2;
             }
         }
@@ -1110,9 +1022,7 @@ unsafe extern "C" fn avifEncoderWritePaspProperty(
     mut associations: *mut avifItemPropertyAssociationArray,
     mut dedup: *mut avifItemPropertyDedup,
 ) -> avifResult {
-    if (*imageMetadata).transformFlags
-        & AVIF_TRANSFORM_PASP as i32 as avifTransformFlags != 0
-    {
+    if (*imageMetadata).transformFlags & AVIF_TRANSFORM_PASP as i32 as avifTransformFlags != 0 {
         if !dedup.is_null() {
             avifItemPropertyDedupStart(dedup);
         }
@@ -1123,46 +1033,28 @@ unsafe extern "C" fn avifEncoderWritePaspProperty(
             0 as usize,
             &mut pasp,
         ) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
-        let result___0: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).pasp.hSpacing,
-        ) as avifResult;
-        if result___0 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___0: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).pasp.hSpacing) as avifResult;
+        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___0;
         }
-        let result___1: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).pasp.vSpacing,
-        ) as avifResult;
-        if result___1 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___1: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).pasp.vSpacing) as avifResult;
+        if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___1;
         }
-        let result___2: avifResult = avifRWStreamFinishBox(dedupStream, pasp)
-            as avifResult;
-        if result___2 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___2: avifResult = avifRWStreamFinishBox(dedupStream, pasp) as avifResult;
+        if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___2;
         }
         if !dedup.is_null() {
-            let result___3: avifResult = avifItemPropertyDedupFinish(
-                dedup,
-                outputStream,
-                associations,
-                0 as avifBool,
-            ) as avifResult;
-            if result___3 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___3: avifResult =
+                avifItemPropertyDedupFinish(dedup, outputStream, associations, 0 as avifBool)
+                    as avifResult;
+            if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___3;
             }
         }
@@ -1176,9 +1068,7 @@ unsafe extern "C" fn avifEncoderWriteTransformativeProperties(
     mut associations: *mut avifItemPropertyAssociationArray,
     mut dedup: *mut avifItemPropertyDedup,
 ) -> avifResult {
-    if (*imageMetadata).transformFlags
-        & AVIF_TRANSFORM_CLAP as i32 as avifTransformFlags != 0
-    {
+    if (*imageMetadata).transformFlags & AVIF_TRANSFORM_CLAP as i32 as avifTransformFlags != 0 {
         if !dedup.is_null() {
             avifItemPropertyDedupStart(dedup);
         }
@@ -1189,107 +1079,63 @@ unsafe extern "C" fn avifEncoderWriteTransformativeProperties(
             0 as usize,
             &mut clap,
         ) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
-        let result___0: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.widthN,
-        ) as avifResult;
-        if result___0 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___0: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.widthN) as avifResult;
+        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___0;
         }
-        let result___1: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.widthD,
-        ) as avifResult;
-        if result___1 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___1: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.widthD) as avifResult;
+        if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___1;
         }
-        let result___2: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.heightN,
-        ) as avifResult;
-        if result___2 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___2: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.heightN) as avifResult;
+        if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___2;
         }
-        let result___3: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.heightD,
-        ) as avifResult;
-        if result___3 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___3: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.heightD) as avifResult;
+        if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___3;
         }
-        let result___4: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.horizOffN,
-        ) as avifResult;
-        if result___4 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___4: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.horizOffN) as avifResult;
+        if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___4;
         }
-        let result___5: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.horizOffD,
-        ) as avifResult;
-        if result___5 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___5: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.horizOffD) as avifResult;
+        if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___5;
         }
-        let result___6: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.vertOffN,
-        ) as avifResult;
-        if result___6 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___6: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.vertOffN) as avifResult;
+        if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___6;
         }
-        let result___7: avifResult = avifRWStreamWriteU32(
-            dedupStream,
-            (*imageMetadata).clap.vertOffD,
-        ) as avifResult;
-        if result___7 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___7: avifResult =
+            avifRWStreamWriteU32(dedupStream, (*imageMetadata).clap.vertOffD) as avifResult;
+        if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___7;
         }
-        let result___8: avifResult = avifRWStreamFinishBox(dedupStream, clap)
-            as avifResult;
-        if result___8 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___8: avifResult = avifRWStreamFinishBox(dedupStream, clap) as avifResult;
+        if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___8;
         }
         if !dedup.is_null() {
-            let result___9: avifResult = avifItemPropertyDedupFinish(
-                dedup,
-                outputStream,
-                associations,
-                1 as avifBool,
-            ) as avifResult;
-            if result___9 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___9: avifResult =
+                avifItemPropertyDedupFinish(dedup, outputStream, associations, 1 as avifBool)
+                    as avifResult;
+            if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___9;
             }
         }
     }
-    if (*imageMetadata).transformFlags
-        & AVIF_TRANSFORM_IROT as i32 as avifTransformFlags != 0
-    {
+    if (*imageMetadata).transformFlags & AVIF_TRANSFORM_IROT as i32 as avifTransformFlags != 0 {
         if !dedup.is_null() {
             avifItemPropertyDedupStart(dedup);
         }
@@ -1300,56 +1146,36 @@ unsafe extern "C" fn avifEncoderWriteTransformativeProperties(
             0 as usize,
             &mut irot,
         ) as avifResult;
-        if result___10 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___10;
         }
-        let result___11: avifResult = avifRWStreamWriteBits(
-            dedupStream,
-            0 as u32,
-            6 as usize,
-        ) as avifResult;
-        if result___11 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___11: avifResult =
+            avifRWStreamWriteBits(dedupStream, 0 as u32, 6 as usize) as avifResult;
+        if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___11;
         }
         let result___12: avifResult = avifRWStreamWriteBits(
             dedupStream,
-            ((*imageMetadata).irot.angle as i32 & 0x3 as i32)
-                as u32,
+            ((*imageMetadata).irot.angle as i32 & 0x3 as i32) as u32,
             2 as usize,
         ) as avifResult;
-        if result___12 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___12 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___12;
         }
-        let result___13: avifResult = avifRWStreamFinishBox(dedupStream, irot)
-            as avifResult;
-        if result___13 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___13: avifResult = avifRWStreamFinishBox(dedupStream, irot) as avifResult;
+        if result___13 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___13;
         }
         if !dedup.is_null() {
-            let result___14: avifResult = avifItemPropertyDedupFinish(
-                dedup,
-                outputStream,
-                associations,
-                1 as avifBool,
-            ) as avifResult;
-            if result___14 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___14: avifResult =
+                avifItemPropertyDedupFinish(dedup, outputStream, associations, 1 as avifBool)
+                    as avifResult;
+            if result___14 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___14;
             }
         }
     }
-    if (*imageMetadata).transformFlags
-        & AVIF_TRANSFORM_IMIR as i32 as avifTransformFlags != 0
-    {
+    if (*imageMetadata).transformFlags & AVIF_TRANSFORM_IMIR as i32 as avifTransformFlags != 0 {
         if !dedup.is_null() {
             avifItemPropertyDedupStart(dedup);
         }
@@ -1360,19 +1186,12 @@ unsafe extern "C" fn avifEncoderWriteTransformativeProperties(
             0 as usize,
             &mut imir,
         ) as avifResult;
-        if result___15 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___15 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___15;
         }
-        let result___16: avifResult = avifRWStreamWriteBits(
-            dedupStream,
-            0 as u32,
-            7 as usize,
-        ) as avifResult;
-        if result___16 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___16: avifResult =
+            avifRWStreamWriteBits(dedupStream, 0 as u32, 7 as usize) as avifResult;
+        if result___16 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___16;
         }
         let result___17: avifResult = avifRWStreamWriteBits(
@@ -1384,28 +1203,18 @@ unsafe extern "C" fn avifEncoderWriteTransformativeProperties(
             }) as u32,
             1 as usize,
         ) as avifResult;
-        if result___17 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___17 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___17;
         }
-        let result___18: avifResult = avifRWStreamFinishBox(dedupStream, imir)
-            as avifResult;
-        if result___18 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___18: avifResult = avifRWStreamFinishBox(dedupStream, imir) as avifResult;
+        if result___18 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___18;
         }
         if !dedup.is_null() {
-            let result___19: avifResult = avifItemPropertyDedupFinish(
-                dedup,
-                outputStream,
-                associations,
-                1 as avifBool,
-            ) as avifResult;
-            if result___19 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___19: avifResult =
+                avifItemPropertyDedupFinish(dedup, outputStream, associations, 1 as avifBool)
+                    as avifResult;
+            if result___19 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___19;
             }
         }
@@ -1425,31 +1234,21 @@ unsafe extern "C" fn avifRWStreamWriteHandlerBox(
         0 as u32,
         &mut hdlr,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let result___0: avifResult = avifRWStreamWriteU32(s, 0 as u32) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
-    let result___1: avifResult = avifRWStreamWriteChars(
-        s,
-        handlerType as *const core::ffi::c_char,
-        4 as usize,
-    ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___1: avifResult =
+        avifRWStreamWriteChars(s, handlerType as *const core::ffi::c_char, 4 as usize)
+            as avifResult;
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
     let result___2: avifResult = avifRWStreamWriteZeros(s, 12 as usize) as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
     let result___3: avifResult = avifRWStreamWriteChars(
@@ -1457,15 +1256,11 @@ unsafe extern "C" fn avifRWStreamWriteHandlerBox(
         b"\0" as *const u8 as *const core::ffi::c_char,
         1 as usize,
     ) as avifResult;
-    if result___3 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___3;
     }
     let result___4: avifResult = avifRWStreamFinishBox(s, hdlr) as avifResult;
-    if result___4 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___4;
     }
     return AVIF_RESULT_OK;
@@ -1479,7 +1274,8 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
     let mut itemIndex: u32 = 0 as u32;
     while itemIndex < (*(*encoder).data).items.count {
         let mut item: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex as isize) as *mut avifEncoderItem;
+            .offset(itemIndex as isize)
+            as *mut avifEncoderItem;
         if memcmp(
             ((*item).type_0).as_mut_ptr() as *const core::ffi::c_void,
             (*(*encoder).data).imageItemType as *const core::ffi::c_void,
@@ -1504,18 +1300,13 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
         0 as u32,
         &mut meta,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
-    let result___0: avifResult = avifRWStreamWriteHandlerBox(
-        s,
-        b"pict\0" as *const u8 as *const core::ffi::c_char,
-    ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult =
+        avifRWStreamWriteHandlerBox(s, b"pict\0" as *const u8 as *const core::ffi::c_char)
+            as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     let mut iloc: avifBoxMarker = 0;
@@ -1523,66 +1314,50 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
         s,
         b"iloc\0" as *const u8 as *const core::ffi::c_char,
         0 as usize,
-        if largeItemIDs != 0 { 2 as i32 } else { 0 as i32 },
+        if largeItemIDs != 0 {
+            2 as i32
+        } else {
+            0 as i32
+        },
         0 as u32,
         &mut iloc,
     ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
-    let result___2: avifResult = avifRWStreamWriteBits(s, 4 as u32, 4 as usize)
-        as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___2: avifResult = avifRWStreamWriteBits(s, 4 as u32, 4 as usize) as avifResult;
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
-    let result___3: avifResult = avifRWStreamWriteBits(s, 4 as u32, 4 as usize)
-        as avifResult;
-    if result___3 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___3: avifResult = avifRWStreamWriteBits(s, 4 as u32, 4 as usize) as avifResult;
+    if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___3;
     }
-    let result___4: avifResult = avifRWStreamWriteBits(s, 0 as u32, 4 as usize)
-        as avifResult;
-    if result___4 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___4: avifResult = avifRWStreamWriteBits(s, 0 as u32, 4 as usize) as avifResult;
+    if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___4;
     }
-    let result___5: avifResult = avifRWStreamWriteBits(s, 0 as u32, 4 as usize)
-        as avifResult;
-    if result___5 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___5: avifResult = avifRWStreamWriteBits(s, 0 as u32, 4 as usize) as avifResult;
+    if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___5;
     }
     if largeItemIDs != 0 {
-        let result___6: avifResult = avifRWStreamWriteU32(s, metadataItemCount)
-            as avifResult;
-        if result___6 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___6: avifResult = avifRWStreamWriteU32(s, metadataItemCount) as avifResult;
+        if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___6;
         }
     } else {
-        let result___7: avifResult = avifRWStreamWriteU16(
-            s,
-            metadataItemCount as u16,
-        ) as avifResult;
-        if result___7 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___7: avifResult =
+            avifRWStreamWriteU16(s, metadataItemCount as u16) as avifResult;
+        if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___7;
         }
     }
     let mut trakItemIndex: u32 = 0 as u32;
     while trakItemIndex < (*(*encoder).data).items.count {
         let mut item_0: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(trakItemIndex as isize) as *mut avifEncoderItem;
+            .offset(trakItemIndex as isize)
+            as *mut avifEncoderItem;
         if !(memcmp(
             ((*item_0).type_0).as_mut_ptr() as *const core::ffi::c_void,
             (*(*encoder).data).imageItemType as *const core::ffi::c_void,
@@ -1590,88 +1365,53 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
         ) == 0 as i32)
         {
             if largeItemIDs != 0 {
-                let result___8: avifResult = avifRWStreamWriteU32(s, (*item_0).id)
-                    as avifResult;
-                if result___8 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___8: avifResult = avifRWStreamWriteU32(s, (*item_0).id) as avifResult;
+                if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___8;
                 }
-                let result___9: avifResult = avifRWStreamWriteBits(
-                    s,
-                    0 as u32,
-                    12 as usize,
-                ) as avifResult;
-                if result___9 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___9: avifResult =
+                    avifRWStreamWriteBits(s, 0 as u32, 12 as usize) as avifResult;
+                if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___9;
                 }
-                let result___10: avifResult = avifRWStreamWriteBits(
-                    s,
-                    0 as u32,
-                    4 as usize,
-                ) as avifResult;
-                if result___10 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___10: avifResult =
+                    avifRWStreamWriteBits(s, 0 as u32, 4 as usize) as avifResult;
+                if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___10;
                 }
             } else {
-                let result___11: avifResult = avifRWStreamWriteU16(
-                    s,
-                    (*item_0).id as u16,
-                ) as avifResult;
-                if result___11 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___11: avifResult =
+                    avifRWStreamWriteU16(s, (*item_0).id as u16) as avifResult;
+                if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___11;
                 }
             }
-            let result___12: avifResult = avifRWStreamWriteU16(s, 0 as u16)
-                as avifResult;
-            if result___12 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___12: avifResult = avifRWStreamWriteU16(s, 0 as u16) as avifResult;
+            if result___12 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___12;
             }
-            let result___13: avifResult = avifRWStreamWriteU16(s, 1 as u16)
-                as avifResult;
-            if result___13 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___13: avifResult = avifRWStreamWriteU16(s, 1 as u16) as avifResult;
+            if result___13 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___13;
             }
-            let result___14: avifResult = avifEncoderItemAddMdatFixup(item_0, s)
-                as avifResult;
-            if result___14 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___14: avifResult = avifEncoderItemAddMdatFixup(item_0, s) as avifResult;
+            if result___14 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___14;
             }
-            let result___15: avifResult = avifRWStreamWriteU32(s, 0 as u32)
-                as avifResult;
-            if result___15 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___15: avifResult = avifRWStreamWriteU32(s, 0 as u32) as avifResult;
+            if result___15 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___15;
             }
-            let result___16: avifResult = avifRWStreamWriteU32(
-                s,
-                (*item_0).metadataPayload.size as u32,
-            ) as avifResult;
-            if result___16 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___16: avifResult =
+                avifRWStreamWriteU32(s, (*item_0).metadataPayload.size as u32) as avifResult;
+            if result___16 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___16;
             }
         }
         trakItemIndex = trakItemIndex.wrapping_add(1);
     }
     let result___17: avifResult = avifRWStreamFinishBox(s, iloc) as avifResult;
-    if result___17 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___17 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___17;
     }
     let mut iinf: avifBoxMarker = 0;
@@ -1679,38 +1419,34 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
         s,
         b"iinf\0" as *const u8 as *const core::ffi::c_char,
         0 as usize,
-        if largeItemIDs != 0 { 1 as i32 } else { 0 as i32 },
+        if largeItemIDs != 0 {
+            1 as i32
+        } else {
+            0 as i32
+        },
         0 as u32,
         &mut iinf,
     ) as avifResult;
-    if result___18 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___18 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___18;
     }
     if largeItemIDs != 0 {
-        let result___19: avifResult = avifRWStreamWriteU32(s, metadataItemCount)
-            as avifResult;
-        if result___19 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___19: avifResult = avifRWStreamWriteU32(s, metadataItemCount) as avifResult;
+        if result___19 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___19;
         }
     } else {
-        let result___20: avifResult = avifRWStreamWriteU16(
-            s,
-            metadataItemCount as u16,
-        ) as avifResult;
-        if result___20 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___20: avifResult =
+            avifRWStreamWriteU16(s, metadataItemCount as u16) as avifResult;
+        if result___20 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___20;
         }
     }
     let mut trakItemIndex_0: u32 = 0 as u32;
     while trakItemIndex_0 < (*(*encoder).data).items.count {
         let mut item_1: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(trakItemIndex_0 as isize) as *mut avifEncoderItem;
+            .offset(trakItemIndex_0 as isize)
+            as *mut avifEncoderItem;
         if !(memcmp(
             ((*item_1).type_0).as_mut_ptr() as *const core::ffi::c_void,
             (*(*encoder).data).imageItemType as *const core::ffi::c_void,
@@ -1733,35 +1469,23 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
                 0 as u32,
                 &mut infe,
             ) as avifResult;
-            if result___21 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___21 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___21;
             }
             if largeItemIDs != 0 {
-                let result___22: avifResult = avifRWStreamWriteU32(s, (*item_1).id)
-                    as avifResult;
-                if result___22 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___22: avifResult = avifRWStreamWriteU32(s, (*item_1).id) as avifResult;
+                if result___22 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___22;
                 }
             } else {
-                let result___23: avifResult = avifRWStreamWriteU16(
-                    s,
-                    (*item_1).id as u16,
-                ) as avifResult;
-                if result___23 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___23: avifResult =
+                    avifRWStreamWriteU16(s, (*item_1).id as u16) as avifResult;
+                if result___23 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___23;
                 }
             }
-            let result___24: avifResult = avifRWStreamWriteU16(s, 0 as u16)
-                as avifResult;
-            if result___24 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___24: avifResult = avifRWStreamWriteU16(s, 0 as u16) as avifResult;
+            if result___24 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___24;
             }
             let result___25: avifResult = avifRWStreamWrite(
@@ -1769,54 +1493,37 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
                 ((*item_1).type_0).as_mut_ptr() as *const core::ffi::c_void,
                 4 as usize,
             ) as avifResult;
-            if result___25 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___25 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___25;
             }
-            let result___26: avifResult = avifRWStreamWriteChars(
-                s,
-                (*item_1).infeName,
-                (*item_1).infeNameSize,
-            ) as avifResult;
-            if result___26 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___26: avifResult =
+                avifRWStreamWriteChars(s, (*item_1).infeName, (*item_1).infeNameSize) as avifResult;
+            if result___26 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___26;
             }
-            if !((*item_1).infeContentType).is_null()
-                && (*item_1).infeContentTypeSize != 0
-            {
+            if !((*item_1).infeContentType).is_null() && (*item_1).infeContentTypeSize != 0 {
                 let result___27: avifResult = avifRWStreamWriteChars(
                     s,
                     (*item_1).infeContentType,
                     (*item_1).infeContentTypeSize,
                 ) as avifResult;
-                if result___27 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___27 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___27;
                 }
             }
             let result___28: avifResult = avifRWStreamFinishBox(s, infe) as avifResult;
-            if result___28 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___28 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___28;
             }
         }
         trakItemIndex_0 = trakItemIndex_0.wrapping_add(1);
     }
     let result___29: avifResult = avifRWStreamFinishBox(s, iinf) as avifResult;
-    if result___29 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___29 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___29;
     }
     let result___30: avifResult = avifRWStreamFinishBox(s, meta) as avifResult;
-    if result___30 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___30 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___30;
     }
     return AVIF_RESULT_OK;
@@ -1828,9 +1535,7 @@ unsafe extern "C" fn avifWriteGridPayload(
     mut gridWidth: u32,
     mut gridHeight: u32,
 ) -> avifResult {
-    let mut gridFlags: u8 = (if gridWidth > 65535 as u32
-        || gridHeight > 65535 as u32
-    {
+    let mut gridFlags: u8 = (if gridWidth > 65535 as u32 || gridHeight > 65535 as u32 {
         1 as i32
     } else {
         0 as i32
@@ -1842,90 +1547,57 @@ unsafe extern "C" fn avifWriteGridPayload(
     };
     avifRWStreamStart(&mut s, data);
     let result__: avifResult = avifRWStreamWriteU8(&mut s, 0 as u8) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let result___0: avifResult = avifRWStreamWriteU8(&mut s, gridFlags) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
-    let result___1: avifResult = avifRWStreamWriteU8(
-        &mut s,
-        gridRows.wrapping_sub(1 as u32) as u8,
-    ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___1: avifResult =
+        avifRWStreamWriteU8(&mut s, gridRows.wrapping_sub(1 as u32) as u8) as avifResult;
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
-    let result___2: avifResult = avifRWStreamWriteU8(
-        &mut s,
-        gridCols.wrapping_sub(1 as u32) as u8,
-    ) as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___2: avifResult =
+        avifRWStreamWriteU8(&mut s, gridCols.wrapping_sub(1 as u32) as u8) as avifResult;
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
     if gridFlags as i32 & 1 as i32 != 0 {
-        let result___3: avifResult = avifRWStreamWriteU32(&mut s, gridWidth)
-            as avifResult;
-        if result___3 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___3: avifResult = avifRWStreamWriteU32(&mut s, gridWidth) as avifResult;
+        if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___3;
         }
-        let result___4: avifResult = avifRWStreamWriteU32(&mut s, gridHeight)
-            as avifResult;
-        if result___4 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___4: avifResult = avifRWStreamWriteU32(&mut s, gridHeight) as avifResult;
+        if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___4;
         }
     } else {
         let mut tmpWidth: u16 = gridWidth as u16;
         let mut tmpHeight: u16 = gridHeight as u16;
-        let result___5: avifResult = avifRWStreamWriteU16(&mut s, tmpWidth)
-            as avifResult;
-        if result___5 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___5: avifResult = avifRWStreamWriteU16(&mut s, tmpWidth) as avifResult;
+        if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___5;
         }
-        let result___6: avifResult = avifRWStreamWriteU16(&mut s, tmpHeight)
-            as avifResult;
-        if result___6 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___6: avifResult = avifRWStreamWriteU16(&mut s, tmpHeight) as avifResult;
+        if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___6;
         }
     }
     avifRWStreamFinishWrite(&mut s);
     return AVIF_RESULT_OK;
 }
-unsafe extern "C" fn avifGainMapIdenticalChannels(
-    mut gainMap: *const avifGainMap,
-) -> avifBool {
+unsafe extern "C" fn avifGainMapIdenticalChannels(mut gainMap: *const avifGainMap) -> avifBool {
     return ((*gainMap).gainMapMin[0 as i32 as usize].n
         == (*gainMap).gainMapMin[1 as i32 as usize].n
-        && (*gainMap).gainMapMin[0 as i32 as usize].n
-            == (*gainMap).gainMapMin[2 as i32 as usize].n
-        && (*gainMap).gainMapMin[0 as i32 as usize].d
-            == (*gainMap).gainMapMin[1 as i32 as usize].d
-        && (*gainMap).gainMapMin[0 as i32 as usize].d
-            == (*gainMap).gainMapMin[2 as i32 as usize].d
-        && (*gainMap).gainMapMax[0 as i32 as usize].n
-            == (*gainMap).gainMapMax[1 as i32 as usize].n
-        && (*gainMap).gainMapMax[0 as i32 as usize].n
-            == (*gainMap).gainMapMax[2 as i32 as usize].n
-        && (*gainMap).gainMapMax[0 as i32 as usize].d
-            == (*gainMap).gainMapMax[1 as i32 as usize].d
-        && (*gainMap).gainMapMax[0 as i32 as usize].d
-            == (*gainMap).gainMapMax[2 as i32 as usize].d
+        && (*gainMap).gainMapMin[0 as i32 as usize].n == (*gainMap).gainMapMin[2 as i32 as usize].n
+        && (*gainMap).gainMapMin[0 as i32 as usize].d == (*gainMap).gainMapMin[1 as i32 as usize].d
+        && (*gainMap).gainMapMin[0 as i32 as usize].d == (*gainMap).gainMapMin[2 as i32 as usize].d
+        && (*gainMap).gainMapMax[0 as i32 as usize].n == (*gainMap).gainMapMax[1 as i32 as usize].n
+        && (*gainMap).gainMapMax[0 as i32 as usize].n == (*gainMap).gainMapMax[2 as i32 as usize].n
+        && (*gainMap).gainMapMax[0 as i32 as usize].d == (*gainMap).gainMapMax[1 as i32 as usize].d
+        && (*gainMap).gainMapMax[0 as i32 as usize].d == (*gainMap).gainMapMax[2 as i32 as usize].d
         && (*gainMap).gainMapGamma[0 as i32 as usize].n
             == (*gainMap).gainMapGamma[1 as i32 as usize].n
         && (*gainMap).gainMapGamma[0 as i32 as usize].n
@@ -1934,14 +1606,10 @@ unsafe extern "C" fn avifGainMapIdenticalChannels(
             == (*gainMap).gainMapGamma[1 as i32 as usize].d
         && (*gainMap).gainMapGamma[0 as i32 as usize].d
             == (*gainMap).gainMapGamma[2 as i32 as usize].d
-        && (*gainMap).baseOffset[0 as i32 as usize].n
-            == (*gainMap).baseOffset[1 as i32 as usize].n
-        && (*gainMap).baseOffset[0 as i32 as usize].n
-            == (*gainMap).baseOffset[2 as i32 as usize].n
-        && (*gainMap).baseOffset[0 as i32 as usize].d
-            == (*gainMap).baseOffset[1 as i32 as usize].d
-        && (*gainMap).baseOffset[0 as i32 as usize].d
-            == (*gainMap).baseOffset[2 as i32 as usize].d
+        && (*gainMap).baseOffset[0 as i32 as usize].n == (*gainMap).baseOffset[1 as i32 as usize].n
+        && (*gainMap).baseOffset[0 as i32 as usize].n == (*gainMap).baseOffset[2 as i32 as usize].n
+        && (*gainMap).baseOffset[0 as i32 as usize].d == (*gainMap).baseOffset[1 as i32 as usize].d
+        && (*gainMap).baseOffset[0 as i32 as usize].d == (*gainMap).baseOffset[2 as i32 as usize].d
         && (*gainMap).alternateOffset[0 as i32 as usize].n
             == (*gainMap).alternateOffset[1 as i32 as usize].n
         && (*gainMap).alternateOffset[0 as i32 as usize].n
@@ -1949,12 +1617,9 @@ unsafe extern "C" fn avifGainMapIdenticalChannels(
         && (*gainMap).alternateOffset[0 as i32 as usize].d
             == (*gainMap).alternateOffset[1 as i32 as usize].d
         && (*gainMap).alternateOffset[0 as i32 as usize].d
-            == (*gainMap).alternateOffset[2 as i32 as usize].d)
-        as i32;
+            == (*gainMap).alternateOffset[2 as i32 as usize].d) as i32;
 }
-unsafe extern "C" fn avifGainMapMetadataSize(
-    mut gainMap: *const avifGainMap,
-) -> u32 {
+unsafe extern "C" fn avifGainMapMetadataSize(mut gainMap: *const avifGainMap) -> u32 {
     let channelCount: u8 = (if avifGainMapIdenticalChannels(gainMap) != 0 {
         1 as u32
     } else {
@@ -1963,9 +1628,7 @@ unsafe extern "C" fn avifGainMapMetadataSize(
     return (::core::mem::size_of::<u16>() as usize)
         .wrapping_mul(2 as usize)
         .wrapping_add(::core::mem::size_of::<u8>() as usize)
-        .wrapping_add(
-            (::core::mem::size_of::<u32>() as usize).wrapping_mul(4 as usize),
-        )
+        .wrapping_add((::core::mem::size_of::<u32>() as usize).wrapping_mul(4 as usize))
         .wrapping_add(
             (channelCount as usize)
                 .wrapping_mul(::core::mem::size_of::<u32>() as usize)
@@ -1978,32 +1641,20 @@ unsafe extern "C" fn avifWriteGainmapMetadata(
     mut diag: *mut avifDiagnostics,
 ) -> avifResult {
     let result__: avifResult = avifGainMapValidateMetadata(gainMap, diag) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let offset: usize = avifRWStreamOffset(s) as usize;
     let minimumVersion: u16 = 0 as u16;
-    let result___0: avifResult = avifRWStreamWriteBits(
-        s,
-        minimumVersion as u32,
-        16 as usize,
-    ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult =
+        avifRWStreamWriteBits(s, minimumVersion as u32, 16 as usize) as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     let writerVersion: u16 = 0 as u16;
-    let result___1: avifResult = avifRWStreamWriteBits(
-        s,
-        writerVersion as u32,
-        16 as usize,
-    ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___1: avifResult =
+        avifRWStreamWriteBits(s, writerVersion as u32, 16 as usize) as avifResult;
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
     if minimumVersion as i32 == 0 as i32 {
@@ -2014,152 +1665,89 @@ unsafe extern "C" fn avifWriteGainmapMetadata(
         }) as u8;
         let result___2: avifResult = avifRWStreamWriteBits(
             s,
-            (channelCount as i32 == 3 as i32)
-                as i32 as u32,
+            (channelCount as i32 == 3 as i32) as i32 as u32,
             1 as usize,
         ) as avifResult;
-        if result___2 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___2;
         }
-        let result___3: avifResult = avifRWStreamWriteBits(
-            s,
-            (*gainMap).useBaseColorSpace as u32,
-            1 as usize,
-        ) as avifResult;
-        if result___3 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___3: avifResult =
+            avifRWStreamWriteBits(s, (*gainMap).useBaseColorSpace as u32, 1 as usize) as avifResult;
+        if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___3;
         }
-        let result___4: avifResult = avifRWStreamWriteBits(s, 0 as u32, 6 as usize)
-            as avifResult;
-        if result___4 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___4: avifResult = avifRWStreamWriteBits(s, 0 as u32, 6 as usize) as avifResult;
+        if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___4;
         }
-        let result___5: avifResult = avifRWStreamWriteBits(
-            s,
-            (*gainMap).baseHdrHeadroom.n,
-            32 as usize,
-        ) as avifResult;
-        if result___5 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___5: avifResult =
+            avifRWStreamWriteBits(s, (*gainMap).baseHdrHeadroom.n, 32 as usize) as avifResult;
+        if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___5;
         }
-        let result___6: avifResult = avifRWStreamWriteBits(
-            s,
-            (*gainMap).baseHdrHeadroom.d,
-            32 as usize,
-        ) as avifResult;
-        if result___6 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___6: avifResult =
+            avifRWStreamWriteBits(s, (*gainMap).baseHdrHeadroom.d, 32 as usize) as avifResult;
+        if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___6;
         }
-        let result___7: avifResult = avifRWStreamWriteBits(
-            s,
-            (*gainMap).alternateHdrHeadroom.n,
-            32 as usize,
-        ) as avifResult;
-        if result___7 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___7: avifResult =
+            avifRWStreamWriteBits(s, (*gainMap).alternateHdrHeadroom.n, 32 as usize) as avifResult;
+        if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___7;
         }
-        let result___8: avifResult = avifRWStreamWriteBits(
-            s,
-            (*gainMap).alternateHdrHeadroom.d,
-            32 as usize,
-        ) as avifResult;
-        if result___8 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___8: avifResult =
+            avifRWStreamWriteBits(s, (*gainMap).alternateHdrHeadroom.d, 32 as usize) as avifResult;
+        if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___8;
         }
         let mut c: i32 = 0 as i32;
         while c < channelCount as i32 {
-            let result___9: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).gainMapMin[c as usize].n as u32,
-                32 as usize,
-            ) as avifResult;
-            if result___9 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___9: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).gainMapMin[c as usize].n as u32, 32 as usize)
+                    as avifResult;
+            if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___9;
             }
-            let result___10: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).gainMapMin[c as usize].d,
-                32 as usize,
-            ) as avifResult;
-            if result___10 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___10: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).gainMapMin[c as usize].d, 32 as usize)
+                    as avifResult;
+            if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___10;
             }
-            let result___11: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).gainMapMax[c as usize].n as u32,
-                32 as usize,
-            ) as avifResult;
-            if result___11 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___11: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).gainMapMax[c as usize].n as u32, 32 as usize)
+                    as avifResult;
+            if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___11;
             }
-            let result___12: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).gainMapMax[c as usize].d,
-                32 as usize,
-            ) as avifResult;
-            if result___12 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___12: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).gainMapMax[c as usize].d, 32 as usize)
+                    as avifResult;
+            if result___12 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___12;
             }
-            let result___13: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).gainMapGamma[c as usize].n,
-                32 as usize,
-            ) as avifResult;
-            if result___13 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___13: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).gainMapGamma[c as usize].n, 32 as usize)
+                    as avifResult;
+            if result___13 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___13;
             }
-            let result___14: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).gainMapGamma[c as usize].d,
-                32 as usize,
-            ) as avifResult;
-            if result___14 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___14: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).gainMapGamma[c as usize].d, 32 as usize)
+                    as avifResult;
+            if result___14 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___14;
             }
-            let result___15: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).baseOffset[c as usize].n as u32,
-                32 as usize,
-            ) as avifResult;
-            if result___15 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___15: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).baseOffset[c as usize].n as u32, 32 as usize)
+                    as avifResult;
+            if result___15 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___15;
             }
-            let result___16: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).baseOffset[c as usize].d,
-                32 as usize,
-            ) as avifResult;
-            if result___16 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___16: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).baseOffset[c as usize].d, 32 as usize)
+                    as avifResult;
+            if result___16 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___16;
             }
             let result___17: avifResult = avifRWStreamWriteBits(
@@ -2167,27 +1755,19 @@ unsafe extern "C" fn avifWriteGainmapMetadata(
                 (*gainMap).alternateOffset[c as usize].n as u32,
                 32 as usize,
             ) as avifResult;
-            if result___17 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___17 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___17;
             }
-            let result___18: avifResult = avifRWStreamWriteBits(
-                s,
-                (*gainMap).alternateOffset[c as usize].d,
-                32 as usize,
-            ) as avifResult;
-            if result___18 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___18: avifResult =
+                avifRWStreamWriteBits(s, (*gainMap).alternateOffset[c as usize].d, 32 as usize)
+                    as avifResult;
+            if result___18 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___18;
             }
             c += 1;
         }
     }
-    if !(avifRWStreamOffset(s)
-        == offset.wrapping_add(avifGainMapMetadataSize(gainMap) as usize))
-    {
+    if !(avifRWStreamOffset(s) == offset.wrapping_add(avifGainMapMetadataSize(gainMap) as usize)) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     return AVIF_RESULT_OK;
@@ -2205,17 +1785,12 @@ unsafe extern "C" fn avifWriteToneMappedImagePayload(
     avifRWStreamStart(&mut s, data);
     let version: u8 = 0 as u8;
     let result__: avifResult = avifRWStreamWriteU8(&mut s, version) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     if version as i32 == 0 as i32 {
-        let result___0: avifResult = avifWriteGainmapMetadata(&mut s, gainMap, diag)
-            as avifResult;
-        if result___0 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___0: avifResult = avifWriteGainmapMetadata(&mut s, gainMap, diag) as avifResult;
+        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___0;
         }
     }
@@ -2223,10 +1798,11 @@ unsafe extern "C" fn avifWriteToneMappedImagePayload(
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderGetGainMapSizeBytes")]
-pub unsafe extern "C" fn avifEncoderGetGainMapSizeBytes(
-    mut encoder: *mut avifEncoder,
-) -> usize {
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifEncoderGetGainMapSizeBytes"
+)]
+pub unsafe extern "C" fn avifEncoderGetGainMapSizeBytes(mut encoder: *mut avifEncoder) -> usize {
     return (*(*encoder).data).gainMapSizeBytes;
 }
 unsafe extern "C" fn avifImageCopyAltImageMetadata(
@@ -2242,17 +1818,13 @@ unsafe extern "C" fn avifImageCopyAltImageMetadata(
         (*(*imageWithGainMap).gainMap).altICC.data,
         (*(*imageWithGainMap).gainMap).altICC.size,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
-    (*altImageMetadata).colorPrimaries = (*(*imageWithGainMap).gainMap)
-        .altColorPrimaries;
-    (*altImageMetadata).transferCharacteristics = (*(*imageWithGainMap).gainMap)
-        .altTransferCharacteristics;
-    (*altImageMetadata).matrixCoefficients = (*(*imageWithGainMap).gainMap)
-        .altMatrixCoefficients;
+    (*altImageMetadata).colorPrimaries = (*(*imageWithGainMap).gainMap).altColorPrimaries;
+    (*altImageMetadata).transferCharacteristics =
+        (*(*imageWithGainMap).gainMap).altTransferCharacteristics;
+    (*altImageMetadata).matrixCoefficients = (*(*imageWithGainMap).gainMap).altMatrixCoefficients;
     (*altImageMetadata).yuvRange = (*(*imageWithGainMap).gainMap).altYUVRange;
     (*altImageMetadata).depth = if (*(*imageWithGainMap).gainMap).altDepth != 0 {
         (*(*imageWithGainMap).gainMap).altDepth
@@ -2261,9 +1833,7 @@ unsafe extern "C" fn avifImageCopyAltImageMetadata(
     } else {
         (*(*(*imageWithGainMap).gainMap).image).depth
     };
-    (*altImageMetadata).yuvFormat = (if (*(*imageWithGainMap).gainMap).altPlaneCount
-        == 1 as u32
-    {
+    (*altImageMetadata).yuvFormat = (if (*(*imageWithGainMap).gainMap).altPlaneCount == 1 as u32 {
         AVIF_PIXEL_FORMAT_YUV400 as i32
     } else {
         AVIF_PIXEL_FORMAT_YUV444 as i32
@@ -2278,57 +1848,37 @@ unsafe extern "C" fn avifEncoderWriteSampleTransformTokens(
     if !((*expression).count <= 255 as u32) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    let result__: avifResult = avifRWStreamWriteU8(s, (*expression).count as u8)
-        as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result__: avifResult = avifRWStreamWriteU8(s, (*expression).count as u8) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let mut t: u32 = 0 as u32;
     while t < (*expression).count {
-        let mut token: *const avifSampleTransformToken = &mut *((*expression).tokens)
-            .offset(t as isize) as *mut avifSampleTransformToken;
-        if (*token).type_0 as u32
-            == AVIF_SAMPLE_TRANSFORM_CONSTANT as i32 as u32
-        {
-            let result___0: avifResult = avifRWStreamWriteU8(
-                s,
-                (*token).type_0 as u8,
-            ) as avifResult;
-            if result___0 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+        let mut token: *const avifSampleTransformToken =
+            &mut *((*expression).tokens).offset(t as isize) as *mut avifSampleTransformToken;
+        if (*token).type_0 as u32 == AVIF_SAMPLE_TRANSFORM_CONSTANT as i32 as u32 {
+            let result___0: avifResult =
+                avifRWStreamWriteU8(s, (*token).type_0 as u8) as avifResult;
+            if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___0;
             }
             let constant: u32 = (*token).constant as u32;
             let result___1: avifResult = avifRWStreamWriteU32(s, constant) as avifResult;
-            if result___1 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___1;
             }
         } else if (*token).type_0 as u32
-            == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX as i32
-                as u32
+            == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX as i32 as u32
         {
-            let result___2: avifResult = avifRWStreamWriteU8(
-                s,
-                (*token).inputImageItemIndex,
-            ) as avifResult;
-            if result___2 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___2: avifResult =
+                avifRWStreamWriteU8(s, (*token).inputImageItemIndex) as avifResult;
+            if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___2;
             }
         } else {
-            let result___3: avifResult = avifRWStreamWriteU8(
-                s,
-                (*token).type_0 as u8,
-            ) as avifResult;
-            if result___3 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___3: avifResult =
+                avifRWStreamWriteU8(s, (*token).type_0 as u8) as avifResult;
+            if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___3;
             }
         }
@@ -2346,21 +1896,12 @@ unsafe extern "C" fn avifEncoderWriteSampleTransformPayload(
         numUsedBitsInPartialByte: 0,
     };
     avifRWStreamStart(&mut s, data);
-    let result__: avifResult = avifRWStreamWriteBits(&mut s, 0 as u32, 2 as usize)
-        as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result__: avifResult = avifRWStreamWriteBits(&mut s, 0 as u32, 2 as usize) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
-    let result___0: avifResult = avifRWStreamWriteBits(
-        &mut s,
-        0 as u32,
-        4 as usize,
-    ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult = avifRWStreamWriteBits(&mut s, 0 as u32, 4 as usize) as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     let result___1: avifResult = avifRWStreamWriteBits(
@@ -2368,9 +1909,7 @@ unsafe extern "C" fn avifEncoderWriteSampleTransformPayload(
         AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 as i32 as u32,
         2 as usize,
     ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
     let mut expression: avifSampleTransformExpression = {
@@ -2382,25 +1921,18 @@ unsafe extern "C" fn avifEncoderWriteSampleTransformPayload(
         };
         init
     };
-    let result___2: avifResult = avifSampleTransformRecipeToExpression(
-        (*encoder).sampleTransformRecipe,
-        &mut expression,
-    ) as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___2: avifResult =
+        avifSampleTransformRecipeToExpression((*encoder).sampleTransformRecipe, &mut expression)
+            as avifResult;
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
-    let result: avifResult = avifEncoderWriteSampleTransformTokens(
-        &mut s,
-        &mut expression,
-    ) as avifResult;
+    let result: avifResult =
+        avifEncoderWriteSampleTransformTokens(&mut s, &mut expression) as avifResult;
     avifArrayDestroy(
         &mut expression as *mut avifSampleTransformExpression as *mut core::ffi::c_void,
     );
-    if result as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result as u32 != AVIF_RESULT_OK as i32 as u32 {
         avifDiagnosticsPrintf(
             &mut (*encoder).diag as *mut avifDiagnostics,
             b"Failed to write sample transform metadata for recipe %d\0" as *const u8
@@ -2417,14 +1949,10 @@ unsafe extern "C" fn avifEncoderDataCreateExifItem(
     mut exif: *const avifRWData,
 ) -> avifResult {
     let mut exifTiffHeaderOffset: usize = 0;
-    let result: avifResult = avifGetExifTiffHeaderOffset(
-        (*exif).data,
-        (*exif).size,
-        &mut exifTiffHeaderOffset,
-    ) as avifResult;
-    if result as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result: avifResult =
+        avifGetExifTiffHeaderOffset((*exif).data, (*exif).size, &mut exifTiffHeaderOffset)
+            as avifResult;
+    if result as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result;
     }
     let mut exifItem: *mut avifEncoderItem = 0 as *mut avifEncoderItem;
@@ -2436,9 +1964,7 @@ unsafe extern "C" fn avifEncoderDataCreateExifItem(
         0 as u32,
         &mut exifItem,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     (*exifItem).irefToID = (*data).primaryItemID;
@@ -2448,9 +1974,7 @@ unsafe extern "C" fn avifEncoderDataCreateExifItem(
         &mut (*exifItem).metadataPayload,
         (::core::mem::size_of::<u32>() as usize).wrapping_add((*exif).size),
     ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     memcpy(
@@ -2459,8 +1983,7 @@ unsafe extern "C" fn avifEncoderDataCreateExifItem(
         ::core::mem::size_of::<u32>() as usize,
     );
     memcpy(
-        ((*exifItem).metadataPayload.data)
-            .offset(::core::mem::size_of::<u32>() as usize as isize)
+        ((*exifItem).metadataPayload.data).offset(::core::mem::size_of::<u32>() as usize as isize)
             as *mut core::ffi::c_void,
         (*exif).data as *const core::ffi::c_void,
         (*exif).size,
@@ -2480,23 +2003,16 @@ unsafe extern "C" fn avifEncoderDataCreateXMPItem(
         0 as u32,
         &mut xmpItem,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     (*xmpItem).irefToID = (*data).primaryItemID;
     (*xmpItem).irefType = b"cdsc\0" as *const u8 as *const core::ffi::c_char;
     (*xmpItem).infeContentType = core::ptr::addr_of!(xmpContentType).cast::<core::ffi::c_char>();
     (*xmpItem).infeContentTypeSize = xmpContentTypeSize;
-    let result___0: avifResult = avifRWDataSet(
-        &mut (*xmpItem).metadataPayload,
-        (*xmp).data,
-        (*xmp).size,
-    ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult =
+        avifRWDataSet(&mut (*xmpItem).metadataPayload, (*xmp).data, (*xmp).size) as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     return AVIF_RESULT_OK;
@@ -2519,37 +2035,26 @@ unsafe extern "C" fn avifImageCopyAndPad(
     if !(dstHeight >= (*srcImage).height) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    let result__: avifResult = avifImageCopy(
-        dstImage,
-        srcImage,
-        0 as avifPlanesFlag as avifPlanesFlags,
-    ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result__: avifResult =
+        avifImageCopy(dstImage, srcImage, 0 as avifPlanesFlag as avifPlanesFlags) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     (*dstImage).width = dstWidth;
     (*dstImage).height = dstHeight;
     if !((*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null() {
-        let result___0: avifResult = avifImageAllocatePlanes(
-            dstImage,
-            AVIF_PLANES_YUV as i32 as avifPlanesFlags,
-        ) as avifResult;
-        if result___0 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___0: avifResult =
+            avifImageAllocatePlanes(dstImage, AVIF_PLANES_YUV as i32 as avifPlanesFlags)
+                as avifResult;
+        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___0;
         }
     }
     if !((*srcImage).alphaPlane).is_null() {
-        let result___1: avifResult = avifImageAllocatePlanes(
-            dstImage,
-            AVIF_PLANES_A as i32 as avifPlanesFlags,
-        ) as avifResult;
-        if result___1 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___1: avifResult =
+            avifImageAllocatePlanes(dstImage, AVIF_PLANES_A as i32 as avifPlanesFlags)
+                as avifResult;
+        if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___1;
         }
     }
@@ -2578,17 +2083,15 @@ unsafe extern "C" fn avifImageCopyAndPad(
                     let mut dstRow16: *mut u16 = dstRow as *mut u16;
                     let mut x: u32 = srcPlaneWidth;
                     while x < dstPlaneWidth {
-                        *dstRow16.offset(x as isize) = *dstRow16
-                            .offset(srcPlaneWidth.wrapping_sub(1 as u32) as isize);
+                        *dstRow16.offset(x as isize) =
+                            *dstRow16.offset(srcPlaneWidth.wrapping_sub(1 as u32) as isize);
                         x = x.wrapping_add(1);
                     }
                 } else {
                     memset(
                         &mut *dstRow.offset(srcPlaneWidth as isize) as *mut u8
                             as *mut core::ffi::c_void,
-                        *dstRow
-                            .offset(srcPlaneWidth.wrapping_sub(1 as u32) as isize)
-                            as i32,
+                        *dstRow.offset(srcPlaneWidth.wrapping_sub(1 as u32) as isize) as i32,
                         dstPlaneWidth.wrapping_sub(srcPlaneWidth) as usize,
                     );
                 }
@@ -2626,8 +2129,7 @@ unsafe extern "C" fn avifGetQuality(
         } else {
             quantizer
         };
-        quality = ((63 as i32 - quantizer) * 100 as i32
-            + 31 as i32) / 63 as i32;
+        quality = ((63 as i32 - quantizer) * 100 as i32 + 31 as i32) / 63 as i32;
     } else {
         quality = if quality < 0 as i32 {
             0 as i32
@@ -2639,32 +2141,22 @@ unsafe extern "C" fn avifGetQuality(
     }
     return quality;
 }
-static mut infeNameColor: [core::ffi::c_char; 6] = unsafe {
-    ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"Color\0")
-};
-static mut infeNameAlpha: [core::ffi::c_char; 6] = unsafe {
-    ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"Alpha\0")
-};
-static mut infeNameGainMap: [core::ffi::c_char; 5] = unsafe {
-    ::core::mem::transmute::<[u8; 5], [core::ffi::c_char; 5]>(*b"GMap\0")
-};
-static mut infeNameSampleTransform: [core::ffi::c_char; 16] = unsafe {
-    ::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"SampleTransform\0")
-};
-unsafe extern "C" fn getInfeName(
-    mut itemCategory: avifItemCategory,
-) -> *const core::ffi::c_char {
+static mut infeNameColor: [core::ffi::c_char; 6] =
+    unsafe { ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"Color\0") };
+static mut infeNameAlpha: [core::ffi::c_char; 6] =
+    unsafe { ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"Alpha\0") };
+static mut infeNameGainMap: [core::ffi::c_char; 5] =
+    unsafe { ::core::mem::transmute::<[u8; 5], [core::ffi::c_char; 5]>(*b"GMap\0") };
+static mut infeNameSampleTransform: [core::ffi::c_char; 16] =
+    unsafe { ::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"SampleTransform\0") };
+unsafe extern "C" fn getInfeName(mut itemCategory: avifItemCategory) -> *const core::ffi::c_char {
     if avifIsAlpha(itemCategory) != 0 {
         return core::ptr::addr_of!(infeNameAlpha).cast::<core::ffi::c_char>();
     }
-    if itemCategory as u32
-        == AVIF_ITEM_GAIN_MAP as i32 as u32
-    {
+    if itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32 {
         return core::ptr::addr_of!(infeNameGainMap).cast::<core::ffi::c_char>();
     }
-    if itemCategory as u32
-        >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32
-            as u32
+    if itemCategory as u32 >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32 as u32
         && itemCategory as u32
             <= (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
                 + (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
@@ -2697,9 +2189,7 @@ unsafe extern "C" fn avifEncoderAddImageItems(
             0 as u32,
             &mut gridItem,
         ) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
         let result___0: avifResult = avifWriteGridPayload(
@@ -2709,9 +2199,7 @@ unsafe extern "C" fn avifEncoderAddImageItems(
             gridWidth,
             gridHeight,
         ) as avifResult;
-        if result___0 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___0;
         }
         (*gridItem).itemCategory = itemCategory;
@@ -2732,9 +2220,7 @@ unsafe extern "C" fn avifEncoderAddImageItems(
             cellIndex,
             &mut item,
         ) as avifResult;
-        if result___1 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___1;
         }
         let result___2: avifResult = avifCodecCreate(
@@ -2742,9 +2228,7 @@ unsafe extern "C" fn avifEncoderAddImageItems(
             AVIF_CODEC_FLAG_CAN_ENCODE as i32 as avifCodecFlags,
             &mut (*item).codec,
         ) as avifResult;
-        if result___2 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___2;
         }
         (*(*item).codec).csOptions = (*encoder).csOptions;
@@ -2770,14 +2254,11 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
     mut colorItemID: u32,
 ) -> avifResult {
     if !((*encoder).sampleTransformRecipe as u32
-        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32
-            as u32
+        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32 as u32
         || (*encoder).sampleTransformRecipe as u32
-            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32
-                as u32
+            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32 as u32
         || (*encoder).sampleTransformRecipe as u32
-            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
-                as i32 as u32)
+            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B as i32 as u32)
     {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
@@ -2786,22 +2267,19 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
         (*encoder).data as *mut avifEncoderData,
         b"sato\0" as *const u8 as *const core::ffi::c_char,
         core::ptr::addr_of!(infeNameSampleTransform).cast::<core::ffi::c_char>(),
-        (strlen(core::ptr::addr_of!(infeNameSampleTransform).cast::<core::ffi::c_char>())).wrapping_add(1 as usize),
+        (strlen(core::ptr::addr_of!(infeNameSampleTransform).cast::<core::ffi::c_char>()))
+            .wrapping_add(1 as usize),
         0 as u32,
         &mut sampleTransformItem,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let result___0: avifResult = avifEncoderWriteSampleTransformPayload(
         encoder,
         &mut (*sampleTransformItem).metadataPayload,
     ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     (*sampleTransformItem).itemCategory = AVIF_ITEM_SAMPLE_TRANSFORM;
@@ -2835,9 +2313,7 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
         AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR,
         &mut bitDepthExtensionColorItemId,
     ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
     let mut bitDepthExtensionColorItem: *mut avifEncoderItem = avifEncoderDataFindItemByID(
@@ -2848,10 +2324,8 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
     if !(colorItemID < bitDepthExtensionColorItemId) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    let mut colorItem: *mut avifEncoderItem = avifEncoderDataFindItemByID(
-        (*encoder).data as *mut avifEncoderData,
-        colorItemID,
-    );
+    let mut colorItem: *mut avifEncoderItem =
+        avifEncoderDataFindItemByID((*encoder).data as *mut avifEncoderData, colorItemID);
     if colorItem.is_null() {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
@@ -2871,25 +2345,22 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
             AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA,
             &mut bitDepthExtensionAlphaItemId,
         ) as avifResult;
-        if result___2 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___2;
         }
         let mut bitDepthExtensionAlphaItem: *mut avifEncoderItem = avifEncoderDataFindItemByID(
             (*encoder).data as *mut avifEncoderData,
             bitDepthExtensionAlphaItemId,
         );
-        (*bitDepthExtensionAlphaItem).irefType = b"auxl\0" as *const u8
-            as *const core::ffi::c_char;
+        (*bitDepthExtensionAlphaItem).irefType = b"auxl\0" as *const u8 as *const core::ffi::c_char;
         (*bitDepthExtensionAlphaItem).irefToID = bitDepthExtensionColorItemId;
         if (*(*(*encoder).data).imageMetadata).alphaPremultiplied != 0 {
             bitDepthExtensionColorItem = avifEncoderDataFindItemByID(
                 (*encoder).data as *mut avifEncoderData,
                 bitDepthExtensionColorItemId,
             );
-            (*bitDepthExtensionColorItem).irefType = b"prem\0" as *const u8
-                as *const core::ffi::c_char;
+            (*bitDepthExtensionColorItem).irefType =
+                b"prem\0" as *const u8 as *const core::ffi::c_char;
             (*bitDepthExtensionColorItem).irefToID = bitDepthExtensionAlphaItemId;
         }
     }
@@ -2986,16 +2457,13 @@ unsafe extern "C" fn avifEncoderDecodeSatoBaseImage(
     let mut itemIndex: u32 = 0 as u32;
     while itemIndex < (*(*encoder).data).items.count {
         let mut item: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex as isize) as *mut avifEncoderItem;
+            .offset(itemIndex as isize)
+            as *mut avifEncoderItem;
         if !((*item).codec).is_null() {
-            if !(((*item).itemCategory as u32
-                != AVIF_ITEM_COLOR as i32 as u32
-                || planes as u32
-                    != AVIF_PLANES_YUV as i32 as u32)
-                && ((*item).itemCategory as u32
-                    != AVIF_ITEM_ALPHA as i32 as u32
-                    || planes as u32
-                        != AVIF_PLANES_A as i32 as u32))
+            if !(((*item).itemCategory as u32 != AVIF_ITEM_COLOR as i32 as u32
+                || planes as u32 != AVIF_PLANES_YUV as i32 as u32)
+                && ((*item).itemCategory as u32 != AVIF_ITEM_ALPHA as i32 as u32
+                    || planes as u32 != AVIF_PLANES_A as i32 as u32))
             {
                 if !((*item).cellIndex != cellIndex) {
                     if ((*item).encodeOutput).is_null() {
@@ -3004,10 +2472,10 @@ unsafe extern "C" fn avifEncoderDecodeSatoBaseImage(
                     if !((*(*item).encodeOutput).samples.count == 1 as u32) {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
-                    if !((*((*(*item).encodeOutput).samples.sample)
-                        .offset(0 as i32 as isize))
+                    if !((*((*(*item).encodeOutput).samples.sample).offset(0 as i32 as isize))
                         .data
-                        .size != 0 as usize)
+                        .size
+                        != 0 as usize)
                     {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
@@ -3016,12 +2484,12 @@ unsafe extern "C" fn avifEncoderDecodeSatoBaseImage(
                     }
                     sample.data.data = (*((*(*item).encodeOutput).samples.sample)
                         .offset(0 as i32 as isize))
-                        .data
-                        .data;
+                    .data
+                    .data;
                     sample.data.size = (*((*(*item).encodeOutput).samples.sample)
                         .offset(0 as i32 as isize))
-                        .data
-                        .size;
+                    .data
+                    .size;
                 }
             }
         }
@@ -3035,36 +2503,23 @@ unsafe extern "C" fn avifEncoderDecodeSatoBaseImage(
         AVIF_CODEC_FLAG_CAN_DECODE as i32 as avifCodecFlags,
         codec,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     (**codec).diag = &mut (*encoder).diag;
     (**codec).maxThreads = (*encoder).maxThreads;
     (**codec).imageSizeLimit = AVIF_DEFAULT_IMAGE_SIZE_LIMIT as u32;
     (**codec).imageDimensionLimit = AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT as u32;
-    let result___0: avifResult = avifImageCreateAllocate(
-        decodedBaseImage,
-        original,
-        numBits,
-        planes,
-    ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult =
+        avifImageCreateAllocate(decodedBaseImage, original, numBits, planes) as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     let mut isLimitedRangeAlpha: avifBool = AVIF_FALSE;
-    if ((**codec).getNextImage)
-        .expect(
-            "non-null function pointer",
-        )(
+    if ((**codec).getNextImage).expect("non-null function pointer")(
         *codec,
         &mut sample,
-        (planes as u32
-            == AVIF_PLANES_A as i32 as u32)
-            as i32,
+        (planes as u32 == AVIF_PLANES_A as i32 as u32) as i32,
         &mut isLimitedRangeAlpha,
         *decodedBaseImage,
     ) == 0
@@ -3085,15 +2540,11 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
     } else {
         AVIF_PLANES_YUV as i32
     }) as avifPlanesFlag;
-    let mut isBase: avifBool = ((*item).itemCategory as u32
-        == AVIF_ITEM_COLOR as i32 as u32
-        || (*item).itemCategory as u32
-            == AVIF_ITEM_ALPHA as i32 as u32)
+    let mut isBase: avifBool = ((*item).itemCategory as u32 == AVIF_ITEM_COLOR as i32 as u32
+        || (*item).itemCategory as u32 == AVIF_ITEM_ALPHA as i32 as u32)
         as i32;
     if isBase == 0 {
-        if !((*item).itemCategory as u32
-            >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32
-                as u32
+        if !((*item).itemCategory as u32 >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32 as u32
             && (*item).itemCategory as u32
                 <= (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
                     + (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
@@ -3104,19 +2555,13 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
         }
     }
     if (*encoder).sampleTransformRecipe as u32
-        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32
-            as u32
+        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32 as u32
     {
         if isBase != 0 {
-            let result__: avifResult = avifImageCreateAllocate(
-                sampleTransformedImage,
-                image,
-                8 as u32,
-                planes,
-            ) as avifResult;
-            if result__ as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result__: avifResult =
+                avifImageCreateAllocate(sampleTransformedImage, image, 8 as u32, planes)
+                    as avifResult;
+            if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result__;
             }
             let result___0: avifResult = avifImageApplyImgOpConst(
@@ -3126,21 +2571,14 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 256 as i32,
                 planes as avifPlanesFlags,
             ) as avifResult;
-            if result___0 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___0;
             }
         } else {
-            let result___1: avifResult = avifImageCreateAllocate(
-                sampleTransformedImage,
-                image,
-                8 as u32,
-                planes,
-            ) as avifResult;
-            if result___1 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___1: avifResult =
+                avifImageCreateAllocate(sampleTransformedImage, image, 8 as u32, planes)
+                    as avifResult;
+            if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___1;
             }
             let result___2: avifResult = avifImageApplyImgOpConst(
@@ -3150,26 +2588,18 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 255 as i32,
                 planes as avifPlanesFlags,
             ) as avifResult;
-            if result___2 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___2;
             }
         }
     } else if (*encoder).sampleTransformRecipe as u32
-        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32
-            as u32
+        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32 as u32
     {
         if isBase != 0 {
-            let result___3: avifResult = avifImageCreateAllocate(
-                sampleTransformedImage,
-                image,
-                12 as u32,
-                planes,
-            ) as avifResult;
-            if result___3 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___3: avifResult =
+                avifImageCreateAllocate(sampleTransformedImage, image, 12 as u32, planes)
+                    as avifResult;
+            if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___3;
             }
             let result___4: avifResult = avifImageApplyImgOpConst(
@@ -3179,21 +2609,14 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 16 as i32,
                 planes as avifPlanesFlags,
             ) as avifResult;
-            if result___4 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___4;
             }
         } else {
-            let result___5: avifResult = avifImageCreateAllocate(
-                sampleTransformedImage,
-                image,
-                8 as u32,
-                planes,
-            ) as avifResult;
-            if result___5 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___5: avifResult =
+                avifImageCreateAllocate(sampleTransformedImage, image, 8 as u32, planes)
+                    as avifResult;
+            if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___5;
             }
             let result___6: avifResult = avifImageApplyImgOpConst(
@@ -3203,9 +2626,7 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 15 as i32,
                 planes as avifPlanesFlags,
             ) as avifResult;
-            if result___6 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___6;
             }
             let result___7: avifResult = avifImageApplyImgOpConst(
@@ -3215,9 +2636,7 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 16 as i32,
                 planes as avifPlanesFlags,
             ) as avifResult;
-            if result___7 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___7;
             }
             if itemWillBeEncodedLosslessly == 0 {
@@ -3228,30 +2647,22 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                     7 as i32,
                     planes as avifPlanesFlags,
                 ) as avifResult;
-                if result___8 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___8;
                 }
             }
         }
     } else {
         if !((*encoder).sampleTransformRecipe as u32
-            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
-                as i32 as u32)
+            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B as i32 as u32)
         {
             return AVIF_RESULT_NOT_IMPLEMENTED;
         }
         if isBase != 0 {
-            let result___9: avifResult = avifImageCreateAllocate(
-                sampleTransformedImage,
-                image,
-                12 as u32,
-                planes,
-            ) as avifResult;
-            if result___9 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___9: avifResult =
+                avifImageCreateAllocate(sampleTransformedImage, image, 12 as u32, planes)
+                    as avifResult;
+            if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___9;
             }
             let result___10: avifResult = avifImageApplyImgOpConst(
@@ -3261,21 +2672,14 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 16 as i32,
                 planes as avifPlanesFlags,
             ) as avifResult;
-            if result___10 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___10;
             }
         } else {
-            let result___11: avifResult = avifImageCreateAllocate(
-                sampleTransformedImage,
-                image,
-                8 as u32,
-                planes,
-            ) as avifResult;
-            if result___11 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___11: avifResult =
+                avifImageCreateAllocate(sampleTransformedImage, image, 8 as u32, planes)
+                    as avifResult;
+            if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___11;
             }
             let mut codec: *mut avifCodec = 0 as *mut avifCodec;
@@ -3289,9 +2693,7 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 &mut codec,
                 &mut decodedBaseImage,
             );
-            if result as u32
-                == AVIF_RESULT_OK as i32 as u32
-            {
+            if result as u32 == AVIF_RESULT_OK as i32 as u32 {
                 let tokens: [avifSampleTransformToken; 7] = [
                     {
                         let mut init = avifSampleTransformToken {
@@ -3350,10 +2752,8 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                         init
                     },
                 ];
-                let mut inputImageItems: [*const avifImage; 2] = [
-                    image,
-                    decodedBaseImage as *const avifImage,
-                ];
+                let mut inputImageItems: [*const avifImage; 2] =
+                    [image, decodedBaseImage as *const avifImage];
                 result = avifImageApplyOperations(
                     *sampleTransformedImage,
                     AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32,
@@ -3371,9 +2771,7 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 avifCodecDestroy(codec);
             }
             let result___12: avifResult = result;
-            if result___12 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___12 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___12;
             }
         }
@@ -3398,17 +2796,12 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionImage(
         image,
         sampleTransformedImage,
     ) as avifResult;
-    if result as u32
-        != AVIF_RESULT_OK as i32 as u32
-        && !(*sampleTransformedImage).is_null()
-    {
+    if result as u32 != AVIF_RESULT_OK as i32 as u32 && !(*sampleTransformedImage).is_null() {
         avifImageDestroy(*sampleTransformedImage);
     }
     return result;
 }
-unsafe extern "C" fn avifEncoderGetCodecType(
-    mut encoder: *const avifEncoder,
-) -> avifCodecType {
+unsafe extern "C" fn avifEncoderGetCodecType(mut encoder: *const avifEncoder) -> avifCodecType {
     return avifCodecTypeFromChoice(
         (*encoder).codecChoice,
         AVIF_CODEC_FLAG_CAN_ENCODE as i32 as avifCodecFlags,
@@ -3474,13 +2867,11 @@ unsafe extern "C" fn avifEncoderValidateSize(
         );
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    if (*encoder).sampleTransformRecipe as u32
-        != AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32
-    {
+    if (*encoder).sampleTransformRecipe as u32 != AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32 {
         avifDiagnosticsPrintf(
             &mut (*encoder).diag as *mut avifDiagnostics,
-            b"avifEncoder.width/height cannot be set with sample transforms\0"
-                as *const u8 as *const core::ffi::c_char,
+            b"avifEncoder.width/height cannot be set with sample transforms\0" as *const u8
+                as *const core::ffi::c_char,
         );
         return AVIF_RESULT_NOT_IMPLEMENTED;
     }
@@ -3513,8 +2904,7 @@ unsafe extern "C" fn avifEncoderValidateSize(
         return AVIF_RESULT_INCOMPATIBLE_IMAGE;
     }
     if (*(*encoder).data).frames.count == (*encoder).extraLayerCount
-        && ((*encoder).width != (*firstCell).width
-            || (*encoder).height != (*firstCell).height)
+        && ((*encoder).width != (*firstCell).width || (*encoder).height != (*firstCell).height)
     {
         avifDiagnosticsPrintf(
             &mut (*encoder).diag as *mut avifDiagnostics,
@@ -3527,9 +2917,7 @@ unsafe extern "C" fn avifEncoderValidateSize(
         );
         return AVIF_RESULT_INCOMPATIBLE_IMAGE;
     }
-    if (*firstCell).transformFlags
-        & AVIF_TRANSFORM_CLAP as i32 as avifTransformFlags != 0
-    {
+    if (*firstCell).transformFlags & AVIF_TRANSFORM_CLAP as i32 as avifTransformFlags != 0 {
         let mut cropRect: avifCropRect = avifCropRect {
             x: 0,
             y: 0,
@@ -3549,10 +2937,8 @@ unsafe extern "C" fn avifEncoderValidateSize(
     }
     if (*(*encoder).data).items.count > 0 as u32
         && (*encoder).extraLayerCount > 0 as u32
-        && avifImageHasEquivalentTransformProperties(
-            firstCell,
-            (*(*encoder).data).imageMetadata,
-        ) == 0
+        && avifImageHasEquivalentTransformProperties(firstCell, (*(*encoder).data).imageMetadata)
+            == 0
     {
         avifDiagnosticsPrintf(
             &mut (*encoder).diag as *mut avifDiagnostics,
@@ -3571,37 +2957,28 @@ unsafe extern "C" fn avifEncoderDataShouldForceKeyframeForAlpha(
     if (*data).alphaPresent == 0 {
         return AVIF_FALSE;
     }
-    if addImageFlags
-        & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0
-    {
+    if addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0 {
         return AVIF_FALSE;
     }
     if (*data).frames.count == 0 as u32 {
         return AVIF_FALSE;
     }
     let colorFramesOutputSoFar: u32 = (*(*colorItem).encodeOutput).samples.count;
-    let isLaggedOutput: avifBool = (((*data).frames.count).wrapping_add(1 as u32)
-        != colorFramesOutputSoFar) as i32;
+    let isLaggedOutput: avifBool =
+        (((*data).frames.count).wrapping_add(1 as u32) != colorFramesOutputSoFar) as i32;
     if isLaggedOutput != 0 {
         return AVIF_FALSE;
     }
     return (*((*(*colorItem).encodeOutput).samples.sample)
         .offset(colorFramesOutputSoFar.wrapping_sub(1 as u32) as isize))
-        .sync;
+    .sync;
 }
-unsafe extern "C" fn avifGetErrorForItemCategory(
-    mut itemCategory: avifItemCategory,
-) -> avifResult {
-    if itemCategory as u32
-        == AVIF_ITEM_GAIN_MAP as i32 as u32
-    {
+unsafe extern "C" fn avifGetErrorForItemCategory(mut itemCategory: avifItemCategory) -> avifResult {
+    if itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32 {
         return AVIF_RESULT_ENCODE_GAIN_MAP_FAILED;
     }
-    if itemCategory as u32
-        == AVIF_ITEM_SAMPLE_TRANSFORM as i32 as u32
-        || itemCategory as u32
-            >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32
-                as u32
+    if itemCategory as u32 == AVIF_ITEM_SAMPLE_TRANSFORM as i32 as u32
+        || itemCategory as u32 >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32 as u32
             && itemCategory as u32
                 <= (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
                     + (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
@@ -3644,14 +3021,11 @@ unsafe extern "C" fn avifValidateGrid(
     mut diag: *mut avifDiagnostics,
 ) -> avifResult {
     let cellCount: u32 = gridCols.wrapping_mul(gridRows);
-    let mut firstCell: *const avifImage = *cellImages
-        .offset(0 as i32 as isize);
-    let mut bottomRightCell: *const avifImage = *cellImages
-        .offset(cellCount.wrapping_sub(1 as u32) as isize);
+    let mut firstCell: *const avifImage = *cellImages.offset(0 as i32 as isize);
+    let mut bottomRightCell: *const avifImage =
+        *cellImages.offset(cellCount.wrapping_sub(1 as u32) as isize);
     if validateGainMap != 0 {
-        if !(!((*firstCell).gainMap).is_null()
-            && !((*(*firstCell).gainMap).image).is_null())
-        {
+        if !(!((*firstCell).gainMap).is_null() && !((*(*firstCell).gainMap).image).is_null()) {
             return AVIF_RESULT_INTERNAL_ERROR;
         }
         firstCell = (*(*firstCell).gainMap).image;
@@ -3667,8 +3041,8 @@ unsafe extern "C" fn avifValidateGrid(
     if tileWidth > 65536 as u32 || tileHeight > 65536 as u32 {
         avifDiagnosticsPrintf(
             diag,
-            b"the first %s cell has invalid dimensions for AV1 and AV2: %ux%u\0"
-                as *const u8 as *const core::ffi::c_char,
+            b"the first %s cell has invalid dimensions for AV1 and AV2: %ux%u\0" as *const u8
+                as *const core::ffi::c_char,
             if validateGainMap != 0 {
                 b"gain map\0" as *const u8 as *const core::ffi::c_char
             } else {
@@ -3683,35 +3057,27 @@ unsafe extern "C" fn avifValidateGrid(
     while cellIndex < cellCount {
         let mut cellImage: *const avifImage = *cellImages.offset(cellIndex as isize);
         if validateGainMap != 0 {
-            if !(!((*cellImage).gainMap).is_null()
-                && !((*(*cellImage).gainMap).image).is_null())
-            {
+            if !(!((*cellImage).gainMap).is_null() && !((*(*cellImage).gainMap).image).is_null()) {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             cellImage = (*(*cellImage).gainMap).image;
         }
-        let expectedCellWidth: u32 = if cellIndex
-            .wrapping_add(1 as u32)
-            .wrapping_rem(gridCols) != 0
+        let expectedCellWidth: u32 = if cellIndex.wrapping_add(1 as u32).wrapping_rem(gridCols) != 0
         {
             tileWidth
         } else {
             (*bottomRightCell).width
         };
-        let expectedCellHeight: u32 = if cellIndex
-            < cellCount.wrapping_sub(gridCols)
-        {
+        let expectedCellHeight: u32 = if cellIndex < cellCount.wrapping_sub(gridCols) {
             tileHeight
         } else {
             (*bottomRightCell).height
         };
-        if (*cellImage).width != expectedCellWidth
-            || (*cellImage).height != expectedCellHeight
-        {
+        if (*cellImage).width != expectedCellWidth || (*cellImage).height != expectedCellHeight {
             avifDiagnosticsPrintf(
                 diag,
-                b"%s cell %u has invalid dimensions: expected %ux%u found %ux%u\0"
-                    as *const u8 as *const core::ffi::c_char,
+                b"%s cell %u has invalid dimensions: expected %ux%u found %ux%u\0" as *const u8
+                    as *const core::ffi::c_char,
                 if validateGainMap != 0 {
                     b"gain map\0" as *const u8 as *const core::ffi::c_char
                 } else {
@@ -3726,16 +3092,12 @@ unsafe extern "C" fn avifValidateGrid(
             return AVIF_RESULT_INVALID_IMAGE_GRID;
         }
         if (*cellImage).depth != (*firstCell).depth
-            || (*cellImage).yuvFormat as u32
-                != (*firstCell).yuvFormat as u32
-            || (*cellImage).yuvRange as u32
-                != (*firstCell).yuvRange as u32
-            || (*cellImage).colorPrimaries as i32
-                != (*firstCell).colorPrimaries as i32
+            || (*cellImage).yuvFormat as u32 != (*firstCell).yuvFormat as u32
+            || (*cellImage).yuvRange as u32 != (*firstCell).yuvRange as u32
+            || (*cellImage).colorPrimaries as i32 != (*firstCell).colorPrimaries as i32
             || (*cellImage).transferCharacteristics as i32
                 != (*firstCell).transferCharacteristics as i32
-            || (*cellImage).matrixCoefficients as i32
-                != (*firstCell).matrixCoefficients as i32
+            || (*cellImage).matrixCoefficients as i32 != (*firstCell).matrixCoefficients as i32
             || !((*cellImage).alphaPlane).is_null() as i32
                 != !((*firstCell).alphaPlane).is_null() as i32
             || (*cellImage).alphaPremultiplied != (*firstCell).alphaPremultiplied
@@ -3747,15 +3109,13 @@ unsafe extern "C" fn avifValidateGrid(
             );
             return AVIF_RESULT_INVALID_IMAGE_GRID;
         }
-        if (*cellImage).matrixCoefficients as i32
-            == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
-            && (*cellImage).yuvFormat as u32
-                != AVIF_PIXEL_FORMAT_YUV444 as i32 as u32
+        if (*cellImage).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
+            && (*cellImage).yuvFormat as u32 != AVIF_PIXEL_FORMAT_YUV444 as i32 as u32
         {
             avifDiagnosticsPrintf(
                 diag,
-                b"subsampling must be 0 (4:4:4) with identity matrix coefficients\0"
-                    as *const u8 as *const core::ffi::c_char,
+                b"subsampling must be 0 (4:4:4) with identity matrix coefficients\0" as *const u8
+                    as *const core::ffi::c_char,
             );
             return AVIF_RESULT_INVALID_ARGUMENT;
         }
@@ -3781,10 +3141,8 @@ unsafe extern "C" fn avifValidateGrid(
         );
         return AVIF_RESULT_INVALID_IMAGE_GRID;
     }
-    let gridWidth: u32 = avifGridWidth(gridCols, firstCell, bottomRightCell)
-        as u32;
-    let gridHeight: u32 = avifGridHeight(gridRows, firstCell, bottomRightCell)
-        as u32;
+    let gridWidth: u32 = avifGridWidth(gridCols, firstCell, bottomRightCell) as u32;
+    let gridHeight: u32 = avifGridHeight(gridRows, firstCell, bottomRightCell) as u32;
     if cellCount > 1 as u32
         && avifAreGridDimensionsValid(
             (*firstCell).yuvFormat,
@@ -3811,15 +3169,14 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
         (*encoder).codecChoice,
         AVIF_CODEC_FLAG_CAN_ENCODE as i32 as avifCodecFlags,
     ))
-        .is_null()
+    .is_null()
     {
         return AVIF_RESULT_NO_CODEC_AVAILABLE;
     }
     if (*encoder).extraLayerCount >= AVIF_MAX_AV1_LAYER_COUNT as u32 {
         avifDiagnosticsPrintf(
             &mut (*encoder).diag as *mut avifDiagnostics,
-            b"extraLayerCount [%u] must be less than %d\0" as *const u8
-                as *const core::ffi::c_char,
+            b"extraLayerCount [%u] must be less than %d\0" as *const u8 as *const core::ffi::c_char,
             (*encoder).extraLayerCount,
             AVIF_MAX_AV1_LAYER_COUNT,
         );
@@ -3829,37 +3186,30 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
     if cellCount == 0 as u32 {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let mut firstCell: *const avifImage = *cellImages
-        .offset(0 as i32 as isize);
-    let mut bottomRightCell: *const avifImage = *cellImages
-        .offset(cellCount.wrapping_sub(1 as u32) as isize);
-    if !((*firstCell).depth == 8 as u32 || (*firstCell).depth == 10 as u32
+    let mut firstCell: *const avifImage = *cellImages.offset(0 as i32 as isize);
+    let mut bottomRightCell: *const avifImage =
+        *cellImages.offset(cellCount.wrapping_sub(1 as u32) as isize);
+    if !((*firstCell).depth == 8 as u32
+        || (*firstCell).depth == 10 as u32
         || (*firstCell).depth == 12 as u32
         || (*firstCell).depth == 16 as u32
-            && (*encoder).sampleTransformRecipe as u32
-                != AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32)
+            && (*encoder).sampleTransformRecipe as u32 != AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32)
     {
         return AVIF_RESULT_UNSUPPORTED_DEPTH;
     }
-    if !((*firstCell).yuvFormat as u32
-        != AVIF_PIXEL_FORMAT_NONE as i32 as u32)
-    {
+    if !((*firstCell).yuvFormat as u32 != AVIF_PIXEL_FORMAT_NONE as i32 as u32) {
         return AVIF_RESULT_NO_YUV_FORMAT_SELECTED;
     }
-    if (*firstCell).width == 0 || (*firstCell).height == 0
-        || (*bottomRightCell).width == 0 || (*bottomRightCell).height == 0
+    if (*firstCell).width == 0
+        || (*firstCell).height == 0
+        || (*bottomRightCell).width == 0
+        || (*bottomRightCell).height == 0
     {
         return AVIF_RESULT_NO_CONTENT;
     }
-    let result__: avifResult = avifEncoderValidateSize(
-        encoder,
-        gridCols,
-        gridRows,
-        firstCell,
-    ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result__: avifResult =
+        avifEncoderValidateSize(encoder, gridCols, gridRows, firstCell) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let result___0: avifResult = avifValidateGrid(
@@ -3869,18 +3219,17 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
         0 as avifBool,
         &mut (*encoder).diag,
     ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
-    let hasGainMap: avifBool = (!((*firstCell).gainMap).is_null()
-        && !((*(*firstCell).gainMap).image).is_null()) as i32;
+    let hasGainMap: avifBool =
+        (!((*firstCell).gainMap).is_null() && !((*(*firstCell).gainMap).image).is_null()) as i32;
     let mut cellIndex: u32 = 0 as u32;
     while cellIndex < cellCount {
         let mut cellImage: *const avifImage = *cellImages.offset(cellIndex as isize);
         let cellHasGainMap: avifBool = (!((*cellImage).gainMap).is_null()
-            && !((*(*cellImage).gainMap).image).is_null()) as i32;
+            && !((*(*cellImage).gainMap).image).is_null())
+            as i32;
         if cellHasGainMap != hasGainMap {
             avifDiagnosticsPrintf(
                 &mut (*encoder).diag as *mut avifDiagnostics,
@@ -3890,9 +3239,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             return AVIF_RESULT_INVALID_IMAGE_GRID;
         }
         if hasGainMap != 0 {
-            if avifSameGainMapAltMetadata((*firstCell).gainMap, (*cellImage).gainMap)
-                == 0
-            {
+            if avifSameGainMapAltMetadata((*firstCell).gainMap, (*cellImage).gainMap) == 0 {
                 avifDiagnosticsPrintf(
                     &mut (*encoder).diag as *mut avifDiagnostics,
                     b"all cells should have the same alternate image metadata in the gain map\0"
@@ -3930,15 +3277,12 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             1 as avifBool,
             &mut (*encoder).diag,
         ) as avifResult;
-        if result___1 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___1;
         }
         if (*(*(*firstCell).gainMap).image).colorPrimaries as i32
             != AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32
-            || (*(*(*firstCell).gainMap).image).transferCharacteristics
-                as i32
+            || (*(*(*firstCell).gainMap).image).transferCharacteristics as i32
                 != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32
         {
             avifDiagnosticsPrintf(
@@ -3952,9 +3296,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
     if (*(*encoder).data).singleImage != 0 {
         return AVIF_RESULT_ENCODE_COLOR_FAILED;
     }
-    if addImageFlags
-        & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0
-    {
+    if addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0 {
         (*(*encoder).data).singleImage = AVIF_TRUE;
         if (*encoder).extraLayerCount > 0 as u32 {
             return AVIF_RESULT_INVALID_ARGUMENT;
@@ -3966,10 +3308,8 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
     let codecType: avifCodecType = avifEncoderGetCodecType(encoder) as avifCodecType;
     match codecType as u32 {
         1 => {
-            (*(*encoder).data).imageItemType = b"av01\0" as *const u8
-                as *const core::ffi::c_char;
-            (*(*encoder).data).configPropName = b"av1C\0" as *const u8
-                as *const core::ffi::c_char;
+            (*(*encoder).data).imageItemType = b"av01\0" as *const u8 as *const core::ffi::c_char;
+            (*(*encoder).data).configPropName = b"av1C\0" as *const u8 as *const core::ffi::c_char;
         }
         _ => return AVIF_RESULT_NO_CODEC_AVAILABLE,
     }
@@ -3999,16 +3339,14 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             AVIF_QUANTIZER_WORST_QUALITY,
         );
     }
-    (*(*encoder).data).tileRowsLog2 = if (*encoder).tileRowsLog2 < 0 as i32
-    {
+    (*(*encoder).data).tileRowsLog2 = if (*encoder).tileRowsLog2 < 0 as i32 {
         0 as i32
     } else if (6 as i32) < (*encoder).tileRowsLog2 {
         6 as i32
     } else {
         (*encoder).tileRowsLog2
     };
-    (*(*encoder).data).tileColsLog2 = if (*encoder).tileColsLog2 < 0 as i32
-    {
+    (*(*encoder).data).tileColsLog2 = if (*encoder).tileColsLog2 < 0 as i32 {
         0 as i32
     } else if (6 as i32) < (*encoder).tileColsLog2 {
         6 as i32
@@ -4039,19 +3377,15 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             firstCell,
             0 as avifPlanesFlags,
         ) as avifResult;
-        if result___2 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___2;
         }
         if avifEncoderSizeIsSet(encoder) != 0 {
             (*(*(*encoder).data).imageMetadata).width = (*encoder).width;
             (*(*(*encoder).data).imageMetadata).height = (*encoder).height;
         }
-        let gridWidth: u32 = avifGridWidth(gridCols, firstCell, bottomRightCell)
-            as u32;
-        let gridHeight: u32 = avifGridHeight(gridRows, firstCell, bottomRightCell)
-            as u32;
+        let gridWidth: u32 = avifGridWidth(gridCols, firstCell, bottomRightCell) as u32;
+        let gridHeight: u32 = avifGridHeight(gridRows, firstCell, bottomRightCell) as u32;
         if hasGainMap != 0 {
             let result___3: avifResult = avifImageCopyAltImageMetadata(
                 (*(*encoder).data).altImageMetadata,
@@ -4059,9 +3393,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 gridWidth,
                 gridHeight,
             ) as avifResult;
-            if result___3 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___3;
             }
         }
@@ -4075,24 +3407,19 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             AVIF_ITEM_COLOR,
             &mut colorItemID,
         ) as avifResult;
-        if result___4 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___4;
         }
         (*(*encoder).data).primaryItemID = colorItemID;
-        (*(*encoder).data).alphaPresent = ((*firstCell).alphaPlane
-            != core::ptr::null_mut::<u8>()) as i32 as avifBool;
+        (*(*encoder).data).alphaPresent =
+            ((*firstCell).alphaPlane != core::ptr::null_mut::<u8>()) as i32 as avifBool;
         if (*(*encoder).data).alphaPresent != 0
-            && addImageFlags
-                & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags
-                != 0
+            && addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0
         {
             (*(*encoder).data).alphaPresent = AVIF_FALSE;
             let mut cellIndex_0: u32 = 0 as u32;
             while cellIndex_0 < cellCount {
-                let mut cellImage_0: *const avifImage = *cellImages
-                    .offset(cellIndex_0 as isize);
+                let mut cellImage_0: *const avifImage = *cellImages.offset(cellIndex_0 as isize);
                 if avifImageIsOpaque(cellImage_0) == 0 {
                     (*(*encoder).data).alphaPresent = AVIF_TRUE;
                     break;
@@ -4112,15 +3439,11 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 AVIF_ITEM_ALPHA,
                 &mut alphaItemID,
             ) as avifResult;
-            if result___5 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___5;
             }
-            let mut alphaItem: *mut avifEncoderItem = avifEncoderDataFindItemByID(
-                (*encoder).data as *mut avifEncoderData,
-                alphaItemID,
-            );
+            let mut alphaItem: *mut avifEncoderItem =
+                avifEncoderDataFindItemByID((*encoder).data as *mut avifEncoderData, alphaItemID);
             if alphaItem.is_null() {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
@@ -4134,26 +3457,22 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 if colorItem.is_null() {
                     return AVIF_RESULT_INTERNAL_ERROR;
                 }
-                (*colorItem).irefType = b"prem\0" as *const u8
-                    as *const core::ffi::c_char;
+                (*colorItem).irefType = b"prem\0" as *const u8 as *const core::ffi::c_char;
                 (*colorItem).irefToID = alphaItemID;
             }
         }
-        if !((*firstCell).gainMap).is_null()
-            && !((*(*firstCell).gainMap).image).is_null()
-        {
+        if !((*firstCell).gainMap).is_null() && !((*(*firstCell).gainMap).image).is_null() {
             let mut toneMappedItem: *mut avifEncoderItem = 0 as *mut avifEncoderItem;
             let result___6: avifResult = avifEncoderDataCreateItem(
                 (*encoder).data as *mut avifEncoderData,
                 b"tmap\0" as *const u8 as *const core::ffi::c_char,
                 core::ptr::addr_of!(infeNameGainMap).cast::<core::ffi::c_char>(),
-                (strlen(core::ptr::addr_of!(infeNameGainMap).cast::<core::ffi::c_char>())).wrapping_add(1 as usize),
+                (strlen(core::ptr::addr_of!(infeNameGainMap).cast::<core::ffi::c_char>()))
+                    .wrapping_add(1 as usize),
                 0 as u32,
                 &mut toneMappedItem,
             ) as avifResult;
-            if result___6 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___6;
             }
             let result___7: avifResult = avifWriteToneMappedImagePayload(
@@ -4161,9 +3480,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 (*firstCell).gainMap,
                 &mut (*encoder).diag,
             ) as avifResult;
-            if result___7 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___7;
             }
             (*toneMappedItem).itemCategory = AVIF_ITEM_COLOR;
@@ -4191,22 +3508,16 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 gridCols,
                 (*(**cellImages.offset(0 as i32 as isize)).gainMap).image,
                 (*(**cellImages
-                    .offset(
-                        gridCols.wrapping_mul(gridRows).wrapping_sub(1 as u32)
-                            as isize,
-                    ))
-                    .gainMap)
+                    .offset(gridCols.wrapping_mul(gridRows).wrapping_sub(1 as u32) as isize))
+                .gainMap)
                     .image,
             ) as u32;
             let gainMapGridHeight: u32 = avifGridHeight(
                 gridRows,
                 (*(**cellImages.offset(0 as i32 as isize)).gainMap).image,
                 (*(**cellImages
-                    .offset(
-                        gridCols.wrapping_mul(gridRows).wrapping_sub(1 as u32)
-                            as isize,
-                    ))
-                    .gainMap)
+                    .offset(gridCols.wrapping_mul(gridRows).wrapping_sub(1 as u32) as isize))
+                .gainMap)
                     .image,
             ) as u32;
             let mut gainMapItemID: u32 = 0;
@@ -4219,15 +3530,11 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 AVIF_ITEM_GAIN_MAP,
                 &mut gainMapItemID,
             ) as avifResult;
-            if result___8 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___8;
             }
-            let mut gainMapItem: *mut avifEncoderItem = avifEncoderDataFindItemByID(
-                (*encoder).data as *mut avifEncoderData,
-                gainMapItemID,
-            );
+            let mut gainMapItem: *mut avifEncoderItem =
+                avifEncoderDataFindItemByID((*encoder).data as *mut avifEncoderData, gainMapItemID);
             if gainMapItem.is_null() {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
@@ -4235,10 +3542,8 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             if !(colorItemID < gainMapItemID) {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
-            let mut colorItem_0: *mut avifEncoderItem = avifEncoderDataFindItemByID(
-                (*encoder).data as *mut avifEncoderData,
-                colorItemID,
-            );
+            let mut colorItem_0: *mut avifEncoderItem =
+                avifEncoderDataFindItemByID((*encoder).data as *mut avifEncoderData, colorItemID);
             if colorItem_0.is_null() {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
@@ -4249,14 +3554,11 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             (*gainMapItem).dimgFromID = toneMappedItemID;
         }
         if (*encoder).sampleTransformRecipe as u32
-            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32
-                as u32
+            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32 as u32
             || (*encoder).sampleTransformRecipe as u32
-                == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32
-                    as u32
+                == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32 as u32
             || (*encoder).sampleTransformRecipe as u32
-                == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
-                    as i32 as u32
+                == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B as i32 as u32
         {
             if !((*firstCell).depth == 16 as u32) {
                 return AVIF_RESULT_NOT_IMPLEMENTED;
@@ -4272,24 +3574,20 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 gridHeight,
                 colorItemID,
             ) as avifResult;
-            if result___9 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___9;
             }
         } else if !((*encoder).sampleTransformRecipe as u32
             == AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32)
         {
-            return AVIF_RESULT_NOT_IMPLEMENTED
+            return AVIF_RESULT_NOT_IMPLEMENTED;
         }
         if (*firstCell).exif.size > 0 as usize {
             let result: avifResult = avifEncoderDataCreateExifItem(
                 (*encoder).data as *mut avifEncoderData,
                 &(*firstCell).exif,
             ) as avifResult;
-            if result as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result;
             }
         }
@@ -4298,9 +3596,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 (*encoder).data as *mut avifEncoderData,
                 &(*firstCell).xmp,
             ) as avifResult;
-            if result_0 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result_0 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result_0;
             }
         }
@@ -4308,28 +3604,23 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
         if hasGainMap != 0 {
             avifDiagnosticsPrintf(
                 &mut (*encoder).diag as *mut avifDiagnostics,
-                b"gain maps are not supported for image sequences or layered images\0"
-                    as *const u8 as *const core::ffi::c_char,
+                b"gain maps are not supported for image sequences or layered images\0" as *const u8
+                    as *const core::ffi::c_char,
             );
             return AVIF_RESULT_NOT_IMPLEMENTED;
         }
         let mut imageMetadata: *const avifImage = (*(*encoder).data).imageMetadata;
         if (*imageMetadata).depth != (*firstCell).depth
-            || (*imageMetadata).yuvFormat as u32
-                != (*firstCell).yuvFormat as u32
-            || (*imageMetadata).yuvRange as u32
-                != (*firstCell).yuvRange as u32
+            || (*imageMetadata).yuvFormat as u32 != (*firstCell).yuvFormat as u32
+            || (*imageMetadata).yuvRange as u32 != (*firstCell).yuvRange as u32
             || (*imageMetadata).yuvChromaSamplePosition as u32
                 != (*firstCell).yuvChromaSamplePosition as u32
-            || (*imageMetadata).colorPrimaries as i32
-                != (*firstCell).colorPrimaries as i32
+            || (*imageMetadata).colorPrimaries as i32 != (*firstCell).colorPrimaries as i32
             || (*imageMetadata).transferCharacteristics as i32
                 != (*firstCell).transferCharacteristics as i32
-            || (*imageMetadata).matrixCoefficients as i32
-                != (*firstCell).matrixCoefficients as i32
+            || (*imageMetadata).matrixCoefficients as i32 != (*firstCell).matrixCoefficients as i32
             || (*imageMetadata).alphaPremultiplied != (*firstCell).alphaPremultiplied
-            || (*(*encoder).data).alphaPresent != 0
-                && ((*firstCell).alphaPlane).is_null()
+            || (*(*encoder).data).alphaPresent != 0 && ((*firstCell).alphaPlane).is_null()
         {
             return AVIF_RESULT_INCOMPATIBLE_IMAGE;
         }
@@ -4339,8 +3630,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             return AVIF_RESULT_INTERNAL_ERROR;
         }
         let mut imageMetadata_0: *const avifImage = (*(*encoder).data).imageMetadata;
-        if !((*imageMetadata_0).width <= 65535 as u32
-            && (*imageMetadata_0).height <= 65535 as u32)
+        if !((*imageMetadata_0).width <= 65535 as u32 && (*imageMetadata_0).height <= 65535 as u32)
         {
             return AVIF_RESULT_INVALID_ARGUMENT;
         }
@@ -4348,15 +3638,13 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
     let mut itemIndex: u32 = 0 as u32;
     while itemIndex < (*(*encoder).data).items.count {
         let mut item: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex as isize) as *mut avifEncoderItem;
+            .offset(itemIndex as isize)
+            as *mut avifEncoderItem;
         if !((*item).codec).is_null() {
-            let mut cellImage_1: *const avifImage = *cellImages
-                .offset((*item).cellIndex as isize);
+            let mut cellImage_1: *const avifImage = *cellImages.offset((*item).cellIndex as isize);
             let mut cellImagePlaceholder: *mut avifImage = 0 as *mut avifImage;
             let mut firstCellImage: *const avifImage = firstCell;
-            if (*item).itemCategory as u32
-                == AVIF_ITEM_GAIN_MAP as i32 as u32
-            {
+            if (*item).itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32 {
                 if !(!((*cellImage_1).gainMap).is_null()
                     && !((*(*cellImage_1).gainMap).image).is_null())
                 {
@@ -4383,9 +3671,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                     (*firstCellImage).width,
                     (*firstCellImage).height,
                 ) as avifResult;
-                if result_1 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result_1 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     avifImageDestroy(cellImagePlaceholder);
                     return result_1;
                 }
@@ -4394,9 +3680,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             let isAlpha: avifBool = avifIsAlpha((*item).itemCategory) as avifBool;
             let mut quality: i32 = if isAlpha != 0 {
                 (*(*encoder).data).qualityAlpha
-            } else if (*item).itemCategory as u32
-                == AVIF_ITEM_GAIN_MAP as i32 as u32
-            {
+            } else if (*item).itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32 {
                 (*(*encoder).data).qualityGainMap
             } else {
                 (*(*encoder).data).quality
@@ -4413,27 +3697,21 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             };
             let originalMinQuantizer: i32 = *encoderMinQuantizer;
             let originalMaxQuantizer: i32 = *encoderMaxQuantizer;
-            if (*encoder).sampleTransformRecipe as u32
-                != AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32
-            {
+            if (*encoder).sampleTransformRecipe as u32 != AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32 {
                 if ((*encoder).sampleTransformRecipe as u32
-                    == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B
-                        as i32 as u32
+                    == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32 as u32
                     || (*encoder).sampleTransformRecipe as u32
-                        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B
-                            as i32 as u32)
-                    && ((*item).itemCategory as u32
-                        == AVIF_ITEM_COLOR as i32 as u32
-                        || (*item).itemCategory as u32
-                            == AVIF_ITEM_ALPHA as i32 as u32)
+                        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32 as u32)
+                    && ((*item).itemCategory as u32 == AVIF_ITEM_COLOR as i32 as u32
+                        || (*item).itemCategory as u32 == AVIF_ITEM_ALPHA as i32 as u32)
                 {
                     quality = AVIF_QUALITY_LOSSLESS;
                     *encoderMinQuantizer = AVIF_QUANTIZER_LOSSLESS;
                     *encoderMaxQuantizer = AVIF_QUANTIZER_LOSSLESS;
                     avifEncoderDetectChanges(encoder, &mut encoderChanges) == 0;
                 }
-                let itemWillBeEncodedLosslessly: avifBool = (quality
-                    == AVIF_QUALITY_LOSSLESS) as i32;
+                let itemWillBeEncodedLosslessly: avifBool =
+                    (quality == AVIF_QUALITY_LOSSLESS) as i32;
                 let mut sampleTransformedImage: *mut avifImage = 0 as *mut avifImage;
                 if !cellImagePlaceholder.is_null() {
                     avifImageDestroy(cellImagePlaceholder);
@@ -4446,18 +3724,14 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                     cellImage_1,
                     &mut sampleTransformedImage,
                 ) as avifResult;
-                if result___10 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___10;
                 }
                 cellImagePlaceholder = sampleTransformedImage;
                 cellImage_1 = cellImagePlaceholder;
             }
             let mut encodeResult: avifResult = ((*(*item).codec).encodeImage)
-                .expect(
-                    "non-null function pointer",
-                )(
+                .expect("non-null function pointer")(
                 (*item).codec as *mut avifCodec,
                 encoder,
                 cellImage_1,
@@ -4480,34 +3754,24 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             if !cellImagePlaceholder.is_null() {
                 avifImageDestroy(cellImagePlaceholder);
             }
-            if encodeResult as u32
-                == AVIF_RESULT_UNKNOWN_ERROR as i32 as u32
-            {
+            if encodeResult as u32 == AVIF_RESULT_UNKNOWN_ERROR as i32 as u32 {
                 encodeResult = avifGetErrorForItemCategory((*item).itemCategory);
             }
             let result___11: avifResult = encodeResult;
-            if result___11 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___11;
             }
             if itemIndex == 0 as u32
-                && avifEncoderDataShouldForceKeyframeForAlpha(
-                    (*encoder).data,
-                    item,
-                    addImageFlags,
-                ) != 0
+                && avifEncoderDataShouldForceKeyframeForAlpha((*encoder).data, item, addImageFlags)
+                    != 0
             {
-                addImageFlags
-                    |= AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME as i32
-                        as avifAddImageFlags;
+                addImageFlags |= AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME as i32 as avifAddImageFlags;
             }
         }
         itemIndex = itemIndex.wrapping_add(1);
     }
     let mut frame: *mut avifEncoderFrame = avifArrayPush(
-        &mut (*(*encoder).data).frames as *mut avifEncoderFrameArray
-            as *mut core::ffi::c_void,
+        &mut (*(*encoder).data).frames as *mut avifEncoderFrameArray as *mut core::ffi::c_void,
     ) as *mut avifEncoderFrame;
     if frame.is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
@@ -4535,7 +3799,10 @@ pub unsafe extern "C" fn avifEncoderAddImage(
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderAddImageGrid")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifEncoderAddImageGrid"
+)]
 pub unsafe extern "C" fn avifEncoderAddImageGrid(
     mut encoder: *mut avifEncoder,
     mut gridCols: u32,
@@ -4544,8 +3811,10 @@ pub unsafe extern "C" fn avifEncoderAddImageGrid(
     mut addImageFlags: avifAddImageFlags,
 ) -> avifResult {
     avifDiagnosticsClearError(&mut (*encoder).diag);
-    if gridCols == 0 as u32 || gridCols > 256 as u32
-        || gridRows == 0 as u32 || gridRows > 256 as u32
+    if gridCols == 0 as u32
+        || gridCols > 256 as u32
+        || gridRows == 0 as u32
+        || gridRows > 256 as u32
         || gridCols.wrapping_mul(gridRows) > 65535 as u32
     {
         return AVIF_RESULT_INVALID_IMAGE_GRID;
@@ -4561,8 +3830,7 @@ pub unsafe extern "C" fn avifEncoderAddImageGrid(
         return AVIF_RESULT_INVALID_IMAGE_GRID;
     }
     if (*encoder).extraLayerCount == 0 as u32 {
-        addImageFlags
-            |= AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags;
+        addImageFlags |= AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags;
     }
     return avifEncoderAddImageInternal(
         encoder,
@@ -4616,28 +3884,25 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
         0 as usize,
         &mut mdat,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let mdatStartOffset: usize = avifRWStreamOffset(s) as usize;
     let mut itemPasses: u32 = 0 as u32;
     while itemPasses < 3 as u32 {
         let metadataPass: avifBool = (itemPasses == 0 as u32) as i32;
-        let alphaAndGainMapPass: avifBool = (itemPasses == 1 as u32)
-            as i32;
+        let alphaAndGainMapPass: avifBool = (itemPasses == 1 as u32) as i32;
         let mut itemIndex: u32 = 0 as u32;
         while itemIndex < (*(*encoder).data).items.count {
             let mut item: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-                .offset(itemIndex as isize) as *mut avifEncoderItem;
+                .offset(itemIndex as isize)
+                as *mut avifEncoderItem;
             if !((*item).metadataPayload.size == 0 as usize
                 && (*(*item).encodeOutput).samples.count == 0 as u32)
             {
                 let isMetadata: avifBool = (memcmp(
                     ((*item).type_0).as_mut_ptr() as *const core::ffi::c_void,
-                    b"mime\0" as *const u8 as *const core::ffi::c_char
-                        as *const core::ffi::c_void,
+                    b"mime\0" as *const u8 as *const core::ffi::c_char as *const core::ffi::c_void,
                     4 as usize,
                 ) == 0
                     || memcmp(
@@ -4653,18 +3918,15 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                         4 as usize,
                     ) == 0) as i32;
                 if !(metadataPass != isMetadata) {
-                    let isAlpha: avifBool = avifIsAlpha((*item).itemCategory)
-                        as avifBool;
+                    let isAlpha: avifBool = avifIsAlpha((*item).itemCategory) as avifBool;
                     let isAlphaOrGainMap: avifBool = (isAlpha != 0
-                        || (*item).itemCategory as u32
-                            == AVIF_ITEM_GAIN_MAP as i32
-                                as u32) as i32;
+                        || (*item).itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32)
+                        as i32;
                     if !(alphaAndGainMapPass != isAlphaOrGainMap) {
                         if (*encoder).extraLayerCount > 0 as u32
                             && (*(*item).encodeOutput).samples.count > 0 as u32
                         {
-                            if !((*(*item).encodeOutput).samples.count
-                                == (*item).mdatFixups.count)
+                            if !((*(*item).encodeOutput).samples.count == (*item).mdatFixups.count)
                             {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
@@ -4674,7 +3936,8 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                                 } else {
                                     layeredColorItems
                                 }) as *mut core::ffi::c_void,
-                            ) as *mut avifEncoderItemReference;
+                            )
+                                as *mut avifEncoderItemReference;
                             if ref_0.is_null() {
                                 return AVIF_RESULT_OUT_OF_MEMORY;
                             }
@@ -4682,21 +3945,17 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                         } else {
                             let mut chunkOffset: usize = 0 as usize;
                             if (*(*item).encodeOutput).samples.count == 1 as u32 {
-                                let mut sample: *mut avifEncodeSample = &mut *((*(*item)
-                                    .encodeOutput)
-                                    .samples
-                                    .sample)
-                                    .offset(0 as i32 as isize)
-                                    as *mut avifEncodeSample;
+                                let mut sample: *mut avifEncodeSample =
+                                    &mut *((*(*item).encodeOutput).samples.sample)
+                                        .offset(0 as i32 as isize)
+                                        as *mut avifEncodeSample;
                                 chunkOffset = avifEncoderFindExistingChunk(
                                     s,
                                     mdatStartOffset,
                                     (*sample).data.data,
                                     (*sample).data.size,
                                 );
-                            } else if (*(*item).encodeOutput).samples.count
-                                == 0 as u32
-                            {
+                            } else if (*(*item).encodeOutput).samples.count == 0 as u32 {
                                 chunkOffset = avifEncoderFindExistingChunk(
                                     s,
                                     mdatStartOffset,
@@ -4709,40 +3968,35 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                                 if (*(*item).encodeOutput).samples.count > 0 as u32 {
                                     let mut sampleIndex: u32 = 0 as u32;
                                     while sampleIndex < (*(*item).encodeOutput).samples.count {
-                                        let mut sample_0: *mut avifEncodeSample = &mut *((*(*item)
-                                            .encodeOutput)
-                                            .samples
-                                            .sample)
-                                            .offset(sampleIndex as isize) as *mut avifEncodeSample;
+                                        let mut sample_0: *mut avifEncodeSample =
+                                            &mut *((*(*item).encodeOutput).samples.sample)
+                                                .offset(sampleIndex as isize)
+                                                as *mut avifEncodeSample;
                                         let result___0: avifResult = avifRWStreamWrite(
                                             s,
                                             (*sample_0).data.data as *const core::ffi::c_void,
                                             (*sample_0).data.size,
-                                        ) as avifResult;
-                                        if result___0 as u32
-                                            != AVIF_RESULT_OK as i32 as u32
-                                        {
+                                        )
+                                            as avifResult;
+                                        if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                             return result___0;
                                         }
                                         if isAlpha != 0 {
-                                            (*encoder).ioStats.alphaOBUSize = ((*encoder)
-                                                .ioStats
-                                                .alphaOBUSize)
-                                                .wrapping_add((*sample_0).data.size);
+                                            (*encoder).ioStats.alphaOBUSize =
+                                                ((*encoder).ioStats.alphaOBUSize)
+                                                    .wrapping_add((*sample_0).data.size);
                                         } else if (*item).itemCategory as u32
                                             == AVIF_ITEM_COLOR as i32 as u32
                                         {
-                                            (*encoder).ioStats.colorOBUSize = ((*encoder)
-                                                .ioStats
-                                                .colorOBUSize)
-                                                .wrapping_add((*sample_0).data.size);
+                                            (*encoder).ioStats.colorOBUSize =
+                                                ((*encoder).ioStats.colorOBUSize)
+                                                    .wrapping_add((*sample_0).data.size);
                                         } else if (*item).itemCategory as u32
-                                            == AVIF_ITEM_GAIN_MAP as i32
-                                                as u32
+                                            == AVIF_ITEM_GAIN_MAP as i32 as u32
                                         {
-                                            (*(*encoder).data).gainMapSizeBytes = ((*(*encoder).data)
-                                                .gainMapSizeBytes)
-                                                .wrapping_add((*sample_0).data.size);
+                                            (*(*encoder).data).gainMapSizeBytes =
+                                                ((*(*encoder).data).gainMapSizeBytes)
+                                                    .wrapping_add((*sample_0).data.size);
                                         }
                                         sampleIndex = sampleIndex.wrapping_add(1);
                                     }
@@ -4751,29 +4005,23 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                                         s,
                                         (*item).metadataPayload.data as *const core::ffi::c_void,
                                         (*item).metadataPayload.size,
-                                    ) as avifResult;
-                                    if result___1 as u32
-                                        != AVIF_RESULT_OK as i32 as u32
-                                    {
+                                    )
+                                        as avifResult;
+                                    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                         return result___1;
                                     }
                                 }
                             }
                             let mut fixupIndex: u32 = 0 as u32;
                             while fixupIndex < (*item).mdatFixups.count {
-                                let mut fixup: *mut avifOffsetFixup = &mut *((*item)
-                                    .mdatFixups
-                                    .fixup)
-                                    .offset(fixupIndex as isize) as *mut avifOffsetFixup;
+                                let mut fixup: *mut avifOffsetFixup =
+                                    &mut *((*item).mdatFixups.fixup).offset(fixupIndex as isize)
+                                        as *mut avifOffsetFixup;
                                 let mut prevOffset: usize = avifRWStreamOffset(s);
                                 avifRWStreamSetOffset(s, (*fixup).offset);
-                                let result___2: avifResult = avifRWStreamWriteU32(
-                                    s,
-                                    chunkOffset as u32,
-                                ) as avifResult;
-                                if result___2 as u32
-                                    != AVIF_RESULT_OK as i32 as u32
-                                {
+                                let result___2: avifResult =
+                                    avifRWStreamWriteU32(s, chunkOffset as u32) as avifResult;
+                                if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                     return result___2;
                                 }
                                 avifRWStreamSetOffset(s, prevOffset);
@@ -4787,9 +4035,7 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
         }
         itemPasses = itemPasses.wrapping_add(1);
     }
-    let mut layeredItemCount: u32 = if (*layeredColorItems).count
-        > (*layeredAlphaItems).count
-    {
+    let mut layeredItemCount: u32 = if (*layeredColorItems).count > (*layeredAlphaItems).count {
         (*layeredColorItems).count
     } else {
         (*layeredAlphaItems).count
@@ -4803,27 +4049,24 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
             while itemIndex_0 < layeredItemCount {
                 let mut samplePass: i32 = 0 as i32;
                 while samplePass < 2 as i32 {
-                    let mut currentItems: *mut avifEncoderItemReferenceArray = if samplePass
-                        == 0 as i32
-                    {
-                        layeredAlphaItems
-                    } else {
-                        layeredColorItems
-                    };
+                    let mut currentItems: *mut avifEncoderItemReferenceArray =
+                        if samplePass == 0 as i32 {
+                            layeredAlphaItems
+                        } else {
+                            layeredColorItems
+                        };
                     if !(itemIndex_0 >= (*currentItems).count) {
-                        let mut item_0: *mut avifEncoderItem = *((*currentItems).ref_0)
-                            .offset(itemIndex_0 as isize);
+                        let mut item_0: *mut avifEncoderItem =
+                            *((*currentItems).ref_0).offset(itemIndex_0 as isize);
                         if !((*(*item_0).encodeOutput).samples.count <= layerIndex) {
                             if (*(*item_0).encodeOutput).samples.count
                                 > layerIndex.wrapping_add(1 as u32)
                             {
                                 hasMoreSample = AVIF_TRUE;
                             }
-                            let mut data: *mut avifRWData = &mut (*((*(*item_0)
-                                .encodeOutput)
-                                .samples
-                                .sample)
-                                .offset(layerIndex as isize))
+                            let mut data: *mut avifRWData =
+                                &mut (*((*(*item_0).encodeOutput).samples.sample)
+                                    .offset(layerIndex as isize))
                                 .data;
                             let mut chunkOffset_0: usize = avifEncoderFindExistingChunk(
                                 s,
@@ -4837,37 +4080,29 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                                     s,
                                     (*data).data as *const core::ffi::c_void,
                                     (*data).size,
-                                ) as avifResult;
-                                if result___3 as u32
-                                    != AVIF_RESULT_OK as i32 as u32
-                                {
+                                )
+                                    as avifResult;
+                                if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                     return result___3;
                                 }
                                 if samplePass == 0 as i32 {
-                                    (*encoder).ioStats.alphaOBUSize = ((*encoder)
-                                        .ioStats
-                                        .alphaOBUSize)
-                                        .wrapping_add((*data).size);
+                                    (*encoder).ioStats.alphaOBUSize =
+                                        ((*encoder).ioStats.alphaOBUSize)
+                                            .wrapping_add((*data).size);
                                 } else {
-                                    (*encoder).ioStats.colorOBUSize = ((*encoder)
-                                        .ioStats
-                                        .colorOBUSize)
-                                        .wrapping_add((*data).size);
+                                    (*encoder).ioStats.colorOBUSize =
+                                        ((*encoder).ioStats.colorOBUSize)
+                                            .wrapping_add((*data).size);
                                 }
                             }
                             let mut prevOffset_0: usize = avifRWStreamOffset(s);
                             avifRWStreamSetOffset(
                                 s,
-                                (*((*item_0).mdatFixups.fixup).offset(layerIndex as isize))
-                                    .offset,
+                                (*((*item_0).mdatFixups.fixup).offset(layerIndex as isize)).offset,
                             );
-                            let result___4: avifResult = avifRWStreamWriteU32(
-                                s,
-                                chunkOffset_0 as u32,
-                            ) as avifResult;
-                            if result___4 as u32
-                                != AVIF_RESULT_OK as i32 as u32
-                            {
+                            let result___4: avifResult =
+                                avifRWStreamWriteU32(s, chunkOffset_0 as u32) as avifResult;
+                            if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                 return result___4;
                             }
                             avifRWStreamSetOffset(s, prevOffset_0);
@@ -4887,9 +4122,7 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
         }
     }
     let result___5: avifResult = avifRWStreamFinishBox(s, mdat) as avifResult;
-    if result___5 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___5;
     }
     return AVIF_RESULT_OK;
@@ -4906,9 +4139,7 @@ unsafe extern "C" fn avifWriteAltrGroup(
         0 as usize,
         &mut grpl,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let mut altr: avifBoxMarker = 0;
@@ -4920,46 +4151,32 @@ unsafe extern "C" fn avifWriteAltrGroup(
         0 as u32,
         &mut altr,
     ) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     let result___1: avifResult = avifRWStreamWriteU32(s, groupID) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
     let result___2: avifResult = avifRWStreamWriteU32(s, (*itemIDs).count) as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
     let mut i: u32 = 0 as u32;
     while i < (*itemIDs).count {
-        let result___3: avifResult = avifRWStreamWriteU32(
-            s,
-            *((*itemIDs).itemID).offset(i as isize),
-        ) as avifResult;
-        if result___3 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___3: avifResult =
+            avifRWStreamWriteU32(s, *((*itemIDs).itemID).offset(i as isize)) as avifResult;
+        if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___3;
         }
         i = i.wrapping_add(1);
     }
     let result___4: avifResult = avifRWStreamFinishBox(s, altr) as avifResult;
-    if result___4 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___4;
     }
     let result___5: avifResult = avifRWStreamFinishBox(s, grpl) as avifResult;
-    if result___5 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___5;
     }
     return AVIF_RESULT_OK;
@@ -4975,14 +4192,13 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
     let mut itemIndex: u32 = 0 as u32;
     while itemIndex < (*(*encoder).data).items.count {
         let mut item: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex as isize) as *mut avifEncoderItem;
+            .offset(itemIndex as isize)
+            as *mut avifEncoderItem;
         let isGrid: avifBool = ((*item).gridCols > 0 as u32) as i32;
-        let mut hasIpmaToWrite: avifBool = (!((*item).codec).is_null() || isGrid != 0)
-            as i32;
+        let mut hasIpmaToWrite: avifBool = (!((*item).codec).is_null() || isGrid != 0) as i32;
         let isToneMappedImage: avifBool = (memcmp(
             ((*item).type_0).as_mut_ptr() as *const core::ffi::c_void,
-            b"tmap\0" as *const u8 as *const core::ffi::c_char
-                as *const core::ffi::c_void,
+            b"tmap\0" as *const u8 as *const core::ffi::c_char as *const core::ffi::c_void,
             4 as usize,
         ) == 0) as i32;
         if isToneMappedImage != 0 {
@@ -4990,8 +4206,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
         }
         let isSampleTransformImage: avifBool = (memcmp(
             ((*item).type_0).as_mut_ptr() as *const core::ffi::c_void,
-            b"sato\0" as *const u8 as *const core::ffi::c_char
-                as *const core::ffi::c_void,
+            b"sato\0" as *const u8 as *const core::ffi::c_char as *const core::ffi::c_void,
             4 as usize,
         ) == 0) as i32;
         if isSampleTransformImage != 0 {
@@ -5015,22 +4230,22 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                     let mut foundPreviousCell: avifBool = AVIF_FALSE;
                     let mut dedupIndex: u32 = 0 as u32;
                     while dedupIndex < itemIndex {
-                        let mut dedupItem: *mut avifEncoderItem = &mut *((*(*encoder)
-                            .data)
-                            .items
-                            .item)
-                            .offset(dedupIndex as isize) as *mut avifEncoderItem;
+                        let mut dedupItem: *mut avifEncoderItem =
+                            &mut *((*(*encoder).data).items.item).offset(dedupIndex as isize)
+                                as *mut avifEncoderItem;
                         if (*item).dimgFromID == (*dedupItem).dimgFromID
                             && (*dedupItem).extraLayerCount == 0 as u32
                         {
                             (*item).associations.count = 0 as u32;
                             let mut associationIndex: u32 = 0 as u32;
                             while associationIndex < (*dedupItem).associations.count {
-                                let mut association: *mut avifItemPropertyAssociation = avifArrayPush(
-                                    &mut (*item).associations
-                                        as *mut avifItemPropertyAssociationArray
-                                        as *mut core::ffi::c_void,
-                                ) as *mut avifItemPropertyAssociation;
+                                let mut association: *mut avifItemPropertyAssociation =
+                                    avifArrayPush(
+                                        &mut (*item).associations
+                                            as *mut avifItemPropertyAssociationArray
+                                            as *mut core::ffi::c_void,
+                                    )
+                                        as *mut avifItemPropertyAssociation;
                                 if association.is_null() {
                                     return AVIF_RESULT_OUT_OF_MEMORY;
                                 }
@@ -5061,9 +4276,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                     let mut itemMetadata: *const avifImage = imageMetadata;
                     if isToneMappedImage != 0 {
                         itemMetadata = altImageMetadata;
-                    } else if (*item).itemCategory as u32
-                        == AVIF_ITEM_GAIN_MAP as i32 as u32
-                    {
+                    } else if (*item).itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32 {
                         if !(!((*itemMetadata).gainMap).is_null()
                             && !((*(*itemMetadata).gainMap).image).is_null())
                         {
@@ -5087,36 +4300,22 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                         0 as u32,
                         &mut ispe,
                     ) as avifResult;
-                    if result__ as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result__;
                     }
-                    let result___0: avifResult = avifRWStreamWriteU32(
-                        &mut (*dedup).s,
-                        imageWidth,
-                    ) as avifResult;
-                    if result___0 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___0: avifResult =
+                        avifRWStreamWriteU32(&mut (*dedup).s, imageWidth) as avifResult;
+                    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___0;
                     }
-                    let result___1: avifResult = avifRWStreamWriteU32(
-                        &mut (*dedup).s,
-                        imageHeight,
-                    ) as avifResult;
-                    if result___1 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___1: avifResult =
+                        avifRWStreamWriteU32(&mut (*dedup).s, imageHeight) as avifResult;
+                    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___1;
                     }
-                    let result___2: avifResult = avifRWStreamFinishBox(
-                        &mut (*dedup).s,
-                        ispe,
-                    ) as avifResult;
-                    if result___2 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___2: avifResult =
+                        avifRWStreamFinishBox(&mut (*dedup).s, ispe) as avifResult;
+                    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___2;
                     }
                     let result___3: avifResult = avifItemPropertyDedupFinish(
@@ -5125,9 +4324,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                         &mut (*item).associations,
                         0 as avifBool,
                     ) as avifResult;
-                    if result___3 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___3;
                     }
                     let mut hasPixi: avifBool = AVIF_TRUE;
@@ -5137,61 +4334,48 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                     {
                         hasPixi = AVIF_FALSE;
                     }
-                    let isAlpha: avifBool = avifIsAlpha((*item).itemCategory)
-                        as avifBool;
+                    let isAlpha: avifBool = avifIsAlpha((*item).itemCategory) as avifBool;
                     let mut depth: u8 = (*itemMetadata).depth as u8;
                     if (*encoder).sampleTransformRecipe as u32
-                        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B
-                            as i32 as u32
+                        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32 as u32
                         || (*encoder).sampleTransformRecipe as u32
-                            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B
-                                as i32 as u32
+                            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32 as u32
                         || (*encoder).sampleTransformRecipe as u32
-                            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
-                                as i32 as u32
-                    {
-                        if (*item).itemCategory as u32
-                            == AVIF_ITEM_SAMPLE_TRANSFORM as i32
+                            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B as i32
                                 as u32
-                        {
+                    {
+                        if (*item).itemCategory as u32 == AVIF_ITEM_SAMPLE_TRANSFORM as i32 as u32 {
                             if !(depth as i32 == 16 as i32) {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                         } else if (*encoder).sampleTransformRecipe as u32
-                            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B
-                                as i32 as u32
+                            == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32 as u32
                         {
                             depth = 8 as u8;
-                        } else if (*item).itemCategory as u32
-                            == AVIF_ITEM_COLOR as i32 as u32
-                            || (*item).itemCategory as u32
-                                == AVIF_ITEM_ALPHA as i32 as u32
+                        } else if (*item).itemCategory as u32 == AVIF_ITEM_COLOR as i32 as u32
+                            || (*item).itemCategory as u32 == AVIF_ITEM_ALPHA as i32 as u32
                         {
                             depth = 12 as u8;
                         } else {
                             if !((*item).itemCategory as u32
-                                == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR
-                                    as i32 as u32
+                                == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32 as u32
                                 || (*item).itemCategory as u32
-                                    == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA
-                                        as i32 as u32)
+                                    == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32 as u32)
                             {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                             depth = 8 as u8;
                         }
                     } else if !((*encoder).sampleTransformRecipe as u32
-                        == AVIF_SAMPLE_TRANSFORM_NONE as i32
-                            as u32)
+                        == AVIF_SAMPLE_TRANSFORM_NONE as i32 as u32)
                     {
-                        return AVIF_RESULT_NOT_IMPLEMENTED
+                        return AVIF_RESULT_NOT_IMPLEMENTED;
                     }
                     if hasPixi != 0 {
                         avifItemPropertyDedupStart(dedup);
                         let mut channelCount: u8 = (if isAlpha != 0
                             || (*itemMetadata).yuvFormat as u32
-                                == AVIF_PIXEL_FORMAT_YUV400 as i32
-                                    as u32
+                                == AVIF_PIXEL_FORMAT_YUV400 as i32 as u32
                         {
                             1 as i32
                         } else {
@@ -5207,42 +4391,26 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             flags,
                             &mut pixi,
                         ) as avifResult;
-                        if result___4 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___4;
                         }
-                        let result___5: avifResult = avifRWStreamWriteU8(
-                            &mut (*dedup).s,
-                            channelCount,
-                        ) as avifResult;
-                        if result___5 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___5: avifResult =
+                            avifRWStreamWriteU8(&mut (*dedup).s, channelCount) as avifResult;
+                        if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___5;
                         }
                         let mut chan: u8 = 0 as u8;
-                        while (chan as i32)
-                            < channelCount as i32
-                        {
-                            let result___6: avifResult = avifRWStreamWriteU8(
-                                &mut (*dedup).s,
-                                depth,
-                            ) as avifResult;
-                            if result___6 as u32
-                                != AVIF_RESULT_OK as i32 as u32
-                            {
+                        while (chan as i32) < channelCount as i32 {
+                            let result___6: avifResult =
+                                avifRWStreamWriteU8(&mut (*dedup).s, depth) as avifResult;
+                            if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                 return result___6;
                             }
                             chan = chan.wrapping_add(1);
                         }
-                        let result___7: avifResult = avifRWStreamFinishBox(
-                            &mut (*dedup).s,
-                            pixi,
-                        ) as avifResult;
-                        if result___7 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___7: avifResult =
+                            avifRWStreamFinishBox(&mut (*dedup).s, pixi) as avifResult;
+                        if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___7;
                         }
                         let result___8: avifResult = avifItemPropertyDedupFinish(
@@ -5251,9 +4419,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             0 as avifBool,
                         ) as avifResult;
-                        if result___8 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___8;
                         }
                     }
@@ -5264,9 +4430,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).av1C,
                             (*(*encoder).data).configPropName,
                         ) as avifResult;
-                        if result___9 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___9;
                         }
                         let result___10: avifResult = avifItemPropertyDedupFinish(
@@ -5275,9 +4439,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             1 as avifBool,
                         ) as avifResult;
-                        if result___10 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___10;
                         }
                     }
@@ -5292,9 +4454,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             0 as u32,
                             &mut auxC,
                         ) as avifResult;
-                        if result___11 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___11;
                         }
                         let result___12: avifResult = avifRWStreamWriteChars(
@@ -5302,18 +4462,12 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             core::ptr::addr_of!(alphaURN).cast::<core::ffi::c_char>(),
                             alphaURNSize,
                         ) as avifResult;
-                        if result___12 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___12 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___12;
                         }
-                        let result___13: avifResult = avifRWStreamFinishBox(
-                            &mut (*dedup).s,
-                            auxC,
-                        ) as avifResult;
-                        if result___13 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___13: avifResult =
+                            avifRWStreamFinishBox(&mut (*dedup).s, auxC) as avifResult;
+                        if result___13 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___13;
                         }
                         let result___14: avifResult = avifItemPropertyDedupFinish(
@@ -5322,23 +4476,17 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             0 as avifBool,
                         ) as avifResult;
-                        if result___14 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___14 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___14;
                         }
-                    } else if (*item).itemCategory as u32
-                        == AVIF_ITEM_COLOR as i32 as u32
-                    {
+                    } else if (*item).itemCategory as u32 == AVIF_ITEM_COLOR as i32 as u32 {
                         let result___15: avifResult = avifEncoderWriteColorProperties(
                             s,
                             itemMetadata,
                             &mut (*item).associations,
                             dedup,
                         ) as avifResult;
-                        if result___15 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___15 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___15;
                         }
                         let result___16: avifResult = avifEncoderWriteHDRProperties(
@@ -5348,14 +4496,10 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             dedup,
                         ) as avifResult;
-                        if result___16 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___16 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___16;
                         }
-                    } else if (*item).itemCategory as u32
-                        == AVIF_ITEM_GAIN_MAP as i32 as u32
-                    {
+                    } else if (*item).itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32 {
                         let result___17: avifResult = avifEncoderWriteNclxProperty(
                             &mut (*dedup).s,
                             s,
@@ -5363,9 +4507,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             dedup,
                         ) as avifResult;
-                        if result___17 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___17 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___17;
                         }
                         let result___18: avifResult = avifEncoderWritePaspProperty(
@@ -5375,9 +4517,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             dedup,
                         ) as avifResult;
-                        if result___18 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___18 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___18;
                         }
                     }
@@ -5390,90 +4530,63 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             0 as usize,
                             &mut a1lx,
                         ) as avifResult;
-                        if result___19 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___19 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___19;
                         }
-                        let mut layerSize: [u32; 3] = [
-                            0 as i32 as u32,
-                            0,
-                            0,
-                        ];
+                        let mut layerSize: [u32; 3] = [0 as i32 as u32, 0, 0];
                         let mut largeSize: avifBool = AVIF_FALSE;
                         let mut validLayer: u32 = 0 as u32;
                         while validLayer < (*item).extraLayerCount {
-                            let mut size: u32 = (*((*(*item).encodeOutput)
-                                .samples
-                                .sample)
+                            let mut size: u32 = (*((*(*item).encodeOutput).samples.sample)
                                 .offset(validLayer as isize))
-                                .data
-                                .size as u32;
+                            .data
+                            .size as u32;
                             layerSize[validLayer as usize] = size;
                             if size > 0xffff as u32 {
                                 largeSize = AVIF_TRUE;
                             }
                             validLayer = validLayer.wrapping_add(1);
                         }
-                        let result___20: avifResult = avifRWStreamWriteBits(
-                            &mut (*dedup).s,
-                            0 as u32,
-                            7 as usize,
-                        ) as avifResult;
-                        if result___20 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___20: avifResult =
+                            avifRWStreamWriteBits(&mut (*dedup).s, 0 as u32, 7 as usize)
+                                as avifResult;
+                        if result___20 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___20;
                         }
                         let result___21: avifResult = avifRWStreamWriteBits(
                             &mut (*dedup).s,
-                            (if largeSize != 0 {
-                                1 as i32
-                            } else {
-                                0 as i32
-                            }) as u32,
+                            (if largeSize != 0 { 1 as i32 } else { 0 as i32 }) as u32,
                             1 as usize,
                         ) as avifResult;
-                        if result___21 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___21 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___21;
                         }
                         let mut layer: u32 = 0 as u32;
-                        while layer
-                            < (AVIF_MAX_AV1_LAYER_COUNT - 1 as i32)
-                                as u32
-                        {
+                        while layer < (AVIF_MAX_AV1_LAYER_COUNT - 1 as i32) as u32 {
                             if largeSize != 0 {
                                 let result___22: avifResult = avifRWStreamWriteU32(
                                     &mut (*dedup).s,
                                     layerSize[layer as usize],
-                                ) as avifResult;
-                                if result___22 as u32
-                                    != AVIF_RESULT_OK as i32 as u32
-                                {
+                                )
+                                    as avifResult;
+                                if result___22 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                     return result___22;
                                 }
                             } else {
                                 let result___23: avifResult = avifRWStreamWriteU16(
                                     &mut (*dedup).s,
                                     layerSize[layer as usize] as u16,
-                                ) as avifResult;
-                                if result___23 as u32
-                                    != AVIF_RESULT_OK as i32 as u32
-                                {
+                                )
+                                    as avifResult;
+                                if result___23 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                     return result___23;
                                 }
                             }
                             layer = layer.wrapping_add(1);
                         }
-                        let result___24: avifResult = avifRWStreamFinishBox(
-                            &mut (*dedup).s,
-                            a1lx,
-                        ) as avifResult;
-                        if result___24 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___24: avifResult =
+                            avifRWStreamFinishBox(&mut (*dedup).s, a1lx) as avifResult;
+                        if result___24 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___24;
                         }
                         let result___25: avifResult = avifItemPropertyDedupFinish(
@@ -5482,18 +4595,16 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             0 as avifBool,
                         ) as avifResult;
-                        if result___25 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___25 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___25;
                         }
                     }
                     let mut i: usize = 0 as usize;
                     while i < (*itemMetadata).numProperties {
                         avifItemPropertyDedupStart(dedup);
-                        let mut prop: *const avifImageItemProperty = &mut *((*itemMetadata)
-                            .properties)
-                            .offset(i as isize) as *mut avifImageItemProperty;
+                        let mut prop: *const avifImageItemProperty =
+                            &mut *((*itemMetadata).properties).offset(i as isize)
+                                as *mut avifImageItemProperty;
                         let mut propMarker: avifBoxMarker = 0;
                         let result___26: avifResult = avifRWStreamWriteBox(
                             &mut (*dedup).s,
@@ -5501,9 +4612,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             0 as usize,
                             &mut propMarker,
                         ) as avifResult;
-                        if result___26 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___26 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___26;
                         }
                         if memcmp(
@@ -5517,10 +4626,9 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                                 &mut (*dedup).s,
                                 ((*prop).usertype).as_ptr() as *const core::ffi::c_void,
                                 16 as usize,
-                            ) as avifResult;
-                            if result___27 as u32
-                                != AVIF_RESULT_OK as i32 as u32
-                            {
+                            )
+                                as avifResult;
+                            if result___27 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                 return result___27;
                             }
                         }
@@ -5529,18 +4637,12 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             (*prop).boxPayload.data as *const core::ffi::c_void,
                             (*prop).boxPayload.size,
                         ) as avifResult;
-                        if result___28 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___28 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___28;
                         }
-                        let result___29: avifResult = avifRWStreamFinishBox(
-                            &mut (*dedup).s,
-                            propMarker,
-                        ) as avifResult;
-                        if result___29 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___29: avifResult =
+                            avifRWStreamFinishBox(&mut (*dedup).s, propMarker) as avifResult;
+                        if result___29 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___29;
                         }
                         let result___30: avifResult = avifItemPropertyDedupFinish(
@@ -5549,16 +4651,12 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             0 as avifBool,
                         ) as avifResult;
-                        if result___30 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___30 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___30;
                         }
                         i = i.wrapping_add(1);
                     }
-                    if (*item).itemCategory as u32
-                        == AVIF_ITEM_COLOR as i32 as u32
-                    {
+                    if (*item).itemCategory as u32 == AVIF_ITEM_COLOR as i32 as u32 {
                         let result___31: avifResult = avifEncoderWriteTransformativeProperties(
                             &mut (*dedup).s,
                             s,
@@ -5566,14 +4664,10 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             dedup,
                         ) as avifResult;
-                        if result___31 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___31 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___31;
                         }
-                    } else if (*item).itemCategory as u32
-                        == AVIF_ITEM_ALPHA as i32 as u32
-                    {
+                    } else if (*item).itemCategory as u32 == AVIF_ITEM_ALPHA as i32 as u32 {
                         let result___32: avifResult = avifEncoderWriteTransformativeProperties(
                             &mut (*dedup).s,
                             s,
@@ -5581,17 +4675,13 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             dedup,
                         ) as avifResult;
-                        if result___32 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___32 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___32;
                         }
-                    } else if (*item).itemCategory as u32
-                        == AVIF_ITEM_GAIN_MAP as i32 as u32
-                    {
+                    } else if (*item).itemCategory as u32 == AVIF_ITEM_GAIN_MAP as i32 as u32 {
                         if (*imageMetadata).transformFlags
-                            & AVIF_TRANSFORM_CLAP as i32
-                                as avifTransformFlags != 0
+                            & AVIF_TRANSFORM_CLAP as i32 as avifTransformFlags
+                            != 0
                         {
                             if !((*imageMetadata).width != (*itemMetadata).width
                                 || (*imageMetadata).height != (*itemMetadata).height)
@@ -5600,8 +4690,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             }
                         }
                         if !((*itemMetadata).transformFlags
-                            == AVIF_TRANSFORM_NONE as i32
-                                as avifTransformFlags)
+                            == AVIF_TRANSFORM_NONE as i32 as avifTransformFlags)
                         {
                             return AVIF_RESULT_ENCODE_GAIN_MAP_FAILED;
                         }
@@ -5612,9 +4701,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             &mut (*item).associations,
                             dedup,
                         ) as avifResult;
-                        if result___33 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        if result___33 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___33;
                         }
                     }
@@ -5636,20 +4723,19 @@ pub unsafe extern "C" fn avifEncoderFinish(
         return AVIF_RESULT_NO_CONTENT;
     }
     let codecType: avifCodecType = avifEncoderGetCodecType(encoder) as avifCodecType;
-    if codecType as u32
-        == AVIF_CODEC_TYPE_UNKNOWN as i32 as u32
-    {
+    if codecType as u32 == AVIF_CODEC_TYPE_UNKNOWN as i32 as u32 {
         return AVIF_RESULT_NO_CODEC_AVAILABLE;
     }
     let mut itemIndex: u32 = 0 as u32;
     while itemIndex < (*(*encoder).data).items.count {
         let mut item: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex as isize) as *mut avifEncoderItem;
+            .offset(itemIndex as isize)
+            as *mut avifEncoderItem;
         if !((*item).codec).is_null() {
-            if ((*(*item).codec).encodeFinish)
-                .expect(
-                    "non-null function pointer",
-                )((*item).codec as *mut avifCodec, (*item).encodeOutput) == 0
+            if ((*(*item).codec).encodeFinish).expect("non-null function pointer")(
+                (*item).codec as *mut avifCodec,
+                (*item).encodeOutput,
+            ) == 0
             {
                 return avifGetErrorForItemCategory((*item).itemCategory);
             }
@@ -5675,13 +4761,12 @@ pub unsafe extern "C" fn avifEncoderFinish(
     let mut itemIndex_0: u32 = 0 as u32;
     while itemIndex_0 < (*(*encoder).data).items.count {
         let mut item_0: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex_0 as isize) as *mut avifEncoderItem;
+            .offset(itemIndex_0 as isize)
+            as *mut avifEncoderItem;
         if (*(*item_0).encodeOutput).samples.count > 0 as u32 {
-            let mut firstSample: *const avifEncodeSample = &mut *((*(*item_0)
-                .encodeOutput)
-                .samples
-                .sample)
-                .offset(0 as i32 as isize) as *mut avifEncodeSample;
+            let mut firstSample: *const avifEncodeSample =
+                &mut *((*(*item_0).encodeOutput).samples.sample).offset(0 as i32 as isize)
+                    as *mut avifEncodeSample;
             let mut sequenceHeader: avifSequenceHeader = avifSequenceHeader {
                 reduced_still_picture_header: 0,
                 maxWidth: 0,
@@ -5719,8 +4804,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
     }
     let mut imageMetadata: *const avifImage = (*(*encoder).data).imageMetadata;
     let mut now: u64 = crate::platform::current_time();
-    let mut modificationTime: u64 = if (*encoder).modificationTime != 0 as u64
-    {
+    let mut modificationTime: u64 = if (*encoder).modificationTime != 0 as u64 {
         (*encoder).modificationTime
     } else {
         now
@@ -5740,8 +4824,8 @@ pub unsafe extern "C" fn avifEncoderFinish(
     avifRWStreamStart(&mut s, output);
     let isSequence: avifBool = ((*encoder).extraLayerCount == 0 as u32
         && (*(*encoder).data).frames.count > 1 as u32) as i32;
-    let mut majorBrand: *const core::ffi::c_char = b"avif\0" as *const u8
-        as *const core::ffi::c_char;
+    let mut majorBrand: *const core::ffi::c_char =
+        b"avif\0" as *const u8 as *const core::ffi::c_char;
     if isSequence != 0 {
         majorBrand = b"avis\0" as *const u8 as *const core::ffi::c_char;
     }
@@ -5752,14 +4836,15 @@ pub unsafe extern "C" fn avifEncoderFinish(
         let mut itemIndex_1: u32 = 0 as u32;
         while itemIndex_1 < (*(*encoder).data).items.count {
             let mut item_1: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-                .offset(itemIndex_1 as isize) as *mut avifEncoderItem;
+                .offset(itemIndex_1 as isize)
+                as *mut avifEncoderItem;
             if !((*(*item_1).encodeOutput).samples.count == 0 as u32) {
                 let mut onlySyncSamples: avifBool = AVIF_TRUE;
                 let mut sampleIndex: u32 = 0 as u32;
                 while sampleIndex < (*(*item_1).encodeOutput).samples.count {
-                    if (*((*(*item_1).encodeOutput).samples.sample)
-                        .offset(sampleIndex as isize))
-                        .sync == 0
+                    if (*((*(*item_1).encodeOutput).samples.sample).offset(sampleIndex as isize))
+                        .sync
+                        == 0
                     {
                         onlySyncSamples = AVIF_FALSE;
                         break;
@@ -5784,23 +4869,16 @@ pub unsafe extern "C" fn avifEncoderFinish(
         0 as usize,
         &mut ftyp,
     ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
-    let result___0: avifResult = avifRWStreamWriteChars(&mut s, majorBrand, 4 as usize)
-        as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult =
+        avifRWStreamWriteChars(&mut s, majorBrand, 4 as usize) as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
-    let result___1: avifResult = avifRWStreamWriteU32(&mut s, minorVersion)
-        as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___1: avifResult = avifRWStreamWriteU32(&mut s, minorVersion) as avifResult;
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
     let result___2: avifResult = avifRWStreamWriteChars(
@@ -5808,9 +4886,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         b"avif\0" as *const u8 as *const core::ffi::c_char,
         4 as usize,
     ) as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
     if useAvioBrand != 0 {
@@ -5819,9 +4895,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
             b"avio\0" as *const u8 as *const core::ffi::c_char,
             4 as usize,
         ) as avifResult;
-        if result___3 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___3;
         }
     }
@@ -5831,9 +4905,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
             b"avis\0" as *const u8 as *const core::ffi::c_char,
             4 as usize,
         ) as avifResult;
-        if result___4 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___4;
         }
         let result___5: avifResult = avifRWStreamWriteChars(
@@ -5841,9 +4913,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
             b"msf1\0" as *const u8 as *const core::ffi::c_char,
             4 as usize,
         ) as avifResult;
-        if result___5 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___5;
         }
         let result___6: avifResult = avifRWStreamWriteChars(
@@ -5851,9 +4921,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
             b"iso8\0" as *const u8 as *const core::ffi::c_char,
             4 as usize,
         ) as avifResult;
-        if result___6 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___6;
         }
     }
@@ -5862,9 +4930,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         b"mif1\0" as *const u8 as *const core::ffi::c_char,
         4 as usize,
     ) as avifResult;
-    if result___7 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___7;
     }
     let result___8: avifResult = avifRWStreamWriteChars(
@@ -5872,38 +4938,26 @@ pub unsafe extern "C" fn avifEncoderFinish(
         b"miaf\0" as *const u8 as *const core::ffi::c_char,
         4 as usize,
     ) as avifResult;
-    if result___8 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___8;
     }
-    if (*imageMetadata).depth == 8 as u32
-        || (*imageMetadata).depth == 10 as u32
-    {
-        if (*imageMetadata).yuvFormat as u32
-            == AVIF_PIXEL_FORMAT_YUV420 as i32 as u32
-        {
+    if (*imageMetadata).depth == 8 as u32 || (*imageMetadata).depth == 10 as u32 {
+        if (*imageMetadata).yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV420 as i32 as u32 {
             let result___9: avifResult = avifRWStreamWriteChars(
                 &mut s,
                 b"MA1B\0" as *const u8 as *const core::ffi::c_char,
                 4 as usize,
             ) as avifResult;
-            if result___9 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___9;
             }
-        } else if (*imageMetadata).yuvFormat as u32
-            == AVIF_PIXEL_FORMAT_YUV444 as i32 as u32
-        {
+        } else if (*imageMetadata).yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV444 as i32 as u32 {
             let result___10: avifResult = avifRWStreamWriteChars(
                 &mut s,
                 b"MA1A\0" as *const u8 as *const core::ffi::c_char,
                 4 as usize,
             ) as avifResult;
-            if result___10 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___10;
             }
         }
@@ -5911,10 +4965,9 @@ pub unsafe extern "C" fn avifEncoderFinish(
     let mut itemIndex_2: u32 = 0 as u32;
     while itemIndex_2 < (*(*encoder).data).items.count {
         if memcmp(
-            ((*((*(*encoder).data).items.item).offset(itemIndex_2 as isize)).type_0)
-                .as_mut_ptr() as *const core::ffi::c_void,
-            b"tmap\0" as *const u8 as *const core::ffi::c_char
+            ((*((*(*encoder).data).items.item).offset(itemIndex_2 as isize)).type_0).as_mut_ptr()
                 as *const core::ffi::c_void,
+            b"tmap\0" as *const u8 as *const core::ffi::c_char as *const core::ffi::c_void,
             4 as usize,
         ) == 0
         {
@@ -5923,9 +4976,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 b"tmap\0" as *const u8 as *const core::ffi::c_char,
                 4 as usize,
             ) as avifResult;
-            if result___11 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___11;
             }
             break;
@@ -5934,9 +4985,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         }
     }
     let result___12: avifResult = avifRWStreamFinishBox(&mut s, ftyp) as avifResult;
-    if result___12 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___12 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___12;
     }
     let mut meta: avifBoxMarker = 0;
@@ -5948,22 +4997,18 @@ pub unsafe extern "C" fn avifEncoderFinish(
         0 as u32,
         &mut meta,
     ) as avifResult;
-    if result___13 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___13 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___13;
     }
-    let result___14: avifResult = avifRWStreamWriteHandlerBox(
-        &mut s,
-        b"pict\0" as *const u8 as *const core::ffi::c_char,
-    ) as avifResult;
-    if result___14 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___14: avifResult =
+        avifRWStreamWriteHandlerBox(&mut s, b"pict\0" as *const u8 as *const core::ffi::c_char)
+            as avifResult;
+    if result___14 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___14;
     }
     let largeItemIDs: avifBool = ((*(*encoder).data).lastItemID > u16::MAX as u32
-        || (*(*encoder).data).items.count > u16::MAX as u32) as i32;
+        || (*(*encoder).data).items.count > u16::MAX as u32)
+        as i32;
     if (*(*encoder).data).primaryItemID != 0 as u32 {
         if largeItemIDs != 0 {
             let result___15: avifResult = avifRWStreamWriteFullBox(
@@ -5974,18 +5019,12 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 0 as u32,
                 0 as *mut avifBoxMarker,
             ) as avifResult;
-            if result___15 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___15 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___15;
             }
-            let result___16: avifResult = avifRWStreamWriteU32(
-                &mut s,
-                (*(*encoder).data).primaryItemID,
-            ) as avifResult;
-            if result___16 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___16: avifResult =
+                avifRWStreamWriteU32(&mut s, (*(*encoder).data).primaryItemID) as avifResult;
+            if result___16 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___16;
             }
         } else {
@@ -5997,18 +5036,12 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 0 as u32,
                 0 as *mut avifBoxMarker,
             ) as avifResult;
-            if result___17 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___17 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___17;
             }
-            let result___18: avifResult = avifRWStreamWriteU16(
-                &mut s,
-                (*(*encoder).data).primaryItemID as u16,
-            ) as avifResult;
-            if result___18 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___18: avifResult =
+                avifRWStreamWriteU16(&mut s, (*(*encoder).data).primaryItemID as u16) as avifResult;
+            if result___18 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___18;
             }
         }
@@ -6018,152 +5051,93 @@ pub unsafe extern "C" fn avifEncoderFinish(
         &mut s,
         b"iloc\0" as *const u8 as *const core::ffi::c_char,
         0 as usize,
-        if largeItemIDs != 0 { 2 as i32 } else { 0 as i32 },
+        if largeItemIDs != 0 {
+            2 as i32
+        } else {
+            0 as i32
+        },
         0 as u32,
         &mut iloc,
     ) as avifResult;
-    if result___19 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___19 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___19;
     }
-    let result___20: avifResult = avifRWStreamWriteBits(
-        &mut s,
-        4 as u32,
-        4 as usize,
-    ) as avifResult;
-    if result___20 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___20: avifResult = avifRWStreamWriteBits(&mut s, 4 as u32, 4 as usize) as avifResult;
+    if result___20 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___20;
     }
-    let result___21: avifResult = avifRWStreamWriteBits(
-        &mut s,
-        4 as u32,
-        4 as usize,
-    ) as avifResult;
-    if result___21 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___21: avifResult = avifRWStreamWriteBits(&mut s, 4 as u32, 4 as usize) as avifResult;
+    if result___21 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___21;
     }
-    let result___22: avifResult = avifRWStreamWriteBits(
-        &mut s,
-        0 as u32,
-        4 as usize,
-    ) as avifResult;
-    if result___22 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___22: avifResult = avifRWStreamWriteBits(&mut s, 0 as u32, 4 as usize) as avifResult;
+    if result___22 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___22;
     }
-    let result___23: avifResult = avifRWStreamWriteBits(
-        &mut s,
-        0 as u32,
-        4 as usize,
-    ) as avifResult;
-    if result___23 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___23: avifResult = avifRWStreamWriteBits(&mut s, 0 as u32, 4 as usize) as avifResult;
+    if result___23 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___23;
     }
     if largeItemIDs != 0 {
-        let result___24: avifResult = avifRWStreamWriteU32(
-            &mut s,
-            (*(*encoder).data).items.count,
-        ) as avifResult;
-        if result___24 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___24: avifResult =
+            avifRWStreamWriteU32(&mut s, (*(*encoder).data).items.count) as avifResult;
+        if result___24 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___24;
         }
     } else {
-        let result___25: avifResult = avifRWStreamWriteU16(
-            &mut s,
-            (*(*encoder).data).items.count as u16,
-        ) as avifResult;
-        if result___25 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___25: avifResult =
+            avifRWStreamWriteU16(&mut s, (*(*encoder).data).items.count as u16) as avifResult;
+        if result___25 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___25;
         }
     }
     let mut itemIndex_3: u32 = 0 as u32;
     while itemIndex_3 < (*(*encoder).data).items.count {
         let mut item_2: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex_3 as isize) as *mut avifEncoderItem;
+            .offset(itemIndex_3 as isize)
+            as *mut avifEncoderItem;
         if largeItemIDs != 0 {
-            let result___26: avifResult = avifRWStreamWriteU32(&mut s, (*item_2).id)
-                as avifResult;
-            if result___26 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___26: avifResult = avifRWStreamWriteU32(&mut s, (*item_2).id) as avifResult;
+            if result___26 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___26;
             }
-            let result___27: avifResult = avifRWStreamWriteBits(
-                &mut s,
-                0 as u32,
-                12 as usize,
-            ) as avifResult;
-            if result___27 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___27: avifResult =
+                avifRWStreamWriteBits(&mut s, 0 as u32, 12 as usize) as avifResult;
+            if result___27 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___27;
             }
-            let result___28: avifResult = avifRWStreamWriteBits(
-                &mut s,
-                0 as u32,
-                4 as usize,
-            ) as avifResult;
-            if result___28 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___28: avifResult =
+                avifRWStreamWriteBits(&mut s, 0 as u32, 4 as usize) as avifResult;
+            if result___28 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___28;
             }
         } else {
-            let result___29: avifResult = avifRWStreamWriteU16(
-                &mut s,
-                (*item_2).id as u16,
-            ) as avifResult;
-            if result___29 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___29: avifResult =
+                avifRWStreamWriteU16(&mut s, (*item_2).id as u16) as avifResult;
+            if result___29 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___29;
             }
         }
-        let result___30: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16)
-            as avifResult;
-        if result___30 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___30: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+        if result___30 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___30;
         }
         if (*item_2).extraLayerCount > 0 as u32 {
-            let mut layerCount: u32 = ((*item_2).extraLayerCount)
-                .wrapping_add(1 as u32);
-            let result___31: avifResult = avifRWStreamWriteU16(
-                &mut s,
-                layerCount as u16,
-            ) as avifResult;
-            if result___31 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let mut layerCount: u32 = ((*item_2).extraLayerCount).wrapping_add(1 as u32);
+            let result___31: avifResult =
+                avifRWStreamWriteU16(&mut s, layerCount as u16) as avifResult;
+            if result___31 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___31;
             }
             let mut i: u32 = 0 as u32;
             while i < layerCount {
-                let result___32: avifResult = avifEncoderItemAddMdatFixup(item_2, &mut s)
-                    as avifResult;
-                if result___32 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___32: avifResult =
+                    avifEncoderItemAddMdatFixup(item_2, &mut s) as avifResult;
+                if result___32 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___32;
                 }
-                let result___33: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32)
-                    as avifResult;
-                if result___33 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___33: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32) as avifResult;
+                if result___33 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___33;
                 }
                 let result___34: avifResult = avifRWStreamWriteU32(
@@ -6172,9 +5146,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         .data
                         .size as u32,
                 ) as avifResult;
-                if result___34 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___34 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___34;
                 }
                 i = i.wrapping_add(1);
@@ -6184,44 +5156,30 @@ pub unsafe extern "C" fn avifEncoderFinish(
             if (*(*item_2).encodeOutput).samples.count > 0 as u32 {
                 contentSize = (*((*(*item_2).encodeOutput).samples.sample)
                     .offset(0 as i32 as isize))
-                    .data
-                    .size as u32;
+                .data
+                .size as u32;
             }
-            let result___35: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16)
-                as avifResult;
-            if result___35 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___35: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16) as avifResult;
+            if result___35 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___35;
             }
-            let result___36: avifResult = avifEncoderItemAddMdatFixup(item_2, &mut s)
-                as avifResult;
-            if result___36 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___36: avifResult = avifEncoderItemAddMdatFixup(item_2, &mut s) as avifResult;
+            if result___36 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___36;
             }
-            let result___37: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32)
-                as avifResult;
-            if result___37 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___37: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32) as avifResult;
+            if result___37 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___37;
             }
-            let result___38: avifResult = avifRWStreamWriteU32(&mut s, contentSize)
-                as avifResult;
-            if result___38 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___38: avifResult = avifRWStreamWriteU32(&mut s, contentSize) as avifResult;
+            if result___38 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___38;
             }
         }
         itemIndex_3 = itemIndex_3.wrapping_add(1);
     }
     let result___39: avifResult = avifRWStreamFinishBox(&mut s, iloc) as avifResult;
-    if result___39 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___39 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___39;
     }
     let mut iinf: avifBoxMarker = 0;
@@ -6229,40 +5187,35 @@ pub unsafe extern "C" fn avifEncoderFinish(
         &mut s,
         b"iinf\0" as *const u8 as *const core::ffi::c_char,
         0 as usize,
-        if largeItemIDs != 0 { 1 as i32 } else { 0 as i32 },
+        if largeItemIDs != 0 {
+            1 as i32
+        } else {
+            0 as i32
+        },
         0 as u32,
         &mut iinf,
     ) as avifResult;
-    if result___40 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___40 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___40;
     }
     if largeItemIDs != 0 {
-        let result___41: avifResult = avifRWStreamWriteU32(
-            &mut s,
-            (*(*encoder).data).items.count,
-        ) as avifResult;
-        if result___41 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___41: avifResult =
+            avifRWStreamWriteU32(&mut s, (*(*encoder).data).items.count) as avifResult;
+        if result___41 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___41;
         }
     } else {
-        let result___42: avifResult = avifRWStreamWriteU16(
-            &mut s,
-            (*(*encoder).data).items.count as u16,
-        ) as avifResult;
-        if result___42 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___42: avifResult =
+            avifRWStreamWriteU16(&mut s, (*(*encoder).data).items.count as u16) as avifResult;
+        if result___42 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___42;
         }
     }
     let mut itemIndex_4: u32 = 0 as u32;
     while itemIndex_4 < (*(*encoder).data).items.count {
         let mut item_3: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex_4 as isize) as *mut avifEncoderItem;
+            .offset(itemIndex_4 as isize)
+            as *mut avifEncoderItem;
         let mut flags: u32 = (if (*item_3).hiddenImage != 0 {
             1 as i32
         } else {
@@ -6281,35 +5234,23 @@ pub unsafe extern "C" fn avifEncoderFinish(
             flags,
             &mut infe,
         ) as avifResult;
-        if result___43 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___43 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___43;
         }
         if largeItemIDs != 0 {
-            let result___44: avifResult = avifRWStreamWriteU32(&mut s, (*item_3).id)
-                as avifResult;
-            if result___44 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___44: avifResult = avifRWStreamWriteU32(&mut s, (*item_3).id) as avifResult;
+            if result___44 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___44;
             }
         } else {
-            let result___45: avifResult = avifRWStreamWriteU16(
-                &mut s,
-                (*item_3).id as u16,
-            ) as avifResult;
-            if result___45 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___45: avifResult =
+                avifRWStreamWriteU16(&mut s, (*item_3).id as u16) as avifResult;
+            if result___45 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___45;
             }
         }
-        let result___46: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16)
-            as avifResult;
-        if result___46 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___46: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+        if result___46 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___46;
         }
         let result___47: avifResult = avifRWStreamWrite(
@@ -6317,25 +5258,18 @@ pub unsafe extern "C" fn avifEncoderFinish(
             ((*item_3).type_0).as_mut_ptr() as *const core::ffi::c_void,
             4 as usize,
         ) as avifResult;
-        if result___47 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___47 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___47;
         }
-        let result___48: avifResult = avifRWStreamWriteChars(
-            &mut s,
-            (*item_3).infeName,
-            (*item_3).infeNameSize,
-        ) as avifResult;
-        if result___48 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___48: avifResult =
+            avifRWStreamWriteChars(&mut s, (*item_3).infeName, (*item_3).infeNameSize)
+                as avifResult;
+        if result___48 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___48;
         }
         if memcmp(
             ((*item_3).type_0).as_mut_ptr() as *const core::ffi::c_void,
-            b"mime\0" as *const u8 as *const core::ffi::c_char
-                as *const core::ffi::c_void,
+            b"mime\0" as *const u8 as *const core::ffi::c_char as *const core::ffi::c_void,
             4 as usize,
         ) == 0
         {
@@ -6344,46 +5278,39 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 (*item_3).infeContentType,
                 (*item_3).infeContentTypeSize,
             ) as avifResult;
-            if result___49 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___49 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___49;
             }
         } else if memcmp(
             ((*item_3).type_0).as_mut_ptr() as *const core::ffi::c_void,
-            b"uri \0" as *const u8 as *const core::ffi::c_char
-                as *const core::ffi::c_void,
+            b"uri \0" as *const u8 as *const core::ffi::c_char as *const core::ffi::c_void,
             4 as usize,
         ) == 0
         {
-            return AVIF_RESULT_NOT_IMPLEMENTED
+            return AVIF_RESULT_NOT_IMPLEMENTED;
         }
         let result___50: avifResult = avifRWStreamFinishBox(&mut s, infe) as avifResult;
-        if result___50 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___50 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___50;
         }
         itemIndex_4 = itemIndex_4.wrapping_add(1);
     }
     let result___51: avifResult = avifRWStreamFinishBox(&mut s, iinf) as avifResult;
-    if result___51 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___51 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___51;
     }
     let mut iref: avifBoxMarker = 0 as avifBoxMarker;
     let mut itemIndex_5: u32 = 0 as u32;
     while itemIndex_5 < (*(*encoder).data).items.count {
         let mut item_4: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex_5 as isize) as *mut avifEncoderItem;
+            .offset(itemIndex_5 as isize)
+            as *mut avifEncoderItem;
         let mut dimgCount: u16 = 0 as u16;
         let mut dimgIndex: u32 = 0 as u32;
         while dimgIndex < (*(*encoder).data).items.count {
-            let mut dimgItem: *mut avifEncoderItem = &mut *((*(*encoder).data)
-                .items
-                .item)
-                .offset(dimgIndex as isize) as *mut avifEncoderItem;
+            let mut dimgItem: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
+                .offset(dimgIndex as isize)
+                as *mut avifEncoderItem;
             if (*dimgItem).dimgFromID == (*item_4).id {
                 dimgCount = dimgCount.wrapping_add(1);
             }
@@ -6403,9 +5330,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut iref,
                 ) as avifResult;
-                if result___52 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___52 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___52;
                 }
             }
@@ -6416,73 +5341,50 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 0 as usize,
                 &mut refType,
             ) as avifResult;
-            if result___53 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result___53 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___53;
             }
             if largeItemIDs != 0 {
-                let result___54: avifResult = avifRWStreamWriteU32(&mut s, (*item_4).id)
-                    as avifResult;
-                if result___54 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___54: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*item_4).id) as avifResult;
+                if result___54 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___54;
                 }
             } else {
-                let result___55: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    (*item_4).id as u16,
-                ) as avifResult;
-                if result___55 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___55: avifResult =
+                    avifRWStreamWriteU16(&mut s, (*item_4).id as u16) as avifResult;
+                if result___55 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___55;
                 }
             }
-            let result___56: avifResult = avifRWStreamWriteU16(&mut s, dimgCount)
-                as avifResult;
-            if result___56 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___56: avifResult = avifRWStreamWriteU16(&mut s, dimgCount) as avifResult;
+            if result___56 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___56;
             }
             let mut dimgIndex_0: u32 = 0 as u32;
             while dimgIndex_0 < (*(*encoder).data).items.count {
-                let mut dimgItem_0: *mut avifEncoderItem = &mut *((*(*encoder).data)
-                    .items
-                    .item)
-                    .offset(dimgIndex_0 as isize) as *mut avifEncoderItem;
+                let mut dimgItem_0: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
+                    .offset(dimgIndex_0 as isize)
+                    as *mut avifEncoderItem;
                 if (*dimgItem_0).dimgFromID == (*item_4).id {
                     if largeItemIDs != 0 {
-                        let result___57: avifResult = avifRWStreamWriteU32(
-                            &mut s,
-                            (*dimgItem_0).id,
-                        ) as avifResult;
-                        if result___57 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___57: avifResult =
+                            avifRWStreamWriteU32(&mut s, (*dimgItem_0).id) as avifResult;
+                        if result___57 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___57;
                         }
                     } else {
-                        let result___58: avifResult = avifRWStreamWriteU16(
-                            &mut s,
-                            (*dimgItem_0).id as u16,
-                        ) as avifResult;
-                        if result___58 as u32
-                            != AVIF_RESULT_OK as i32 as u32
-                        {
+                        let result___58: avifResult =
+                            avifRWStreamWriteU16(&mut s, (*dimgItem_0).id as u16) as avifResult;
+                        if result___58 as u32 != AVIF_RESULT_OK as i32 as u32 {
                             return result___58;
                         }
                     }
                 }
                 dimgIndex_0 = dimgIndex_0.wrapping_add(1);
             }
-            let result___59: avifResult = avifRWStreamFinishBox(&mut s, refType)
-                as avifResult;
-            if result___59 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___59: avifResult = avifRWStreamFinishBox(&mut s, refType) as avifResult;
+            if result___59 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___59;
             }
         }
@@ -6500,80 +5402,50 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut iref,
                 ) as avifResult;
-                if result___60 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___60 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___60;
                 }
             }
             let mut refType_0: avifBoxMarker = 0;
-            let result___61: avifResult = avifRWStreamWriteBox(
-                &mut s,
-                (*item_4).irefType,
-                0 as usize,
-                &mut refType_0,
-            ) as avifResult;
-            if result___61 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___61: avifResult =
+                avifRWStreamWriteBox(&mut s, (*item_4).irefType, 0 as usize, &mut refType_0)
+                    as avifResult;
+            if result___61 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___61;
             }
             if largeItemIDs != 0 {
-                let result___62: avifResult = avifRWStreamWriteU32(&mut s, (*item_4).id)
-                    as avifResult;
-                if result___62 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___62: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*item_4).id) as avifResult;
+                if result___62 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___62;
                 }
-                let result___63: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16)
-                    as avifResult;
-                if result___63 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___63: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16) as avifResult;
+                if result___63 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___63;
                 }
-                let result___64: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    (*item_4).irefToID,
-                ) as avifResult;
-                if result___64 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___64: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*item_4).irefToID) as avifResult;
+                if result___64 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___64;
                 }
             } else {
-                let result___65: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    (*item_4).id as u16,
-                ) as avifResult;
-                if result___65 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___65: avifResult =
+                    avifRWStreamWriteU16(&mut s, (*item_4).id as u16) as avifResult;
+                if result___65 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___65;
                 }
-                let result___66: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16)
-                    as avifResult;
-                if result___66 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___66: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16) as avifResult;
+                if result___66 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___66;
                 }
-                let result___67: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    (*item_4).irefToID as u16,
-                ) as avifResult;
-                if result___67 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___67: avifResult =
+                    avifRWStreamWriteU16(&mut s, (*item_4).irefToID as u16) as avifResult;
+                if result___67 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___67;
                 }
             }
-            let result___68: avifResult = avifRWStreamFinishBox(&mut s, refType_0)
-                as avifResult;
-            if result___68 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___68: avifResult = avifRWStreamFinishBox(&mut s, refType_0) as avifResult;
+            if result___68 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___68;
             }
         }
@@ -6581,9 +5453,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
     }
     if iref != 0 {
         let result___69: avifResult = avifRWStreamFinishBox(&mut s, iref) as avifResult;
-        if result___69 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___69 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___69;
         }
     }
@@ -6594,9 +5464,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         0 as usize,
         &mut iprp,
     ) as avifResult;
-    if result___70 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___70 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___70;
     }
     let mut dedup: *mut avifItemPropertyDedup = avifItemPropertyDedupCreate();
@@ -6610,32 +5478,21 @@ pub unsafe extern "C" fn avifEncoderFinish(
         0 as usize,
         &mut ipco,
     ) as avifResult;
-    if result___71 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___71 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___71;
     }
     let mut altImageMetadata: *mut avifImage = 0 as *mut avifImage;
     altImageMetadata = (*(*encoder).data).altImageMetadata;
-    let mut result: avifResult = avifRWStreamWriteProperties(
-        dedup,
-        &mut s,
-        encoder,
-        imageMetadata,
-        altImageMetadata,
-    );
+    let mut result: avifResult =
+        avifRWStreamWriteProperties(dedup, &mut s, encoder, imageMetadata, altImageMetadata);
     avifItemPropertyDedupDestroy(dedup);
     dedup = 0 as *mut avifItemPropertyDedup;
     let result___72: avifResult = result;
-    if result___72 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___72 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___72;
     }
     let result___73: avifResult = avifRWStreamFinishBox(&mut s, ipco) as avifResult;
-    if result___73 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___73 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___73;
     }
     let mut ipma: avifBoxMarker = 0;
@@ -6643,20 +5500,23 @@ pub unsafe extern "C" fn avifEncoderFinish(
         &mut s,
         b"ipma\0" as *const u8 as *const core::ffi::c_char,
         0 as usize,
-        if largeItemIDs != 0 { 1 as i32 } else { 0 as i32 },
+        if largeItemIDs != 0 {
+            1 as i32
+        } else {
+            0 as i32
+        },
         0 as u32,
         &mut ipma,
     ) as avifResult;
-    if result___74 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___74 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___74;
     }
     let mut ipmaCount: u32 = 0 as u32;
     let mut itemIndex_6: u32 = 0 as u32;
     while itemIndex_6 < (*(*encoder).data).items.count {
         let mut item_5: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex_6 as isize) as *mut avifEncoderItem;
+            .offset(itemIndex_6 as isize)
+            as *mut avifEncoderItem;
         if (*item_5).associations.count > 0 as u32 {
             if !(ipmaCount < 4294967295 as u32) {
                 return AVIF_RESULT_INVALID_ARGUMENT;
@@ -6666,55 +5526,41 @@ pub unsafe extern "C" fn avifEncoderFinish(
         itemIndex_6 = itemIndex_6.wrapping_add(1);
     }
     let result___75: avifResult = avifRWStreamWriteU32(&mut s, ipmaCount) as avifResult;
-    if result___75 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___75 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___75;
     }
     let mut itemIndex_7: u32 = 0 as u32;
     while itemIndex_7 < (*(*encoder).data).items.count {
         let mut item_6: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-            .offset(itemIndex_7 as isize) as *mut avifEncoderItem;
+            .offset(itemIndex_7 as isize)
+            as *mut avifEncoderItem;
         if !((*item_6).associations.count == 0 as u32) {
             if largeItemIDs != 0 {
-                let result___76: avifResult = avifRWStreamWriteU32(&mut s, (*item_6).id)
-                    as avifResult;
-                if result___76 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___76: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*item_6).id) as avifResult;
+                if result___76 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___76;
                 }
             } else {
-                let result___77: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    (*item_6).id as u16,
-                ) as avifResult;
-                if result___77 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___77: avifResult =
+                    avifRWStreamWriteU16(&mut s, (*item_6).id as u16) as avifResult;
+                if result___77 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___77;
                 }
             }
-            if !((*item_6).associations.count
-                < ((1 as i32) << 8 as i32) as u32)
-            {
+            if !((*item_6).associations.count < ((1 as i32) << 8 as i32) as u32) {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
-            let result___78: avifResult = avifRWStreamWriteU8(
-                &mut s,
-                (*item_6).associations.count as u8,
-            ) as avifResult;
-            if result___78 as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            let result___78: avifResult =
+                avifRWStreamWriteU8(&mut s, (*item_6).associations.count as u8) as avifResult;
+            if result___78 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___78;
             }
             let mut i_0: u32 = 0 as u32;
             while i_0 < (*item_6).associations.count {
-                let mut association: *const avifItemPropertyAssociation = &mut *((*item_6)
-                    .associations
-                    .association)
-                    .offset(i_0 as isize) as *mut avifItemPropertyAssociation;
+                let mut association: *const avifItemPropertyAssociation =
+                    &mut *((*item_6).associations.association).offset(i_0 as isize)
+                        as *mut avifItemPropertyAssociation;
                 let result___79: avifResult = avifRWStreamWriteBits(
                     &mut s,
                     (if (*association).essential != 0 {
@@ -6724,25 +5570,16 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     }) as u32,
                     1 as usize,
                 ) as avifResult;
-                if result___79 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___79 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___79;
                 }
-                if !((*association).property_index as i32
-                    <= ((1 as i32) << 7 as i32)
-                        - 1 as i32)
-                {
+                if !((*association).property_index as i32 <= ((1 as i32) << 7 as i32) - 1 as i32) {
                     return AVIF_RESULT_INTERNAL_ERROR;
                 }
-                let result___80: avifResult = avifRWStreamWriteBits(
-                    &mut s,
-                    (*association).property_index as u32,
-                    7 as usize,
-                ) as avifResult;
-                if result___80 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___80: avifResult =
+                    avifRWStreamWriteBits(&mut s, (*association).property_index as u32, 7 as usize)
+                        as avifResult;
+                if result___80 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___80;
                 }
                 i_0 = i_0.wrapping_add(1);
@@ -6751,15 +5588,11 @@ pub unsafe extern "C" fn avifEncoderFinish(
         itemIndex_7 = itemIndex_7.wrapping_add(1);
     }
     let result___81: avifResult = avifRWStreamFinishBox(&mut s, ipma) as avifResult;
-    if result___81 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___81 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___81;
     }
     let result___82: avifResult = avifRWStreamFinishBox(&mut s, iprp) as avifResult;
-    if result___82 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___82 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___82;
     }
     if (*(*encoder).data).alternativeItemIDs.count != 0 {
@@ -6768,21 +5601,15 @@ pub unsafe extern "C" fn avifEncoderFinish(
         }
         (*(*encoder).data).lastItemID = ((*(*encoder).data).lastItemID).wrapping_add(1);
         let groupID: u32 = (*(*encoder).data).lastItemID;
-        let result___83: avifResult = avifWriteAltrGroup(
-            &mut s,
-            groupID,
-            &mut (*(*encoder).data).alternativeItemIDs,
-        ) as avifResult;
-        if result___83 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___83: avifResult =
+            avifWriteAltrGroup(&mut s, groupID, &mut (*(*encoder).data).alternativeItemIDs)
+                as avifResult;
+        if result___83 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___83;
         }
     }
     let result___84: avifResult = avifRWStreamFinishBox(&mut s, meta) as avifResult;
-    if result___84 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___84 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___84;
     }
     if isSequence != 0 {
@@ -6820,26 +5647,22 @@ pub unsafe extern "C" fn avifEncoderFinish(
         let mut framesDurationInTimescales: u64 = 0 as u64;
         let mut frameIndex: u32 = 0 as u32;
         while frameIndex < (*(*encoder).data).frames.count {
-            let mut frame: *const avifEncoderFrame = &mut *((*(*encoder).data)
-                .frames
-                .frame)
-                .offset(frameIndex as isize) as *mut avifEncoderFrame;
-            framesDurationInTimescales = framesDurationInTimescales
-                .wrapping_add((*frame).durationInTimescales);
+            let mut frame: *const avifEncoderFrame = &mut *((*(*encoder).data).frames.frame)
+                .offset(frameIndex as isize)
+                as *mut avifEncoderFrame;
+            framesDurationInTimescales =
+                framesDurationInTimescales.wrapping_add((*frame).durationInTimescales);
             frameIndex = frameIndex.wrapping_add(1);
         }
         let mut durationInTimescales: u64 = 0;
         if (*encoder).repetitionCount == AVIF_REPETITION_COUNT_INFINITE {
             durationInTimescales = AVIF_INDEFINITE_DURATION64 as u64;
         } else {
-            let mut loopCount: u64 = ((*encoder).repetitionCount
-                + 1 as i32) as u64;
+            let mut loopCount: u64 = ((*encoder).repetitionCount + 1 as i32) as u64;
             if !(framesDurationInTimescales != 0 as u64) {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
-            if loopCount
-                > u64::MAX.wrapping_div(framesDurationInTimescales)
-            {
+            if loopCount > u64::MAX.wrapping_div(framesDurationInTimescales) {
                 return AVIF_RESULT_INVALID_ARGUMENT;
             }
             durationInTimescales = framesDurationInTimescales.wrapping_mul(loopCount);
@@ -6851,9 +5674,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
             0 as usize,
             &mut moov,
         ) as avifResult;
-        if result___85 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___85 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___85;
         }
         let mut mvhd: avifBoxMarker = 0;
@@ -6865,67 +5686,41 @@ pub unsafe extern "C" fn avifEncoderFinish(
             0 as u32,
             &mut mvhd,
         ) as avifResult;
-        if result___86 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___86 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___86;
         }
-        let result___87: avifResult = avifRWStreamWriteU64(&mut s, creationTime)
-            as avifResult;
-        if result___87 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___87: avifResult = avifRWStreamWriteU64(&mut s, creationTime) as avifResult;
+        if result___87 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___87;
         }
-        let result___88: avifResult = avifRWStreamWriteU64(&mut s, modificationTime)
-            as avifResult;
-        if result___88 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___88: avifResult = avifRWStreamWriteU64(&mut s, modificationTime) as avifResult;
+        if result___88 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___88;
         }
-        let result___89: avifResult = avifRWStreamWriteU32(
-            &mut s,
-            (*encoder).timescale as u32,
-        ) as avifResult;
-        if result___89 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___89: avifResult =
+            avifRWStreamWriteU32(&mut s, (*encoder).timescale as u32) as avifResult;
+        if result___89 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___89;
         }
-        let result___90: avifResult = avifRWStreamWriteU64(&mut s, durationInTimescales)
-            as avifResult;
-        if result___90 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___90: avifResult =
+            avifRWStreamWriteU64(&mut s, durationInTimescales) as avifResult;
+        if result___90 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___90;
         }
-        let result___91: avifResult = avifRWStreamWriteU32(&mut s, 0x10000 as u32)
-            as avifResult;
-        if result___91 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___91: avifResult = avifRWStreamWriteU32(&mut s, 0x10000 as u32) as avifResult;
+        if result___91 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___91;
         }
-        let result___92: avifResult = avifRWStreamWriteU16(&mut s, 0x100 as u16)
-            as avifResult;
-        if result___92 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___92: avifResult = avifRWStreamWriteU16(&mut s, 0x100 as u16) as avifResult;
+        if result___92 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___92;
         }
-        let result___93: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16)
-            as avifResult;
-        if result___93 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___93: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+        if result___93 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___93;
         }
-        let result___94: avifResult = avifRWStreamWriteZeros(&mut s, 8 as usize)
-            as avifResult;
-        if result___94 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___94: avifResult = avifRWStreamWriteZeros(&mut s, 8 as usize) as avifResult;
+        if result___94 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___94;
         }
         let result___95: avifResult = avifRWStreamWrite(
@@ -6933,46 +5728,35 @@ pub unsafe extern "C" fn avifEncoderFinish(
             core::ptr::addr_of!(unityMatrix).cast::<[u8; 4]>() as *const core::ffi::c_void,
             ::core::mem::size_of::<[[u8; 4]; 9]>() as usize,
         ) as avifResult;
-        if result___95 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___95 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___95;
         }
-        let result___96: avifResult = avifRWStreamWriteZeros(&mut s, 24 as usize)
-            as avifResult;
-        if result___96 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___96: avifResult = avifRWStreamWriteZeros(&mut s, 24 as usize) as avifResult;
+        if result___96 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___96;
         }
-        let result___97: avifResult = avifRWStreamWriteU32(
-            &mut s,
-            (*(*encoder).data).items.count,
-        ) as avifResult;
-        if result___97 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result___97: avifResult =
+            avifRWStreamWriteU32(&mut s, (*(*encoder).data).items.count) as avifResult;
+        if result___97 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___97;
         }
         let result___98: avifResult = avifRWStreamFinishBox(&mut s, mvhd) as avifResult;
-        if result___98 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___98 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___98;
         }
         let mut itemIndex_8: u32 = 0 as u32;
         while itemIndex_8 < (*(*encoder).data).items.count {
             let mut item_7: *mut avifEncoderItem = &mut *((*(*encoder).data).items.item)
-                .offset(itemIndex_8 as isize) as *mut avifEncoderItem;
+                .offset(itemIndex_8 as isize)
+                as *mut avifEncoderItem;
             if !((*(*item_7).encodeOutput).samples.count == 0 as u32) {
                 let mut syncSamplesCount: u32 = 0 as u32;
                 let mut sampleIndex_0: u32 = 0 as u32;
                 while sampleIndex_0 < (*(*item_7).encodeOutput).samples.count {
-                    let mut sample: *mut avifEncodeSample = &mut *((*(*item_7)
-                        .encodeOutput)
-                        .samples
-                        .sample)
-                        .offset(sampleIndex_0 as isize) as *mut avifEncodeSample;
+                    let mut sample: *mut avifEncodeSample =
+                        &mut *((*(*item_7).encodeOutput).samples.sample)
+                            .offset(sampleIndex_0 as isize)
+                            as *mut avifEncodeSample;
                     if (*sample).sync != 0 {
                         syncSamplesCount = syncSamplesCount.wrapping_add(1);
                     }
@@ -6985,9 +5769,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as usize,
                     &mut trak,
                 ) as avifResult;
-                if result___99 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___99 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___99;
                 }
                 let mut tkhd: avifBoxMarker = 0;
@@ -6999,98 +5781,54 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     1 as u32,
                     &mut tkhd,
                 ) as avifResult;
-                if result___100 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___100 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___100;
                 }
-                let result___101: avifResult = avifRWStreamWriteU64(&mut s, creationTime)
-                    as avifResult;
-                if result___101 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___101: avifResult =
+                    avifRWStreamWriteU64(&mut s, creationTime) as avifResult;
+                if result___101 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___101;
                 }
-                let result___102: avifResult = avifRWStreamWriteU64(
-                    &mut s,
-                    modificationTime,
-                ) as avifResult;
-                if result___102 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___102: avifResult =
+                    avifRWStreamWriteU64(&mut s, modificationTime) as avifResult;
+                if result___102 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___102;
                 }
-                let result___103: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    itemIndex_8.wrapping_add(1 as u32),
-                ) as avifResult;
-                if result___103 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___103: avifResult =
+                    avifRWStreamWriteU32(&mut s, itemIndex_8.wrapping_add(1 as u32)) as avifResult;
+                if result___103 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___103;
                 }
-                let result___104: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    0 as u32,
-                ) as avifResult;
-                if result___104 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___104: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32) as avifResult;
+                if result___104 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___104;
                 }
-                let result___105: avifResult = avifRWStreamWriteU64(
-                    &mut s,
-                    durationInTimescales,
-                ) as avifResult;
-                if result___105 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___105: avifResult =
+                    avifRWStreamWriteU64(&mut s, durationInTimescales) as avifResult;
+                if result___105 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___105;
                 }
                 let result___106: avifResult = avifRWStreamWriteZeros(
                     &mut s,
-                    (::core::mem::size_of::<u32>() as usize)
-                        .wrapping_mul(2 as usize),
+                    (::core::mem::size_of::<u32>() as usize).wrapping_mul(2 as usize),
                 ) as avifResult;
-                if result___106 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___106 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___106;
                 }
-                let result___107: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___107 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___107: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___107 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___107;
                 }
-                let result___108: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___108 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___108: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___108 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___108;
                 }
-                let result___109: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___109 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___109: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___109 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___109;
                 }
-                let result___110: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___110 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___110: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___110 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___110;
                 }
                 let result___111: avifResult = avifRWStreamWrite(
@@ -7098,34 +5836,22 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     core::ptr::addr_of!(unityMatrix).cast::<[u8; 4]>() as *const core::ffi::c_void,
                     ::core::mem::size_of::<[[u8; 4]; 9]>() as usize,
                 ) as avifResult;
-                if result___111 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___111 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___111;
                 }
-                let result___112: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    (*imageMetadata).width << 16 as i32,
-                ) as avifResult;
-                if result___112 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___112: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*imageMetadata).width << 16 as i32) as avifResult;
+                if result___112 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___112;
                 }
-                let result___113: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    (*imageMetadata).height << 16 as i32,
-                ) as avifResult;
-                if result___113 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___113: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*imageMetadata).height << 16 as i32)
+                        as avifResult;
+                if result___113 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___113;
                 }
-                let result___114: avifResult = avifRWStreamFinishBox(&mut s, tkhd)
-                    as avifResult;
-                if result___114 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___114: avifResult = avifRWStreamFinishBox(&mut s, tkhd) as avifResult;
+                if result___114 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___114;
                 }
                 if (*item_7).irefToID != 0 as u32 {
@@ -7136,9 +5862,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         0 as usize,
                         &mut tref,
                     ) as avifResult;
-                    if result___115 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___115 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___115;
                     }
                     let mut refType_1: avifBoxMarker = 0;
@@ -7148,34 +5872,22 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         0 as usize,
                         &mut refType_1,
                     ) as avifResult;
-                    if result___116 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___116 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___116;
                     }
-                    let result___117: avifResult = avifRWStreamWriteU32(
-                        &mut s,
-                        (*item_7).irefToID,
-                    ) as avifResult;
-                    if result___117 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___117: avifResult =
+                        avifRWStreamWriteU32(&mut s, (*item_7).irefToID) as avifResult;
+                    if result___117 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___117;
                     }
-                    let result___118: avifResult = avifRWStreamFinishBox(
-                        &mut s,
-                        refType_1,
-                    ) as avifResult;
-                    if result___118 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___118: avifResult =
+                        avifRWStreamFinishBox(&mut s, refType_1) as avifResult;
+                    if result___118 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___118;
                     }
-                    let result___119: avifResult = avifRWStreamFinishBox(&mut s, tref)
-                        as avifResult;
-                    if result___119 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___119: avifResult =
+                        avifRWStreamFinishBox(&mut s, tref) as avifResult;
+                    if result___119 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___119;
                     }
                 }
@@ -7186,13 +5898,10 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as usize,
                     &mut edts,
                 ) as avifResult;
-                if result___120 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___120 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___120;
                 }
-                let mut elstFlags: u32 = ((*encoder).repetitionCount
-                    != 0 as i32) as i32 as u32;
+                let mut elstFlags: u32 = ((*encoder).repetitionCount != 0 as i32) as i32 as u32;
                 let mut elst: avifBoxMarker = 0;
                 let result___121: avifResult = avifRWStreamWriteFullBox(
                     &mut s,
@@ -7202,80 +5911,42 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     elstFlags,
                     &mut elst,
                 ) as avifResult;
-                if result___121 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___121 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___121;
                 }
-                let result___122: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___122 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___122: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___122 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___122;
                 }
-                let result___123: avifResult = avifRWStreamWriteU64(
-                    &mut s,
-                    framesDurationInTimescales,
-                ) as avifResult;
-                if result___123 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___123: avifResult =
+                    avifRWStreamWriteU64(&mut s, framesDurationInTimescales) as avifResult;
+                if result___123 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___123;
                 }
-                let result___124: avifResult = avifRWStreamWriteU64(
-                    &mut s,
-                    0 as u64,
-                ) as avifResult;
-                if result___124 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___124: avifResult = avifRWStreamWriteU64(&mut s, 0 as u64) as avifResult;
+                if result___124 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___124;
                 }
-                let result___125: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    1 as u16,
-                ) as avifResult;
-                if result___125 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___125: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16) as avifResult;
+                if result___125 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___125;
                 }
-                let result___126: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___126 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___126: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___126 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___126;
                 }
-                let result___127: avifResult = avifRWStreamFinishBox(&mut s, elst)
-                    as avifResult;
-                if result___127 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___127: avifResult = avifRWStreamFinishBox(&mut s, elst) as avifResult;
+                if result___127 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___127;
                 }
-                let result___128: avifResult = avifRWStreamFinishBox(&mut s, edts)
-                    as avifResult;
-                if result___128 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___128: avifResult = avifRWStreamFinishBox(&mut s, edts) as avifResult;
+                if result___128 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___128;
                 }
-                if (*item_7).itemCategory as u32
-                    != AVIF_ITEM_ALPHA as i32 as u32
-                {
-                    let result___129: avifResult = avifEncoderWriteTrackMetaBox(
-                        encoder,
-                        &mut s,
-                    ) as avifResult;
-                    if result___129 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                if (*item_7).itemCategory as u32 != AVIF_ITEM_ALPHA as i32 as u32 {
+                    let result___129: avifResult =
+                        avifEncoderWriteTrackMetaBox(encoder, &mut s) as avifResult;
+                    if result___129 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___129;
                     }
                 }
@@ -7286,9 +5957,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as usize,
                     &mut mdia,
                 ) as avifResult;
-                if result___130 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___130 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___130;
                 }
                 let mut mdhd: avifBoxMarker = 0;
@@ -7300,83 +5969,51 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut mdhd,
                 ) as avifResult;
-                if result___131 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___131 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___131;
                 }
-                let result___132: avifResult = avifRWStreamWriteU64(&mut s, creationTime)
-                    as avifResult;
-                if result___132 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___132: avifResult =
+                    avifRWStreamWriteU64(&mut s, creationTime) as avifResult;
+                if result___132 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___132;
                 }
-                let result___133: avifResult = avifRWStreamWriteU64(
-                    &mut s,
-                    modificationTime,
-                ) as avifResult;
-                if result___133 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___133: avifResult =
+                    avifRWStreamWriteU64(&mut s, modificationTime) as avifResult;
+                if result___133 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___133;
                 }
-                let result___134: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    (*encoder).timescale as u32,
-                ) as avifResult;
-                if result___134 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___134: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*encoder).timescale as u32) as avifResult;
+                if result___134 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___134;
                 }
-                let result___135: avifResult = avifRWStreamWriteU64(
-                    &mut s,
-                    framesDurationInTimescales,
-                ) as avifResult;
-                if result___135 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___135: avifResult =
+                    avifRWStreamWriteU64(&mut s, framesDurationInTimescales) as avifResult;
+                if result___135 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___135;
                 }
-                let result___136: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    21956 as u16,
-                ) as avifResult;
-                if result___136 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___136: avifResult =
+                    avifRWStreamWriteU16(&mut s, 21956 as u16) as avifResult;
+                if result___136 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___136;
                 }
-                let result___137: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___137 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___137: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___137 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___137;
                 }
-                let result___138: avifResult = avifRWStreamFinishBox(&mut s, mdhd)
-                    as avifResult;
-                if result___138 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___138: avifResult = avifRWStreamFinishBox(&mut s, mdhd) as avifResult;
+                if result___138 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___138;
                 }
                 let result___139: avifResult = avifRWStreamWriteHandlerBox(
                     &mut s,
-                    if (*item_7).itemCategory as u32
-                        == AVIF_ITEM_ALPHA as i32 as u32
-                    {
+                    if (*item_7).itemCategory as u32 == AVIF_ITEM_ALPHA as i32 as u32 {
                         b"auxv\0" as *const u8 as *const core::ffi::c_char
                     } else {
                         b"pict\0" as *const u8 as *const core::ffi::c_char
                     },
                 ) as avifResult;
-                if result___139 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___139 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___139;
                 }
                 let mut minf: avifBoxMarker = 0;
@@ -7386,9 +6023,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as usize,
                     &mut minf,
                 ) as avifResult;
-                if result___140 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___140 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___140;
                 }
                 let mut vmhd: avifBoxMarker = 0;
@@ -7400,34 +6035,20 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     1 as u32,
                     &mut vmhd,
                 ) as avifResult;
-                if result___141 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___141 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___141;
                 }
-                let result___142: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___142 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___142: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___142 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___142;
                 }
-                let result___143: avifResult = avifRWStreamWriteZeros(
-                    &mut s,
-                    6 as usize,
-                ) as avifResult;
-                if result___143 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___143: avifResult =
+                    avifRWStreamWriteZeros(&mut s, 6 as usize) as avifResult;
+                if result___143 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___143;
                 }
-                let result___144: avifResult = avifRWStreamFinishBox(&mut s, vmhd)
-                    as avifResult;
-                if result___144 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___144: avifResult = avifRWStreamFinishBox(&mut s, vmhd) as avifResult;
+                if result___144 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___144;
                 }
                 let mut dinf: avifBoxMarker = 0;
@@ -7437,9 +6058,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as usize,
                     &mut dinf,
                 ) as avifResult;
-                if result___145 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___145 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___145;
                 }
                 let mut dref: avifBoxMarker = 0;
@@ -7451,18 +6070,11 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut dref,
                 ) as avifResult;
-                if result___146 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___146 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___146;
                 }
-                let result___147: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___147 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___147: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___147 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___147;
                 }
                 let result___148: avifResult = avifRWStreamWriteFullBox(
@@ -7473,23 +6085,15 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     1 as u32,
                     0 as *mut avifBoxMarker,
                 ) as avifResult;
-                if result___148 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___148 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___148;
                 }
-                let result___149: avifResult = avifRWStreamFinishBox(&mut s, dref)
-                    as avifResult;
-                if result___149 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___149: avifResult = avifRWStreamFinishBox(&mut s, dref) as avifResult;
+                if result___149 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___149;
                 }
-                let result___150: avifResult = avifRWStreamFinishBox(&mut s, dinf)
-                    as avifResult;
-                if result___150 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___150: avifResult = avifRWStreamFinishBox(&mut s, dinf) as avifResult;
+                if result___150 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___150;
                 }
                 let mut stbl: avifBoxMarker = 0;
@@ -7499,9 +6103,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as usize,
                     &mut stbl,
                 ) as avifResult;
-                if result___151 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___151 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___151;
                 }
                 let mut stsd: avifBoxMarker = 0;
@@ -7513,18 +6115,11 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut stsd,
                 ) as avifResult;
-                if result___152 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___152 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___152;
                 }
-                let result___153: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___153 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___153: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___153 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___153;
                 }
                 let mut imageItem: avifBoxMarker = 0;
@@ -7534,109 +6129,59 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as usize,
                     &mut imageItem,
                 ) as avifResult;
-                if result___154 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___154 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___154;
                 }
-                let result___155: avifResult = avifRWStreamWriteZeros(
-                    &mut s,
-                    6 as usize,
-                ) as avifResult;
-                if result___155 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___155: avifResult =
+                    avifRWStreamWriteZeros(&mut s, 6 as usize) as avifResult;
+                if result___155 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___155;
                 }
-                let result___156: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    1 as u16,
-                ) as avifResult;
-                if result___156 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___156: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16) as avifResult;
+                if result___156 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___156;
                 }
-                let result___157: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___157 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___157: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___157 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___157;
                 }
-                let result___158: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0 as u16,
-                ) as avifResult;
-                if result___158 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___158: avifResult = avifRWStreamWriteU16(&mut s, 0 as u16) as avifResult;
+                if result___158 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___158;
                 }
                 let result___159: avifResult = avifRWStreamWriteZeros(
                     &mut s,
-                    (::core::mem::size_of::<u32>() as usize)
-                        .wrapping_mul(3 as usize),
+                    (::core::mem::size_of::<u32>() as usize).wrapping_mul(3 as usize),
                 ) as avifResult;
-                if result___159 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___159 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___159;
                 }
-                let result___160: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    (*imageMetadata).width as u16,
-                ) as avifResult;
-                if result___160 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___160: avifResult =
+                    avifRWStreamWriteU16(&mut s, (*imageMetadata).width as u16) as avifResult;
+                if result___160 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___160;
                 }
-                let result___161: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    (*imageMetadata).height as u16,
-                ) as avifResult;
-                if result___161 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___161: avifResult =
+                    avifRWStreamWriteU16(&mut s, (*imageMetadata).height as u16) as avifResult;
+                if result___161 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___161;
                 }
-                let result___162: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    0x480000 as u32,
-                ) as avifResult;
-                if result___162 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___162: avifResult =
+                    avifRWStreamWriteU32(&mut s, 0x480000 as u32) as avifResult;
+                if result___162 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___162;
                 }
-                let result___163: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    0x480000 as u32,
-                ) as avifResult;
-                if result___163 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___163: avifResult =
+                    avifRWStreamWriteU32(&mut s, 0x480000 as u32) as avifResult;
+                if result___163 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___163;
                 }
-                let result___164: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    0 as u32,
-                ) as avifResult;
-                if result___164 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___164: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32) as avifResult;
+                if result___164 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___164;
                 }
-                let result___165: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    1 as u16,
-                ) as avifResult;
-                if result___165 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___165: avifResult = avifRWStreamWriteU16(&mut s, 1 as u16) as avifResult;
+                if result___165 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___165;
                 }
                 let result___166: avifResult = avifRWStreamWriteChars(
@@ -7644,36 +6189,22 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     b"\nAOM Coding\0" as *const u8 as *const core::ffi::c_char,
                     11 as usize,
                 ) as avifResult;
-                if result___166 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___166 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___166;
                 }
-                let result___167: avifResult = avifRWStreamWriteZeros(
-                    &mut s,
-                    (32 as i32 - 11 as i32) as usize,
-                ) as avifResult;
-                if result___167 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___167: avifResult =
+                    avifRWStreamWriteZeros(&mut s, (32 as i32 - 11 as i32) as usize) as avifResult;
+                if result___167 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___167;
                 }
-                let result___168: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0x18 as u16,
-                ) as avifResult;
-                if result___168 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___168: avifResult =
+                    avifRWStreamWriteU16(&mut s, 0x18 as u16) as avifResult;
+                if result___168 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___168;
                 }
-                let result___169: avifResult = avifRWStreamWriteU16(
-                    &mut s,
-                    0xffff as i32 as u16,
-                ) as avifResult;
-                if result___169 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___169: avifResult =
+                    avifRWStreamWriteU16(&mut s, 0xffff as i32 as u16) as avifResult;
+                if result___169 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___169;
                 }
                 let result___170: avifResult = writeConfigBox(
@@ -7681,23 +6212,17 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     &mut (*item_7).av1C,
                     (*(*encoder).data).configPropName,
                 ) as avifResult;
-                if result___170 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___170 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___170;
                 }
-                if (*item_7).itemCategory as u32
-                    == AVIF_ITEM_COLOR as i32 as u32
-                {
+                if (*item_7).itemCategory as u32 == AVIF_ITEM_COLOR as i32 as u32 {
                     let result___171: avifResult = avifEncoderWriteColorProperties(
                         &mut s,
                         imageMetadata,
                         0 as *mut avifItemPropertyAssociationArray,
                         0 as *mut avifItemPropertyDedup,
                     ) as avifResult;
-                    if result___171 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___171 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___171;
                     }
                     let result___172: avifResult = avifEncoderWriteHDRProperties(
@@ -7707,9 +6232,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         0 as *mut avifItemPropertyAssociationArray,
                         0 as *mut avifItemPropertyDedup,
                     ) as avifResult;
-                    if result___172 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___172 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___172;
                     }
                     let result___173: avifResult = avifEncoderWriteTransformativeProperties(
@@ -7719,9 +6242,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         0 as *mut avifItemPropertyAssociationArray,
                         0 as *mut avifItemPropertyDedup,
                     ) as avifResult;
-                    if result___173 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___173 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___173;
                     }
                 }
@@ -7734,61 +6255,34 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut ccst,
                 ) as avifResult;
-                if result___174 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___174 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___174;
                 }
-                let result___175: avifResult = avifRWStreamWriteBits(
-                    &mut s,
-                    0 as u32,
-                    1 as usize,
-                ) as avifResult;
-                if result___175 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___175: avifResult =
+                    avifRWStreamWriteBits(&mut s, 0 as u32, 1 as usize) as avifResult;
+                if result___175 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___175;
                 }
-                let result___176: avifResult = avifRWStreamWriteBits(
-                    &mut s,
-                    1 as u32,
-                    1 as usize,
-                ) as avifResult;
-                if result___176 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___176: avifResult =
+                    avifRWStreamWriteBits(&mut s, 1 as u32, 1 as usize) as avifResult;
+                if result___176 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___176;
                 }
-                let result___177: avifResult = avifRWStreamWriteBits(
-                    &mut s,
-                    15 as u32,
-                    4 as usize,
-                ) as avifResult;
-                if result___177 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___177: avifResult =
+                    avifRWStreamWriteBits(&mut s, 15 as u32, 4 as usize) as avifResult;
+                if result___177 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___177;
                 }
-                let result___178: avifResult = avifRWStreamWriteBits(
-                    &mut s,
-                    0 as u32,
-                    26 as usize,
-                ) as avifResult;
-                if result___178 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___178: avifResult =
+                    avifRWStreamWriteBits(&mut s, 0 as u32, 26 as usize) as avifResult;
+                if result___178 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___178;
                 }
-                let result___179: avifResult = avifRWStreamFinishBox(&mut s, ccst)
-                    as avifResult;
-                if result___179 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___179: avifResult = avifRWStreamFinishBox(&mut s, ccst) as avifResult;
+                if result___179 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___179;
                 }
-                if (*item_7).itemCategory as u32
-                    == AVIF_ITEM_ALPHA as i32 as u32
-                {
+                if (*item_7).itemCategory as u32 == AVIF_ITEM_ALPHA as i32 as u32 {
                     let mut auxi: avifBoxMarker = 0;
                     let result___180: avifResult = avifRWStreamWriteFullBox(
                         &mut s,
@@ -7798,9 +6292,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         0 as u32,
                         &mut auxi,
                     ) as avifResult;
-                    if result___180 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___180 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___180;
                     }
                     let result___181: avifResult = avifRWStreamWriteChars(
@@ -7808,31 +6300,22 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         core::ptr::addr_of!(alphaURN).cast::<core::ffi::c_char>(),
                         alphaURNSize,
                     ) as avifResult;
-                    if result___181 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___181 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___181;
                     }
-                    let result___182: avifResult = avifRWStreamFinishBox(&mut s, auxi)
-                        as avifResult;
-                    if result___182 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___182: avifResult =
+                        avifRWStreamFinishBox(&mut s, auxi) as avifResult;
+                    if result___182 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___182;
                     }
                 }
-                let result___183: avifResult = avifRWStreamFinishBox(&mut s, imageItem)
-                    as avifResult;
-                if result___183 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___183: avifResult =
+                    avifRWStreamFinishBox(&mut s, imageItem) as avifResult;
+                if result___183 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___183;
                 }
-                let result___184: avifResult = avifRWStreamFinishBox(&mut s, stsd)
-                    as avifResult;
-                if result___184 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___184: avifResult = avifRWStreamFinishBox(&mut s, stsd) as avifResult;
+                if result___184 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___184;
                 }
                 let mut stts: avifBoxMarker = 0;
@@ -7844,43 +6327,29 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut stts,
                 ) as avifResult;
-                if result___185 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___185 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___185;
                 }
                 let mut sttsEntryCountOffset: usize = avifRWStreamOffset(&mut s);
                 let mut sttsEntryCount: u32 = 0 as u32;
-                let result___186: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    0 as u32,
-                ) as avifResult;
-                if result___186 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___186: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32) as avifResult;
+                if result___186 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___186;
                 }
                 let mut current_block_1341: u64;
                 let mut sampleCount: u32 = 0 as u32;
                 let mut frameIndex_0: u32 = 0 as u32;
                 while frameIndex_0 < (*(*encoder).data).frames.count {
-                    let mut frame_0: *mut avifEncoderFrame = &mut *((*(*encoder).data)
-                        .frames
-                        .frame)
-                        .offset(frameIndex_0 as isize) as *mut avifEncoderFrame;
+                    let mut frame_0: *mut avifEncoderFrame = &mut *((*(*encoder).data).frames.frame)
+                        .offset(frameIndex_0 as isize)
+                        as *mut avifEncoderFrame;
                     sampleCount = sampleCount.wrapping_add(1);
-                    if frameIndex_0
-                        < ((*(*encoder).data).frames.count).wrapping_sub(1 as u32)
-                    {
-                        let mut nextFrame: *mut avifEncoderFrame = &mut *((*(*encoder)
-                            .data)
-                            .frames
-                            .frame)
-                            .offset(frameIndex_0.wrapping_add(1 as u32) as isize)
-                            as *mut avifEncoderFrame;
-                        if (*frame_0).durationInTimescales
-                            == (*nextFrame).durationInTimescales
-                        {
+                    if frameIndex_0 < ((*(*encoder).data).frames.count).wrapping_sub(1 as u32) {
+                        let mut nextFrame: *mut avifEncoderFrame =
+                            &mut *((*(*encoder).data).frames.frame)
+                                .offset(frameIndex_0.wrapping_add(1 as u32) as isize)
+                                as *mut avifEncoderFrame;
+                        if (*frame_0).durationInTimescales == (*nextFrame).durationInTimescales {
                             current_block_1341 = 2;
                         } else {
                             current_block_1341 = 3;
@@ -7890,22 +6359,17 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     }
                     match current_block_1341 {
                         3 => {
-                            let result___187: avifResult = avifRWStreamWriteU32(
-                                &mut s,
-                                sampleCount,
-                            ) as avifResult;
-                            if result___187 as u32
-                                != AVIF_RESULT_OK as i32 as u32
-                            {
+                            let result___187: avifResult =
+                                avifRWStreamWriteU32(&mut s, sampleCount) as avifResult;
+                            if result___187 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                 return result___187;
                             }
                             let result___188: avifResult = avifRWStreamWriteU32(
                                 &mut s,
                                 (*frame_0).durationInTimescales as u32,
-                            ) as avifResult;
-                            if result___188 as u32
-                                != AVIF_RESULT_OK as i32 as u32
-                            {
+                            )
+                                as avifResult;
+                            if result___188 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                 return result___188;
                             }
                             sampleCount = 0 as u32;
@@ -7917,21 +6381,14 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 }
                 let mut prevOffset: usize = avifRWStreamOffset(&mut s);
                 avifRWStreamSetOffset(&mut s, sttsEntryCountOffset);
-                let result___189: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    sttsEntryCount,
-                ) as avifResult;
-                if result___189 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___189: avifResult =
+                    avifRWStreamWriteU32(&mut s, sttsEntryCount) as avifResult;
+                if result___189 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___189;
                 }
                 avifRWStreamSetOffset(&mut s, prevOffset);
-                let result___190: avifResult = avifRWStreamFinishBox(&mut s, stts)
-                    as avifResult;
-                if result___190 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___190: avifResult = avifRWStreamFinishBox(&mut s, stts) as avifResult;
+                if result___190 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___190;
                 }
                 let mut stsc: avifBoxMarker = 0;
@@ -7943,52 +6400,29 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut stsc,
                 ) as avifResult;
-                if result___191 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___191 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___191;
                 }
-                let result___192: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___192 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___192: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___192 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___192;
                 }
-                let result___193: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___193 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___193: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___193 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___193;
                 }
-                let result___194: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    (*(*item_7).encodeOutput).samples.count,
-                ) as avifResult;
-                if result___194 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___194: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*(*item_7).encodeOutput).samples.count)
+                        as avifResult;
+                if result___194 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___194;
                 }
-                let result___195: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___195 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___195: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___195 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___195;
                 }
-                let result___196: avifResult = avifRWStreamFinishBox(&mut s, stsc)
-                    as avifResult;
-                if result___196 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___196: avifResult = avifRWStreamFinishBox(&mut s, stsc) as avifResult;
+                if result___196 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___196;
                 }
                 let mut stsz: avifBoxMarker = 0;
@@ -8000,52 +6434,34 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut stsz,
                 ) as avifResult;
-                if result___197 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___197 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___197;
                 }
-                let result___198: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    0 as u32,
-                ) as avifResult;
-                if result___198 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___198: avifResult = avifRWStreamWriteU32(&mut s, 0 as u32) as avifResult;
+                if result___198 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___198;
                 }
-                let result___199: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    (*(*item_7).encodeOutput).samples.count,
-                ) as avifResult;
-                if result___199 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___199: avifResult =
+                    avifRWStreamWriteU32(&mut s, (*(*item_7).encodeOutput).samples.count)
+                        as avifResult;
+                if result___199 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___199;
                 }
                 let mut sampleIndex_1: u32 = 0 as u32;
                 while sampleIndex_1 < (*(*item_7).encodeOutput).samples.count {
-                    let mut sample_0: *mut avifEncodeSample = &mut *((*(*item_7)
-                        .encodeOutput)
-                        .samples
-                        .sample)
-                        .offset(sampleIndex_1 as isize) as *mut avifEncodeSample;
-                    let result___200: avifResult = avifRWStreamWriteU32(
-                        &mut s,
-                        (*sample_0).data.size as u32,
-                    ) as avifResult;
-                    if result___200 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let mut sample_0: *mut avifEncodeSample =
+                        &mut *((*(*item_7).encodeOutput).samples.sample)
+                            .offset(sampleIndex_1 as isize)
+                            as *mut avifEncodeSample;
+                    let result___200: avifResult =
+                        avifRWStreamWriteU32(&mut s, (*sample_0).data.size as u32) as avifResult;
+                    if result___200 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___200;
                     }
                     sampleIndex_1 = sampleIndex_1.wrapping_add(1);
                 }
-                let result___201: avifResult = avifRWStreamFinishBox(&mut s, stsz)
-                    as avifResult;
-                if result___201 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___201: avifResult = avifRWStreamFinishBox(&mut s, stsz) as avifResult;
+                if result___201 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___201;
                 }
                 let mut stco: avifBoxMarker = 0;
@@ -8057,51 +6473,32 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     0 as u32,
                     &mut stco,
                 ) as avifResult;
-                if result___202 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                if result___202 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___202;
                 }
-                let result___203: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___203 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___203: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___203 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___203;
                 }
-                let result___204: avifResult = avifEncoderItemAddMdatFixup(
-                    item_7,
-                    &mut s,
-                ) as avifResult;
-                if result___204 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___204: avifResult =
+                    avifEncoderItemAddMdatFixup(item_7, &mut s) as avifResult;
+                if result___204 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___204;
                 }
-                let result___205: avifResult = avifRWStreamWriteU32(
-                    &mut s,
-                    1 as u32,
-                ) as avifResult;
-                if result___205 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___205: avifResult = avifRWStreamWriteU32(&mut s, 1 as u32) as avifResult;
+                if result___205 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___205;
                 }
-                let result___206: avifResult = avifRWStreamFinishBox(&mut s, stco)
-                    as avifResult;
-                if result___206 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___206: avifResult = avifRWStreamFinishBox(&mut s, stco) as avifResult;
+                if result___206 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___206;
                 }
                 let mut hasNonSyncSample: avifBool = AVIF_FALSE;
                 let mut sampleIndex_2: u32 = 0 as u32;
                 while sampleIndex_2 < (*(*item_7).encodeOutput).samples.count {
-                    if (*((*(*item_7).encodeOutput).samples.sample)
-                        .offset(sampleIndex_2 as isize))
-                        .sync == 0
+                    if (*((*(*item_7).encodeOutput).samples.sample).offset(sampleIndex_2 as isize))
+                        .sync
+                        == 0
                     {
                         hasNonSyncSample = AVIF_TRUE;
                         break;
@@ -8119,83 +6516,57 @@ pub unsafe extern "C" fn avifEncoderFinish(
                         0 as u32,
                         &mut stss,
                     ) as avifResult;
-                    if result___207 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    if result___207 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___207;
                     }
-                    let result___208: avifResult = avifRWStreamWriteU32(
-                        &mut s,
-                        syncSamplesCount,
-                    ) as avifResult;
-                    if result___208 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___208: avifResult =
+                        avifRWStreamWriteU32(&mut s, syncSamplesCount) as avifResult;
+                    if result___208 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___208;
                     }
                     let mut sampleIndex_3: u32 = 0 as u32;
                     while sampleIndex_3 < (*(*item_7).encodeOutput).samples.count {
-                        let mut sample_1: *mut avifEncodeSample = &mut *((*(*item_7)
-                            .encodeOutput)
-                            .samples
-                            .sample)
-                            .offset(sampleIndex_3 as isize) as *mut avifEncodeSample;
+                        let mut sample_1: *mut avifEncodeSample =
+                            &mut *((*(*item_7).encodeOutput).samples.sample)
+                                .offset(sampleIndex_3 as isize)
+                                as *mut avifEncodeSample;
                         if (*sample_1).sync != 0 {
-                            let result___209: avifResult = avifRWStreamWriteU32(
-                                &mut s,
-                                sampleIndex_3.wrapping_add(1 as u32),
-                            ) as avifResult;
-                            if result___209 as u32
-                                != AVIF_RESULT_OK as i32 as u32
-                            {
+                            let result___209: avifResult =
+                                avifRWStreamWriteU32(&mut s, sampleIndex_3.wrapping_add(1 as u32))
+                                    as avifResult;
+                            if result___209 as u32 != AVIF_RESULT_OK as i32 as u32 {
                                 return result___209;
                             }
                         }
                         sampleIndex_3 = sampleIndex_3.wrapping_add(1);
                     }
-                    let result___210: avifResult = avifRWStreamFinishBox(&mut s, stss)
-                        as avifResult;
-                    if result___210 as u32
-                        != AVIF_RESULT_OK as i32 as u32
-                    {
+                    let result___210: avifResult =
+                        avifRWStreamFinishBox(&mut s, stss) as avifResult;
+                    if result___210 as u32 != AVIF_RESULT_OK as i32 as u32 {
                         return result___210;
                     }
                 }
-                let result___211: avifResult = avifRWStreamFinishBox(&mut s, stbl)
-                    as avifResult;
-                if result___211 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___211: avifResult = avifRWStreamFinishBox(&mut s, stbl) as avifResult;
+                if result___211 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___211;
                 }
-                let result___212: avifResult = avifRWStreamFinishBox(&mut s, minf)
-                    as avifResult;
-                if result___212 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___212: avifResult = avifRWStreamFinishBox(&mut s, minf) as avifResult;
+                if result___212 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___212;
                 }
-                let result___213: avifResult = avifRWStreamFinishBox(&mut s, mdia)
-                    as avifResult;
-                if result___213 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___213: avifResult = avifRWStreamFinishBox(&mut s, mdia) as avifResult;
+                if result___213 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___213;
                 }
-                let result___214: avifResult = avifRWStreamFinishBox(&mut s, trak)
-                    as avifResult;
-                if result___214 as u32
-                    != AVIF_RESULT_OK as i32 as u32
-                {
+                let result___214: avifResult = avifRWStreamFinishBox(&mut s, trak) as avifResult;
+                if result___214 as u32 != AVIF_RESULT_OK as i32 as u32 {
                     return result___214;
                 }
             }
             itemIndex_8 = itemIndex_8.wrapping_add(1);
         }
         let result___215: avifResult = avifRWStreamFinishBox(&mut s, moov) as avifResult;
-        if result___215 as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result___215 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___215;
         }
     }
@@ -8212,8 +6583,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         capacity: 0,
     };
     if avifArrayCreate(
-        &mut layeredColorItems as *mut avifEncoderItemReferenceArray
-            as *mut core::ffi::c_void,
+        &mut layeredColorItems as *mut avifEncoderItemReferenceArray as *mut core::ffi::c_void,
         ::core::mem::size_of::<avifEncoderItemReference>() as u32,
         1 as u32,
     ) == 0
@@ -8221,17 +6591,14 @@ pub unsafe extern "C" fn avifEncoderFinish(
         result = AVIF_RESULT_OUT_OF_MEMORY;
     }
     if avifArrayCreate(
-        &mut layeredAlphaItems as *mut avifEncoderItemReferenceArray
-            as *mut core::ffi::c_void,
+        &mut layeredAlphaItems as *mut avifEncoderItemReferenceArray as *mut core::ffi::c_void,
         ::core::mem::size_of::<avifEncoderItemReference>() as u32,
         1 as u32,
     ) == 0
     {
         result = AVIF_RESULT_OUT_OF_MEMORY;
     }
-    if result as u32
-        == AVIF_RESULT_OK as i32 as u32
-    {
+    if result as u32 == AVIF_RESULT_OK as i32 as u32 {
         result = avifEncoderWriteMediaDataBox(
             encoder,
             &mut s,
@@ -8240,17 +6607,13 @@ pub unsafe extern "C" fn avifEncoderFinish(
         );
     }
     avifArrayDestroy(
-        &mut layeredColorItems as *mut avifEncoderItemReferenceArray
-            as *mut core::ffi::c_void,
+        &mut layeredColorItems as *mut avifEncoderItemReferenceArray as *mut core::ffi::c_void,
     );
     avifArrayDestroy(
-        &mut layeredAlphaItems as *mut avifEncoderItemReferenceArray
-            as *mut core::ffi::c_void,
+        &mut layeredAlphaItems as *mut avifEncoderItemReferenceArray as *mut core::ffi::c_void,
     );
     let result___216: avifResult = result;
-    if result___216 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___216 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___216;
     }
     avifRWStreamFinishWrite(&mut s);
@@ -8269,9 +6632,7 @@ pub unsafe extern "C" fn avifEncoderWrite(
         1 as u64,
         AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags,
     );
-    if addImageResult as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if addImageResult as u32 != AVIF_RESULT_OK as i32 as u32 {
         return addImageResult;
     }
     return avifEncoderFinish(encoder, output);
@@ -8281,129 +6642,69 @@ unsafe extern "C" fn writeCodecConfig(
     mut cfg: *const avifCodecConfigurationBox,
 ) -> avifResult {
     let av1COffset: usize = (*s).offset;
-    let result__: avifResult = avifRWStreamWriteBits(s, 1 as u32, 1 as usize)
-        as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result__: avifResult = avifRWStreamWriteBits(s, 1 as u32, 1 as usize) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
-    let result___0: avifResult = avifRWStreamWriteBits(s, 1 as u32, 7 as usize)
-        as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___0: avifResult = avifRWStreamWriteBits(s, 1 as u32, 7 as usize) as avifResult;
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
-    let result___1: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).seqProfile as u32,
-        3 as usize,
-    ) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___1: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).seqProfile as u32, 3 as usize) as avifResult;
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
-    let result___2: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).seqLevelIdx0 as u32,
-        5 as usize,
-    ) as avifResult;
-    if result___2 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___2: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).seqLevelIdx0 as u32, 5 as usize) as avifResult;
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
-    let result___3: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).seqTier0 as u32,
-        1 as usize,
-    ) as avifResult;
-    if result___3 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___3: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).seqTier0 as u32, 1 as usize) as avifResult;
+    if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___3;
     }
-    let result___4: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).highBitdepth as u32,
-        1 as usize,
-    ) as avifResult;
-    if result___4 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___4: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).highBitdepth as u32, 1 as usize) as avifResult;
+    if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___4;
     }
-    let result___5: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).twelveBit as u32,
-        1 as usize,
-    ) as avifResult;
-    if result___5 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___5: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).twelveBit as u32, 1 as usize) as avifResult;
+    if result___5 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___5;
     }
-    let result___6: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).monochrome as u32,
-        1 as usize,
-    ) as avifResult;
-    if result___6 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___6: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).monochrome as u32, 1 as usize) as avifResult;
+    if result___6 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___6;
     }
-    let result___7: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).chromaSubsamplingX as u32,
-        1 as usize,
-    ) as avifResult;
-    if result___7 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___7: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).chromaSubsamplingX as u32, 1 as usize) as avifResult;
+    if result___7 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___7;
     }
-    let result___8: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).chromaSubsamplingY as u32,
-        1 as usize,
-    ) as avifResult;
-    if result___8 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___8: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).chromaSubsamplingY as u32, 1 as usize) as avifResult;
+    if result___8 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___8;
     }
-    let result___9: avifResult = avifRWStreamWriteBits(
-        s,
-        (*cfg).chromaSamplePosition as u32,
-        2 as usize,
-    ) as avifResult;
-    if result___9 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___9: avifResult =
+        avifRWStreamWriteBits(s, (*cfg).chromaSamplePosition as u32, 2 as usize) as avifResult;
+    if result___9 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___9;
     }
-    let result___10: avifResult = avifRWStreamWriteBits(s, 0 as u32, 3 as usize)
-        as avifResult;
-    if result___10 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___10: avifResult = avifRWStreamWriteBits(s, 0 as u32, 3 as usize) as avifResult;
+    if result___10 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___10;
     }
-    let result___11: avifResult = avifRWStreamWriteBits(s, 0 as u32, 1 as usize)
-        as avifResult;
-    if result___11 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___11: avifResult = avifRWStreamWriteBits(s, 0 as u32, 1 as usize) as avifResult;
+    if result___11 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___11;
     }
-    let result___12: avifResult = avifRWStreamWriteBits(s, 0 as u32, 4 as usize)
-        as avifResult;
-    if result___12 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result___12: avifResult = avifRWStreamWriteBits(s, 0 as u32, 4 as usize) as avifResult;
+    if result___12 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___12;
     }
     if !(((*s).offset).wrapping_sub(av1COffset) == 4 as usize) {
@@ -8417,27 +6718,17 @@ unsafe extern "C" fn writeConfigBox(
     mut configPropName: *const core::ffi::c_char,
 ) -> avifResult {
     let mut configBox: avifBoxMarker = 0;
-    let result__: avifResult = avifRWStreamWriteBox(
-        s,
-        configPropName,
-        0 as usize,
-        &mut configBox,
-    ) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    let result__: avifResult =
+        avifRWStreamWriteBox(s, configPropName, 0 as usize, &mut configBox) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let result___0: avifResult = writeCodecConfig(s, cfg) as avifResult;
-    if result___0 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
     let result___1: avifResult = avifRWStreamFinishBox(s, configBox) as avifResult;
-    if result___1 as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
     return AVIF_RESULT_OK;

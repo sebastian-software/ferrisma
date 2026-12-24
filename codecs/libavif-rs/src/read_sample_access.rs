@@ -1,5 +1,8 @@
-// Handwritten consumer seam included after the generated read translation.
-// The generated read.rs bytes and their provenance hashes remain unchanged.
+//! Rust-side access to parsed containers and coded samples, without a C original.
+
+use crate::obu::avifSequenceHeaderParse;
+use crate::read::*;
+use crate::types::*;
 
 /// ISO/IEC 23091-2 `nclx` color signaling from the primary item's `colr` box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,9 +90,7 @@ unsafe fn item_references<'a>(item: &'a avifDecoderItem) -> &'a [avifItemReferen
     } else {
         // SAFETY: The parser owns the initialized item reference array while
         // the decoder is live and immutably borrowed.
-        unsafe {
-            std::slice::from_raw_parts(item.references.ref_0, item.references.count as usize)
-        }
+        unsafe { std::slice::from_raw_parts(item.references.ref_0, item.references.count as usize) }
     }
 }
 
@@ -110,10 +111,13 @@ fn non_essential_clap_item_id(diag: &avifDiagnostics) -> Option<u32> {
     }
     let rest = bytes[..len].strip_prefix(b"Item ID [")?;
     let end = rest.iter().position(|&b| b == b']')?;
-    let id = core::str::from_utf8(&rest[..end]).ok()?.parse::<u32>().ok()?;
-    if rest[end..]
-        .starts_with(b"] has a clap property association which must be marked essential, but is not")
-    {
+    let id = core::str::from_utf8(&rest[..end])
+        .ok()?
+        .parse::<u32>()
+        .ok()?;
+    if rest[end..].starts_with(
+        b"] has a clap property association which must be marked essential, but is not",
+    ) {
         Some(id)
     } else {
         None
@@ -202,8 +206,7 @@ pub unsafe fn avif_decoder_container_metadata(
                             if result.icc_range.is_some() {
                                 result.duplicate_property = true;
                             } else {
-                                result.icc_range =
-                                    Some((colr.iccOffset, colr.iccSize as usize));
+                                result.icc_range = Some((colr.iccOffset, colr.iccSize as usize));
                             }
                         }
                     }
@@ -367,8 +370,8 @@ pub unsafe fn avif_decoder_container_metadata(
 pub unsafe fn avif_decoder_has_mismatched_alpha_orientation(decoder: *mut avifDecoder) -> bool {
     // SAFETY: The caller owns the live decoder. Parse can return before
     // allocating data or metadata, so check both before following pointers.
-    let Some(meta) = (unsafe { (*decoder).data.as_ref().map(|data| data.meta) })
-        .filter(|meta| !meta.is_null())
+    let Some(meta) =
+        (unsafe { (*decoder).data.as_ref().map(|data| data.meta) }).filter(|meta| !meta.is_null())
     else {
         return false;
     };
@@ -516,7 +519,14 @@ pub unsafe fn avif_decoder_tile_headers(
         }
         let mut header: avifSequenceHeader = unsafe { std::mem::zeroed() };
         // SAFETY: PrepareSample made sample.data readable for its size.
-        if unsafe { avifSequenceHeaderParse(&raw mut header, &raw const (*sample).data, (*tile).codecType) } == 0 {
+        if unsafe {
+            avifSequenceHeaderParse(
+                &raw mut header,
+                &raw const (*sample).data,
+                (*tile).codecType,
+            )
+        } == 0
+        {
             return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
         }
         parsed_tiles.push(AvifTileHeader {

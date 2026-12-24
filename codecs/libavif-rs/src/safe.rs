@@ -25,15 +25,15 @@
 )]
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-use std::alloc::{Layout, handle_alloc_error};
+use std::alloc::{handle_alloc_error, Layout};
 use std::any::Any;
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::marker::PhantomData;
 use std::mem::{self, align_of};
 use std::ops::{BitAnd, BitOr, Deref};
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -1088,7 +1088,8 @@ impl RwData {
         // SAFETY: `self.raw` is a valid `avifRWData`; `bytes.as_ptr()` is valid
         // for `bytes.len()` bytes (when `bytes.is_empty()`, `avifRWDataSet`
         // frees the buffer without reading `data`).
-        let result = unsafe { rawdata::avifRWDataSet(&raw mut self.raw, bytes.as_ptr(), bytes.len()) };
+        let result =
+            unsafe { rawdata::avifRWDataSet(&raw mut self.raw, bytes.as_ptr(), bytes.len()) };
         check_result(result)
     }
 
@@ -1449,7 +1450,8 @@ impl<'a> ImageRef<'a> {
         let dst = Image::new_empty()?;
         // SAFETY: Both `dst.raw` and `self.raw` are distinct valid `avifImage`
         // pointers. `avifImageCopy` performs a deep copy owned by `dst`.
-        let result = unsafe { avif::avifImageCopy(dst.raw.as_ptr(), self.raw.as_ptr(), planes.bits()) };
+        let result =
+            unsafe { avif::avifImageCopy(dst.raw.as_ptr(), self.raw.as_ptr(), planes.bits()) };
         check_result(result)?;
         Ok(dst)
     }
@@ -1469,11 +1471,10 @@ impl<'a> ImageRef<'a> {
             )));
         }
         rgb.with_raw_mut(|raw_rgb| {
-            // SAFETY: `self.raw` is a valid `avifImage` (`types::avifImage` and
-            // `types::avifImage` share identical C layout); `raw_rgb` points
+            // SAFETY: `self.raw` is a valid `avifImage`; `raw_rgb` points
             // to a valid `avifRGBImage` with a writable, appropriately aligned
             // and sized pixel buffer of `rowBytes * height` bytes.
-            let result = unsafe { reformat::avifImageYUVToRGB(self.raw.as_ptr().cast(), raw_rgb) };
+            let result = unsafe { reformat::avifImageYUVToRGB(self.raw.as_ptr(), raw_rgb) };
             check_result(result)
         })
     }
@@ -1538,7 +1539,9 @@ impl Image {
         if !matches!(depth, 8 | 10 | 12) {
             return Err(Error::from_result_with_diag(
                 types::AVIF_RESULT_UNSUPPORTED_DEPTH,
-                Some(format!("unsupported AVIF image depth {depth}; expected 8, 10, or 12")),
+                Some(format!(
+                    "unsupported AVIF image depth {depth}; expected 8, 10, or 12"
+                )),
             ));
         }
         // SAFETY: Arguments are validated above; a null return is handled as OOM.
@@ -1720,7 +1723,8 @@ impl Image {
     pub fn set_icc_profile(&mut self, icc: &[u8]) -> Result<&mut Self> {
         // SAFETY: `self.raw` is uniquely owned by `self`; `icc.as_ptr()` is
         // valid for `icc.len()` bytes.
-        let result = unsafe { avif::avifImageSetProfileICC(self.raw.as_ptr(), icc.as_ptr(), icc.len()) };
+        let result =
+            unsafe { avif::avifImageSetProfileICC(self.raw.as_ptr(), icc.as_ptr(), icc.len()) };
         check_result(result)?;
         Ok(self)
     }
@@ -1741,15 +1745,10 @@ impl Image {
     /// Note: libavif parses the EXIF orientation tag if valid and updates
     /// `transformFlags`, `irot`, and `imir` accordingly.
     pub fn set_exif(&mut self, exif_bytes: &[u8]) -> Result<&mut Self> {
-        // SAFETY: `self.raw` is uniquely owned by `self`; `types::avifImage` and
-        // `types::avifImage` share identical C layout; `exif_bytes.as_ptr()` is
+        // SAFETY: `self.raw` is uniquely owned by `self`; `exif_bytes.as_ptr()` is
         // valid for `exif_bytes.len()` bytes.
         let result = unsafe {
-            exif::avifImageSetMetadataExif(
-                self.raw.as_ptr().cast(),
-                exif_bytes.as_ptr(),
-                exif_bytes.len(),
-            )
+            exif::avifImageSetMetadataExif(self.raw.as_ptr(), exif_bytes.as_ptr(), exif_bytes.len())
         };
         check_result(result)?;
         Ok(self)
@@ -1946,11 +1945,10 @@ impl Image {
         }
         let had = self.plane_presence();
         let result = rgb.with_raw_const(|raw_rgb| {
-            // SAFETY: `self.raw` is uniquely owned by `self` (`types::avifImage`
-            // and `types::avifImage` have identical C layout); `raw_rgb` is
+            // SAFETY: `self.raw` is uniquely owned by `self`; `raw_rgb` is
             // a valid `avifRGBImage` with readable pixel memory of size
             // `rowBytes * height` and valid alignment for its depth.
-            unsafe { reformat::avifImageRGBToYUV(self.raw.as_ptr().cast(), raw_rgb) }
+            unsafe { reformat::avifImageRGBToYUV(self.raw.as_ptr(), raw_rgb) }
         });
         if result != types::AVIF_RESULT_OK {
             self.free_newly_allocated_planes(had);
@@ -1973,16 +1971,10 @@ impl Image {
     /// Scale this image's YUV/A planes in place.
     pub fn scale(&mut self, dst_width: u32, dst_height: u32) -> Result<()> {
         let mut diag = types::avifDiagnostics { error: [0; 256] };
-        // SAFETY: `self.raw` is uniquely owned by `self` (`types::avifImage` and
-        // `types::avifImage` share identical C layout); `diag` is valid and
+        // SAFETY: `self.raw` is uniquely owned by `self`; `diag` is valid and
         // zero-initialized.
         let result = unsafe {
-            scale::avifImageScale(
-                self.raw.as_ptr().cast(),
-                dst_width,
-                dst_height,
-                &raw mut diag,
-            )
+            scale::avifImageScale(self.raw.as_ptr(), dst_width, dst_height, &raw mut diag)
         };
         if result == types::AVIF_RESULT_OK {
             Ok(())
@@ -2149,15 +2141,14 @@ impl RgbImage<'static> {
         }
         validate_rgb_depth_and_format(depth, format)?;
         let mut raw = default_raw_rgb(width, height, depth, format);
-        // SAFETY: `raw` is a valid `avifRGBImage` (`types::avifRGBImage` and
-        // `types::avifRGBImage` share identical C layout) with null `pixels`.
-        let result = unsafe { avif::avifRGBImageAllocatePixels((&raw mut raw).cast()) };
+        // SAFETY: `raw` is a valid `avifRGBImage` with null `pixels`.
+        let result = unsafe { avif::avifRGBImageAllocatePixels(&raw mut raw) };
         check_result(result)?;
         let byte_len = (raw.rowBytes as usize)
             .checked_mul(height as usize)
             .ok_or_else(|| {
                 // SAFETY: `raw.pixels` was just allocated and must be freed on error.
-                unsafe { avif::avifRGBImageFreePixels((&raw mut raw).cast()) };
+                unsafe { avif::avifRGBImageFreePixels(&raw mut raw) };
                 Error::invalid_argument("RGB buffer byte size overflows usize")
             })?;
         if !raw.pixels.is_null() && byte_len > 0 {
@@ -2175,8 +2166,7 @@ impl RgbImage<'static> {
     pub fn from_image(image: ImageRef<'_>, format: RgbFormat) -> Result<Self> {
         let mut raw = default_raw_rgb(0, 0, 0, format);
         // SAFETY: `raw` is writable and `image.raw` is a valid `avifImage`.
-        // `types::avifRGBImage` and `types::avifRGBImage` share identical C layout.
-        unsafe { avif::avifRGBImageSetDefaults((&raw mut raw).cast(), image.raw.as_ptr()) };
+        unsafe { avif::avifRGBImageSetDefaults(&raw mut raw, image.raw.as_ptr()) };
         raw.format = format.to_raw();
         if raw.width == 0 || raw.height == 0 {
             return Err(Error::invalid_argument(
@@ -2185,13 +2175,13 @@ impl RgbImage<'static> {
         }
         validate_rgb_depth_and_format(raw.depth, format)?;
         // SAFETY: `raw` has validated dimensions, depth, and format, and null `pixels`.
-        let result = unsafe { avif::avifRGBImageAllocatePixels((&raw mut raw).cast()) };
+        let result = unsafe { avif::avifRGBImageAllocatePixels(&raw mut raw) };
         check_result(result)?;
         let byte_len = (raw.rowBytes as usize)
             .checked_mul(raw.height as usize)
             .ok_or_else(|| {
                 // SAFETY: `raw.pixels` was just allocated and must be freed on error.
-                unsafe { avif::avifRGBImageFreePixels((&raw mut raw).cast()) };
+                unsafe { avif::avifRGBImageFreePixels(&raw mut raw) };
                 Error::invalid_argument("RGB buffer byte size overflows usize")
             })?;
         if !raw.pixels.is_null() && byte_len > 0 {
@@ -2552,9 +2542,8 @@ impl<'a> RgbImage<'a> {
     pub fn premultiply_alpha(&mut self) -> Result<()> {
         self.with_raw_mut(|raw| {
             // SAFETY: `raw` is a valid mutable `avifRGBImage` with writable
-            // pixel storage (`types::avifRGBImage` and `types::avifRGBImage`
-            // share identical C layout).
-            let result = unsafe { alpha::avifRGBImagePremultiplyAlpha(raw.cast()) };
+            // pixel storage.
+            let result = unsafe { alpha::avifRGBImagePremultiplyAlpha(raw) };
             check_result(result)
         })?;
         self.raw.alphaPremultiplied = 1;
@@ -2565,9 +2554,8 @@ impl<'a> RgbImage<'a> {
     pub fn unpremultiply_alpha(&mut self) -> Result<()> {
         self.with_raw_mut(|raw| {
             // SAFETY: `raw` is a valid mutable `avifRGBImage` with writable
-            // pixel storage (`types::avifRGBImage` and `types::avifRGBImage`
-            // share identical C layout).
-            let result = unsafe { alpha::avifRGBImageUnpremultiplyAlpha(raw.cast()) };
+            // pixel storage.
+            let result = unsafe { alpha::avifRGBImageUnpremultiplyAlpha(raw) };
             check_result(result)
         })?;
         self.raw.alphaPremultiplied = 0;
@@ -2586,7 +2574,10 @@ impl<'a> RgbImage<'a> {
         f(&raw const transient)
     }
 
-    fn with_raw_mut<R>(&mut self, f: impl FnOnce(*mut types::avifRGBImage) -> Result<R>) -> Result<R> {
+    fn with_raw_mut<R>(
+        &mut self,
+        f: impl FnOnce(*mut types::avifRGBImage) -> Result<R>,
+    ) -> Result<R> {
         let pixels = match &mut self.storage {
             RgbStorage::Owned { .. } => self.raw.pixels,
             RgbStorage::BorrowedU8Mut(s) => s.as_mut_ptr(),
@@ -2622,7 +2613,7 @@ impl Drop for RgbImage<'_> {
         if matches!(self.storage, RgbStorage::Owned { .. }) {
             // SAFETY: `self.raw.pixels` was allocated by
             // `avifRGBImageAllocatePixels` and is freed exactly once here.
-            unsafe { avif::avifRGBImageFreePixels((&raw mut self.raw).cast()) };
+            unsafe { avif::avifRGBImageFreePixels(&raw mut self.raw) };
         }
     }
 }
@@ -3312,9 +3303,8 @@ impl<'io> Decoder<'io> {
     pub fn read(&mut self) -> Result<Image> {
         let dst = Image::new_empty()?;
         self.parsed = false;
-        // SAFETY: `self.raw` and `dst.raw` are distinct valid live objects
-        // (`types::avifImage` and `types::avifImage` share identical C layout).
-        let result = unsafe { read::avifDecoderRead(self.raw.as_ptr(), dst.raw.as_ptr().cast()) };
+        // SAFETY: `self.raw` and `dst.raw` are distinct valid live objects.
+        let result = unsafe { read::avifDecoderRead(self.raw.as_ptr(), dst.raw.as_ptr()) };
         self.check_decoder_result(result)?;
         self.parsed = true;
         Ok(dst)
@@ -3358,7 +3348,7 @@ impl<'io> Decoder<'io> {
 
         // SAFETY: `temp.raw` has a live memory reader for `data` and `dst.raw`
         // is a distinct valid `avifImage`.
-        let result = unsafe { read::avifDecoderRead(temp.raw.as_ptr(), dst.raw.as_ptr().cast()) };
+        let result = unsafe { read::avifDecoderRead(temp.raw.as_ptr(), dst.raw.as_ptr()) };
 
         // Propagate scalar stats and diagnostics (no pointers) back to `self`.
         // SAFETY: `self.raw` and `temp.raw` are distinct live `avifDecoder`
@@ -3538,8 +3528,9 @@ impl<'io> Decoder<'io> {
             durationInTimescales: 0,
         };
         // SAFETY: `self.raw` is live and parsed; `timing` is a valid output struct.
-        let result =
-            unsafe { read::avifDecoderNthImageTiming(self.raw.as_ptr(), frame_index, &raw mut timing) };
+        let result = unsafe {
+            read::avifDecoderNthImageTiming(self.raw.as_ptr(), frame_index, &raw mut timing)
+        };
         check_result(result)?;
         Ok(ImageTiming {
             timescale: timing.timescale,
@@ -3957,8 +3948,9 @@ impl Encoder {
         key: &str,
         value: Option<&str>,
     ) -> Result<&mut Self> {
-        let c_key = CString::new(key)
-            .map_err(|_| Error::invalid_argument("codec-specific option key contains interior NUL"))?;
+        let c_key = CString::new(key).map_err(|_| {
+            Error::invalid_argument("codec-specific option key contains interior NUL")
+        })?;
         let c_value = match value {
             Some(v) => Some(CString::new(v).map_err(|_| {
                 Error::invalid_argument("codec-specific option value contains interior NUL")
@@ -3997,12 +3989,11 @@ impl Encoder {
         flags: AddImageFlags,
     ) -> Result<()> {
         // SAFETY: `self.raw` is uniquely owned by `self` and `image.raw` is a
-        // valid `avifImage` (`types::avifImage` and `types::avifImage` share
-        // identical C layout).
+        // valid `avifImage`.
         let result = unsafe {
             write::avifEncoderAddImage(
                 self.raw.as_ptr(),
-                image.raw.as_ptr().cast(),
+                image.raw.as_ptr(),
                 duration_in_timescales,
                 flags.bits(),
             )
@@ -4028,10 +4019,8 @@ impl Encoder {
     pub fn finish_with_stats(self) -> Result<(RwData, IoStats)> {
         let mut output = RwData::new();
         // SAFETY: `self.raw` is uniquely owned by `self`; `output.raw` is a
-        // zero-initialized `avifRWData` (`types::avifRWData` and
-        // `types::avifRWData` share identical C layout).
-        let result =
-            unsafe { write::avifEncoderFinish(self.raw.as_ptr(), (&raw mut output.raw).cast()) };
+        // zero-initialized `avifRWData`.
+        let result = unsafe { write::avifEncoderFinish(self.raw.as_ptr(), &raw mut output.raw) };
         if result == types::AVIF_RESULT_OK {
             let stats = self.io_stats();
             Ok((output, stats))
@@ -4067,11 +4056,7 @@ impl Encoder {
         // SAFETY: `self.raw` is uniquely owned by `self`, `image.raw` is a
         // valid `avifImage`, and `output.raw` is a zero-initialized `avifRWData`.
         let result = unsafe {
-            write::avifEncoderWrite(
-                self.raw.as_ptr(),
-                image.raw.as_ptr().cast(),
-                (&raw mut output.raw).cast(),
-            )
+            write::avifEncoderWrite(self.raw.as_ptr(), image.raw.as_ptr(), &raw mut output.raw)
         };
         if result == types::AVIF_RESULT_OK {
             let stats = self.io_stats();
@@ -4159,121 +4144,4 @@ pub fn codec_versions() -> String {
     // SAFETY: `buf` has length 256 as required by `avifCodecVersions(char outBuffer[256])`.
     unsafe { avif::avifCodecVersions(buf.as_mut_ptr()) };
     read_diagnostics_buf(&buf).unwrap_or_default()
-}
-
-// ---------------------------------------------------------------------------
-// Internal cross-module C ABI layout assertions
-
-#[cfg(test)]
-mod layout_tests {
-    use super::*;
-    use std::mem::{align_of, offset_of, size_of};
-
-    #[test]
-    fn cross_module_c_abi_layouts_match() {
-        macro_rules! same_layout {
-            ($a:ty, $b:ty, [$($field:ident),* $(,)?]) => {
-                assert_eq!(size_of::<$a>(), size_of::<$b>(), concat!(stringify!($a), " vs ", stringify!($b), " size"));
-                assert_eq!(align_of::<$a>(), align_of::<$b>(), concat!(stringify!($a), " vs ", stringify!($b), " align"));
-                $(
-                    assert_eq!(
-                        offset_of!($a, $field),
-                        offset_of!($b, $field),
-                        concat!(stringify!($a), "::", stringify!($field))
-                    );
-                )*
-            };
-        }
-
-        same_layout!(types::avifRWData, types::avifRWData, [data, size]);
-        same_layout!(types::avifRWData, types::avifRWData, [data, size]);
-        same_layout!(types::avifROData, types::avifROData, [data, size]);
-        same_layout!(
-            types::avifIO,
-            types::avifIO,
-            [destroy, read, write, sizeHint, persistent, data]
-        );
-        same_layout!(
-            types::avifRGBImage,
-            types::avifRGBImage,
-            [
-                width,
-                height,
-                depth,
-                format,
-                chromaUpsampling,
-                chromaDownsampling,
-                avoidLibYUV,
-                ignoreAlpha,
-                alphaPremultiplied,
-                isFloat,
-                maxThreads,
-                pixels,
-                rowBytes
-            ]
-        );
-        same_layout!(
-            types::avifRGBImage,
-            types::avifRGBImage,
-            [
-                width,
-                height,
-                depth,
-                format,
-                chromaUpsampling,
-                chromaDownsampling,
-                avoidLibYUV,
-                ignoreAlpha,
-                alphaPremultiplied,
-                isFloat,
-                maxThreads,
-                pixels,
-                rowBytes
-            ]
-        );
-
-        macro_rules! check_image {
-            ($other:ty) => {
-                same_layout!(
-                    types::avifImage,
-                    $other,
-                    [
-                        width,
-                        height,
-                        depth,
-                        yuvFormat,
-                        yuvRange,
-                        yuvChromaSamplePosition,
-                        yuvPlanes,
-                        yuvRowBytes,
-                        imageOwnsYUVPlanes,
-                        alphaPlane,
-                        alphaRowBytes,
-                        imageOwnsAlphaPlane,
-                        alphaPremultiplied,
-                        icc,
-                        colorPrimaries,
-                        transferCharacteristics,
-                        matrixCoefficients,
-                        clli,
-                        transformFlags,
-                        pasp,
-                        clap,
-                        irot,
-                        imir,
-                        exif,
-                        xmp,
-                        properties,
-                        numProperties,
-                        gainMap
-                    ]
-                );
-            };
-        }
-        check_image!(types::avifImage);
-        check_image!(types::avifImage);
-        check_image!(types::avifImage);
-        check_image!(types::avifImage);
-        check_image!(types::avifImage);
-    }
 }

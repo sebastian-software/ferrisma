@@ -527,10 +527,11 @@ static mut ISO_UUID_SUFFIX: [u8; 12] = [
     0x71 as i32 as u8,
 ];
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIsKnownPropertyType")]
-pub unsafe extern "C" fn avifIsKnownPropertyType(
-    mut boxtype: *const u8,
-) -> avifBool {
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifIsKnownPropertyType"
+)]
+pub unsafe extern "C" fn avifIsKnownPropertyType(mut boxtype: *const u8) -> avifBool {
     let mut i: usize = 0 as usize;
     while i < numKnownProperties {
         if memcmp(
@@ -565,18 +566,12 @@ pub unsafe extern "C" fn avifIsValidUUID(mut uuid: *const u8) -> avifBool {
         }
         i = i.wrapping_add(1);
     }
-    let mut variant: u8 = (*uuid.offset(8 as i32 as isize)
-        as i32 >> 4 as i32) as u8;
-    if (variant as i32) < 0x8 as i32
-        || variant as i32 > 0xb as i32
-    {
+    let mut variant: u8 = (*uuid.offset(8 as i32 as isize) as i32 >> 4 as i32) as u8;
+    if (variant as i32) < 0x8 as i32 || variant as i32 > 0xb as i32 {
         return AVIF_FALSE;
     }
-    let mut version: u8 = (*uuid.offset(6 as i32 as isize)
-        as i32 >> 4 as i32) as u8;
-    if (version as i32) < 1 as i32
-        || version as i32 > 8 as i32
-    {
+    let mut version: u8 = (*uuid.offset(6 as i32 as isize) as i32 >> 4 as i32) as u8;
+    if (version as i32) < 1 as i32 || version as i32 > 8 as i32 {
         return AVIF_FALSE;
     }
     return AVIF_TRUE;

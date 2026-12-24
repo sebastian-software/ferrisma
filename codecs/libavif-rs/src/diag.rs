@@ -15,7 +15,10 @@ extern "C" {
     ) -> i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsClearError")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifDiagnosticsClearError"
+)]
 pub unsafe extern "C" fn avifDiagnosticsClearError(mut diag: *mut avifDiagnostics) {
     *((*diag).error).as_mut_ptr() = '\0' as i32 as core::ffi::c_char;
 }
@@ -39,7 +42,6 @@ pub unsafe extern "C" fn avifDiagnosticsPrintf(
         format,
         args_0,
     );
-    (*diag)
-        .error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1 as i32) as usize] = '\0'
-        as i32 as core::ffi::c_char;
+    (*diag).error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1 as i32) as usize] =
+        '\0' as i32 as core::ffi::c_char;
 }

@@ -4,17 +4,17 @@
 // Ported from upstream/libavif/src/stream.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
 use crate::diag::avifDiagnosticsPrintf;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc};
-use crate::utils::{avifCTOHL, avifCTOHS, avifHTON64, avifHTONL, avifHTONS, avifNTOH64, avifNTOHL, avifNTOHS};
+use crate::types::*;
+use crate::utils::{
+    avifCTOHL, avifCTOHS, avifHTON64, avifHTONL, avifHTONS, avifNTOH64, avifNTOHL, avifNTOHS,
+};
 use libc::{memcmp, memcpy, memset, strlen};
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamCurrent")]
-pub unsafe extern "C" fn avifROStreamCurrent(
-    mut stream: *mut avifROStream,
-) -> *const u8 {
+pub unsafe extern "C" fn avifROStreamCurrent(mut stream: *mut avifROStream) -> *const u8 {
     return ((*(*stream).raw).data).offset((*stream).offset as isize);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -32,19 +32,22 @@ pub unsafe extern "C" fn avifROStreamStart(
     (*stream).diagContext = diagContext;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamHasBytesLeft")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamHasBytesLeft"
+)]
 pub unsafe extern "C" fn avifROStreamHasBytesLeft(
     mut stream: *const avifROStream,
     mut byteCount: usize,
 ) -> avifBool {
-    return (byteCount <= ((*(*stream).raw).size).wrapping_sub((*stream).offset))
-        as i32;
+    return (byteCount <= ((*(*stream).raw).size).wrapping_sub((*stream).offset)) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamRemainingBytes")]
-pub unsafe extern "C" fn avifROStreamRemainingBytes(
-    mut stream: *const avifROStream,
-) -> usize {
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamRemainingBytes"
+)]
+pub unsafe extern "C" fn avifROStreamRemainingBytes(mut stream: *const avifROStream) -> usize {
     return ((*(*stream).raw).size).wrapping_sub((*stream).offset);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -54,10 +57,7 @@ pub unsafe extern "C" fn avifROStreamOffset(mut stream: *const avifROStream) -> 
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSetOffset")]
-pub unsafe extern "C" fn avifROStreamSetOffset(
-    mut stream: *mut avifROStream,
-    mut offset: usize,
-) {
+pub unsafe extern "C" fn avifROStreamSetOffset(mut stream: *mut avifROStream, mut offset: usize) {
     (*stream).offset = offset;
     if (*stream).offset > (*(*stream).raw).size {
         (*stream).offset = (*(*stream).raw).size;
@@ -101,8 +101,7 @@ pub unsafe extern "C" fn avifROStreamRead(
     }
     memcpy(
         data as *mut core::ffi::c_void,
-        ((*(*stream).raw).data).offset((*stream).offset as isize)
-            as *const core::ffi::c_void,
+        ((*(*stream).raw).data).offset((*stream).offset as isize) as *const core::ffi::c_void,
         size,
     );
     (*stream).offset = ((*stream).offset).wrapping_add(size);
@@ -159,30 +158,23 @@ pub unsafe extern "C" fn avifROStreamReadU16(
     mut stream: *mut avifROStream,
     mut v: *mut u16,
 ) -> avifBool {
-    if avifROStreamRead(
-        stream,
-        v as *mut u8,
-        ::core::mem::size_of::<u16>() as usize,
-    ) == 0
-    {
+    if avifROStreamRead(stream, v as *mut u8, ::core::mem::size_of::<u16>() as usize) == 0 {
         return AVIF_FALSE;
     }
     *v = avifNTOHS(*v);
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU16Endianness")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadU16Endianness"
+)]
 pub unsafe extern "C" fn avifROStreamReadU16Endianness(
     mut stream: *mut avifROStream,
     mut v: *mut u16,
     mut littleEndian: avifBool,
 ) -> avifBool {
-    if avifROStreamRead(
-        stream,
-        v as *mut u8,
-        ::core::mem::size_of::<u16>() as usize,
-    ) == 0
-    {
+    if avifROStreamRead(stream, v as *mut u8, ::core::mem::size_of::<u16>() as usize) == 0 {
         return AVIF_FALSE;
     }
     *v = (if littleEndian != 0 {
@@ -198,33 +190,30 @@ pub unsafe extern "C" fn avifROStreamReadU32(
     mut stream: *mut avifROStream,
     mut v: *mut u32,
 ) -> avifBool {
-    if avifROStreamRead(
-        stream,
-        v as *mut u8,
-        ::core::mem::size_of::<u32>() as usize,
-    ) == 0
-    {
+    if avifROStreamRead(stream, v as *mut u8, ::core::mem::size_of::<u32>() as usize) == 0 {
         return AVIF_FALSE;
     }
     *v = avifNTOHL(*v);
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU32Endianness")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadU32Endianness"
+)]
 pub unsafe extern "C" fn avifROStreamReadU32Endianness(
     mut stream: *mut avifROStream,
     mut v: *mut u32,
     mut littleEndian: avifBool,
 ) -> avifBool {
-    if avifROStreamRead(
-        stream,
-        v as *mut u8,
-        ::core::mem::size_of::<u32>() as usize,
-    ) == 0
-    {
+    if avifROStreamRead(stream, v as *mut u8, ::core::mem::size_of::<u32>() as usize) == 0 {
         return AVIF_FALSE;
     }
-    *v = if littleEndian != 0 { avifCTOHL(*v) } else { avifNTOHL(*v) };
+    *v = if littleEndian != 0 {
+        avifCTOHL(*v)
+    } else {
+        avifNTOHL(*v)
+    };
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -233,12 +222,7 @@ pub unsafe extern "C" fn avifROStreamReadU64(
     mut stream: *mut avifROStream,
     mut v: *mut u64,
 ) -> avifBool {
-    if avifROStreamRead(
-        stream,
-        v as *mut u8,
-        ::core::mem::size_of::<u64>() as usize,
-    ) == 0
-    {
+    if avifROStreamRead(stream, v as *mut u8, ::core::mem::size_of::<u64>() as usize) == 0 {
         return AVIF_FALSE;
     }
     *v = avifNTOH64(*v);
@@ -251,13 +235,12 @@ pub unsafe extern "C" fn avifROStreamSkipBits(
     mut bitCount: usize,
 ) -> avifBool {
     if (*stream).numUsedBitsInPartialByte != 0 as usize {
-        let padding: usize = if (8 as usize)
-            .wrapping_sub((*stream).numUsedBitsInPartialByte) < bitCount
-        {
-            (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-        } else {
-            bitCount
-        };
+        let padding: usize =
+            if (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte) < bitCount {
+                (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
+            } else {
+                bitCount
+            };
         (*stream).numUsedBitsInPartialByte = ((*stream).numUsedBitsInPartialByte)
             .wrapping_add(padding)
             .wrapping_rem(8 as usize);
@@ -274,15 +257,16 @@ pub unsafe extern "C" fn avifROStreamSkipBits(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBitsU8")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBitsU8"
+)]
 pub unsafe extern "C" fn avifROStreamReadBitsU8(
     mut stream: *mut avifROStream,
     mut v: *mut u8,
     mut bitCount: usize,
 ) -> avifBool {
-    if !(bitCount
-        <= (::core::mem::size_of::<u8>() as usize).wrapping_mul(8 as usize))
-    {
+    if !(bitCount <= (::core::mem::size_of::<u8>() as usize).wrapping_mul(8 as usize)) {
         return AVIF_FALSE;
     }
     let mut vU32: u32 = 0;
@@ -293,15 +277,16 @@ pub unsafe extern "C" fn avifROStreamReadBitsU8(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBitsU16")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBitsU16"
+)]
 pub unsafe extern "C" fn avifROStreamReadBitsU16(
     mut stream: *mut avifROStream,
     mut v: *mut u16,
     mut bitCount: usize,
 ) -> avifBool {
-    if !(bitCount
-        <= (::core::mem::size_of::<u16>() as usize).wrapping_mul(8 as usize))
-    {
+    if !(bitCount <= (::core::mem::size_of::<u16>() as usize).wrapping_mul(8 as usize)) {
         return AVIF_FALSE;
     }
     let mut vU32: u32 = 0;
@@ -312,37 +297,36 @@ pub unsafe extern "C" fn avifROStreamReadBitsU16(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBitsU32")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBitsU32"
+)]
 pub unsafe extern "C" fn avifROStreamReadBitsU32(
     mut stream: *mut avifROStream,
     mut v: *mut u32,
     mut bitCount: usize,
 ) -> avifBool {
-    if !(bitCount
-        <= (::core::mem::size_of::<u32>() as usize).wrapping_mul(8 as usize))
-    {
+    if !(bitCount <= (::core::mem::size_of::<u32>() as usize).wrapping_mul(8 as usize)) {
         return AVIF_FALSE;
     }
     *v = 0 as u32;
     while bitCount != 0 {
         if (*stream).numUsedBitsInPartialByte == 0 as usize {
-            if avifROStreamSkip(stream, ::core::mem::size_of::<u8>() as usize) == 0
-            {
+            if avifROStreamSkip(stream, ::core::mem::size_of::<u8>() as usize) == 0 {
                 return AVIF_FALSE;
             }
         }
         let mut packedBits: *const u8 = ((*(*stream).raw).data)
             .offset((*stream).offset as isize)
             .offset(-(1 as i32 as isize));
-        let numBits: usize = if bitCount
-            < (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-        {
-            bitCount
-        } else {
-            (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-        };
-        (*stream).numUsedBitsInPartialByte = ((*stream).numUsedBitsInPartialByte)
-            .wrapping_add(numBits);
+        let numBits: usize =
+            if bitCount < (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte) {
+                bitCount
+            } else {
+                (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
+            };
+        (*stream).numUsedBitsInPartialByte =
+            ((*stream).numUsedBitsInPartialByte).wrapping_add(numBits);
         bitCount = bitCount.wrapping_sub(numBits);
         let bits: u32 = (*packedBits as i32
             >> (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
@@ -355,7 +339,10 @@ pub unsafe extern "C" fn avifROStreamReadBitsU32(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadString")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadString"
+)]
 pub unsafe extern "C" fn avifROStreamReadString(
     mut stream: *mut avifROStream,
     mut output: *mut core::ffi::c_char,
@@ -384,8 +371,7 @@ pub unsafe extern "C" fn avifROStreamReadString(
     }
     let mut streamString: *const core::ffi::c_char = p as *const core::ffi::c_char;
     let mut stringLen: usize = strlen(streamString);
-    (*stream).offset = ((*stream).offset)
-        .wrapping_add(stringLen.wrapping_add(1 as usize));
+    (*stream).offset = ((*stream).offset).wrapping_add(stringLen.wrapping_add(1 as usize));
     if !output.is_null() && outputSize != 0 {
         if stringLen >= outputSize {
             stringLen = outputSize.wrapping_sub(1 as usize);
@@ -400,7 +386,10 @@ pub unsafe extern "C" fn avifROStreamReadString(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBoxHeaderPartial")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBoxHeaderPartial"
+)]
 pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
     mut stream: *mut avifROStream,
     mut header: *mut avifBoxHeader,
@@ -426,8 +415,7 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
         4 as usize,
     ) == 0
     {
-        if avifROStreamRead(stream, ((*header).usertype).as_mut_ptr(), 16 as usize) == 0
-        {
+        if avifROStreamRead(stream, ((*header).usertype).as_mut_ptr(), 16 as usize) == 0 {
             return AVIF_FALSE;
         }
     } else {
@@ -442,8 +430,7 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
         if topLevel == 0 {
             avifDiagnosticsPrintf(
                 (*stream).diag,
-                b"%s: Non-top-level box with size 0\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"%s: Non-top-level box with size 0\0" as *const u8 as *const core::ffi::c_char,
                 (*stream).diagContext,
             );
             return AVIF_FALSE;
@@ -452,13 +439,10 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
         (*header).size = 0 as usize;
         return AVIF_TRUE;
     }
-    if size < bytesRead as u64
-        || size.wrapping_sub(bytesRead as u64) > usize::MAX as u64
-    {
+    if size < bytesRead as u64 || size.wrapping_sub(bytesRead as u64) > usize::MAX as u64 {
         avifDiagnosticsPrintf(
             (*stream).diag,
-            b"%s: Header size overflow check failure\0" as *const u8
-                as *const core::ffi::c_char,
+            b"%s: Header size overflow check failure\0" as *const u8 as *const core::ffi::c_char,
             (*stream).diagContext,
         );
         return AVIF_FALSE;
@@ -468,7 +452,10 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadBoxHeader")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBoxHeader"
+)]
 pub unsafe extern "C" fn avifROStreamReadBoxHeader(
     mut stream: *mut avifROStream,
     mut header: *mut avifBoxHeader,
@@ -488,7 +475,10 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeader(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadVersionAndFlags")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadVersionAndFlags"
+)]
 pub unsafe extern "C" fn avifROStreamReadVersionAndFlags(
     mut stream: *mut avifROStream,
     mut version: *mut u8,
@@ -502,17 +492,17 @@ pub unsafe extern "C" fn avifROStreamReadVersionAndFlags(
         *version = versionAndFlags[0 as i32 as usize];
     }
     if !flags.is_null() {
-        *flags = (((versionAndFlags[1 as i32 as usize] as i32)
-            << 16 as i32)
-            + ((versionAndFlags[2 as i32 as usize] as i32)
-                << 8 as i32)
-            + ((versionAndFlags[3 as i32 as usize] as i32)
-                << 0 as i32)) as u32;
+        *flags = (((versionAndFlags[1 as i32 as usize] as i32) << 16 as i32)
+            + ((versionAndFlags[2 as i32 as usize] as i32) << 8 as i32)
+            + ((versionAndFlags[3 as i32 as usize] as i32) << 0 as i32)) as u32;
     }
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadAndEnforceVersion")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadAndEnforceVersion"
+)]
 pub unsafe extern "C" fn avifROStreamReadAndEnforceVersion(
     mut stream: *mut avifROStream,
     mut enforcedVersion: u8,
@@ -535,12 +525,8 @@ pub unsafe extern "C" fn avifROStreamReadAndEnforceVersion(
     }
     return AVIF_TRUE;
 }
-pub const AVIF_STREAM_BUFFER_INCREMENT: i32 = 1024 as i32
-    * 1024 as i32;
-unsafe extern "C" fn makeRoom(
-    mut stream: *mut avifRWStream,
-    mut size: usize,
-) -> avifResult {
+pub const AVIF_STREAM_BUFFER_INCREMENT: i32 = 1024 as i32 * 1024 as i32;
+unsafe extern "C" fn makeRoom(mut stream: *mut avifRWStream, mut size: usize) -> avifResult {
     if !(size <= (18446744073709551615 as usize).wrapping_sub((*stream).offset)) {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
@@ -577,17 +563,17 @@ pub unsafe extern "C" fn avifRWStreamOffset(mut stream: *const avifRWStream) -> 
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamSetOffset")]
-pub unsafe extern "C" fn avifRWStreamSetOffset(
-    mut stream: *mut avifRWStream,
-    mut offset: usize,
-) {
+pub unsafe extern "C" fn avifRWStreamSetOffset(mut stream: *mut avifRWStream, mut offset: usize) {
     (*stream).offset = offset;
     if (*stream).offset > (*(*stream).raw).size {
         (*stream).offset = (*(*stream).raw).size;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamFinishWrite")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamFinishWrite"
+)]
 pub unsafe extern "C" fn avifRWStreamFinishWrite(mut stream: *mut avifRWStream) {
     if (*(*stream).raw).size != (*stream).offset {
         if (*stream).offset != 0 {
@@ -606,14 +592,11 @@ pub unsafe extern "C" fn avifRWStreamWrite(
 ) -> avifResult {
     if size != 0 {
         let result__: avifResult = makeRoom(stream, size) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
         memcpy(
-            ((*(*stream).raw).data).offset((*stream).offset as isize)
-                as *mut core::ffi::c_void,
+            ((*(*stream).raw).data).offset((*stream).offset as isize) as *mut core::ffi::c_void,
             data,
             size,
         );
@@ -622,7 +605,10 @@ pub unsafe extern "C" fn avifRWStreamWrite(
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteChars")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamWriteChars"
+)]
 pub unsafe extern "C" fn avifRWStreamWriteChars(
     mut stream: *mut avifRWStream,
     mut chars: *const core::ffi::c_char,
@@ -631,7 +617,10 @@ pub unsafe extern "C" fn avifRWStreamWriteChars(
     return avifRWStreamWrite(stream, chars as *const core::ffi::c_void, size);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteFullBox")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamWriteFullBox"
+)]
 pub unsafe extern "C" fn avifRWStreamWriteFullBox(
     mut stream: *mut avifRWStream,
     mut type_0: *const core::ffi::c_char,
@@ -643,29 +632,22 @@ pub unsafe extern "C" fn avifRWStreamWriteFullBox(
     if !marker.is_null() {
         *marker = (*stream).offset as avifBoxMarker;
     }
-    let mut headerSize: usize = (::core::mem::size_of::<u32>() as usize)
-        .wrapping_add(4 as usize);
+    let mut headerSize: usize = (::core::mem::size_of::<u32>() as usize).wrapping_add(4 as usize);
     if version != -(1 as i32) {
         headerSize = headerSize.wrapping_add(4 as usize);
     }
     let result__: avifResult = makeRoom(stream, headerSize) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     memset(
-        ((*(*stream).raw).data).offset((*stream).offset as isize)
-            as *mut core::ffi::c_void,
+        ((*(*stream).raw).data).offset((*stream).offset as isize) as *mut core::ffi::c_void,
         0 as i32,
         headerSize,
     );
-    let mut noSize: u32 = avifHTONL(
-        headerSize.wrapping_add(contentSize) as u32,
-    );
+    let mut noSize: u32 = avifHTONL(headerSize.wrapping_add(contentSize) as u32);
     memcpy(
-        ((*(*stream).raw).data).offset((*stream).offset as isize)
-            as *mut core::ffi::c_void,
+        ((*(*stream).raw).data).offset((*stream).offset as isize) as *mut core::ffi::c_void,
         &mut noSize as *mut u32 as *const core::ffi::c_void,
         ::core::mem::size_of::<u32>() as usize,
     );
@@ -677,18 +659,14 @@ pub unsafe extern "C" fn avifRWStreamWriteFullBox(
         4 as usize,
     );
     if version != -(1 as i32) {
-        *((*(*stream).raw).data)
-            .offset(((*stream).offset).wrapping_add(8 as usize) as isize) = version
-            as u8;
-        *((*(*stream).raw).data)
-            .offset(((*stream).offset).wrapping_add(9 as usize) as isize) = (flags
-            >> 16 as i32 & 0xff as u32) as u8;
-        *((*(*stream).raw).data)
-            .offset(((*stream).offset).wrapping_add(10 as usize) as isize) = (flags
-            >> 8 as i32 & 0xff as u32) as u8;
-        *((*(*stream).raw).data)
-            .offset(((*stream).offset).wrapping_add(11 as usize) as isize) = (flags
-            >> 0 as i32 & 0xff as u32) as u8;
+        *((*(*stream).raw).data).offset(((*stream).offset).wrapping_add(8 as usize) as isize) =
+            version as u8;
+        *((*(*stream).raw).data).offset(((*stream).offset).wrapping_add(9 as usize) as isize) =
+            (flags >> 16 as i32 & 0xff as u32) as u8;
+        *((*(*stream).raw).data).offset(((*stream).offset).wrapping_add(10 as usize) as isize) =
+            (flags >> 8 as i32 & 0xff as u32) as u8;
+        *((*(*stream).raw).data).offset(((*stream).offset).wrapping_add(11 as usize) as isize) =
+            (flags >> 0 as i32 & 0xff as u32) as u8;
     }
     (*stream).offset = ((*stream).offset).wrapping_add(headerSize);
     return AVIF_RESULT_OK;
@@ -701,14 +679,7 @@ pub unsafe extern "C" fn avifRWStreamWriteBox(
     mut contentSize: usize,
     mut marker: *mut avifBoxMarker,
 ) -> avifResult {
-    return avifRWStreamWriteFullBox(
-        stream,
-        type_0,
-        contentSize,
-        -(1 as i32),
-        0 as u32,
-        marker,
-    );
+    return avifRWStreamWriteFullBox(stream, type_0, contentSize, -(1 as i32), 0 as u32, marker);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamFinishBox")]
@@ -717,9 +688,7 @@ pub unsafe extern "C" fn avifRWStreamFinishBox(
     mut marker: avifBoxMarker,
 ) -> avifResult {
     let mut boxSize: usize = ((*stream).offset).wrapping_sub(marker as usize);
-    if !(boxSize
-        >= (::core::mem::size_of::<u32>() as usize).wrapping_add(4 as usize))
-    {
+    if !(boxSize >= (::core::mem::size_of::<u32>() as usize).wrapping_add(4 as usize)) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     if !(boxSize <= 4294967295 as usize) {
@@ -740,9 +709,7 @@ pub unsafe extern "C" fn avifRWStreamWriteU8(
     mut v: u8,
 ) -> avifResult {
     let result__: avifResult = makeRoom(stream, 1 as usize) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     *((*(*stream).raw).data).offset((*stream).offset as isize) = v;
@@ -757,15 +724,12 @@ pub unsafe extern "C" fn avifRWStreamWriteU16(
 ) -> avifResult {
     let size: usize = ::core::mem::size_of::<u16>() as usize;
     let result__: avifResult = makeRoom(stream, size) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     v = avifHTONS(v);
     memcpy(
-        ((*(*stream).raw).data).offset((*stream).offset as isize)
-            as *mut core::ffi::c_void,
+        ((*(*stream).raw).data).offset((*stream).offset as isize) as *mut core::ffi::c_void,
         &mut v as *mut u16 as *const core::ffi::c_void,
         size,
     );
@@ -780,15 +744,12 @@ pub unsafe extern "C" fn avifRWStreamWriteU32(
 ) -> avifResult {
     let size: usize = ::core::mem::size_of::<u32>() as usize;
     let result__: avifResult = makeRoom(stream, size) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     v = avifHTONL(v);
     memcpy(
-        ((*(*stream).raw).data).offset((*stream).offset as isize)
-            as *mut core::ffi::c_void,
+        ((*(*stream).raw).data).offset((*stream).offset as isize) as *mut core::ffi::c_void,
         &mut v as *mut u32 as *const core::ffi::c_void,
         size,
     );
@@ -803,15 +764,12 @@ pub unsafe extern "C" fn avifRWStreamWriteU64(
 ) -> avifResult {
     let size: usize = ::core::mem::size_of::<u64>() as usize;
     let result__: avifResult = makeRoom(stream, size) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     v = avifHTON64(v);
     memcpy(
-        ((*(*stream).raw).data).offset((*stream).offset as isize)
-            as *mut core::ffi::c_void,
+        ((*(*stream).raw).data).offset((*stream).offset as isize) as *mut core::ffi::c_void,
         &mut v as *mut u64 as *const core::ffi::c_void,
         size,
     );
@@ -819,20 +777,20 @@ pub unsafe extern "C" fn avifRWStreamWriteU64(
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteZeros")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamWriteZeros"
+)]
 pub unsafe extern "C" fn avifRWStreamWriteZeros(
     mut stream: *mut avifRWStream,
     mut byteCount: usize,
 ) -> avifResult {
     let result__: avifResult = makeRoom(stream, byteCount) as avifResult;
-    if result__ as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     memset(
-        ((*(*stream).raw).data).offset((*stream).offset as isize)
-            as *mut core::ffi::c_void,
+        ((*(*stream).raw).data).offset((*stream).offset as isize) as *mut core::ffi::c_void,
         0 as i32,
         byteCount,
     );
@@ -852,9 +810,7 @@ pub unsafe extern "C" fn avifRWStreamWriteBits(
     while bitCount != 0 {
         if (*stream).numUsedBitsInPartialByte == 0 as usize {
             let result__: avifResult = makeRoom(stream, 1 as usize) as avifResult;
-            if result__ as u32
-                != AVIF_RESULT_OK as i32 as u32
-            {
+            if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result__;
             }
             *((*(*stream).raw).data).offset((*stream).offset as isize) = 0 as u8;
@@ -863,18 +819,16 @@ pub unsafe extern "C" fn avifRWStreamWriteBits(
         let mut packedBits: *mut u8 = ((*(*stream).raw).data)
             .offset((*stream).offset as isize)
             .offset(-(1 as i32 as isize));
-        let numBits: usize = if bitCount
-            < (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-        {
-            bitCount
-        } else {
-            (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-        };
-        (*stream).numUsedBitsInPartialByte = ((*stream).numUsedBitsInPartialByte)
-            .wrapping_add(numBits);
+        let numBits: usize =
+            if bitCount < (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte) {
+                bitCount
+            } else {
+                (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
+            };
+        (*stream).numUsedBitsInPartialByte =
+            ((*stream).numUsedBitsInPartialByte).wrapping_add(numBits);
         bitCount = bitCount.wrapping_sub(numBits);
-        let bits: u32 = v >> bitCount
-            & (((1 as i32) << numBits) - 1 as i32) as u32;
+        let bits: u32 = v >> bitCount & (((1 as i32) << numBits) - 1 as i32) as u32;
         *packedBits = (*packedBits as u32
             | bits << (8 as usize).wrapping_sub((*stream).numUsedBitsInPartialByte))
             as u8;

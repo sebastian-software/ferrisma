@@ -15,11 +15,7 @@ use libc::memcpy;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyRow_C")]
-pub unsafe extern "C" fn CopyRow_C(
-    mut src: *const u8,
-    mut dst: *mut u8,
-    mut count: i32,
-) {
+pub unsafe extern "C" fn CopyRow_C(mut src: *const u8, mut dst: *mut u8, mut count: i32) {
     memcpy(
         dst as *mut core::ffi::c_void,
         src as *const core::ffi::c_void,
@@ -36,9 +32,9 @@ unsafe extern "C" fn HalfRow_C(
     x = 0 as i32;
     while x < width {
         *dst_uv.offset(x as isize) = (*src_uv.offset(x as isize) as i32
-            + *src_uv.offset((src_uv_stride + x as isize) as isize)
-                as i32 + 1 as i32 >> 1 as i32)
-            as u8;
+            + *src_uv.offset((src_uv_stride + x as isize) as isize) as i32
+            + 1 as i32
+            >> 1 as i32) as u8;
         x += 1;
     }
 }
@@ -52,9 +48,9 @@ unsafe extern "C" fn HalfRow_16_C(
     x = 0 as i32;
     while x < width {
         *dst_uv.offset(x as isize) = (*src_uv.offset(x as isize) as i32
-            + *src_uv.offset((src_uv_stride + x as isize) as isize)
-                as i32 + 1 as i32 >> 1 as i32)
-            as u16;
+            + *src_uv.offset((src_uv_stride + x as isize) as isize) as i32
+            + 1 as i32
+            >> 1 as i32) as u16;
         x += 1;
     }
 }
@@ -85,11 +81,11 @@ pub unsafe extern "C" fn InterpolateRow_C(
     }
     x = 0 as i32;
     while x < width {
-        *dst_ptr.offset(0 as i32 as isize) = (*src_ptr
-            .offset(0 as i32 as isize) as i32 * y0_fraction
-            + *src_ptr1.offset(0 as i32 as isize) as i32
-                * y1_fraction + 128 as i32 >> 8 as i32)
-            as u8;
+        *dst_ptr.offset(0 as i32 as isize) = (*src_ptr.offset(0 as i32 as isize) as i32
+            * y0_fraction
+            + *src_ptr1.offset(0 as i32 as isize) as i32 * y1_fraction
+            + 128 as i32
+            >> 8 as i32) as u8;
         src_ptr = src_ptr.offset(1);
         src_ptr1 = src_ptr1.offset(1);
         dst_ptr = dst_ptr.offset(1);
@@ -123,11 +119,11 @@ pub unsafe extern "C" fn InterpolateRow_16_C(
     }
     x = 0 as i32;
     while x < width {
-        *dst_ptr.offset(0 as i32 as isize) = (*src_ptr
-            .offset(0 as i32 as isize) as i32 * y0_fraction
-            + *src_ptr1.offset(0 as i32 as isize) as i32
-                * y1_fraction + 128 as i32 >> 8 as i32)
-            as u16;
+        *dst_ptr.offset(0 as i32 as isize) = (*src_ptr.offset(0 as i32 as isize) as i32
+            * y0_fraction
+            + *src_ptr1.offset(0 as i32 as isize) as i32 * y1_fraction
+            + 128 as i32
+            >> 8 as i32) as u16;
         src_ptr = src_ptr.offset(1);
         src_ptr1 = src_ptr1.offset(1);
         dst_ptr = dst_ptr.offset(1);

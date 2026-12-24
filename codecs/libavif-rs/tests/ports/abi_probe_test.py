@@ -261,6 +261,26 @@ pub struct C2RustUnnamed_5 {
         self.assertEqual(expected["m::C2RustUnnamed_5.size"], 8)
         self.assertEqual(expected["m::C2RustUnnamed_5.b"], 4)
 
+    def test_named_rust_record_of_an_unnamed_c_member_is_resolved_through_its_parent(self):
+        c_src = "typedef struct Prop { int kind; union { int a; double b; } u; } Prop;\n"
+        rust_src = """
+pub struct Prop {
+    pub kind: i32,
+    pub u: PropValue,
+}
+pub union PropValue {
+    pub a: i32,
+    pub b: f64,
+}
+"""
+        plan, resolved, expected, _, _ = self._run_unit(c_src, rust_src)
+        self.assertEqual((plan["skipped"], plan["checked_records"], plan["anonymous_records"]), ([], 2, 1))
+        self.assertIn("__typeof__", resolved["PropValue"].c_type)
+        self.assertEqual((expected["m::PropValue.size"], expected["m::Prop.u"]), (8, 8))
+        # A record that neither C nor a parent knows stays an error.
+        with self.assertRaisesRegex(SystemExit, "Cannot resolve original C record: PropValue"):
+            self._run_unit(c_src, rust_src.replace("pub u: PropValue", "pub u: [u64; 1]"))
+
     def test_c11_unnamed_anonymous_members_flattened_and_probed(self):
         c_src = """
 #include <stdint.h>

@@ -4,8 +4,8 @@
 // Ported from upstream/libavif/src/rawdata.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
 use crate::mem::{avifAlloc, avifFree};
+use crate::types::*;
 use libc::memcpy;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -27,7 +27,11 @@ pub unsafe extern "C" fn avifRWDataRealloc(
             memcpy(
                 newData as *mut core::ffi::c_void,
                 (*raw).data as *const core::ffi::c_void,
-                if (*raw).size < newSize { (*raw).size } else { newSize },
+                if (*raw).size < newSize {
+                    (*raw).size
+                } else {
+                    newSize
+                },
             );
         }
         avifFree((*raw).data as *mut core::ffi::c_void);
@@ -45,9 +49,7 @@ pub unsafe extern "C" fn avifRWDataSet(
 ) -> avifResult {
     if len != 0 {
         let result__: avifResult = avifRWDataRealloc(raw, len) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
         memcpy(

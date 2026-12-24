@@ -16,7 +16,7 @@
 //!   test verifies that the unprefixed C ABI symbols resolve directly to the
 //!   real port implementations.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void, CStr};
 
 #[cfg(not(feature = "c-abi"))]
 mod default_isolation {
@@ -98,7 +98,10 @@ mod default_isolation {
 
         let real_aom_version = unsafe { aom::raw::aom_codec_version() };
         assert_ne!(real_aom_version, DUMMY_AOM_VERSION);
-        assert!(real_aom_version > 0, "unexpected aom version: {real_aom_version}");
+        assert!(
+            real_aom_version > 0,
+            "unexpected aom version: {real_aom_version}"
+        );
 
         let real_dav1d_version = unsafe { CStr::from_ptr(dav1d::dav1d_version()) }
             .to_str()
@@ -179,7 +182,10 @@ mod c_abi_exports {
         let avif_ver = unsafe { CStr::from_ptr(raw_c_avif_version()) }
             .to_str()
             .unwrap();
-        assert!(avif_ver.starts_with("1."), "unexpected avif version: {avif_ver}");
+        assert!(
+            avif_ver.starts_with("1."),
+            "unexpected avif version: {avif_ver}"
+        );
 
         let dec = unsafe { raw_c_avif_decoder_create() };
         assert!(!dec.is_null(), "avifDecoderCreate returned null");
@@ -188,7 +194,10 @@ mod c_abi_exports {
         let dav1d_ver = unsafe { CStr::from_ptr(raw_c_dav1d_version()) }
             .to_str()
             .unwrap();
-        assert!(dav1d_ver.starts_with("1."), "unexpected dav1d version: {dav1d_ver}");
+        assert!(
+            dav1d_ver.starts_with("1."),
+            "unexpected dav1d version: {dav1d_ver}"
+        );
 
         assert!(unsafe { raw_c_aom_codec_version() } > 0);
         assert!(unsafe { raw_c_sharpyuv_get_version() } > 0);

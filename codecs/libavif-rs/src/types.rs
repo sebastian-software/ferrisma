@@ -437,7 +437,8 @@ pub type avifSampleTransformRecipe = u32;
 pub const AVIF_SAMPLE_TRANSFORM_NONE: avifSampleTransformRecipe = 0;
 pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B: avifSampleTransformRecipe = 1;
 pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B: avifSampleTransformRecipe = 2;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B: avifSampleTransformRecipe = 3;
+pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B: avifSampleTransformRecipe =
+    3;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -497,25 +498,11 @@ pub type avifCodecFlags = u32;
 
 pub type avifIODestroyFunc = Option<unsafe extern "C" fn(*mut avifIO) -> ()>;
 
-pub type avifIOReadFunc = Option<
-    unsafe extern "C" fn(
-        *mut avifIO,
-        u32,
-        u64,
-        usize,
-        *mut avifROData,
-    ) -> avifResult,
->;
+pub type avifIOReadFunc =
+    Option<unsafe extern "C" fn(*mut avifIO, u32, u64, usize, *mut avifROData) -> avifResult>;
 
-pub type avifIOWriteFunc = Option<
-    unsafe extern "C" fn(
-        *mut avifIO,
-        u32,
-        u64,
-        *const u8,
-        usize,
-    ) -> avifResult,
->;
+pub type avifIOWriteFunc =
+    Option<unsafe extern "C" fn(*mut avifIO, u32, u64, *const u8, usize) -> avifResult>;
 
 pub type avifStrictFlag = u32;
 
@@ -603,27 +590,18 @@ pub type avifAddImageFlags = u32;
 // ---- internal.h ----
 
 pub const AVIF_URN_ALPHA0: [core::ffi::c_char; 44] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 44],
-        [core::ffi::c_char; 44],
-    >(*b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0")
+    ::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
+        *b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0",
+    )
 };
 pub const AVIF_URN_ALPHA1: [core::ffi::c_char; 27] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 27],
-        [core::ffi::c_char; 27],
-    >(*b"urn:mpeg:hevc:2015:auxid:1\0")
+    ::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(*b"urn:mpeg:hevc:2015:auxid:1\0")
 };
 pub const AVIF_CONTENT_TYPE_XMP: [core::ffi::c_char; 20] = unsafe {
-    ::core::mem::transmute::<
-        [u8; 20],
-        [core::ffi::c_char; 20],
-    >(*b"application/rdf+xml\0")
+    ::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(*b"application/rdf+xml\0")
 };
 
-pub type avifTransferFunction = Option<
-    unsafe extern "C" fn(f32) -> f32,
->;
+pub type avifTransferFunction = Option<unsafe extern "C" fn(f32) -> f32>;
 
 pub type avifSampleTransformBitDepth = u32;
 
@@ -841,7 +819,10 @@ pub struct avifCodec {
 }
 
 #[repr(C)]
-pub struct avifCodecInternal([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
+pub struct avifCodecInternal(
+    [u8; 0],
+    core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
+);
 
 pub type avifEncoderChange = u32;
 
@@ -884,13 +865,10 @@ pub type avifCodecEncodeImageFunc = Option<
     ) -> avifResult,
 >;
 
-pub type avifCodecEncodeFinishFunc = Option<
-    unsafe extern "C" fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool,
->;
+pub type avifCodecEncodeFinishFunc =
+    Option<unsafe extern "C" fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool>;
 
-pub type avifCodecDestroyInternalFunc = Option<
-    unsafe extern "C" fn(*mut avifCodec) -> (),
->;
+pub type avifCodecDestroyInternalFunc = Option<unsafe extern "C" fn(*mut avifCodec) -> ()>;
 
 pub type avifBoxMarker = usize;
 

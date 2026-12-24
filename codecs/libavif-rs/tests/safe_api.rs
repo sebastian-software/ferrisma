@@ -5,23 +5,23 @@
 //! ordering / reset safety.
 
 use std::cell::Cell;
+use std::io;
 #[cfg(feature = "codec-aom-encode")]
 use std::io::Cursor;
-use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use avif::safe::{
+    codec_versions, peek_compatible_file_type, version, CodecChoice, Decoder, DecoderSource,
+    Encoder, ErrorCode, Image, IoReadStatus, IoSource, PixelFormat, RgbFormat, RgbImage,
+    StrictFlags,
+};
 #[cfg(feature = "codec-aom-encode")]
 use avif::safe::{
     AddImageFlags, Channel, ChromaSamplePosition, Cicp, ColorPrimaries, ContentLightLevelInfo,
-    MatrixCoefficients, Planes, QUALITY_LOSSLESS, RwData, SPEED_FASTEST, SeekReader,
-    TransferCharacteristics, YuvRange,
-};
-use avif::safe::{
-    CodecChoice, Decoder, DecoderSource, Encoder, ErrorCode, Image, IoReadStatus, IoSource,
-    PixelFormat, RgbFormat, RgbImage, StrictFlags, codec_versions, peek_compatible_file_type,
-    version,
+    MatrixCoefficients, Planes, RwData, SeekReader, TransferCharacteristics, YuvRange,
+    QUALITY_LOSSLESS, SPEED_FASTEST,
 };
 
 /// Build a small deterministic 8-bit RGB or RGBA pattern.
@@ -143,7 +143,10 @@ fn roundtrip_8bit_rgb_and_rgba() {
         let mut src_rgb = RgbImage::new(width, height, 8, format).unwrap();
         assert!(src_rgb.is_owned());
         assert!(src_rgb.is_mutable());
-        src_rgb.pixels_u8_mut().unwrap().copy_from_slice(&src_pixels);
+        src_rgb
+            .pixels_u8_mut()
+            .unwrap()
+            .copy_from_slice(&src_pixels);
 
         image.from_rgb(&src_rgb).unwrap();
         assert_eq!(image.has_alpha_plane(), with_alpha);
@@ -232,15 +235,9 @@ fn roundtrip_10bit_and_12bit_rgb_and_rgba() {
 
         let src_pixels = make_pattern_u16(width, height, depth, with_alpha);
         let row_bytes = width * channels * 2;
-        let borrowed = RgbImage::from_borrowed_u16(
-            width,
-            height,
-            depth,
-            format,
-            &src_pixels,
-            row_bytes,
-        )
-        .unwrap();
+        let borrowed =
+            RgbImage::from_borrowed_u16(width, height, depth, format, &src_pixels, row_bytes)
+                .unwrap();
         assert!(!borrowed.is_owned());
         assert!(!borrowed.is_mutable());
         assert_eq!(borrowed.pixels_u16().unwrap(), src_pixels.as_slice());
@@ -357,7 +354,10 @@ fn roundtrip_preserves_cicp_icc_exif_xmp_and_clli() {
     let decoded = Decoder::decode_memory(&encoded).unwrap();
     assert_eq!(decoded.cicp(), cicp);
     assert_eq!(decoded.yuv_range(), YuvRange::Limited);
-    assert_eq!(decoded.chroma_sample_position(), ChromaSamplePosition::Colocated);
+    assert_eq!(
+        decoded.chroma_sample_position(),
+        ChromaSamplePosition::Colocated
+    );
     assert_eq!(decoded.clli(), clli);
     assert_eq!(decoded.icc_profile(), Some(icc_payload.as_slice()));
     assert_eq!(decoded.exif(), Some(exif_payload.as_slice()));
@@ -392,7 +392,11 @@ fn roundtrip_direct_8bit_yuv420_planes() {
     assert_eq!(image.plane_width(Channel::A), 12);
 
     // Verify newly allocated planes are zero-initialized.
-    assert!(image.plane_row_u8(Channel::Y, 0).unwrap().iter().all(|&b| b == 0));
+    assert!(image
+        .plane_row_u8(Channel::Y, 0)
+        .unwrap()
+        .iter()
+        .all(|&b| b == 0));
 
     for y in 0..height {
         image.plane_row_u8_mut(Channel::Y, y).unwrap().fill(180);
@@ -430,15 +434,15 @@ fn multi_frame_sequence_and_reset_safety() {
     let mut frame0 = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
     frame0.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
     let rgb0_bytes = vec![20u8; (width * height * 3) as usize];
-    let rgb0 = RgbImage::from_borrowed_u8(width, height, RgbFormat::Rgb, &rgb0_bytes, width * 3)
-        .unwrap();
+    let rgb0 =
+        RgbImage::from_borrowed_u8(width, height, RgbFormat::Rgb, &rgb0_bytes, width * 3).unwrap();
     frame0.from_rgb(&rgb0).unwrap();
 
     let mut frame1 = Image::new(width, height, 8, PixelFormat::Yuv444).unwrap();
     frame1.set_cicp(Cicp::SRGB).set_yuv_range(YuvRange::Full);
     let rgb1_bytes = vec![220u8; (width * height * 3) as usize];
-    let rgb1 = RgbImage::from_borrowed_u8(width, height, RgbFormat::Rgb, &rgb1_bytes, width * 3)
-        .unwrap();
+    let rgb1 =
+        RgbImage::from_borrowed_u8(width, height, RgbFormat::Rgb, &rgb1_bytes, width * 3).unwrap();
     frame1.from_rgb(&rgb1).unwrap();
 
     let mut encoder = Encoder::new().unwrap();
@@ -602,7 +606,10 @@ fn custom_io_partial_reads_eof_and_clean_drop() {
         };
 
         assert_eq!(drops.get(), 1, "source must be dropped exactly once");
-        assert!(read_calls.get() > 1, "chunked source should perform multiple reads");
+        assert!(
+            read_calls.get() > 1,
+            "chunked source should perform multiple reads"
+        );
         assert_eq!(decoded_pixels, reference.pixels_u8().unwrap());
     }
 }
@@ -853,8 +860,7 @@ fn invalid_inputs_and_error_diagnostics() {
     {
         let decoded = Decoder::decode_memory(&valid).unwrap();
         let ro_buf = vec![0u8; 8 * 8 * 3];
-        let mut ro_rgb =
-            RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &ro_buf, 8 * 3).unwrap();
+        let mut ro_rgb = RgbImage::from_borrowed_u8(8, 8, RgbFormat::Rgb, &ro_buf, 8 * 3).unwrap();
         assert_eq!(
             decoded.to_rgb(&mut ro_rgb).unwrap_err().code(),
             ErrorCode::InvalidArgument

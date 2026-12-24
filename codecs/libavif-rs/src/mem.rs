@@ -16,10 +16,7 @@ pub unsafe extern "C" fn avifAlloc(mut size: usize) -> *mut core::ffi::c_void {
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCalloc")]
-pub unsafe extern "C" fn avifCalloc(
-    mut count: usize,
-    mut size: usize,
-) -> *mut core::ffi::c_void {
+pub unsafe extern "C" fn avifCalloc(mut count: usize, mut size: usize) -> *mut core::ffi::c_void {
     return calloc(count, size);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

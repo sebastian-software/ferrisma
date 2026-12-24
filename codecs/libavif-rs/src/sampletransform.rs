@@ -4,13 +4,19 @@
 // Ported from upstream/libavif/src/sampletransform.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::types::*;
-use crate::avif::{avifImagePlane, avifImagePlaneHeight, avifImagePlaneRowBytes, avifImagePlaneWidth, avifImageUsesU16};
+use crate::avif::{
+    avifImagePlane, avifImagePlaneHeight, avifImagePlaneRowBytes, avifImagePlaneWidth,
+    avifImageUsesU16,
+};
 use crate::mem::{avifAlloc, avifFree};
+use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPush};
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformExpressionIsValid")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformExpressionIsValid"
+)]
 pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
     mut tokens: *const avifSampleTransformExpression,
     mut numInputImageItems: u32,
@@ -18,34 +24,23 @@ pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
     let mut stackSize: u32 = 0 as u32;
     let mut t: u32 = 0 as u32;
     while t < (*tokens).count {
-        let mut token: *const avifSampleTransformToken = &mut *((*tokens).tokens)
-            .offset(t as isize) as *mut avifSampleTransformToken;
-        if !(((*token).type_0 as u32)
-            < AVIF_SAMPLE_TRANSFORM_RESERVED as i32 as u32)
-        {
+        let mut token: *const avifSampleTransformToken =
+            &mut *((*tokens).tokens).offset(t as isize) as *mut avifSampleTransformToken;
+        if !(((*token).type_0 as u32) < AVIF_SAMPLE_TRANSFORM_RESERVED as i32 as u32) {
             return AVIF_FALSE;
         }
-        if (*token).type_0 as u32
-            == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX as i32
-                as u32
-        {
-            if !((*token).inputImageItemIndex as i32
-                != 0 as i32)
-            {
+        if (*token).type_0 as u32 == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX as i32 as u32 {
+            if !((*token).inputImageItemIndex as i32 != 0 as i32) {
                 return AVIF_FALSE;
             }
             if !((*token).inputImageItemIndex as u32 <= numInputImageItems) {
                 return AVIF_FALSE;
             }
         }
-        if ((*token).type_0 as u32)
-            < AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR as i32
-                as u32
-        {
+        if ((*token).type_0 as u32) < AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR as i32 as u32 {
             stackSize = stackSize.wrapping_add(1);
         } else if ((*token).type_0 as u32)
-            < AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR as i32
-                as u32
+            < AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR as i32 as u32
         {
             if !(stackSize >= 1 as u32) {
                 return AVIF_FALSE;
@@ -64,7 +59,10 @@ pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformExpressionIsEquivalentTo")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformExpressionIsEquivalentTo"
+)]
 pub unsafe extern "C" fn avifSampleTransformExpressionIsEquivalentTo(
     mut a: *const avifSampleTransformExpression,
     mut b: *const avifSampleTransformExpression,
@@ -74,14 +72,13 @@ pub unsafe extern "C" fn avifSampleTransformExpressionIsEquivalentTo(
     }
     let mut t: u32 = 0 as u32;
     while t < (*a).count {
-        let mut aToken: *const avifSampleTransformToken = &mut *((*a).tokens)
-            .offset(t as isize) as *mut avifSampleTransformToken;
-        let mut bToken: *const avifSampleTransformToken = &mut *((*b).tokens)
-            .offset(t as isize) as *mut avifSampleTransformToken;
+        let mut aToken: *const avifSampleTransformToken =
+            &mut *((*a).tokens).offset(t as isize) as *mut avifSampleTransformToken;
+        let mut bToken: *const avifSampleTransformToken =
+            &mut *((*b).tokens).offset(t as isize) as *mut avifSampleTransformToken;
         if (*aToken).type_0 as u32 != (*bToken).type_0 as u32
-            || (*aToken).type_0 as u32
-                == AVIF_SAMPLE_TRANSFORM_CONSTANT as i32
-                    as u32 && (*aToken).constant != (*bToken).constant
+            || (*aToken).type_0 as u32 == AVIF_SAMPLE_TRANSFORM_CONSTANT as i32 as u32
+                && (*aToken).constant != (*bToken).constant
         {
             return AVIF_FALSE;
         }
@@ -93,9 +90,8 @@ unsafe extern "C" fn avifPushConstant(
     mut expression: *mut avifSampleTransformExpression,
     mut constant: i32,
 ) -> avifBool {
-    let mut token: *mut avifSampleTransformToken = avifArrayPush(
-        expression as *mut core::ffi::c_void,
-    ) as *mut avifSampleTransformToken;
+    let mut token: *mut avifSampleTransformToken =
+        avifArrayPush(expression as *mut core::ffi::c_void) as *mut avifSampleTransformToken;
     if token.is_null() {
         return AVIF_FALSE;
     }
@@ -107,9 +103,8 @@ unsafe extern "C" fn avifPushInputImageItem(
     mut expression: *mut avifSampleTransformExpression,
     mut inputImageItemIndex: u8,
 ) -> avifBool {
-    let mut token: *mut avifSampleTransformToken = avifArrayPush(
-        expression as *mut core::ffi::c_void,
-    ) as *mut avifSampleTransformToken;
+    let mut token: *mut avifSampleTransformToken =
+        avifArrayPush(expression as *mut core::ffi::c_void) as *mut avifSampleTransformToken;
     if token.is_null() {
         return AVIF_FALSE;
     }
@@ -121,9 +116,8 @@ unsafe extern "C" fn avifPushOperator(
     mut expression: *mut avifSampleTransformExpression,
     mut operator: avifSampleTransformTokenType,
 ) -> avifBool {
-    let mut token: *mut avifSampleTransformToken = avifArrayPush(
-        expression as *mut core::ffi::c_void,
-    ) as *mut avifSampleTransformToken;
+    let mut token: *mut avifSampleTransformToken =
+        avifArrayPush(expression as *mut core::ffi::c_void) as *mut avifSampleTransformToken;
     if token.is_null() {
         return AVIF_FALSE;
     }
@@ -131,15 +125,15 @@ unsafe extern "C" fn avifPushOperator(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformRecipeToExpression")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformRecipeToExpression"
+)]
 pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
     mut recipe: avifSampleTransformRecipe,
     mut expression: *mut avifSampleTransformExpression,
 ) -> avifResult {
-    if recipe as u32
-        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32
-            as u32
-    {
+    if recipe as u32 == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B as i32 as u32 {
         if avifArrayCreate(
             expression as *mut core::ffi::c_void,
             ::core::mem::size_of::<avifSampleTransformToken>() as u32,
@@ -165,10 +159,7 @@ pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
         }
         return AVIF_RESULT_OK;
     }
-    if recipe as u32
-        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32
-            as u32
-    {
+    if recipe as u32 == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B as i32 as u32 {
         if avifArrayCreate(
             expression as *mut core::ffi::c_void,
             ::core::mem::size_of::<avifSampleTransformToken>() as u32,
@@ -200,10 +191,7 @@ pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
         }
         return AVIF_RESULT_OK;
     }
-    if recipe as u32
-        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
-            as i32 as u32
-    {
+    if recipe as u32 == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B as i32 as u32 {
         if avifArrayCreate(
             expression as *mut core::ffi::c_void,
             ::core::mem::size_of::<avifSampleTransformToken>() as u32,
@@ -238,7 +226,10 @@ pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
     return AVIF_RESULT_INVALID_ARGUMENT;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifSampleTransformExpressionToRecipe")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformExpressionToRecipe"
+)]
 pub unsafe extern "C" fn avifSampleTransformExpressionToRecipe(
     mut expression: *const avifSampleTransformExpression,
     mut recipe: *mut avifSampleTransformRecipe,
@@ -264,19 +255,15 @@ pub unsafe extern "C" fn avifSampleTransformExpressionToRecipe(
             };
             init
         };
-        let result__: avifResult = avifSampleTransformRecipeToExpression(
-            candidateRecipe,
-            &mut candidateExpression,
-        ) as avifResult;
-        if result__ as u32
-            != AVIF_RESULT_OK as i32 as u32
-        {
+        let result__: avifResult =
+            avifSampleTransformRecipeToExpression(candidateRecipe, &mut candidateExpression)
+                as avifResult;
+        if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result__;
         }
-        let equivalence: avifBool = avifSampleTransformExpressionIsEquivalentTo(
-            expression,
-            &mut candidateExpression,
-        ) as avifBool;
+        let equivalence: avifBool =
+            avifSampleTransformExpressionIsEquivalentTo(expression, &mut candidateExpression)
+                as avifBool;
         avifArrayDestroy(
             &mut candidateExpression as *mut avifSampleTransformExpression
                 as *mut core::ffi::c_void,
@@ -335,27 +322,19 @@ unsafe extern "C" fn avifSampleTransformOperation32bTwoOperands(
 ) -> i32 {
     match operator as i32 {
         128 => {
-            return avifSampleTransformClamp32b(
-                leftOperand as i64 + rightOperand as i64,
-            );
+            return avifSampleTransformClamp32b(leftOperand as i64 + rightOperand as i64);
         }
         129 => {
-            return avifSampleTransformClamp32b(
-                leftOperand as i64 - rightOperand as i64,
-            );
+            return avifSampleTransformClamp32b(leftOperand as i64 - rightOperand as i64);
         }
         130 => {
-            return avifSampleTransformClamp32b(
-                leftOperand as i64 * rightOperand as i64,
-            );
+            return avifSampleTransformClamp32b(leftOperand as i64 * rightOperand as i64);
         }
         131 => {
             return if rightOperand == 0 as i32 {
                 leftOperand
             } else {
-                avifSampleTransformClamp32b(
-                    leftOperand as i64 / rightOperand as i64,
-                )
+                avifSampleTransformClamp32b(leftOperand as i64 / rightOperand as i64)
             };
         }
         132 => return leftOperand & rightOperand,
@@ -386,9 +365,7 @@ unsafe extern "C" fn avifSampleTransformOperation32bTwoOperands(
             while i < rightOperand {
                 result *= leftOperand as i64;
                 if result < i32::MIN as i64 || result > i32::MAX as i64 {
-                    return if leftOperand > 0 as i32
-                        || rightOperand % 2 as i32 == 0 as i32
-                    {
+                    return if leftOperand > 0 as i32 || rightOperand % 2 as i32 == 0 as i32 {
                         i32::MAX as i32
                     } else {
                         i32::MIN as i32
@@ -399,10 +376,18 @@ unsafe extern "C" fn avifSampleTransformOperation32bTwoOperands(
             return result as i32;
         }
         136 => {
-            return if leftOperand <= rightOperand { leftOperand } else { rightOperand };
+            return if leftOperand <= rightOperand {
+                leftOperand
+            } else {
+                rightOperand
+            };
         }
         137 => {
-            return if leftOperand <= rightOperand { rightOperand } else { leftOperand };
+            return if leftOperand <= rightOperand {
+                rightOperand
+            } else {
+                leftOperand
+            };
         }
         _ => {}
     }
@@ -418,11 +403,8 @@ unsafe extern "C" fn avifImageApplyExpression32b(
 ) -> avifResult {
     let minValue: i32 = 0 as i32;
     let maxValue: i32 = ((1 as i32) << (*dstImage).depth) - 1 as i32;
-    let skipColor: avifBool = (planes
-        & AVIF_PLANES_YUV as i32 as avifPlanesFlags == 0)
-        as i32;
-    let skipAlpha: avifBool = (planes
-        & AVIF_PLANES_A as i32 as avifPlanesFlags == 0) as i32;
+    let skipColor: avifBool = (planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags == 0) as i32;
+    let skipAlpha: avifBool = (planes & AVIF_PLANES_A as i32 as avifPlanesFlags == 0) as i32;
     let mut c: i32 = AVIF_CHAN_Y as i32;
     while c <= AVIF_CHAN_A as i32 {
         let alpha: avifBool = (c == AVIF_CHAN_A as i32) as i32;
@@ -436,13 +418,10 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                     let mut stackSize: u32 = 0 as u32;
                     let mut t: u32 = 0 as u32;
                     while t < (*expression).count {
-                        let mut token: *const avifSampleTransformToken = &mut *((*expression)
-                            .tokens)
-                            .offset(t as isize) as *mut avifSampleTransformToken;
-                        if (*token).type_0 as u32
-                            == AVIF_SAMPLE_TRANSFORM_CONSTANT as i32
-                                as u32
-                        {
+                        let mut token: *const avifSampleTransformToken =
+                            &mut *((*expression).tokens).offset(t as isize)
+                                as *mut avifSampleTransformToken;
+                        if (*token).type_0 as u32 == AVIF_SAMPLE_TRANSFORM_CONSTANT as i32 as u32 {
                             if !(stackSize < stackCapacity) {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
@@ -450,70 +429,53 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                             stackSize = stackSize.wrapping_add(1);
                             *stack.offset(fresh0 as isize) = (*token).constant;
                         } else if (*token).type_0 as u32
-                            == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX
-                                as i32 as u32
+                            == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX as i32 as u32
                         {
                             let mut image: *const avifImage = *inputImageItems
-                                .offset(
-                                    ((*token).inputImageItemIndex as i32
-                                        - 1 as i32) as isize,
-                                );
+                                .offset(((*token).inputImageItemIndex as i32 - 1 as i32) as isize);
                             let mut row: *const u8 = avifImagePlane(image, c);
                             if row.is_null() {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
-                            row = row
-                                .offset(
-                                    (avifImagePlaneRowBytes(image, c) as usize)
-                                        .wrapping_mul(y as usize) as isize,
-                                );
+                            row = row.offset(
+                                (avifImagePlaneRowBytes(image, c) as usize).wrapping_mul(y as usize)
+                                    as isize,
+                            );
                             if !(stackSize < stackCapacity) {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                             let fresh1 = stackSize;
                             stackSize = stackSize.wrapping_add(1);
-                            *stack.offset(fresh1 as isize) = (if avifImageUsesU16(image)
-                                != 0
-                            {
-                                *(row as *const u16).offset(x as isize)
-                                    as i32
+                            *stack.offset(fresh1 as isize) = (if avifImageUsesU16(image) != 0 {
+                                *(row as *const u16).offset(x as isize) as i32
                             } else {
                                 *row.offset(x as isize) as i32
                             }) as i32;
                         } else if (*token).type_0 as u32
-                            == AVIF_SAMPLE_TRANSFORM_NEGATION as i32
-                                as u32
+                            == AVIF_SAMPLE_TRANSFORM_NEGATION as i32 as u32
                             || (*token).type_0 as u32
-                                == AVIF_SAMPLE_TRANSFORM_ABSOLUTE as i32
-                                    as u32
-                            || (*token).type_0 as u32
-                                == AVIF_SAMPLE_TRANSFORM_NOT as i32
-                                    as u32
-                            || (*token).type_0 as u32
-                                == AVIF_SAMPLE_TRANSFORM_BSR as i32
-                                    as u32
+                                == AVIF_SAMPLE_TRANSFORM_ABSOLUTE as i32 as u32
+                            || (*token).type_0 as u32 == AVIF_SAMPLE_TRANSFORM_NOT as i32 as u32
+                            || (*token).type_0 as u32 == AVIF_SAMPLE_TRANSFORM_BSR as i32 as u32
                         {
                             if !(stackSize >= 1 as u32) {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
-                            *stack
-                                .offset(stackSize.wrapping_sub(1 as u32) as isize) = avifSampleTransformOperation32bOneOperand(
-                                *stack
-                                    .offset(stackSize.wrapping_sub(1 as u32) as isize),
-                                (*token).type_0 as u8,
-                            );
+                            *stack.offset(stackSize.wrapping_sub(1 as u32) as isize) =
+                                avifSampleTransformOperation32bOneOperand(
+                                    *stack.offset(stackSize.wrapping_sub(1 as u32) as isize),
+                                    (*token).type_0 as u8,
+                                );
                         } else {
                             if !(stackSize >= 2 as u32) {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
-                            *stack
-                                .offset(stackSize.wrapping_sub(2 as u32) as isize) = avifSampleTransformOperation32bTwoOperands(
-                                *stack
-                                    .offset(stackSize.wrapping_sub(2 as u32) as isize),
-                                *stack
-                                    .offset(stackSize.wrapping_sub(1 as u32) as isize),
-                                (*token).type_0 as u8,
-                            );
+                            *stack.offset(stackSize.wrapping_sub(2 as u32) as isize) =
+                                avifSampleTransformOperation32bTwoOperands(
+                                    *stack.offset(stackSize.wrapping_sub(2 as u32) as isize),
+                                    *stack.offset(stackSize.wrapping_sub(1 as u32) as isize),
+                                    (*token).type_0 as u8,
+                                );
                             stackSize = stackSize.wrapping_sub(1);
                         }
                         t = t.wrapping_add(1);
@@ -521,30 +483,27 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                     if !(stackSize == 1 as u32) {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
-                    *stack.offset(0 as i32 as isize) = if *stack
-                        .offset(0 as i32 as isize) < minValue
-                    {
-                        minValue
-                    } else if maxValue < *stack.offset(0 as i32 as isize) {
-                        maxValue
-                    } else {
-                        *stack.offset(0 as i32 as isize)
-                    };
+                    *stack.offset(0 as i32 as isize) =
+                        if *stack.offset(0 as i32 as isize) < minValue {
+                            minValue
+                        } else if maxValue < *stack.offset(0 as i32 as isize) {
+                            maxValue
+                        } else {
+                            *stack.offset(0 as i32 as isize)
+                        };
                     let mut row_0: *mut u8 = avifImagePlane(dstImage, c);
                     if row_0.is_null() {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
-                    row_0 = row_0
-                        .offset(
-                            (avifImagePlaneRowBytes(dstImage, c) as usize)
-                                .wrapping_mul(y as usize) as isize,
-                        );
+                    row_0 = row_0.offset(
+                        (avifImagePlaneRowBytes(dstImage, c) as usize).wrapping_mul(y as usize)
+                            as isize,
+                    );
                     if avifImageUsesU16(dstImage) != 0 {
-                        *(row_0 as *mut u16).offset(x as isize) = *stack
-                            .offset(0 as i32 as isize) as u16;
+                        *(row_0 as *mut u16).offset(x as isize) =
+                            *stack.offset(0 as i32 as isize) as u16;
                     } else {
-                        *row_0.offset(x as isize) = *stack
-                            .offset(0 as i32 as isize) as u8;
+                        *row_0.offset(x as isize) = *stack.offset(0 as i32 as isize) as u8;
                     }
                     x = x.wrapping_add(1);
                 }
@@ -556,7 +515,10 @@ unsafe extern "C" fn avifImageApplyExpression32b(
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageApplyExpression")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageApplyExpression"
+)]
 pub unsafe extern "C" fn avifImageApplyExpression(
     mut dstImage: *mut avifImage,
     mut bitDepth: avifSampleTransformBitDepth,
@@ -565,16 +527,11 @@ pub unsafe extern "C" fn avifImageApplyExpression(
     mut inputImageItems: *mut *const avifImage,
     mut planes: avifPlanesFlags,
 ) -> avifResult {
-    if avifSampleTransformExpressionIsValid(expression, numInputImageItems as u32)
-        == 0
-    {
+    if avifSampleTransformExpressionIsValid(expression, numInputImageItems as u32) == 0 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    let skipColor: avifBool = (planes
-        & AVIF_PLANES_YUV as i32 as avifPlanesFlags == 0)
-        as i32;
-    let skipAlpha: avifBool = (planes
-        & AVIF_PLANES_A as i32 as avifPlanesFlags == 0) as i32;
+    let skipColor: avifBool = (planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags == 0) as i32;
+    let skipAlpha: avifBool = (planes & AVIF_PLANES_A as i32 as avifPlanesFlags == 0) as i32;
     let mut c: i32 = AVIF_CHAN_Y as i32;
     while c <= AVIF_CHAN_A as i32 {
         let alpha: avifBool = (c == AVIF_CHAN_A as i32) as i32;
@@ -583,14 +540,10 @@ pub unsafe extern "C" fn avifImageApplyExpression(
             let planeHeight: u32 = avifImagePlaneHeight(dstImage, c) as u32;
             let mut i: u32 = 0 as u32;
             while i < numInputImageItems as u32 {
-                if !(avifImagePlaneWidth(*inputImageItems.offset(i as isize), c)
-                    == planeWidth)
-                {
+                if !(avifImagePlaneWidth(*inputImageItems.offset(i as isize), c) == planeWidth) {
                     return AVIF_RESULT_BMFF_PARSE_FAILED;
                 }
-                if !(avifImagePlaneHeight(*inputImageItems.offset(i as isize), c)
-                    == planeHeight)
-                {
+                if !(avifImagePlaneHeight(*inputImageItems.offset(i as isize), c) == planeHeight) {
                     return AVIF_RESULT_BMFF_PARSE_FAILED;
                 }
                 i = i.wrapping_add(1);
@@ -598,15 +551,12 @@ pub unsafe extern "C" fn avifImageApplyExpression(
         }
         c += 1;
     }
-    if bitDepth as u32
-        == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 as i32 as u32
-    {
+    if bitDepth as u32 == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 as i32 as u32 {
         let mut stackCapacity: u32 = ((*expression).count)
             .wrapping_div(2 as u32)
             .wrapping_add(1 as u32);
         let mut stack: *mut i32 = avifAlloc(
-            (stackCapacity as usize)
-                .wrapping_mul(::core::mem::size_of::<i32>() as usize),
+            (stackCapacity as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
         ) as *mut i32;
         if stack.is_null() {
             return AVIF_RESULT_OUT_OF_MEMORY;
@@ -625,7 +575,10 @@ pub unsafe extern "C" fn avifImageApplyExpression(
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageApplyOperations")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageApplyOperations"
+)]
 pub unsafe extern "C" fn avifImageApplyOperations(
     mut dstImage: *mut avifImage,
     mut bitDepth: avifSampleTransformBitDepth,
@@ -655,8 +608,7 @@ pub unsafe extern "C" fn avifImageApplyOperations(
     let mut t: u32 = 0 as u32;
     while t < numTokens {
         let mut token: *mut avifSampleTransformToken = avifArrayPush(
-            &mut expression as *mut avifSampleTransformExpression
-                as *mut core::ffi::c_void,
+            &mut expression as *mut avifSampleTransformExpression as *mut core::ffi::c_void,
         ) as *mut avifSampleTransformToken;
         if token.is_null() {
             return AVIF_RESULT_INTERNAL_ERROR;

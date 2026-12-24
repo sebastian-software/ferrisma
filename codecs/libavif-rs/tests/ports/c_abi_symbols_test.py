@@ -116,7 +116,8 @@ class CAbiSymbolsTest(unittest.TestCase):
                 linked += 'link' in kinds
                 exports |= {item} if 'export' in kinds else set()
         self.assertGreater(len(exports), 4500)
-        self.assertGreater(linked, 6500)
+        # Not the count itself: it falls when modules call each other directly.
+        self.assertGreater(linked, 6000)
         self.assertEqual([name for name in exports if is_external(name)], [])
 
     def test_other_symbol_attributes_are_found(self):

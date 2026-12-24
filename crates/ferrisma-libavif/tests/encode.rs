@@ -76,7 +76,7 @@ struct Decoded {
 /// byte against upstream libavif). `avif-decode` cannot be linked here: its
 /// rav1d exports the same `dav1d_*` C symbols as libavif-rs's dav1d port.
 fn decode(file: &[u8]) -> Decoded {
-    use avif::{avif as image_api, read, reformat};
+    use avif::{avif as image_api, read, reformat, types};
     // SAFETY (whole block): every object comes from its libavif constructor,
     // is checked for null, and is freed exactly once at the end; the modules'
     // `avifImage` and `avifRGBImage` types translate the same C structs, so
@@ -85,17 +85,14 @@ fn decode(file: &[u8]) -> Decoded {
         let decoder = read::avifDecoderCreate();
         let image = image_api::avifImageCreateEmpty();
         assert!(!decoder.is_null() && !image.is_null());
-        let result = read::avifDecoderReadMemory(decoder, image.cast(), file.as_ptr(), file.len());
+        let result = read::avifDecoderReadMemory(decoder, image, file.as_ptr(), file.len());
         assert_eq!(result, 0, "libavif-rs could not decode the output");
-        let mut rgb: reformat::avifRGBImage = std::mem::zeroed();
-        image_api::avifRGBImageSetDefaults((&raw mut rgb).cast(), image.cast());
+        let mut rgb: types::avifRGBImage = std::mem::zeroed();
+        image_api::avifRGBImageSetDefaults(&raw mut rgb, image);
         rgb.format = 1; // RGBA
         rgb.depth = 8;
-        assert_eq!(
-            image_api::avifRGBImageAllocatePixels((&raw mut rgb).cast()),
-            0
-        );
-        assert_eq!(reformat::avifImageYUVToRGB(image.cast(), &raw mut rgb), 0);
+        assert_eq!(image_api::avifRGBImageAllocatePixels(&raw mut rgb), 0);
+        assert_eq!(reformat::avifImageYUVToRGB(image, &raw mut rgb), 0);
         let (width, height) = ((*image).width as usize, (*image).height as usize);
         let rgba = std::slice::from_raw_parts(rgb.pixels, rgb.rowBytes as usize * height)
             .chunks(rgb.rowBytes as usize)
@@ -116,7 +113,7 @@ fn decode(file: &[u8]) -> Decoded {
                 (*image).yuvRange == 1,
             ),
         };
-        image_api::avifRGBImageFreePixels((&raw mut rgb).cast());
+        image_api::avifRGBImageFreePixels(&raw mut rgb);
         image_api::avifImageDestroy(image);
         read::avifDecoderDestroy(decoder);
         out

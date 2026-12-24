@@ -9,7 +9,7 @@
 //! problem 7).
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-use avif::{avif as image_api, exif as exif_api, rawdata, reformat, write};
+use avif::{avif as image_api, exif as exif_api, rawdata, reformat, types, write};
 use ferrisma_kernels::{Kernels, RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -1139,7 +1139,7 @@ fn failure(result: u32, during: &str) -> EncodeError {
 }
 
 /// Owns an `avifImage` from `avifImageCreate`.
-struct Image(*mut image_api::avifImage);
+struct Image(*mut types::avifImage);
 // SAFETY: `Image` uniquely owns its `avifImage` and its `avifAlloc`-allocated
 // YUV/alpha planes; `avifImage` carries only plain metadata and heap pointers
 // with no thread-affine state, and `View`s never outlive a synchronous
@@ -1167,11 +1167,7 @@ fn attach_image_metadata(
         // `avifImageSetMetadataExif` copies the bytes and updates `irot`/`imir`
         // (leaving them cleared when Orientation is absent or 1).
         let result = unsafe {
-            exif_api::avifImageSetMetadataExif(
-                image.0.cast(),
-                exif_bytes.as_ptr(),
-                exif_bytes.len(),
-            )
+            exif_api::avifImageSetMetadataExif(image.0, exif_bytes.as_ptr(), exif_bytes.len())
         };
         if result != AVIF_RESULT_OK {
             return Err(failure(result, "set EXIF metadata"));
@@ -1194,9 +1190,9 @@ fn attach_image_metadata(
 
 fn allocate_planes(image: &Image, has_alpha: bool) -> Result<(), EncodeError> {
     let planes = if has_alpha {
-        image_api::AVIF_PLANES_ALL
+        types::AVIF_PLANES_ALL
     } else {
-        image_api::AVIF_PLANES_YUV
+        types::AVIF_PLANES_YUV
     };
     // SAFETY: `image.0` is a valid image with nonzero size and a supported
     // depth and format; the planes it allocates belong to `image` and are
@@ -1218,7 +1214,7 @@ fn create_view(image: &Image, width: u32, y: u32, height: u32) -> Result<View, E
         ));
     }
     let view = View(view);
-    let rect = image_api::avifCropRect {
+    let rect = types::avifCropRect {
         x: 0,
         y,
         width,
@@ -1235,7 +1231,7 @@ fn create_view(image: &Image, width: u32, y: u32, height: u32) -> Result<View, E
 }
 
 /// Owns an `avifEncoder` from `avifEncoderCreate`.
-struct Encoder(*mut write::avifEncoder);
+struct Encoder(*mut types::avifEncoder);
 impl Drop for Encoder {
     fn drop(&mut self) {
         // SAFETY: as for `Image`: non-null, from `avifEncoderCreate`,
@@ -1245,7 +1241,7 @@ impl Drop for Encoder {
 }
 
 /// Owns the output buffer libavif allocates in `avifEncoderWrite`.
-struct Output(write::avifRWData);
+struct Output(types::avifRWData);
 impl Output {
     fn into_bytes(self) -> Result<Vec<u8>, EncodeError> {
         // SAFETY: encode_image returns this buffer only after libavif
@@ -1267,9 +1263,8 @@ impl Drop for Output {
     fn drop(&mut self) {
         // SAFETY: the struct is zero-initialized (null data, size 0) or
         // filled by `avifEncoderWrite`; `avifRWDataFree` accepts both and
-        // resets it. `rawdata::avifRWData` and `write::avifRWData` are the
-        // same C struct, generated once per translation unit.
-        unsafe { rawdata::avifRWDataFree((&raw mut self.0).cast()) }
+        // resets it.
+        unsafe { rawdata::avifRWDataFree(&raw mut self.0) }
     }
 }
 
@@ -1305,7 +1300,7 @@ fn band_rows(height: u32, bands: usize) -> Vec<(u32, u32)> {
 /// A view of one row band of an image's planes, from
 /// `avifImageSetViewRect`. It points into the parent's planes and never
 /// frees them.
-struct View(*mut image_api::avifImage);
+struct View(*mut types::avifImage);
 // SAFETY: a `View` is an `avifImage` struct used by one band thread only.
 // Its plane pointers address rows of the parent's planes that no other band
 // touches (`band_rows` gives disjoint rows; 4:2:0 bands start on even rows,
@@ -1387,18 +1382,17 @@ fn should_avoid_libyuv(request: &Config) -> bool {
 /// # Safety
 /// `target` must be a valid `avifImage` pointer.
 unsafe fn configure_rgb_image(
-    target: *mut image_api::avifImage,
+    target: *mut types::avifImage,
     request: &Config,
     pixels: *mut u8,
     row_bytes: u32,
-) -> reformat::avifRGBImage {
+) -> types::avifRGBImage {
     // SAFETY: an all-zero `avifRGBImage` is a valid value of the C struct
     // (integers and a null pointer); it is fully initialized just below.
-    let mut rgb: reformat::avifRGBImage = unsafe { std::mem::zeroed() };
+    let mut rgb: types::avifRGBImage = unsafe { std::mem::zeroed() };
     // SAFETY: `rgb` is a valid, writable `avifRGBImage` and `target` a valid
-    // image. The `avif` and `reformat` modules translate the same C struct,
-    // so the pointer casts keep its layout.
-    unsafe { image_api::avifRGBImageSetDefaults((&raw mut rgb).cast(), target.cast()) };
+    // image.
+    unsafe { image_api::avifRGBImageSetDefaults(&raw mut rgb, target) };
     rgb.format = if request.has_alpha {
         AVIF_RGB_FORMAT_RGBA
     } else {
@@ -1419,7 +1413,7 @@ unsafe fn configure_rgb_image(
 /// standard `AVIF_REFORMAT_MODE_YUV_COEFFICIENTS` matrices (#626), falling back
 /// to `reformat::avifImageRGBToYUV` for special matrices (`Identity`, `YCgCo`).
 fn convert_band(
-    target: *mut image_api::avifImage,
+    target: *mut types::avifImage,
     request: &Config,
     mut band: BandSamples<'_>,
     row_bytes: u32,
@@ -1446,7 +1440,7 @@ fn convert_band(
     // and `rowBytes` is a multiple of 6 (opaque RGB) or 8 (RGBA), so every
     // row and sample address is 2-byte aligned for libavif's `*const u16`
     // reads. `image`'s planes are already allocated and are written in place.
-    let result = unsafe { reformat::avifImageRGBToYUV(target.cast(), &raw const rgb) };
+    let result = unsafe { reformat::avifImageRGBToYUV(target, &raw const rgb) };
     if result == AVIF_RESULT_OK {
         Ok(())
     } else {
@@ -1528,7 +1522,7 @@ unsafe fn plane_slice_u16_mut<'a>(
 /// Returns `None` to fall back to `avifImageRGBToYUV` for special matrices
 /// (`Identity`, `YCgCo`) or unexpected plane layouts.
 fn convert_band_simd(
-    target: *mut image_api::avifImage,
+    target: *mut types::avifImage,
     request: &Config,
     band: &BandSamples<'_>,
 ) -> Option<Result<(), EncodeError>> {
@@ -1569,9 +1563,9 @@ fn convert_band_simd(
 
     // SAFETY: all-zero `avifYUVColorSpaceInfo` is valid and populated below by
     // `avifGetYUVColorSpaceInfo`.
-    let mut yuv_info: reformat::avifYUVColorSpaceInfo = unsafe { std::mem::zeroed() };
+    let mut yuv_info: types::avifYUVColorSpaceInfo = unsafe { std::mem::zeroed() };
     // SAFETY: `target` is a valid `avifImage` and `yuv_info` is writable.
-    let ok = unsafe { reformat::avifGetYUVColorSpaceInfo(target.cast(), &raw mut yuv_info) };
+    let ok = unsafe { reformat::avifGetYUVColorSpaceInfo(target, &raw mut yuv_info) };
     if ok == 0 {
         return None;
     }
@@ -1994,7 +1988,7 @@ fn encode_image_params(
     unsafe {
         // Select the reference encoder explicitly even if Cargo feature
         // unification enables additional libavif codecs.
-        (*encoder.0).codecChoice = write::AVIF_CODEC_CHOICE_AOM;
+        (*encoder.0).codecChoice = types::AVIF_CODEC_CHOICE_AOM;
         (*encoder.0).quality = i32::from(quality);
         (*encoder.0).qualityAlpha = i32::from(alpha_quality);
         (*encoder.0).speed = i32::from(speed);
@@ -2006,7 +2000,7 @@ fn encode_image_params(
     // SAFETY: `encoder.0` and `image.0` are valid; the `avif` and `write`
     // modules translate the same `avifImage` struct. libavif writes a newly
     // allocated buffer into `output`, which `Output` frees.
-    let result = unsafe { write::avifEncoderWrite(encoder.0, image.0.cast(), &raw mut output.0) };
+    let result = unsafe { write::avifEncoderWrite(encoder.0, image.0, &raw mut output.0) };
     if result != AVIF_RESULT_OK {
         return Err(failure(result, "encoding"));
     }
@@ -2121,9 +2115,9 @@ mod tests {
             FrameSamples::U16(buf) => buf.as_mut_ptr().cast::<u8>(),
         };
         // SAFETY: zero-initialized `avifRGBImage` filled immediately below.
-        let mut rgb: reformat::avifRGBImage = unsafe { std::mem::zeroed() };
-        // SAFETY: `rgb` and `image.0` are valid; pointer casts keep C layout.
-        unsafe { image_api::avifRGBImageSetDefaults((&raw mut rgb).cast(), image.0.cast()) };
+        let mut rgb: types::avifRGBImage = unsafe { std::mem::zeroed() };
+        // SAFETY: `rgb` and `image.0` are valid.
+        unsafe { image_api::avifRGBImageSetDefaults(&raw mut rgb, image.0) };
         rgb.format = AVIF_RGB_FORMAT_RGBA;
         rgb.depth = u32::from(request.sample_depth);
         rgb.ignoreAlpha = i32::from(!request.has_alpha);
@@ -2131,7 +2125,7 @@ mod tests {
         rgb.pixels = pixels;
         rgb.rowBytes = request.width * 4 * u32::try_from(rgb_sample_bytes(request)).unwrap();
         // SAFETY: `rgb.pixels` holds the complete RGBA frame for `image`.
-        let result = unsafe { reformat::avifImageRGBToYUV(image.0.cast(), &raw const rgb) };
+        let result = unsafe { reformat::avifImageRGBToYUV(image.0, &raw const rgb) };
         assert_eq!(result, AVIF_RESULT_OK);
         image
     }
@@ -3042,7 +3036,7 @@ mod tests {
                                 };
                                 // SAFETY: `ref_img.0` and `rgb` are valid and disjoint.
                                 let rc = unsafe {
-                                    reformat::avifImageRGBToYUV(ref_img.0.cast(), &raw const rgb)
+                                    reformat::avifImageRGBToYUV(ref_img.0, &raw const rgb)
                                 };
                                 assert_eq!(rc, AVIF_RESULT_OK);
                             } else {
@@ -3067,7 +3061,7 @@ mod tests {
                                 };
                                 // SAFETY: `ref_img.0` and `rgb` are valid and disjoint.
                                 let rc = unsafe {
-                                    reformat::avifImageRGBToYUV(ref_img.0.cast(), &raw const rgb)
+                                    reformat::avifImageRGBToYUV(ref_img.0, &raw const rgb)
                                 };
                                 assert_eq!(rc, AVIF_RESULT_OK);
                             }

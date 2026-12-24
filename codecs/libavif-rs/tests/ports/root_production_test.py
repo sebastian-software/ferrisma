@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify single-tree owned ferrisma-libavif production layout and build proof (issue #627)."""
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -18,16 +19,16 @@ class OwnedLibavifLayout(unittest.TestCase):
         self.assertFalse((REPOSITORY / 'src/variants').exists())
         self.assertFalse((REPOSITORY / 'translations').exists())
 
-    def test_crate_root_includes_single_modules_tree(self):
+    def test_crate_root_declares_every_module_once(self):
         text = (REPOSITORY / 'src/lib.rs').read_text()
-        self.assertIn('\ninclude!("modules.rs");\n', text)
-        self.assertNotIn('linux_profiles.rs', text)
-        self.assertNotIn('profiles/linux', text)
-
-    def test_modules_selector_composes_owned_read_sample_access(self):
-        text = (REPOSITORY / 'src/modules.rs').read_text()
-        for owned in production.OWNED:
-            self.assertIn(f'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/{owned}"));', text)
+        self.assertNotIn('include!(', text)
+        self.assertNotIn('linux_profiles', text)
+        libyuv = (REPOSITORY / 'src/libyuv/mod.rs').read_text()
+        declared = re.findall(r'^(?:pub )?mod (\w+);$', text, re.M)
+        declared += [f'libyuv/{name}' for name in re.findall(r'^pub mod (\w+);$', libyuv, re.M)]
+        files = {path.relative_to(REPOSITORY / 'src').with_suffix('').as_posix()
+                 for path in (REPOSITORY / 'src').rglob('*.rs')} - {'lib', 'libyuv/mod'} | {'libyuv'}
+        self.assertEqual(sorted(declared), sorted(files))
 
     def test_translation_units_name_existing_sources(self):
         units = production.translation_units()
@@ -59,10 +60,11 @@ class OwnedProductionProof(unittest.TestCase):
     def make_compiled(self):
         compiled = {
             'src/lib.rs': 'root',
-            'src/modules.rs': 'selector',
+            'src/libyuv/mod.rs': 'libyuv',
             'src/platform.rs': 'platform',
             'src/read_sample_access.rs': 'owned',
             'src/safe.rs': 'safe',
+            'src/types.rs': 'types',
         }
         for rel in sorted(production.translation_units().values()):
             compiled[rel] = f'hash-{rel}'
@@ -72,7 +74,7 @@ class OwnedProductionProof(unittest.TestCase):
         compiled = self.make_compiled()
         result = production.match_owned_sources(compiled, production.LINUX)
         self.assertEqual(result['units'], 28)
-        self.assertEqual(result['selector'], 'src/modules.rs')
+        self.assertEqual(result['selector'], 'src/lib.rs')
 
         # Another file in place of a unit is rejected although the count is the same.
         substituted = dict(compiled)
@@ -84,7 +86,7 @@ class OwnedProductionProof(unittest.TestCase):
             with self.subTest(bad_kind=bad_kind):
                 altered = dict(compiled)
                 if bad_kind == 'missing_selector':
-                    del altered['src/modules.rs']
+                    del altered['src/lib.rs']
                 elif bad_kind == 'missing_owned':
                     del altered['src/safe.rs']
                 elif bad_kind == 'retired_profile':
