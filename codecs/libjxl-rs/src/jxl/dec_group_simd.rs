@@ -93,6 +93,47 @@ fn dequant_lane_d<D: SimdF32>(
     d.store(dequant_b, &mut block[2 * size + k..]);
 }
 
+/// [`dequant_lane_d`] where all three quantized vectors are zero, as most high
+/// frequencies are. AdjustQuantBias keeps the zeros, and the scales and CfL
+/// factors are finite. Only a table entry can then change the result: a valid
+/// one is positive and gives +0.0, but a stream can also overflow its bands
+/// into NaN entries, which must reach the output.
+#[inline(always)]
+fn dequant_zero_lane_d<D: SimdF32>(
+    d: D,
+    dequant_matrices: [&[f32]; 3],
+    size: usize,
+    k: usize,
+    block: &mut [f32],
+) {
+    let [x, y, b] = dequant_matrices.map(|table| d.mul(d.zero(), d.load(&table[k..])));
+    d.store(d.add(x, y), &mut block[k..]);
+    d.store(y, &mut block[size + k..]);
+    d.store(d.add(b, y), &mut block[2 * size + k..]);
+}
+
+/// Coefficients that DequantBlock tests for zero at once: a multiple of every
+/// target's lanes that divides a block.
+const ZERO_RUN: usize = 16;
+
+#[inline(always)]
+fn is_zero_run(block: &ConstAcPtr<'_>, start: usize) -> bool {
+    match block {
+        ConstAcPtr::I16(values) => {
+            values[start..start + ZERO_RUN]
+                .iter()
+                .fold(0, |bits, &v| bits | v)
+                == 0
+        }
+        ConstAcPtr::I32(values) => {
+            values[start..start + ZERO_RUN]
+                .iter()
+                .fold(0, |bits, &v| bits | v)
+                == 0
+        }
+    }
+}
+
 /// The arguments of DequantBlock, as in [`super::dec_group_render::dequant_block`].
 pub struct DequantBlockArgs<'a> {
     pub inv_global_scale: f32,
@@ -129,19 +170,27 @@ impl Kernel for DequantBlockArgs<'_> {
             std::array::from_fn(|c| self.quantizer.dequant_matrix(self.matrices, self.kind, c));
         let x_cc_mul = d.set(self.x_cc_mul);
         let b_cc_mul = d.set(self.b_cc_mul);
-        for k in (0..self.covered_blocks * DCT_BLOCK_SIZE).step_by(D::LANES) {
-            dequant_lane_d(
-                d,
-                scaled_dequant,
-                dequant_matrices,
-                self.size,
-                k,
-                x_cc_mul,
-                b_cc_mul,
-                self.biases,
-                self.qblock,
-                self.block,
-            );
+        for run in (0..self.covered_blocks * DCT_BLOCK_SIZE).step_by(ZERO_RUN) {
+            if self.qblock.iter().all(|block| is_zero_run(block, run)) {
+                for k in (run..run + ZERO_RUN).step_by(D::LANES) {
+                    dequant_zero_lane_d(d, dequant_matrices, self.size, k, self.block);
+                }
+                continue;
+            }
+            for k in (run..run + ZERO_RUN).step_by(D::LANES) {
+                dequant_lane_d(
+                    d,
+                    scaled_dequant,
+                    dequant_matrices,
+                    self.size,
+                    k,
+                    x_cc_mul,
+                    b_cc_mul,
+                    self.biases,
+                    self.qblock,
+                    self.block,
+                );
+            }
         }
         for c in 0..3 {
             lowest_frequencies_from_dc_d(
@@ -189,4 +238,155 @@ pub fn adjust_quant_bias_simd(
     biases: &[f32; 4],
 ) -> Vec<f32> {
     dispatch(target, Bias { c, quant, biases })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::memory_manager_internal::MemoryManagerPtr;
+    use super::*;
+
+    const SIZE: usize = 1024;
+    const BIASES: [f32; 4] = [0.945, 0.93, 0.95, 0.145];
+    // dequant_block_simd's fixed inputs: inverse scale, quant, X/B multipliers.
+    const SCALED: [f32; 3] = [0.8 * (3.0 / 7.0), 3.0 / 7.0, 1.25 * (3.0 / 7.0)];
+    const CFL: [f32; 2] = [-0.25, 1.5];
+
+    /// The coefficients of all three channels, one lane group at a time.
+    struct EveryLane<'a> {
+        tables: [&'a [f32]; 3],
+        qblock: &'a [ConstAcPtr<'a>; 3],
+        zero: bool,
+    }
+    impl Kernel for EveryLane<'_> {
+        type Output = Vec<f32>;
+        #[inline(always)]
+        fn run<D: SimdF32>(self, d: D) -> Vec<f32> {
+            let mut block = vec![7.0; 3 * SIZE];
+            for k in (0..SIZE).step_by(D::LANES) {
+                if self.zero {
+                    dequant_zero_lane_d(d, self.tables, SIZE, k, &mut block);
+                } else {
+                    dequant_lane_d(
+                        d,
+                        SCALED.map(|v| d.set(v)),
+                        self.tables,
+                        SIZE,
+                        k,
+                        d.set(CFL[0]),
+                        d.set(CFL[1]),
+                        &BIASES,
+                        self.qblock,
+                        &mut block,
+                    );
+                }
+            }
+            block
+        }
+    }
+    /// Bit patterns with one pattern for every NaN.
+    fn bits(values: &[f32]) -> Vec<u32> {
+        let canonical = |v: &f32| if v.is_nan() { u32::MAX } else { v.to_bits() };
+        values.iter().map(canonical).collect()
+    }
+
+    #[test]
+    fn zero_lanes_match_the_full_dequantization_for_valid_and_nan_tables() {
+        let Some(target) = Target::detect() else {
+            return;
+        };
+        let zeros = [0i16; SIZE];
+        let qblock = [0; 3].map(|_| ConstAcPtr::I16(&zeros));
+        let tables: [Vec<f32>; 3] = std::array::from_fn(|c| {
+            (0..SIZE)
+                .map(|k| match (k + c) % 5 {
+                    0 => f32::NAN,
+                    1 => 1e-8,
+                    2 => 1e8,
+                    _ => k as f32 + 0.5,
+                })
+                .collect()
+        });
+        let [zero, full] = [true, false].map(|zero| {
+            let tables = tables.each_ref().map(|table| &table[..]);
+            let qblock = &qblock;
+            dispatch(
+                target,
+                EveryLane {
+                    tables,
+                    qblock,
+                    zero,
+                },
+            )
+        });
+        assert_eq!(bits(&zero), bits(&full));
+    }
+
+    #[test]
+    fn sparse_blocks_dequantize_like_dense_ones() {
+        let Some(target) = Target::detect() else {
+            return;
+        };
+        let kind = AcStrategyType::DCT32X32;
+        let mut matrices = DequantMatrices::default();
+        matrices
+            .ensure_computed_for_target(MemoryManagerPtr::NATIVE, 1 << kind.0, Some(target))
+            .unwrap();
+        let quantizer = Quantizer::new(&matrices);
+        let tables = std::array::from_fn(|c| quantizer.dequant_matrix(&matrices, kind, c));
+        // Content in one channel each, at the ends and inside of runs.
+        let mut values = [[0i32; SIZE]; 3];
+        for (c, k, v) in [
+            (0, 17, 1),
+            (1, 40, -3),
+            (2, 95, 2),
+            (0, 512, -1),
+            (1, 1023, 70),
+        ] {
+            values[c][k] = v;
+        }
+        let values16 = values.map(|channel| channel.map(|v| v as i16));
+        for qblock in [
+            values.each_ref().map(|v| ConstAcPtr::I32(v)),
+            values16.each_ref().map(|v| ConstAcPtr::I16(v)),
+        ] {
+            let expected = dispatch(
+                target,
+                EveryLane {
+                    tables,
+                    qblock: &qblock,
+                    zero: false,
+                },
+            );
+            let mut actual = vec![7.0; 3 * SIZE];
+            dequant_block_simd(
+                target,
+                DequantBlockArgs {
+                    inv_global_scale: 3.0,
+                    quant: 7,
+                    x_dm_multiplier: 0.8,
+                    b_dm_multiplier: 1.25,
+                    x_cc_mul: CFL[0],
+                    b_cc_mul: CFL[1],
+                    kind,
+                    size: SIZE,
+                    quantizer: &quantizer,
+                    matrices: &matrices,
+                    covered_blocks: SIZE / DCT_BLOCK_SIZE,
+                    sbx: [0; 3],
+                    dc_rows: [&[0.0; 16]; 3],
+                    dc_stride: 4,
+                    biases: &BIASES,
+                    qblock: &qblock,
+                    block: &mut actual,
+                    scratch: &mut [0.0; 256],
+                },
+            );
+            for (i, (actual, expected)) in bits(&actual).iter().zip(bits(&expected)).enumerate() {
+                // The low frequencies come from the DC image instead.
+                if i % SIZE / 32 >= 4 || i % 32 >= 4 {
+                    assert_eq!(*actual, expected, "{i}");
+                }
+            }
+        }
+    }
 }
