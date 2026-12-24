@@ -1072,23 +1072,24 @@ Resolved:
   definitions of the original headers once, ordered by header; what only the
   encoder or the decoder uses is in `av1/encoder/types.rs` and
   `av1/decoder/types.rs`. The `static inline` functions and tables of the
-  headers still have a copy in each unit that uses them. The modules are nested like the C directories and call
-  each other directly instead of through `extern` declarations.
-  `modules.rs` is gone, tables that nothing writes are `static` instead of
-  `static mut` (except the exported `OD_DIVU_SMALL_CONSTS`, which C declares
-  writable), and rustfmt covers the crate except its SIMD kernels and kernel
-  tests. The crate shrank from about 1,600,000 to 849,000 lines. The exported C
-  symbols did not change; the Rust paths did (`aom::types`, `aom::av1::..`).
-  `tools/check_aom_abi.py` probes the shared records in every C unit that
-  defines them. The three ABI checks now also fail when two fields of a record
-  have changed places or when a field is not `pub`; both were invisible to them.
-  Each unit had carried its own copy of the same safe bit-field accessors.
-  Without the copies the safe share would have fallen from 0.80 % to 0.65 %,
-  although no `unsafe` code was added. The ratchet's rule stayed as it is:
-  functions that contain no unsafe operation are no longer `unsafe fn`, and the
-  share is 1.41 % (10,139 `unsafe` regions, 10,697 before that step). The
-  initializers that go through `aom_once` stay `unsafe fn`: they write globals
-  that other threads may read.
+  headers still have a copy in each unit that uses them. The modules are nested
+  like the C directories and call each other directly instead of through
+  `extern` declarations. `modules.rs` is gone, tables that nothing writes are
+  `static` instead of `static mut` (except the exported `OD_DIVU_SMALL_CONSTS`,
+  which C declares writable), and rustfmt covers the crate except its SIMD
+  kernels and its `tests` directory. The crate shrank from about 1,600,000 to
+  849,000 lines. The exported C symbols did not change; the Rust paths did
+  (`aom::types`, `aom::av1::..`), and `avif::codec_aom` no longer re-declares
+  libaom's types and constants. `tools/check_aom_abi.py` probes the shared
+  records in every C unit that defines them. The three ABI checks now also fail
+  when two fields of a record have changed places or when a field is not `pub`;
+  both were invisible to them. Each unit had carried its own copy of the same
+  safe bit-field accessors. Without the copies the safe share would have fallen
+  from 0.80 % to 0.65 %, although no `unsafe` code was added. The ratchet's
+  rule stayed as it is: functions that contain no unsafe operation are no
+  longer `unsafe fn`, and the share is 1.41 % (10,139 `unsafe` regions, 10,697
+  before that step). The initializers that go through `aom_once` stay `unsafe
+  fn`: they write globals that other threads may read.
 - 2026-12-24 — dav1d shares its C-ABI types the same way. `types.rs` holds the
   definitions of the original headers once. C compiles the `*_tmpl.c` units
   twice, so types that depend on the pixel size (`pixel`, `coef`, the DSP

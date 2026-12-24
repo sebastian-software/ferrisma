@@ -73,6 +73,7 @@ C_FLAG = re.compile(r'(?m)^#define (HAS_\w+) (.+)$')
 RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): i32 = ([^;]+);')
 # Any other way to give a flag a value or a source: a binding of any kind or visibility, or a named import.
 FLAG_BINDING = re.compile(r'\b(?:const|static|let|mut|ref|as|fn)\s+HAS_\w+|\bHAS_\w+\s*:(?!:)|\buse\b[^;]*\bHAS_\w+')
+FLAG = re.compile(r'\bHAS_\w+')
 FLAG_IMPORT = re.compile(r'(?m)^use crate::types::\*;')
 PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
 
@@ -110,9 +111,9 @@ def cpu_flags(definitions):
 
 
 def flags_are_shared(source):
-    """Whether a projected unit takes its CPU flags from `types.rs` and defines none itself."""
+    """Whether a projected unit takes the CPU flags it uses from `types.rs` and defines none itself."""
     source = blank(source)
-    return bool(FLAG_IMPORT.search(source)) and not FLAG_BINDING.search(source)
+    return not FLAG.search(source) or bool(FLAG_IMPORT.search(source)) and not FLAG_BINDING.search(source)
 
 
 def generated_header(name, platform):
@@ -245,8 +246,8 @@ def check():
             header = content.decode()
             source = project(texts[f'{tree}/{unit}'], arch)
             guards = {guard for guard, _, _ in header_setup(header)[1] if guard}
-            if not guards <= actual.keys() or guards and not flags_are_shared(source):
-                problems.append(f'{unit} ({arch}): the CPU flags do not all come from types.rs')
+            if not guards <= actual.keys():
+                problems.append(f'{unit} ({arch}): types.rs lacks CPU flags of the header')
             problems += setup_problems(source, header, f'{unit} ({arch})', types)
             entries = header_setup(header)[1]
             dispatched |= {function for _, function, _ in entries}
@@ -257,6 +258,9 @@ def check():
         if target['rtcd_dispatch'] != dict(DISPATCH[platform], overlay_sha256=overlay, headers=digests) \
                 or presented != {f'dispatch/{name}': digest for name, digest in digests.items()}:
             problems.append(f'{platform}: the dispatch record in TRANSLATION.json differs')
+        # Also in units without a guarded assignment: the CPU detection sets the flags.
+        problems += [f'{rust} ({arch}): the CPU flags do not all come from types.rs' for rust, text in texts.items()
+                     if 'HAS_' in text and not flags_are_shared(project(text, arch))]
         for unit in units:
             rust = unit['rust']
             if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:

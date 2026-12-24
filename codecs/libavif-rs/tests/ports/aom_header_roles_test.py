@@ -80,6 +80,18 @@ class AomHeaderRoleHelpersTest(unittest.TestCase):
                 audit_aom_header_roles.parse_rtcd_perl_manifest(manifest)
 
 
+# The controls of `aomcx.h` whose argument type has never had a name in `aom::raw`.
+UNNAMED_CONTROLS = '''
+    AOME_USE_REFERENCE AOME_SET_ROI_MAP AOME_SET_ACTIVEMAP AOME_SET_SCALEMODE AOME_SET_SPATIAL_LAYER_ID
+    AOME_GET_LAST_QUANTIZER AOME_GET_LAST_QUANTIZER_64 AOME_SET_NUMBER_SPATIAL_LAYERS AV1E_GET_ACTIVEMAP
+    AV1E_SET_RENDER_SIZE AV1E_GET_SEQ_LEVEL_IDX AV1E_SET_ENABLE_DIST_8X8 AV1E_SET_SVC_LAYER_ID
+    AV1E_SET_SVC_PARAMS AV1E_SET_SVC_REF_FRAME_CONFIG AV1E_GET_BASELINE_GF_INTERVAL
+    AV1E_SET_SVC_REF_FRAME_COMP_PRED AOME_GET_LOOPFILTER_LEVEL AV1E_SET_FP_MT_UNIT_TEST
+    AV1E_GET_TARGET_SEQ_LEVEL_IDX AV1E_GET_NUM_OPERATING_POINTS AV1E_GET_LUMA_CDEF_STRENGTH
+    AV1E_GET_HIGH_MOTION_CONTENT_SCREEN_RTC AV1E_GET_GOP_INFO
+'''.split()
+
+
 class AomRawApiTest(unittest.TestCase):
     def test_control_types_follow_the_public_header(self):
         header = audit_aom_header_roles.strip_c_comments((PORT_ROOT / 'upstream/aom/aom/aomcx.h').read_text())
@@ -89,7 +101,8 @@ class AomRawApiTest(unittest.TestCase):
                     for name, kind in re.findall(r'(?m)^AOM_CTRL_USE_TYPE\(\s*(\w+)\s*,\s*([^)]*?)\s*\)', header)}
         aliases = re.findall(r'pub type aom_codec_control_type_(\w+) = ([^;]+);', (PORT_ROOT / 'crates/aom/src/api.rs').read_text())
         self.assertEqual(len(aliases), 140)
-        self.assertEqual({name: original.get(name) for name, _ in aliases}, dict(aliases))
+        self.assertEqual(len(UNNAMED_CONTROLS), 24)
+        self.assertEqual({name: kind for name, kind in original.items() if name not in UNNAMED_CONTROLS}, dict(aliases))
 
 
 class AomHeaderRoleAuditContractTest(unittest.TestCase):

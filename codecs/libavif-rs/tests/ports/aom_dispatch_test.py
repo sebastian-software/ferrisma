@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -114,11 +115,26 @@ class AomDispatchTest(unittest.TestCase):
         unit = 'use crate::types::*;\n' + UNIT
         self.assertTrue(dispatch.flags_are_shared(unit + 'fn f() { flags |= HAS_AVX as u32; }\n// const HAS_AVX2: i32 = 1;\n'))
         self.assertFalse(dispatch.flags_are_shared(UNIT))
+        self.assertTrue(dispatch.flags_are_shared('fn f() {}\n'))
         for local in ('pub const HAS_AVX2: i32 = 0x80;', 'const HAS_AVX2: i32 = 0x80;', 'pub(crate) const HAS_AVX2: i32 = 0;',
                       'pub static HAS_AVX2: i32 = 0;', 'static mut HAS_AVX2: i32 = 0;', 'fn f() { let HAS_AVX2 = 0; }',
                       'fn f(HAS_AVX2: i32) {}', 'use crate::other::HAS_AVX2;', 'use crate::other::{A, HAS_AVX2};',
                       'use crate::other::{A as HAS_AVX2};', 'use crate::types::HAS_SSE2 as HAS_AVX2;'):
             self.assertFalse(dispatch.flags_are_shared(unit + local + '\n'), local)
+
+    def test_a_local_cpu_flag_fails_in_any_unit(self):
+        read_text = Path.read_text
+        # The first has no guarded assignment on x86-64, only the CPU detection; the second dispatches nothing.
+        for name in ('aom_scale/aom_scale_rtcd.rs', 'av1/encoder/encoder.rs'):
+            unit = ROOT / 'crates/aom/src/libaom' / name
+
+            def changed(path, *args, **kwargs):
+                text = read_text(path, *args, **kwargs)
+                return text + 'pub const HAS_AVX2: i32 = 0x4;\n' if path == unit else text
+
+            with mock.patch.object(Path, 'read_text', changed), self.assertRaises(SystemExit) as failure:
+                dispatch.check()
+            self.assertIn(f'{name} (x86_64): the CPU flags do not all come from types.rs', str(failure.exception))
 
     def test_direct_scalar_use_needs_a_counterpart_in_the_original(self):
         declaration = 'extern "C-unwind" {\n    fn foo_c(n: i32) -> i32;\n}\n'
