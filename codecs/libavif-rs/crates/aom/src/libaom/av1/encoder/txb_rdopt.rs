@@ -395,21 +395,22 @@ unsafe extern "C-unwind" fn get_coeff_dist(
     return error;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_eob_cost(
+fn get_eob_cost(
     eob: i32,
-    txb_eob_costs: *const LV_MAP_EOB_COST,
-    txb_costs: *const LV_MAP_COEFF_COST,
+    txb_eob_costs: &LV_MAP_EOB_COST,
+    txb_costs: &LV_MAP_COEFF_COST,
     tx_class: TX_CLASS,
 ) -> i32 {
     let mut eob_extra: i32 = 0;
-    let eob_pt: i32 = av1_get_eob_pos_token(eob, &raw mut eob_extra) as i32;
-    let mut eob_cost: i32 = 0;
+    // SAFETY: the function writes one value through its pointer, to the local
+    // `eob_extra`, and reads its static tables with bounds checks.
+    let eob_pt: i32 = unsafe { av1_get_eob_pos_token(eob, &raw mut eob_extra) };
     let eob_multi_ctx: i32 = if tx_class as i32 == TX_CLASS_2D as i32 {
         0
     } else {
         1
     };
-    eob_cost = (*txb_eob_costs).eob_cost[eob_multi_ctx as usize][(eob_pt - 1) as usize];
+    let mut eob_cost: i32 = txb_eob_costs.eob_cost[eob_multi_ctx as usize][(eob_pt - 1) as usize];
     if av1_eob_offset_bits[eob_pt as usize] as i32 > 0 {
         let eob_ctx: i32 = eob_pt - 3;
         let eob_shift: i32 = av1_eob_offset_bits[eob_pt as usize] as i32 - 1;
@@ -418,7 +419,7 @@ unsafe extern "C-unwind" fn get_eob_cost(
         } else {
             0
         };
-        eob_cost += (*txb_costs).eob_extra_cost[eob_ctx as usize][bit as usize];
+        eob_cost += txb_costs.eob_extra_cost[eob_ctx as usize][bit as usize];
         let offset_bits: i32 = av1_eob_offset_bits[eob_pt as usize] as i32;
         if offset_bits > 1 {
             eob_cost += (offset_bits - 1) * (1 << AV1_PROB_COST_SHIFT);
@@ -1050,7 +1051,7 @@ unsafe extern "C-unwind" fn update_coeff_eob(
         let mut lower_level_new_eob: i32 = 0;
         let new_eob: i32 = si + 1;
         let coeff_ctx_new_eob: i32 = get_lower_levels_ctx_eob(bhl, width, si) as i32;
-        let new_eob_cost: i32 = get_eob_cost(new_eob, txb_eob_costs, txb_costs, tx_class) as i32;
+        let new_eob_cost: i32 = get_eob_cost(new_eob, &*txb_eob_costs, &*txb_costs, tx_class);
         let mut rate_coeff_eob: i32 = new_eob_cost
             + get_coeff_cost_eob(
                 ci,
@@ -1398,7 +1399,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
     }
     let non_skip_cost: i32 = (*txb_costs).txb_skip_cost[(*txb_ctx).txb_skip_ctx as usize][0];
     let skip_cost: i32 = (*txb_costs).txb_skip_cost[(*txb_ctx).txb_skip_ctx as usize][1];
-    let eob_cost: i32 = get_eob_cost(eob, txb_eob_costs, txb_costs, tx_class) as i32;
+    let eob_cost: i32 = get_eob_cost(eob, &*txb_eob_costs, &*txb_costs, tx_class);
     let mut accu_rate: i32 = eob_cost;
     let mut accu_dist: i64 = 0 as i64;
     let mut si: i32 = eob - 1;
@@ -1761,7 +1762,7 @@ unsafe extern "C-unwind" fn warehouse_efficients_txb(
         av1_txb_init_levels.expect("non-null function pointer")(qcoeff, width, height, levels);
     }
     cost += get_tx_type_cost(x, xd, plane, tx_size, tx_type, reduced_tx_set_used);
-    cost += get_eob_cost(eob, eob_costs, coeff_costs, tx_class);
+    cost += get_eob_cost(eob, &*eob_costs, &*coeff_costs, tx_class);
     av1_get_nz_map_contexts.expect("non-null function pointer")(
         levels,
         scan,
@@ -1913,7 +1914,7 @@ unsafe extern "C-unwind" fn warehouse_efficients_txb_laplacian(
         as *const LV_MAP_EOB_COST;
     let mut cost: i32 = (*coeff_costs).txb_skip_cost[txb_skip_ctx as usize][0];
     cost += get_tx_type_cost(x, xd, plane, tx_size, tx_type, reduced_tx_set_used);
-    cost += get_eob_cost(eob, eob_costs, coeff_costs, tx_class);
+    cost += get_eob_cost(eob, &*eob_costs, &*coeff_costs, tx_class);
     cost += av1_cost_coeffs_txb_estimate(x, plane, block, tx_size, tx_type);
     return cost;
 }
