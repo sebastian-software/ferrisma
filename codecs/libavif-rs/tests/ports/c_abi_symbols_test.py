@@ -13,6 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
+import check_aom_dispatch as dispatch  # noqa: E402
 from source_text import blank  # noqa: E402
 
 UNPREFIXED = re.compile(r'#\[cfg_attr\((?:feature = "c-abi"|all\(debug_assertions, feature = "c-abi"\)), no_mangle\)\]')
@@ -77,6 +78,22 @@ def attribute_problems(source):
     return problems
 
 
+def exported_names(source):
+    """Items with both export attributes, and the names given to macros that write such items."""
+    code = blank(source, literals=True)
+    names, macros = set(), set()
+    for position, (name, kinds, _) in symbol_items(source).items():
+        if {'no_mangle', 'export'} <= kinds.keys():
+            if name.startswith('$'):
+                macros.add(re.findall(r'\bmacro_rules!\s*(\w+)', code[:position])[-1])
+            else:
+                names.add(name)
+    for start, end in dispatch.spans(code)[1]:
+        if re.match(r'\w+', code[start:end])[0] in macros:
+            names.update(re.findall(r'\w+', code[start:end]))
+    return names
+
+
 def is_external(name):
     return bool(name in EXTERNAL or EXTERNAL_PREFIX.match(name))
 
@@ -119,6 +136,25 @@ class CAbiSymbolsTest(unittest.TestCase):
         # Not the count itself: it falls when modules call each other directly.
         self.assertGreater(linked, 700)
         self.assertEqual([name for name in exports if is_external(name)], [])
+
+    def test_every_dispatched_kernel_has_its_c_symbol(self):
+        exported = set()
+        for path in sorted((ROOT / 'crates/aom/src').rglob('*.rs')):
+            exported |= exported_names(path.read_text())
+        for platform in dispatch.TARGETS:
+            kernels = dispatch.dispatched_kernels(platform)
+            self.assertGreater(len(kernels), 900)
+            self.assertEqual(sorted(kernels - exported), [], platform)
+
+    def test_exports_of_functions_and_macros_are_found(self):
+        plain = '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
+        function = plain + '#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_f")]\npub fn f() {}\n'
+        export = plain + '#[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]\n'
+        macro = f'macro_rules! kernel {{ ($name:ident, $n:expr) => {{ {export}pub fn $name() {{}} }}; }}\nkernel!(g, 8);\n'
+        self.assertEqual(exported_names(function), {'f'})
+        self.assertIn('g', exported_names(macro))
+        self.assertNotIn('f', exported_names('pub fn f() {}\n' + macro))
+        self.assertNotIn('g', exported_names(macro.replace(export, '')))
 
     def test_other_symbol_attributes_are_found(self):
         plain = '#[cfg_attr(feature = "c-abi", no_mangle)]'

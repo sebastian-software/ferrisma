@@ -216,6 +216,12 @@ def header_setup(header):
     return caps, assignments
 
 
+def dispatched_kernels(platform):
+    """Every kernel the generated headers of a target assign, scalar versions included."""
+    return {kernel for name in RTCD_UNITS
+            for _, _, kernel in header_setup((REFERENCE / platform / f'dispatch/config/{name}.h').read_text())[1]}
+
+
 def rust_setup(source, label):
     """The same description of the one `setup_rtcd_internal` in a projected Rust unit."""
     bodies = RUST_SETUP.findall(source)
