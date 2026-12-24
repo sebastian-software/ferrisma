@@ -491,9 +491,9 @@ fn scaled8(code: f32) -> f32 {
     code * (1.0 / 255.0)
 }
 
-/// Find the integer code in `0..=MAX` of every finite sample. Returns `false`
-/// unless each sample has exactly the bits of `encode` of its code, so negative
-/// zero and samples outside `[0, 1]` never qualify.
+/// Find the integer code in `0..=MAX` of every sample. Returns `false` unless
+/// each sample has exactly the bits of `encode` of its code, so negative zero,
+/// samples outside `[0, 1]` and non-finite ones never qualify.
 ///
 /// Adding `2^23` rounds to an integer and leaves it in the low mantissa bits.
 /// A saturating `as` cast says the same but costs several instructions per
@@ -1034,11 +1034,7 @@ fn linearize_f32_rgb_row(
     kernels: &Kernels,
     out: &mut [f32],
 ) -> Result<(), Error> {
-    let peak = max_abs_bits(samples);
-    if peak >= 0x7F80_0000 {
-        return Err(Error::NonFinitePixelSample);
-    }
-    let has_extended = peak > 0x3F80_0000;
+    let mut has_extended = false;
     let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
     let mut code_row = CodeRow::new(primaries);
     let in_pixels = samples.as_chunks::<3>().0;
@@ -1047,16 +1043,23 @@ fn linearize_f32_rgb_row(
         .chunks(TRANSFER_CHUNK_PIXELS)
         .zip(out_pixels.chunks_mut(TRANSFER_CHUNK_PIXELS))
     {
+        // Integer codes are finite and in range, so only other chunks need the
+        // checks below. Display P3 has no such chunks.
+        if code_row.linearize(chunk_in.as_flattened(), 0.0, kernels, chunk_out)? {
+            continue;
+        }
+        let peak = max_abs_bits(chunk_in.as_flattened());
+        if peak >= 0x7F80_0000 {
+            return Err(Error::NonFinitePixelSample);
+        }
+        has_extended |= peak > 0x3F80_0000;
         if primaries == Primaries::DisplayP3
-            && ((has_extended && max_abs_bits(chunk_in.as_flattened()) > 0x3F80_0000)
+            && (peak > 0x3F80_0000
                 || chunk_in
                     .iter()
                     .any(|p| p[0] == 0.0 && p[1] == 0.0 && p[2] != 0.0))
         {
             linearize_p3_direct_chunk_rgb(chunk_in, kernels, &mut linear_buf, chunk_out)?;
-            continue;
-        }
-        if code_row.linearize(chunk_in.as_flattened(), 0.0, kernels, chunk_out)? {
             continue;
         }
         let rgb_len = chunk_in.len() * 3;

@@ -2761,19 +2761,26 @@ fn unorm16_table_leaves_other_rows_alone() {
         let expected = expected.unwrap().rgb.map(|value| value as f32);
         assert_eq!(linear[..3], expected);
     }
-    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let mut row = row.clone();
-        row[500] = bad;
-        assert_eq!(
-            linearize_row::<3>(
-                DecodedRow::F32(&row),
-                Primaries::Srgb,
-                &p3,
-                &kernels,
-                &mut out
-            ),
-            Err(Error::NonFinitePixelSample)
-        );
+    let scaled8: Vec<f32> = (0..600_u16)
+        .map(|i| f32::from(i % 256) * (1.0 / 255.0))
+        .collect();
+    for on_grid in [&row, &scaled8] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for at in [0, 191, 192, 500, 599] {
+                let mut row = on_grid.clone();
+                row[at] = bad;
+                assert_eq!(
+                    linearize_row::<3>(
+                        DecodedRow::F32(&row),
+                        Primaries::Srgb,
+                        &p3,
+                        &kernels,
+                        &mut out
+                    ),
+                    Err(Error::NonFinitePixelSample)
+                );
+            }
+        }
     }
 }
 
