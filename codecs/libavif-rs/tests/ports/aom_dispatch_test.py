@@ -1,4 +1,5 @@
 """Checks for the owned libaom kernel selection and its error transfer."""
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import sys
@@ -57,8 +58,9 @@ class AomDispatchTest(unittest.TestCase):
         except SystemExit as error:
             return [str(error)]
 
-    def check_with(self, changes):
-        """The message of the complete check when files of the tree are changed: `{file: function of its text}`."""
+    @contextmanager
+    def changed_tree(self, changes):
+        """Files of the tree read as if they were changed: `{file: function of its text}`."""
         read_text = Path.read_text
         changes = {ROOT / name: change for name, change in changes.items()}
 
@@ -66,7 +68,12 @@ class AomDispatchTest(unittest.TestCase):
             text = read_text(path, *args, **kwargs)
             return changes[path](text) if path in changes else text
 
-        with mock.patch.object(Path, 'read_text', changed), self.assertRaises(SystemExit) as failure:
+        with mock.patch.object(Path, 'read_text', changed):
+            yield
+
+    def check_with(self, changes):
+        """The message of the complete check in a changed tree."""
+        with self.changed_tree(changes), self.assertRaises(SystemExit) as failure:
             dispatch.check()
         return str(failure.exception)
 
@@ -139,11 +146,36 @@ class AomDispatchTest(unittest.TestCase):
 
     def test_a_local_cpu_flag_fails_in_any_unit(self):
         # The first has no guarded assignment on x86-64, only the CPU detection; the second dispatches nothing.
-        names = ('aom_scale/aom_scale_rtcd.rs', 'av1/encoder/encoder.rs')
-        message = self.check_with({f'crates/aom/src/libaom/{name}': lambda text: text + 'pub const HAS_AVX2: i32 = 0x4;\n'
+        # The others have no C unit: the tables of headers and the modules outside the tree.
+        names = ('libaom/aom_scale/aom_scale_rtcd.rs', 'libaom/av1/encoder/encoder.rs', 'libaom/aom_dsp/mathutils.rs',
+                 'libaom/av1/common/filter.rs', 'libaom/av1/common/mv.rs', 'libaom/av1/encoder/rdopt_utils.rs',
+                 'platform.rs')
+        message = self.check_with({f'crates/aom/src/{name}': lambda text: text + 'pub(crate) const HAS_AVX2: i32 = 0x4;\n'
                                    for name in names})
         for name in names:
             self.assertIn(f'{name} (x86_64): the CPU flags do not all come from types.rs', message)
+
+    def test_a_module_of_one_target_may_read_its_shared_flag(self):
+        def reads(flag):
+            return lambda text: f'{text}use crate::types::*;\nfn cpu_flag() -> i32 {{\n    let flag = {flag};\n    flag\n}}\n'
+
+        with self.changed_tree({'crates/aom/src/simd/aom_dsp/arm/blk_sse_sum_neon.rs': reads('HAS_NEON'),
+                                'crates/aom/src/simd/aom_dsp/x86/highbd_subtract_sse2.rs': reads('HAS_AVX2')}):
+            dispatch.check()
+
+    def test_flags_may_be_combined_but_not_bound(self):
+        for use in ('let mask = HAS_SSE2 | HAS_AVX2;', 'if flags & (HAS_SSE2 | HAS_AVX2 | HAS_AVX) != 0 {}'):
+            self.assertTrue(dispatch.uses_flags_only(use), use)
+        for binding in ('let f = |HAS_SSE2| HAS_SSE2 + 1;', 'let f = |a, HAS_SSE2| 1;', 'let f = |(HAS_SSE2)| 1;',
+                        'fn f(&(HAS_SSE2): &i32) {}', 'let (HAS_SSE2) = 4;'):
+            self.assertFalse(dispatch.uses_flags_only(binding), binding)
+
+    def test_a_wrong_flag_of_the_fast_paths_fails(self):
+        for old, new in (('AOM_HAS_AVX2: u64 = 0x80;', 'AOM_HAS_AVX2: u64 = 0x40;'),
+                         ('AOM_HAS_NEON: u64 = 1 << 0;', 'AOM_HAS_NEON: u64 = 1 << 1;'),
+                         ('AOM_HAS_AVX2: u64 = 0x80;', 'AOM_HAS_AVX2: u64 = 128;')):
+            message = self.check_with({'crates/aom/src/fast_paths.rs': lambda text: text.replace(old, new)})
+            self.assertEqual(message, 'crates/aom/src/fast_paths.rs: the AOM_HAS_ flags differ from the C headers')
 
     def test_a_wrong_shared_cpu_flag_fails(self):
         # Only the CPU detection uses HAS_AVX, no guard does.
@@ -260,7 +292,7 @@ class AomDispatchTest(unittest.TestCase):
         tree = ROOT / 'crates/aom/src/libaom'
         sources = sorted(tree.rglob('*.rs'))
         # 166 C units and the three modules with their shared types.
-        self.assertEqual(len(sources), 169)
+        self.assertEqual(len(sources), 173)
         self.assertEqual([path.relative_to(tree).as_posix() for path in sources
                           if NONLOCAL_CALL.search(path.read_text())], [])
 

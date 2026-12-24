@@ -59,7 +59,7 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     };
 }
 #[inline(always)]
-unsafe extern "C-unwind" fn skip_loop_filter_plane(
+pub(crate) unsafe extern "C-unwind" fn skip_loop_filter_plane(
     planes_to_lf: *const i32,
     plane: i32,
     lpf_opt_level: i32,
@@ -91,7 +91,7 @@ unsafe extern "C-unwind" fn skip_loop_filter_plane(
     return *planes_to_lf.offset(plane as isize) == 0;
 }
 #[inline]
-unsafe extern "C-unwind" fn enqueue_lf_jobs(
+pub(crate) unsafe extern "C-unwind" fn enqueue_lf_jobs(
     lf_sync: *mut AV1LfSync,
     start: i32,
     stop: i32,
@@ -129,7 +129,7 @@ unsafe extern "C-unwind" fn enqueue_lf_jobs(
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn loop_filter_frame_mt_init(
+pub(crate) unsafe extern "C-unwind" fn loop_filter_frame_mt_init(
     cm: *mut AV1_COMMON,
     start_mi_row: i32,
     end_mi_row: i32,
@@ -168,7 +168,9 @@ unsafe extern "C-unwind" fn loop_filter_frame_mt_init(
     );
 }
 #[inline]
-unsafe extern "C-unwind" fn get_lf_job_info(lf_sync: *mut AV1LfSync) -> *mut AV1LfMTInfo {
+pub(crate) unsafe extern "C-unwind" fn get_lf_job_info(
+    lf_sync: *mut AV1LfSync,
+) -> *mut AV1LfMTInfo {
     let mut cur_job_info: *mut AV1LfMTInfo = 0 as *mut AV1LfMTInfo;
     crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*lf_sync).job_mutex));
     if !(*lf_sync).lf_mt_exit && (*lf_sync).jobs_dequeued < (*lf_sync).jobs_enqueued {
@@ -179,7 +181,7 @@ unsafe extern "C-unwind" fn get_lf_job_info(lf_sync: *mut AV1LfSync) -> *mut AV1
     return cur_job_info;
 }
 #[inline]
-unsafe extern "C-unwind" fn loop_filter_data_reset(
+pub(crate) unsafe extern "C-unwind" fn loop_filter_data_reset(
     lf_data: *mut LFWorkerData,
     frame_buffer: *mut YV12_BUFFER_CONFIG,
     cm: *mut AV1Common,
@@ -198,7 +200,7 @@ unsafe extern "C-unwind" fn loop_filter_data_reset(
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn set_planes_to_loop_filter(
+pub(crate) unsafe extern "C-unwind" fn set_planes_to_loop_filter(
     lf: *const loopfilter,
     planes_to_lf: *mut i32,
     plane_start: i32,

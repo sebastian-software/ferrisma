@@ -25,6 +25,8 @@ use crate::aom_util::aom_thread::aom_get_worker_interface;
 use crate::av1::common::alloccommon::av1_remove_common;
 use crate::av1::common::av1_loopfilter::av1_loop_filter_init;
 use crate::av1::common::av1_rtcd::av1_rtcd;
+use crate::av1::common::blockd::is_inter_block;
+use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::quant_common::av1_qm_init;
 use crate::av1::common::reconinter::av1_init_wedge_masks;
 use crate::av1::common::reconintra::av1_init_intra_predictors;
@@ -36,21 +38,6 @@ use crate::av1::decoder::types::*;
 use crate::types::*;
 use libc::memset;
 
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
-}
 unsafe extern "C-unwind" fn lock_buffer_pool(pool: *mut BufferPool) {
     crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
         &raw mut (*pool).pool_mutex,
@@ -176,7 +163,10 @@ extern "C-unwind" fn calc_mi_size(len: i32) -> i32 {
     return len + ((1 << 7 - 2) - 1) & !((1 << 7 - 2) - 1);
 }
 #[inline]
-unsafe extern "C-unwind" fn decrease_ref_count(buf: *mut RefCntBuffer, pool: *mut BufferPool) {
+pub(crate) unsafe extern "C-unwind" fn decrease_ref_count(
+    buf: *mut RefCntBuffer,
+    pool: *mut BufferPool,
+) {
     if !buf.is_null() {
         (*buf).ref_count -= 1;
         if cfg!(debug_assertions) as i32 != 0 && !((*buf).ref_count >= 0) {

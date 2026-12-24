@@ -26,7 +26,10 @@ use crate::av1::encoder::av1_ext_ratectrl::{
     av1_extrc_get_key_frame_decision, av1_extrc_send_firstpass_stats,
 };
 use crate::av1::encoder::encode_strategy::is_forced_keyframe_pending;
-use crate::av1::encoder::encoder::av1_new_framerate;
+use crate::av1::encoder::encoder::{
+    av1_encode_for_extrc, av1_new_framerate, frame_is_kf_gf_arf, has_no_stats_stage,
+    is_lossless_requested, is_stat_consumption_stage, is_stat_consumption_stage_twopass,
+};
 use crate::av1::encoder::firstpass::{
     av1_accumulate_stats, av1_firstpass_info_future_count, av1_firstpass_info_peek,
 };
@@ -41,7 +44,9 @@ use crate::av1::encoder::ratectrl::{
     av1_convert_qindex_to_q, av1_rc_scene_detection_onepass_rt, av1_rc_set_frame_target,
 };
 use crate::av1::encoder::temporal_filter::{av1_tf_info_filtering, av1_tf_info_reset};
-use crate::av1::encoder::tpl_model::{av1_tpl_preload_rc_estimate, av1_tpl_setup_stats};
+use crate::av1::encoder::tpl_model::{
+    av1_tpl_preload_rc_estimate, av1_tpl_setup_stats, av1_use_tpl_for_extrc,
+};
 use crate::av1::encoder::types::*;
 use crate::platform::libm::{fabs, log1p, pow, rint, sqrt};
 use crate::types::*;
@@ -66,11 +71,6 @@ extern "C-unwind" fn fclamp(value: f64, low: f64, high: f64) -> f64 {
     } else {
         value
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
 }
 #[inline]
 extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
@@ -120,68 +120,14 @@ extern "C-unwind" fn is_in_operating_point(
         && operating_point >> spatial_layer_id + 8 & 1 != 0) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_use_tpl_for_extrc(ext_rc: *const AOM_EXT_RATECTRL) -> bool {
-    return (*ext_rc).ready != 0 && ((*ext_rc).funcs.send_tpl_gop_stats).is_some();
-}
-#[inline]
-unsafe extern "C-unwind" fn is_lossless_requested(rc_cfg: *const RateControlCfg) -> i32 {
-    return ((*rc_cfg).best_allowed_q == 0 && (*rc_cfg).worst_allowed_q == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_kf_gf_arf(cpi: *const AV1_COMP) -> i32 {
-    let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[(*cpi).gf_frame_index as usize];
-    return (frame_is_intra_only(&(*cpi).common) != 0
-        || update_type as i32 == ARF_UPDATE as i32
-        || update_type as i32 == GF_UPDATE as i32) as i32;
-}
-#[inline]
 extern "C-unwind" fn is_altref_enabled(lag_in_frames: i32, enable_auto_arf: bool) -> i32 {
     return (lag_in_frames >= ALT_MIN_LAG && enable_auto_arf as i32 != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage(cpi: *const AV1_COMP) -> i32 {
-    return (is_stat_consumption_stage_twopass(cpi) != 0
-        || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-            && (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32
-            && (*(*cpi).ppi).lap_enabled != 0
-            && (*cpi).oxcf.mode as i32 != REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_no_stats_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).lap_enabled != 0
-            || (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->ppi->lap_enabled, cpi->compressor_stage == ENCODE_STAGE)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4176 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"has_no_stats_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && ((*(*cpi).ppi).lap_enabled == 0 || (*cpi).oxcf.mode as i32 == REALTIME as i32))
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
     return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
         && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
         && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_encode_for_extrc(ext_rc: *const AOM_EXT_RATECTRL) -> bool {
-    return (*ext_rc).ready != 0
-        && (*ext_rc).funcs.rc_type as u32 & AOM_RC_QP as i32 as u32 != 0 as u32
-        && ((*ext_rc).funcs.get_encodeframe_decision).is_some();
 }
 #[inline]
 unsafe extern "C-unwind" fn get_frame_update_type(

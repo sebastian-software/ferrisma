@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::entenc::od_ec_encode_cdf_q15;
+use crate::av1::common::mvref_common::lower_mv_precision;
 use crate::av1::encoder::cost::av1_cost_tokens_from_cdf;
 use crate::av1::encoder::types::*;
 use crate::types::*;
@@ -62,31 +63,6 @@ unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: 
     }
     let fresh2 = &raw mut *cdf.offset(nsymbs as isize);
     *fresh2 = (*fresh2 as i32 + (count < 32) as i32) as aom_cdf_prob;
-}
-#[inline]
-unsafe extern "C-unwind" fn integer_mv_precision(mv: *mut MV) {
-    let mut mod_0: i32 = (*mv).row as i32 % 8;
-    if mod_0 != 0 {
-        (*mv).row = ((*mv).row as i32 - mod_0) as i16;
-        if abs(mod_0) > 4 {
-            if mod_0 > 0 {
-                (*mv).row = ((*mv).row as i32 + 8) as i16;
-            } else {
-                (*mv).row = ((*mv).row as i32 - 8) as i16;
-            }
-        }
-    }
-    mod_0 = (*mv).col as i32 % 8;
-    if mod_0 != 0 {
-        (*mv).col = ((*mv).col as i32 - mod_0) as i16;
-        if abs(mod_0) > 4 {
-            if mod_0 > 0 {
-                (*mv).col = ((*mv).col as i32 + 8) as i16;
-            } else {
-                (*mv).col = ((*mv).col as i32 - 8) as i16;
-            }
-        }
-    }
 }
 #[inline]
 extern "C-unwind" fn mv_joint_vertical(type_0: MV_JOINT_TYPE) -> i32 {
@@ -159,19 +135,6 @@ unsafe extern "C-unwind" fn comp_ref1(ref_idx: i32) -> MV_REFERENCE_FRAME {
     } else {
     };
     return lut[ref_idx as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn lower_mv_precision(mv: *mut MV, allow_hp: i32, is_integer: i32) {
-    if is_integer != 0 {
-        integer_mv_precision(mv);
-    } else if allow_hp == 0 {
-        if (*mv).row as i32 & 1 != 0 {
-            (*mv).row = ((*mv).row as i32 + if (*mv).row as i32 > 0 { -1 } else { 1 }) as i16;
-        }
-        if (*mv).col as i32 & 1 != 0 {
-            (*mv).col = ((*mv).col as i32 + if (*mv).col as i32 > 0 { -1 } else { 1 }) as i16;
-        }
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn get_uni_comp_ref_idx(rf: *const MV_REFERENCE_FRAME) -> i8 {
@@ -250,7 +213,7 @@ unsafe extern "C-unwind" fn aom_write_symbol(
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_get_mv_joint(mv: *const MV) -> MV_JOINT_TYPE {
+pub(crate) unsafe extern "C-unwind" fn av1_get_mv_joint(mv: *const MV) -> MV_JOINT_TYPE {
     return (((*mv).col != 0) as i32 | (((*mv).row != 0) as i32) << 1) as MV_JOINT_TYPE;
 }
 #[inline]
@@ -262,11 +225,11 @@ extern "C-unwind" fn av1_mv_class_base(c: MV_CLASS_TYPE) -> i32 {
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_log_in_base_2(n: u32) -> u8 {
+pub(crate) unsafe extern "C-unwind" fn av1_log_in_base_2(n: u32) -> u8 {
     return (if n == 0 as u32 { 0 } else { get_msb(n) }) as u8;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_get_mv_class(z: i32, offset: *mut i32) -> MV_CLASS_TYPE {
+pub(crate) unsafe extern "C-unwind" fn av1_get_mv_class(z: i32, offset: *mut i32) -> MV_CLASS_TYPE {
     if cfg!(debug_assertions) as i32 != 0 && !(z >= 0) {
         crate::platform::ferrisma_assert_fail(
             b"z >= 0\0" as *const u8 as *const core::ffi::c_char,

@@ -16,11 +16,17 @@ use crate::aom_dsp::aom_dsp_rtcd::{
     aom_highbd_sse, aom_highbd_subtract_block, aom_sse, aom_subtract_block, aom_sum_squares_i16,
 };
 use crate::aom_dsp::variance::{aom_highbd_sse_odd_size, aom_sse_odd_size};
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::blockd::get_plane_block_size;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, max_txsize_rect_lookup, num_pels_log2_lookup,
+    size_group_lookup,
+};
+use crate::av1::common::mvref_common::get_relative_dist;
 use crate::av1::common::reconinter::{
     av1_build_compound_diffwtd_mask_c, av1_build_compound_diffwtd_mask_highbd_c,
     av1_build_intra_predictors_for_interintra, av1_combine_interintra,
-    av1_dist_wtd_comp_weight_assign, av1_get_contiguous_soft_mask, av1_wedge_params_lookup,
+    av1_dist_wtd_comp_weight_assign, av1_get_contiguous_soft_mask, av1_is_wedge_used,
+    av1_wedge_params_lookup,
 };
 use crate::av1::encoder::motion_search_facade::{
     av1_compound_single_motion_search, av1_interinter_compound_motion_search,
@@ -62,42 +68,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static size_group_lookup: [u8; 22] = [
-    0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2,
-];
-static num_pels_log2_lookup: [u8; 22] = [
-    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
-];
-static max_txsize_rect_lookup: [TX_SIZE; 22] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X8 as i32 as TX_SIZE,
-    TX_8X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X16 as i32 as TX_SIZE,
-    TX_16X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X32 as i32 as TX_SIZE,
-    TX_32X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X64 as i32 as TX_SIZE,
-    TX_64X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X16 as i32 as TX_SIZE,
-    TX_16X4 as i32 as TX_SIZE,
-    TX_8X32 as i32 as TX_SIZE,
-    TX_32X8 as i32 as TX_SIZE,
-    TX_16X64 as i32 as TX_SIZE,
-    TX_64X16 as i32 as TX_SIZE,
-];
 #[inline]
 extern "C-unwind" fn is_comp_ref_allowed(bsize: BLOCK_SIZE) -> i32 {
     return ((if (block_size_wide[bsize as usize] as i32) < block_size_high[bsize as usize] as i32 {
@@ -211,50 +181,6 @@ unsafe extern "C-unwind" fn get_buf_by_bd(xd: *const MACROBLOCKD, buf16: *mut u8
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
-}
-#[inline]
 unsafe extern "C-unwind" fn get_ref_frame_map_idx(
     cm: *const AV1_COMMON,
     ref_frame: MV_REFERENCE_FRAME,
@@ -284,47 +210,6 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     } else {
         MAX_MB_PLANE
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_relative_dist(oh: *const OrderHintInfo, a: i32, b: i32) -> i32 {
-    if (*oh).enable_order_hint == 0 {
-        return 0;
-    }
-    let bits: i32 = (*oh).order_hint_bits_minus_1 + 1;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            42 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(a >= 0 && a < 1 << bits) {
-        crate::platform::ferrisma_assert_fail(
-            b"a >= 0 && a < (1 << bits)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(b >= 0 && b < 1 << bits) {
-        crate::platform::ferrisma_assert_fail(
-            b"b >= 0 && b < (1 << bits)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            44 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    let mut diff: i32 = a - b;
-    let m: i32 = 1 << bits - 1;
-    diff = (diff & m - 1) - (diff & m);
-    return diff;
 }
 #[inline]
 unsafe extern "C-unwind" fn get_uni_comp_ref_idx(rf: *const MV_REFERENCE_FRAME) -> i8 {
@@ -671,10 +556,6 @@ unsafe extern "C-unwind" fn is_interinter_compound_used(
 #[inline]
 unsafe extern "C-unwind" fn get_wedge_types_lookup(sb_type: BLOCK_SIZE) -> i32 {
     return av1_wedge_params_lookup[sb_type as usize].wedge_types;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_wedge_used(sb_type: BLOCK_SIZE) -> i32 {
-    return (av1_wedge_params_lookup[sb_type as usize].wedge_types > 0) as i32;
 }
 unsafe extern "C-unwind" fn calculate_sse(
     xd: *mut MACROBLOCKD,

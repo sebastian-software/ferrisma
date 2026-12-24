@@ -22,69 +22,12 @@ use crate::av1::common::av1_inv_txfm2d::{
     av1_inv_txfm2d_add_8x32_c, av1_inv_txfm2d_add_8x4_c, av1_inv_txfm2d_add_8x8_c,
 };
 use crate::av1::common::av1_rtcd::{av1_highbd_inv_txfm_add, av1_inv_txfm_add};
+use crate::av1::common::blockd::{av1_ext_tx_set_lookup, av1_ext_tx_used, is_inter_block};
+use crate::av1::common::common_data::{
+    tx_size_2d, tx_size_high, tx_size_wide, txsize_sqr_map, txsize_sqr_up_map,
+};
 use crate::types::*;
 
-static tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
-static tx_size_high: [i32; 19] = [
-    4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_2d: [i32; 20] = [
-    16, 64, 256, 1024, 4096, 32, 32, 128, 128, 512, 512, 2048, 2048, 64, 64, 256, 256, 1024, 1024,
-    0,
-];
-static txsize_sqr_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static txsize_sqr_up_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-];
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
-}
 #[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
@@ -93,24 +36,6 @@ unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
         0
     };
 }
-static av1_ext_tx_used: [[i32; 16]; 6] = [
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-];
-static av1_ext_tx_set_lookup: [[TxSetType; 2]; 2] = [
-    [
-        EXT_TX_SET_DTT4_IDTX_1DDCT as i32 as TxSetType,
-        EXT_TX_SET_DTT4_IDTX as i32 as TxSetType,
-    ],
-    [
-        EXT_TX_SET_ALL16 as i32 as TxSetType,
-        EXT_TX_SET_DTT9_IDTX_1DDCT as i32 as TxSetType,
-    ],
-];
 #[inline]
 extern "C-unwind" fn av1_get_ext_tx_set_type(
     tx_size: TX_SIZE,

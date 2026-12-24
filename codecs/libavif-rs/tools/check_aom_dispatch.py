@@ -76,7 +76,12 @@ C_FLAG = re.compile(r'(?m)^#define (HAS_\w+) (.+)$')
 RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): (?:i32|c_int|core::ffi::c_int) = (0x[0-9a-f]+|\d+ << \d+);')
 # The hand-written Arm CPU detection has the flags of all extensions it knows.
 ARM_DETECTION = 'crates/aom/src/simd/aom_ports/aarch64_cpudetect.rs'
+SHARED_TYPES = 'crates/aom/src/libaom/types.rs'
+# The modules that define CPU flags; `check` compares their values with C.
+FLAG_MODULES = {SHARED_TYPES, ARM_DETECTION}
 FLAG = re.compile(r'\bHAS_\w+')
+# The safe fast paths have their own constants for the bits of AOM_SIMD_CAPS.
+NAMED_FLAG = re.compile(r'(?m)^const AOM_(HAS_\w+): u64 = (0x[0-9a-f]+|\d+ << \d+);')
 FLAG_IMPORT = re.compile(r'(?m)^use crate::types::\*;')
 PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
 
@@ -87,7 +92,7 @@ MACRO = re.compile(r'\b\w+!(?:\s*\w+)?\s*(?=[\[({])')
 BRACKET = re.compile(r'[\[\](){}]')
 FUNCTION = re.compile(r'(?P<public>\bpub\b[^;{}]*)?\bfn\s*$')
 FUNCTION_END = re.compile(r'(?:\[[^\]]*\]|[^;{\[])*([;{])')
-FLAG_VALUE = re.compile(r'(?:[&!={]|\|=)\s*$')
+FLAG_VALUE = re.compile(r'(?:[&!={]|\|=|\w\s*&\s*\(|\bHAS_\w+\s*\|)\s*$')
 MODULE_FILE = re.compile(r'\binclude\s*!\s*(?:[\[({]\s*r?#*"([^"]*)")?|#\s*\[[^\]]*\bpath\s*=\s*r?#*"([^"]*)"')
 
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
@@ -185,6 +190,15 @@ def flags_are_shared(source):
     """Whether a projected unit takes the CPU flags it uses from `types.rs` and defines none itself."""
     source = code(source)
     return not FLAG.search(source) or bool(FLAG_IMPORT.search(source)) and uses_flags_only(source)
+
+
+def named_flags_match(source, flags):
+    """Whether a module defines each `AOM_HAS_*` flag it names once, with the value of `HAS_*` in C."""
+    source = code(source)
+    definitions = NAMED_FLAG.findall(source)
+    values = cpu_flags(definitions)
+    return (len(values) == len(definitions) and values.keys() == set(re.findall(r'\bAOM_(HAS_\w+)', source))
+            and all(flags.get(name) == value for name, value in values.items()))
 
 
 def generated_header(name, platform):
@@ -398,9 +412,9 @@ def check():
             if DEFINITION.search(text):
                 types.update(scalar_types(clean(project(text, arch))))
         flags = cpu_flags(C_FLAG.findall((ROOT / FLAG_HEADERS[platform]).read_text()))
-        # Every flag that a unit uses, in a guard or in the CPU detection.
+        # Every flag that a unit uses, in a guard or in the CPU detection. Other modules may belong to one target.
         used = {flag for text in texts.values() if 'HAS_' in text for flag in FLAG.findall(code(text, arch))}
-        for module, names in ((f'{tree}/types.rs', used), *(((ARM_DETECTION, ()),) if arch == 'aarch64' else ())):
+        for module, names in ((SHARED_TYPES, used), *(((ARM_DETECTION, ()),) if arch == 'aarch64' else ())):
             actual = defined_flags(project((ROOT / module).read_text(), arch), names)
             if actual is None or any(flags.get(name) != value for name, value in actual.items()):
                 problems.append(f'{module} ({arch}): the CPU flags differ from {FLAG_HEADERS[platform]}')
@@ -429,9 +443,9 @@ def check():
             find = scalar_aliases if module.startswith('crates/aom/src/simd/') else scalar_uses
             used = sorted(find(sources[module]) & dispatched)
             problems += [f'{module} ({arch}): uses {function}_c directly instead of the dispatched {function}' for function in used]
-        # Also in units without a guarded assignment: the CPU detection sets the flags.
-        problems += [f'{rust} ({arch}): the CPU flags do not all come from types.rs' for rust, text in texts.items()
-                     if 'HAS_' in text and not flags_are_shared(project(text, arch))]
+        # Also in modules without a C unit or a guarded assignment: the CPU detection sets the flags.
+        problems += [f'{module} ({arch}): the CPU flags do not all come from types.rs' for module, text in modules.items()
+                     if module not in FLAG_MODULES and 'HAS_' in text and not flags_are_shared(project(text, arch))]
         for unit in units:
             rust = unit['rust']
             if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
@@ -442,6 +456,10 @@ def check():
             for function in bypassed(sources[rust], (ROOT / unit['source']).read_text(), dispatched):
                 problems.append(f'{rust} ({arch}): uses {function}_c directly instead of the dispatched {function}')
         counts[arch] = (len(dispatched), assignments)
+    # The names of the flags differ between the targets, so one table holds both.
+    flags = cpu_flags([flag for header in FLAG_HEADERS.values() for flag in C_FLAG.findall((ROOT / header).read_text())])
+    problems += [f'{module}: the AOM_HAS_ flags differ from the C headers' for module, text in modules.items()
+                 if 'AOM_HAS_' in text and not named_flags_match(text, flags)]
     if problems:
         raise SystemExit('\n'.join(problems))
     return counts

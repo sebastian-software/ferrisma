@@ -12,6 +12,8 @@
 // Ported from upstream/aom/av1/common/txb_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::types::*;
+
 static av1_nz_map_ctx_offset_4x4: [i8; 16] = [0, 1, 6, 6, 1, 6, 6, 21, 6, 6, 21, 21, 6, 21, 21, 21];
 static av1_nz_map_ctx_offset_8x8: [i8; 64] = [
     0, 1, 6, 6, 21, 21, 21, 21, 1, 6, 6, 21, 21, 21, 21, 21, 6, 6, 21, 21, 21, 21, 21, 21, 6, 21,
@@ -291,3 +293,84 @@ pub static av1_eob_group_start: [i16; 12] = [0, 1, 2, 3, 5, 9, 17, 33, 65, 129, 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_eob_offset_bits")]
 pub static av1_eob_offset_bits: [i16; 12] = [0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+pub(crate) static clip_max3: [u8; 256] = [
+    0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+];
+
+pub(crate) static kTxbCtxDcSignContexts: [i8; 65] = [
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2,
+];
+
+pub(crate) static kTxbCtxSigns: [i8; 3] = [0, -1, 1];
+
+pub(crate) static kTxbCtxSkipContexts: [[u8; 5]; 5] = [
+    [1, 2, 2, 2, 3],
+    [2, 4, 4, 4, 5],
+    [2, 4, 4, 4, 5],
+    [2, 4, 4, 4, 5],
+    [3, 5, 5, 5, 6],
+];
+
+pub(crate) static nz_map_ctx_offset_1d: [i32; 32] = [
+    NZ_MAP_CTX_0,
+    NZ_MAP_CTX_5,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+    NZ_MAP_CTX_10,
+];
+
+pub(crate) static tx_type_to_class: [TX_CLASS; 16] = [
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_2D as i32 as TX_CLASS,
+    TX_CLASS_VERT as i32 as TX_CLASS,
+    TX_CLASS_HORIZ as i32 as TX_CLASS,
+    TX_CLASS_VERT as i32 as TX_CLASS,
+    TX_CLASS_HORIZ as i32 as TX_CLASS,
+    TX_CLASS_VERT as i32 as TX_CLASS,
+    TX_CLASS_HORIZ as i32 as TX_CLASS,
+];

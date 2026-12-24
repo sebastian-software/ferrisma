@@ -18,14 +18,21 @@ use crate::aom_dsp::avg::{
     aom_highbd_minmax_8x8_c, aom_minmax_8x8_c,
 };
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::blockd::get_plane_block_size;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high, mi_size_wide, subsize_lookup,
+};
+use crate::av1::common::mv::{kZeroFullMv, kZeroMv};
 use crate::av1::common::quant_common::{av1_ac_quant_QTX, av1_get_qindex};
-use crate::av1::common::reconinter::av1_setup_pre_planes;
+use crate::av1::common::reconinter::{av1_setup_pre_planes, setup_pred_plane};
 use crate::av1::common::scale::av1_setup_scale_factors_for_frame;
 use crate::av1::encoder::av1_noise_estimate::av1_noise_estimate_extract_level;
 use crate::av1::encoder::encodeframe::av1_get_perpixel_variance_facade;
 use crate::av1::encoder::encodeframe_utils::av1_set_fixed_partitioning;
-use crate::av1::encoder::mcomp::av1_int_pro_motion_estimation;
+use crate::av1::encoder::encoder::{get_ref_frame_yv12_buf, set_ref_ptrs};
+use crate::av1::encoder::mcomp::{
+    av1_int_pro_motion_estimation, av1_set_subpel_mv_search_range, get_buf_from_fullmv,
+};
 use crate::av1::encoder::rd::av1_get_scaled_ref_frame;
 use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor;
 use crate::av1::encoder::types::*;
@@ -52,108 +59,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static subsize_lookup: [[BLOCK_SIZE; 6]; 10] = [
-    [
-        BLOCK_4X4,
-        BLOCK_8X8,
-        BLOCK_16X16,
-        BLOCK_32X32,
-        BLOCK_64X64,
-        BLOCK_128X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_8X4,
-        BLOCK_16X8,
-        BLOCK_32X16,
-        BLOCK_64X32,
-        BLOCK_128X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_4X8,
-        BLOCK_8X16,
-        BLOCK_16X32,
-        BLOCK_32X64,
-        BLOCK_64X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_4X4,
-        BLOCK_8X8,
-        BLOCK_16X16,
-        BLOCK_32X32,
-        BLOCK_64X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_16X8,
-        BLOCK_32X16,
-        BLOCK_64X32,
-        BLOCK_128X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_16X8,
-        BLOCK_32X16,
-        BLOCK_64X32,
-        BLOCK_128X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_8X16,
-        BLOCK_16X32,
-        BLOCK_32X64,
-        BLOCK_64X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_8X16,
-        BLOCK_16X32,
-        BLOCK_32X64,
-        BLOCK_64X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_16X4,
-        BLOCK_32X8,
-        BLOCK_64X16,
-        BLOCK_INVALID,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_4X16,
-        BLOCK_8X32,
-        BLOCK_16X64,
-        BLOCK_INVALID,
-    ],
-];
-static kZeroMv: MV = {
-    let init = mv { row: 0, col: 0 };
-    init
-};
-static kZeroFullMv: FULLPEL_MV = {
-    let init = fullpel_mv { row: 0, col: 0 };
-    init
-};
 #[inline]
 unsafe extern "C-unwind" fn get_fullmv_from_mv(subpel_mv: *const MV) -> FULLPEL_MV {
     let full_mv: FULLPEL_MV = {
@@ -187,60 +92,6 @@ extern "C-unwind" fn av1_broadcast_interp_filter(filter: InterpFilter) -> int_in
     filters.as_filters.x_filter = filter as u16;
     filters.as_filters.y_filter = filter as u16;
     return filters;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_scaled_x(val: i32, sf: *const scale_factors) -> i32 {
-    let off: i32 = ((*sf).x_scale_fp - (1 << REF_SCALE_SHIFT)) * (1 << SUBPEL_BITS - 1);
-    let tval: i64 = val as i64 * (*sf).x_scale_fp as i64 + off as i64;
-    return (if tval < 0 as i64 {
-        -(-tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4))
-    } else {
-        tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4)
-    }) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_scaled_y(val: i32, sf: *const scale_factors) -> i32 {
-    let off: i32 = ((*sf).y_scale_fp - (1 << REF_SCALE_SHIFT)) * (1 << SUBPEL_BITS - 1);
-    let tval: i64 = val as i64 * (*sf).y_scale_fp as i64 + off as i64;
-    return (if tval < 0 as i64 {
-        -(-tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4))
-    } else {
-        tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4)
-    }) as i32;
-}
-#[inline]
-extern "C-unwind" fn av1_unscaled_value(val: i32, sf: *const scale_factors) -> i32 {
-    return val * (1 << SCALE_EXTRA_BITS);
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_valid_scale(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            65 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_is_valid_scale\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*sf).x_scale_fp != REF_INVALID_SCALE && (*sf).y_scale_fp != REF_INVALID_SCALE) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            71 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_is_scaled\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return (av1_is_valid_scale(sf) != 0
-        && ((*sf).x_scale_fp != REF_NO_SCALE || (*sf).y_scale_fp != REF_NO_SCALE))
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
@@ -279,50 +130,6 @@ extern "C-unwind" fn get_partition_subsize(
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
-}
-#[inline]
 unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
     return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
         || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
@@ -336,18 +143,6 @@ unsafe extern "C-unwind" fn get_ref_frame_map_idx(
         (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
     } else {
         INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
     };
 }
 #[inline]
@@ -404,157 +199,8 @@ unsafe extern "C-unwind" fn get_alloc_mi_idx(
     return mi_alloc_row * (*mi_params).mi_alloc_stride + mi_alloc_col;
 }
 #[inline]
-unsafe extern "C-unwind" fn scaled_buffer_offset(
-    x_offset: i32,
-    y_offset: i32,
-    stride: i32,
-    sf: *const scale_factors,
-) -> i64 {
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    if sf.is_null() {
-        x = x_offset;
-        y = y_offset;
-    } else if av1_is_scaled(sf) != 0 {
-        x = av1_scaled_x(x_offset, sf) >> SCALE_EXTRA_BITS;
-        y = av1_scaled_y(y_offset, sf) >> SCALE_EXTRA_BITS;
-    } else {
-        x = av1_unscaled_value(x_offset, sf) >> SCALE_EXTRA_BITS;
-        y = av1_unscaled_value(y_offset, sf) >> SCALE_EXTRA_BITS;
-    }
-    return y as i64 * stride as i64 + x as i64;
-}
-#[inline]
-unsafe extern "C-unwind" fn setup_pred_plane(
-    dst: *mut buf_2d,
-    bsize: BLOCK_SIZE,
-    src: *mut u8,
-    width: i32,
-    height: i32,
-    stride: i32,
-    mut mi_row: i32,
-    mut mi_col: i32,
-    scale: *const scale_factors,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) {
-    if subsampling_y != 0 && mi_row & 0x1 != 0 && mi_size_high[bsize as usize] as i32 == 1 {
-        mi_row -= 1;
-    }
-    if subsampling_x != 0 && mi_col & 0x1 != 0 && mi_size_wide[bsize as usize] as i32 == 1 {
-        mi_col -= 1;
-    }
-    let x: i32 = MI_SIZE * mi_col >> subsampling_x;
-    let y: i32 = MI_SIZE * mi_row >> subsampling_y;
-    (*dst).buf = src.offset(scaled_buffer_offset(x, y, stride, scale) as isize);
-    (*dst).buf0 = src;
-    (*dst).width = width;
-    (*dst).height = height;
-    (*dst).stride = stride;
-}
-#[inline]
 extern "C-unwind" fn cyclic_refresh_segment_id_boosted(segment_id: i32) -> i32 {
     return (segment_id == CR_SEGMENT_ID_BOOST1 || segment_id == CR_SEGMENT_ID_BOOST2) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_set_subpel_mv_search_range(
-    subpel_limits: *mut SubpelMvLimits,
-    mv_limits: *const FullMvLimits,
-    ref_mv: *const MV,
-) {
-    let max_mv: i32 = ((1 << 11 - 1) - 1) * 8;
-    let minc: i32 = if (*mv_limits).col_min * 8 > (*ref_mv).col as i32 - max_mv {
-        (*mv_limits).col_min * 8
-    } else {
-        (*ref_mv).col as i32 - max_mv
-    };
-    let mut maxc: i32 = if ((*mv_limits).col_max * 8) < (*ref_mv).col as i32 + max_mv {
-        (*mv_limits).col_max * 8
-    } else {
-        (*ref_mv).col as i32 + max_mv
-    };
-    let minr: i32 = if (*mv_limits).row_min * 8 > (*ref_mv).row as i32 - max_mv {
-        (*mv_limits).row_min * 8
-    } else {
-        (*ref_mv).row as i32 - max_mv
-    };
-    let mut maxr: i32 = if ((*mv_limits).row_max * 8) < (*ref_mv).row as i32 + max_mv {
-        (*mv_limits).row_max * 8
-    } else {
-        (*ref_mv).row as i32 + max_mv
-    };
-    maxc = if minc > maxc { minc } else { maxc };
-    maxr = if minr > maxr { minr } else { maxr };
-    (*subpel_limits).col_min = if -(1 << 14) + 1 > minc {
-        -(1 << 14) + 1
-    } else {
-        minc
-    };
-    (*subpel_limits).col_max = if ((1 << 14) - 1) < maxc {
-        (1 << 14) - 1
-    } else {
-        maxc
-    };
-    (*subpel_limits).row_min = if -(1 << 14) + 1 > minr {
-        -(1 << 14) + 1
-    } else {
-        minr
-    };
-    (*subpel_limits).row_max = if ((1 << 14) - 1) < maxr {
-        (1 << 14) - 1
-    } else {
-        maxr
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_offset_from_fullmv(mv: *const FULLPEL_MV, stride: i32) -> i32 {
-    return (*mv).row as i32 * stride + (*mv).col as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_buf_from_fullmv(
-    buf: *const buf_2d,
-    mv: *const FULLPEL_MV,
-) -> *const u8 {
-    return &raw mut *((*buf).buf).offset((get_offset_from_fullmv
-        as unsafe extern "C-unwind" fn(*const FULLPEL_MV, i32) -> i32)(
-        mv, (*buf).stride
-    ) as isize) as *mut u8;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_yv12_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *const YV12_BUFFER_CONFIG {
-    let buf: *const RefCntBuffer = get_ref_frame_buf(cm, ref_frame);
-    return if !buf.is_null() {
-        &(*buf).buf
-    } else {
-        0 as *const YV12_BUFFER_CONFIG
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn set_ref_ptrs(
-    cm: *const AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    ref0: MV_REFERENCE_FRAME,
-    ref1: MV_REFERENCE_FRAME,
-) {
-    (*xd).block_ref_scale_factors[0] = get_ref_scale_factors_const(
-        cm,
-        (if ref0 as i32 >= LAST_FRAME as i32 {
-            ref0 as i32
-        } else {
-            1
-        }) as MV_REFERENCE_FRAME,
-    );
-    (*xd).block_ref_scale_factors[1] = get_ref_scale_factors_const(
-        cm,
-        (if ref1 as i32 >= LAST_FRAME as i32 {
-            ref1 as i32
-        } else {
-            1
-        }) as MV_REFERENCE_FRAME,
-    );
 }
 #[inline]
 unsafe extern "C-unwind" fn tree_to_node(

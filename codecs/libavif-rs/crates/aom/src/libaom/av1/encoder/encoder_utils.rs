@@ -18,6 +18,7 @@ use crate::aom_dsp::psnr::aom_calc_highbd_psnr;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
 use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
 use crate::aom_scale::generic::yv12extend::aom_yv12_realloc_with_new_border_c;
+use crate::av1::common::common_data::{mi_size_high, mi_size_wide, mi_size_wide_log2};
 use crate::av1::common::entropymode::av1_setup_past_independence;
 use crate::av1::common::resize::{
     av1_realloc_and_scale_if_required, av1_resize_and_extend_frame_c,
@@ -30,6 +31,11 @@ use crate::av1::encoder::av1_quantize::{
     av1_init_quantizer, av1_quantizer_to_qindex, av1_set_quantizer,
 };
 use crate::av1::encoder::encodeframe::{av1_encode_frame, av1_get_perpixel_variance_facade};
+use crate::av1::encoder::encoder::{
+    alloc_frame_mvs, av1_ref_frame_flag_list, encode_show_existing_frame, get_ref_frame_yv12_buf,
+    has_no_stats_stage, is_lossless_requested, is_one_pass_rt_params, is_stat_consumption_stage,
+    is_stat_consumption_stage_twopass,
+};
 use crate::av1::encoder::hash_motion::{
     av1_hash_is_horizontal_perfect, av1_hash_is_vertical_perfect,
 };
@@ -62,15 +68,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
 #[inline]
 unsafe extern "C-unwind" fn segfeatures_copy(dst: *mut segmentation, src: *const segmentation) {
     let mut i: i32 = 0;
@@ -224,134 +221,6 @@ unsafe extern "C-unwind" fn get_primary_ref_frame_buf(cm: *const AV1_COMMON) -> 
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn ensure_mv_buffer(buf: *mut RefCntBuffer, cm: *mut AV1_COMMON) {
-    let buf_rows: i32 = (*buf).mi_rows;
-    let buf_cols: i32 = (*buf).mi_cols;
-    let mi_params: *const CommonModeInfoParams = &raw mut (*cm).mi_params;
-    if ((*buf).mvs).is_null()
-        || buf_rows != (*mi_params).mi_rows
-        || buf_cols != (*mi_params).mi_cols
-    {
-        aom_free((*buf).mvs as *mut core::ffi::c_void);
-        (*buf).mi_rows = (*mi_params).mi_rows;
-        (*buf).mi_cols = (*mi_params).mi_cols;
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1250 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"ensure_mv_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        (*buf).mvs = aom_calloc(
-            (((*mi_params).mi_rows + 1 >> 1) * ((*mi_params).mi_cols + 1 >> 1)) as usize,
-            ::core::mem::size_of::<MV_REF>() as usize,
-        ) as *mut MV_REF;
-        if ((*buf).mvs).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate buf->mvs at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1250,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate buf->mvs\0" as *const u8 as *const core::ffi::c_char,
-                );
-            }
-        }
-        aom_free((*buf).seg_map as *mut core::ffi::c_void);
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1255 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"ensure_mv_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        (*buf).seg_map = aom_calloc(
-            ((*mi_params).mi_rows * (*mi_params).mi_cols) as usize,
-            ::core::mem::size_of::<u8>() as usize,
-        ) as *mut u8;
-        if ((*buf).seg_map).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate buf->seg_map at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1255,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate buf->seg_map\0" as *const u8 as *const core::ffi::c_char,
-                );
-            }
-        }
-    }
-    let mem_size: i32 = ((*mi_params).mi_rows + MAX_MIB_SIZE >> 1) * ((*mi_params).mi_stride >> 1);
-    if ((*cm).tpl_mvs).is_null() || (*cm).tpl_mvs_mem_size < mem_size {
-        aom_free((*cm).tpl_mvs as *mut core::ffi::c_void);
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1264 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"ensure_mv_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        (*cm).tpl_mvs = aom_calloc(
-            mem_size as usize,
-            ::core::mem::size_of::<TPL_MV_REF>() as usize,
-        ) as *mut TPL_MV_REF;
-        if ((*cm).tpl_mvs).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate cm->tpl_mvs at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1264,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate cm->tpl_mvs\0" as *const u8 as *const core::ffi::c_char,
-                );
-            }
-        }
-        (*cm).tpl_mvs_mem_size = mem_size;
-    }
-}
-#[inline]
 unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     return if (*(*cm).seq_params).monochrome as i32 != 0 {
         1
@@ -389,93 +258,6 @@ unsafe extern "C-unwind" fn free_token_info(token_info: *mut TokenInfo) {
     (*token_info).tplist[0][0] = 0 as *mut TokenList;
     (*token_info).tokens_allocated = 0 as u32;
 }
-#[inline]
-unsafe extern "C-unwind" fn is_lossless_requested(rc_cfg: *const RateControlCfg) -> i32 {
-    return ((*rc_cfg).best_allowed_q == 0 && (*rc_cfg).worst_allowed_q == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_yv12_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *const YV12_BUFFER_CONFIG {
-    let buf: *const RefCntBuffer = get_ref_frame_buf(cm, ref_frame);
-    return if !buf.is_null() {
-        &(*buf).buf
-    } else {
-        0 as *const YV12_BUFFER_CONFIG
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn alloc_frame_mvs(cm: *mut AV1_COMMON, buf: *mut RefCntBuffer) {
-    if cfg!(debug_assertions) as i32 != 0 && buf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"buf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4088 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"alloc_frame_mvs\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    ensure_mv_buffer(buf, cm);
-    (*buf).width = (*cm).width;
-    (*buf).height = (*cm).height;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage(cpi: *const AV1_COMP) -> i32 {
-    return (is_stat_consumption_stage_twopass(cpi) != 0
-        || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-            && (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32
-            && (*(*cpi).ppi).lap_enabled != 0
-            && (*cpi).oxcf.mode as i32 != REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_no_stats_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).lap_enabled != 0
-            || (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->ppi->lap_enabled, cpi->compressor_stage == ENCODE_STAGE)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4176 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"has_no_stats_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && ((*(*cpi).ppi).lap_enabled == 0 || (*cpi).oxcf.mode as i32 == REALTIME as i32))
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_params(cpi: *const AV1_COMP) -> i32 {
-    return (has_no_stats_stage(cpi) != 0
-        && (*cpi).oxcf.gf_cfg.lag_in_frames == 0
-        && ((*cpi).oxcf.mode as i32 == REALTIME as i32 || (*cpi).svc.number_spatial_layers > 1))
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn encode_show_existing_frame(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).show_existing_frame != 0
-        && (!(*cm).features.error_resilient_mode
-            || (*cm).current_frame.frame_type as i32 == KEY_FRAME as i32)) as i32;
-}
-static av1_ref_frame_flag_list: [u8; 8] = [
-    0,
-    AOM_LAST_FLAG as i32 as u8,
-    AOM_LAST2_FLAG as i32 as u8,
-    AOM_LAST3_FLAG as i32 as u8,
-    AOM_GOLD_FLAG as i32 as u8,
-    AOM_BWD_FLAG as i32 as u8,
-    AOM_ALT2_FLAG as i32 as u8,
-    AOM_ALT_FLAG as i32 as u8,
-];
 #[inline]
 unsafe extern "C-unwind" fn is_frame_tpl_eligible(gf_group: *const GF_GROUP, index: u8) -> i32 {
     let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[index as usize];
@@ -517,7 +299,7 @@ unsafe extern "C-unwind" fn combine_prior_with_tpl_boost(
     return boost;
 }
 #[inline]
-unsafe extern "C-unwind" fn release_scaled_references(cpi: *mut AV1_COMP) {
+pub(crate) unsafe extern "C-unwind" fn release_scaled_references(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let refresh_golden: bool = if (*cpi).refresh_frame.golden_frame as i32 != 0 {
         1

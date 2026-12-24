@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::flow_estimation::flow_estimation::kIdentityParams;
+use crate::aom_dsp::mathutils::TINY_NEAR_ZERO;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::platform::libm::{fabs, qsort, rint};
 use crate::types::*;
@@ -37,7 +38,6 @@ pub struct RANSAC_MOTION {
 }
 pub type FindTransformationFunc =
     Option<unsafe extern "C-unwind" fn(*const Correspondence, *const i32, i32, *mut f64) -> bool>;
-static TINY_NEAR_ZERO: f64 = 1.0E-16f64;
 #[inline]
 unsafe extern "C-unwind" fn linsolve(
     n: i32,

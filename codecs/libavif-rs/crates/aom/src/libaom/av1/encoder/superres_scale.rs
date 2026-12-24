@@ -20,7 +20,9 @@ use crate::av1::common::resize::{
     av1_resize_and_extend_frame_nonnormative, av1_superres_upscale,
 };
 use crate::av1::common::tile_common::av1_is_min_tile_width_satisfied;
-use crate::av1::encoder::encoder::av1_set_frame_size;
+use crate::av1::encoder::encoder::{
+    av1_set_frame_size, has_no_stats_stage, is_lossless_requested, is_stat_generation_stage,
+};
 use crate::av1::encoder::ratectrl::{
     av1_convert_qindex_to_q, av1_rc_pick_q_and_bounds, av1_set_target_rate,
 };
@@ -40,54 +42,6 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     } else {
         MAX_MB_PLANE
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_lossless_requested(rc_cfg: *const RateControlCfg) -> i32 {
-    return ((*rc_cfg).best_allowed_q == 0 && (*rc_cfg).worst_allowed_q == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).compressor_stage as i32 == LAP_STAGE as i32)
-            || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-                && (*(*cpi).ppi).lap_enabled != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->compressor_stage == LAP_STAGE, cpi->oxcf.pass == AOM_RC_ONE_PASS && cpi->ppi->lap_enabled)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8
-                as *const core::ffi::c_char,
-            4142 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"is_stat_generation_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
-        || (*cpi).compressor_stage as i32 == LAP_STAGE as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_no_stats_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).lap_enabled != 0
-            || (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->ppi->lap_enabled, cpi->compressor_stage == ENCODE_STAGE)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4176 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"has_no_stats_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && ((*(*cpi).ppi).lap_enabled == 0 || (*cpi).oxcf.mode as i32 == REALTIME as i32))
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_resize_scaled(cm: *const AV1_COMMON) -> i32 {

@@ -17,11 +17,14 @@ use crate::aom_dsp::aom_dsp_rtcd::{
     aom_mse_16xh_16bit, aom_mse_wxh_16bit, aom_mse_wxh_16bit_highbd, aom_sse,
 };
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::av1::common::blockd::get_plane_block_size;
 use crate::av1::common::cdef::{
     av1_cdef_compute_sb_list, av1_cdef_copy_sb8_16_highbd, av1_cdef_copy_sb8_16_lowbd,
 };
 use crate::av1::common::cdef_block::av1_cdef_filter_fb;
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
+};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
 use crate::av1::common::reconinter::av1_setup_dst_planes;
 use crate::av1::encoder::ethread::av1_cdef_mse_calc_frame_mt;
@@ -40,18 +43,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
 #[inline]
 unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
@@ -64,50 +55,6 @@ unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     } else {
     };
     return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
 }
 #[inline]
 unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
@@ -150,7 +97,7 @@ static nb_cdef_strengths: [i32; 7] = [
     TOTAL_STRENGTHS,
 ];
 #[inline]
-unsafe extern "C-unwind" fn sb_all_skip(
+pub(crate) unsafe extern "C-unwind" fn sb_all_skip(
     mi_params: *const CommonModeInfoParams,
     mi_row: i32,
     mi_col: i32,
@@ -184,7 +131,7 @@ unsafe extern "C-unwind" fn sb_all_skip(
     return 1;
 }
 #[inline]
-unsafe extern "C-unwind" fn cdef_sb_skip(
+pub(crate) unsafe extern "C-unwind" fn cdef_sb_skip(
     mi_params: *const CommonModeInfoParams,
     fbr: i32,
     fbc: i32,

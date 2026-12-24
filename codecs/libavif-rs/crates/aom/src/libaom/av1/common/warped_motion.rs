@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/warped_motion.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::common_data::{block_size_high, block_size_wide};
 use crate::platform::libm::llabs;
 use crate::types::*;
 use libc::abs;
@@ -73,12 +74,6 @@ unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     };
     return 31 ^ n.leading_zeros() as i32;
 }
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warped_filter")]
 pub static av1_warped_filter: [[WarpedFilterCoeff; 8]; 193] = [

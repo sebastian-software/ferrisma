@@ -15,7 +15,7 @@
 use crate::types::*;
 
 #[inline]
-unsafe extern "C-unwind" fn av1_scaled_x(val: i32, sf: *const scale_factors) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn av1_scaled_x(val: i32, sf: *const scale_factors) -> i32 {
     let off: i32 = ((*sf).x_scale_fp - (1 << REF_SCALE_SHIFT)) * (1 << SUBPEL_BITS - 1);
     let tval: i64 = val as i64 * (*sf).x_scale_fp as i64 + off as i64;
     return (if tval < 0 as i64 {
@@ -25,7 +25,7 @@ unsafe extern "C-unwind" fn av1_scaled_x(val: i32, sf: *const scale_factors) -> 
     }) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_scaled_y(val: i32, sf: *const scale_factors) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn av1_scaled_y(val: i32, sf: *const scale_factors) -> i32 {
     let off: i32 = ((*sf).y_scale_fp - (1 << REF_SCALE_SHIFT)) * (1 << SUBPEL_BITS - 1);
     let tval: i64 = val as i64 * (*sf).y_scale_fp as i64 + off as i64;
     return (if tval < 0 as i64 {

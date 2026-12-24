@@ -12,35 +12,24 @@
 // Ported from upstream/aom/av1/common/blockd.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::common_data::{
+    av1_ss_size_lookup, block_size_high, block_size_wide, mi_size_high, mi_size_wide,
+    tx_size_high_unit, tx_size_wide_unit,
+};
 use crate::types::*;
 use libc::memset;
 
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_wide_unit: [i32; 19] = [1, 2, 4, 8, 16, 1, 2, 2, 4, 4, 8, 8, 16, 1, 4, 2, 8, 4, 16];
-static tx_size_high_unit: [i32; 19] = [1, 2, 4, 8, 16, 2, 1, 4, 2, 8, 4, 16, 8, 4, 1, 8, 2, 16, 4];
 #[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
     return (*mbmi).use_intrabc() as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
     return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
         as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
+pub(crate) unsafe extern "C-unwind" fn get_plane_block_size(
     bsize: BLOCK_SIZE,
     subsampling_x: i32,
     subsampling_y: i32,
@@ -376,3 +365,37 @@ pub unsafe extern "C-unwind" fn av1_setup_block_planes(
         i += 1;
     }
 }
+
+pub(crate) static av1_ext_tx_set_lookup: [[TxSetType; 2]; 2] = [
+    [
+        EXT_TX_SET_DTT4_IDTX_1DDCT as i32 as TxSetType,
+        EXT_TX_SET_DTT4_IDTX as i32 as TxSetType,
+    ],
+    [
+        EXT_TX_SET_ALL16 as i32 as TxSetType,
+        EXT_TX_SET_DTT9_IDTX_1DDCT as i32 as TxSetType,
+    ],
+];
+
+pub(crate) static av1_ext_tx_used: [[i32; 16]; 6] = [
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+];
+
+pub(crate) static av1_num_ext_tx_set: [i32; 6] = [1, 2, 5, 7, 12, 16];
+
+pub(crate) static ext_tx_set_index: [[i32; 6]; 2] = [[0, -1, 2, 1, -1, -1], [0, 3, -1, -1, 2, 1]];
+
+pub(crate) static fimode_to_intradir: [PREDICTION_MODE; 5] = [
+    DC_PRED as i32 as PREDICTION_MODE,
+    V_PRED as i32 as PREDICTION_MODE,
+    H_PRED as i32 as PREDICTION_MODE,
+    D157_PRED as i32 as PREDICTION_MODE,
+    DC_PRED as i32 as PREDICTION_MODE,
+];
+
+pub(crate) static max_neighbor_obmc: [i32; 6] = [0, 1, 2, 3, 4, 4];

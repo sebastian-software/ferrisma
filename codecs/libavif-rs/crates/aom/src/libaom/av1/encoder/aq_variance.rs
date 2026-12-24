@@ -12,10 +12,14 @@
 // Ported from upstream/aom/av1/encoder/aq_variance.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high, mi_size_wide, num_pels_log2_lookup,
+};
 use crate::av1::common::seg_common::{
     av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata,
 };
 use crate::av1::encoder::dwt::av1_haar_ac_sad_mxn_uint8_input;
+use crate::av1::encoder::encoder::is_stat_consumption_stage_twopass;
 use crate::av1::encoder::ratectrl::av1_compute_qdelta_by_rate;
 use crate::av1::encoder::segmentation::{av1_disable_segmentation, av1_enable_segmentation};
 use crate::av1::encoder::types::*;
@@ -33,21 +37,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static num_pels_log2_lookup: [u8; 22] = [
-    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
-];
 #[inline]
 unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
     return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
@@ -60,10 +49,6 @@ unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
 unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
     return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
         || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
 }
 static rate_ratio: [f64; 8] = [
     2.2f64, 1.7f64, 1.3f64, 1.0f64, 0.9f64, 0.8f64, 0.7f64, 0.6f64,

@@ -5,7 +5,8 @@ The shared records of `types.rs` are probed in every C unit that defines them,
 those of `av1/encoder/types.rs` and `av1/decoder/types.rs` in the units of the
 encoder and of the decoder, and at least one unit must define each. Records that
 only one unit uses are probed in that unit. A record whose fields cannot be
-matched with C fails the check.
+matched with C fails the check, and so does one that no C unit is compared with:
+in a module without a C unit, or without plain `pub` visibility.
 """
 import argparse
 from collections import Counter
@@ -32,6 +33,7 @@ from abi_probe import (
 )
 import aom_manifest
 from aom_platform_projection import ARCHES, project
+from check_aom_dispatch import clean
 
 ROOT = Path(__file__).resolve().parents[1]
 # The shared modules and the source paths of the C units whose headers they follow.
@@ -42,6 +44,13 @@ SHARED = {
 }
 # Records that have another name than in C.
 C_NAMES = {'VectorIterator': 'Iterator'}
+# `union` is a name elsewhere, so what follows decides.
+RECORD = re.compile(r'\b(?:struct\s+(\w+)|union\s+(\w+)\s*[<{])')
+# The body of one record, not one that goes on into the next item.
+WHOLE_BODY = re.compile(r'[^{}]*(?:\{[^{}]*\}[^{}]*)*')
+# Records without a C layout to compare: the thread handle of the Rust platform
+# layer, and the codec state that `aom_codec.h` only declares.
+NOT_IN_C = {'aom::aom_util::aom_thread::ferrisma_pthread', 'aom::types::aom_codec_alg_priv'}
 
 
 def module_path(relative):
@@ -74,6 +83,25 @@ def built_source(source, build):
 
 def parse_records(text):
     return parse_rust_records(text, ignore_field_prefixes=('__aom_align_',))
+
+
+def unprobed_records(sources, probed_modules):
+    """The records that are compared with no C unit, whatever their visibility.
+
+    They are in a module without a C unit, such as one for the tables of a
+    header, or written in a form that `parse_records` does not read.
+    """
+    unprobed = []
+    for relative, text in sources.items():
+        module = module_path(relative)
+        text = clean(text, literals=True)
+        declared = Counter(match[1] or match[2] for match in RECORD.finditer(text))
+        if module in probed_modules:
+            # A record in one line reads as one that goes on to the end of the next item.
+            declared -= Counter(record.name for record in parse_records(text)
+                                if WHOLE_BODY.fullmatch(record.body))
+        unprobed.extend(f'{module}::{name}' for name in declared)
+    return sorted(set(unprobed) - NOT_IN_C)
 
 
 def without_repeats(items, seen, key=lambda item: item):
@@ -153,6 +181,13 @@ def main():
     units = aom_manifest.view(platform, profile)['units']
     work = ROOT / f'build/aom-abi-{profile}'
     work.mkdir(exist_ok=True)
+    tree = ROOT / aom_manifest.TREE
+    unprobed = unprobed_records(
+        {path.relative_to(tree): translated_source(path, platform, args.release) for path in tree.rglob('*.rs')},
+        {module_path(path) for path in SHARED}
+        | {module_path(Path(unit['rust']).relative_to(aom_manifest.TREE)) for unit in units})
+    if unprobed:
+        raise SystemExit(f"No C unit is compared with these records: {', '.join(unprobed)}")
     shared = {path: parse_records(translated_source(ROOT / aom_manifest.TREE / f'{path}.rs', platform, args.release))
               for path in SHARED}
     pairs = pair_units([((Path(entry['directory']) / entry['file']).resolve(), entry) for entry in entries],

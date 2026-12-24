@@ -35,6 +35,7 @@ use crate::av1::decoder::decodeframe::av1_read_profile;
 use crate::av1::decoder::decoder::{
     av1_copy_new_frame_dec, av1_copy_reference_dec, av1_decoder_create, av1_decoder_remove,
     av1_get_frame_to_show, av1_get_raw_frame, av1_receive_compressed_data, av1_set_reference_dec,
+    decrease_ref_count,
 };
 use crate::av1::decoder::grain_synthesis::av1_add_film_grain;
 use crate::av1::decoder::obu::aom_get_num_layers_from_operating_point_idc;
@@ -118,33 +119,6 @@ unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
     } else {
         MAX_MB_PLANE
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn decrease_ref_count(buf: *mut RefCntBuffer, pool: *mut BufferPool) {
-    if !buf.is_null() {
-        (*buf).ref_count -= 1;
-        if cfg!(debug_assertions) as i32 != 0 && !((*buf).ref_count >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"buf->ref_count >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/decoder/decoder.h\0" as *const u8 as *const core::ffi::c_char,
-                473 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"decrease_ref_count\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if (*buf).ref_count == 0 && !((*buf).raw_frame_buffer.data).is_null() {
-            ((*pool).release_fb_cb).expect("non-null function pointer")(
-                (*pool).cb_priv,
-                &raw mut (*buf).raw_frame_buffer,
-            );
-            (*buf).raw_frame_buffer.data = 0 as *mut u8;
-            (*buf).raw_frame_buffer.size = 0 as usize;
-            (*buf).raw_frame_buffer.priv_0 = core::ptr::null_mut::<core::ffi::c_void>();
-        }
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn yuvconfig2image(

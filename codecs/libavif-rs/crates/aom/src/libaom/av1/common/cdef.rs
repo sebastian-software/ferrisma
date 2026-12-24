@@ -14,16 +14,11 @@
 
 use crate::av1::common::av1_rtcd::{cdef_copy_rect8_16bit_to_16bit, cdef_copy_rect8_8bit_to_16bit};
 use crate::av1::common::cdef_block::av1_cdef_filter_fb;
+use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::reconinter::av1_setup_dst_planes;
 use crate::types::*;
 use libc::memset;
 
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
 #[inline]
 extern "C-unwind" fn get_plane_type(plane: i32) -> PLANE_TYPE {
     return (if plane == 0 {

@@ -19,6 +19,7 @@ use crate::aom::aom_integer::aom_uleb_size_in_bytes;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::arg_defs::g_av1_codec_arg_defs;
 use crate::av1::common::alloccommon::av1_free_ref_frame_buffers;
+use crate::av1::common::common_data::{block_size_wide, mi_size_wide_log2};
 use crate::av1::encoder::allintra_vis::av1_dealloc_mb_wiener_var_pred_buf;
 use crate::av1::encoder::av1_ext_ratectrl::{av1_extrc_create, av1_extrc_delete};
 use crate::av1::encoder::av1_quantize::{av1_qindex_to_quantizer, av1_quantizer_to_qindex};
@@ -36,9 +37,12 @@ use crate::av1::encoder::encoder::{
     av1_init_sc_decisions, av1_initialize_enc, av1_new_framerate, av1_post_encode_updates,
     av1_receive_raw_frame, av1_remove_compressor, av1_remove_primary_compressor,
     av1_set_active_map, av1_set_internal_size, av1_set_reference_enc, av1_set_roi_map,
-    av1_set_svc_seq_params, av1_use_as_reference,
+    av1_set_svc_seq_params, av1_use_as_reference, is_one_pass_rt_params, is_stat_consumption_stage,
+    is_stat_generation_stage,
 };
-use crate::av1::encoder::encoder_utils::{av1_save_all_coding_context, av1_select_sb_size};
+use crate::av1::encoder::encoder_utils::{
+    av1_save_all_coding_context, av1_select_sb_size, release_scaled_references,
+};
 use crate::av1::encoder::ethread::{
     av1_check_fpmt_config, av1_compress_parallel_frames, av1_compute_num_fp_contexts,
     av1_compute_num_workers_for_mt, av1_create_workers, av1_fp_compute_num_enc_workers,
@@ -47,6 +51,7 @@ use crate::av1::encoder::ethread::{
 };
 use crate::av1::encoder::external_partition::av1_ext_part_create;
 use crate::av1::encoder::firstpass::av1_twopass_zero_stats;
+use crate::av1::encoder::global_motion_facade::gm_dealloc_data;
 use crate::av1::encoder::level::{av1_get_seq_level_idx, av1_get_target_seq_level_idx};
 use crate::av1::encoder::lookahead::av1_lookahead_init;
 use crate::av1::encoder::svc_layercontext::{
@@ -54,6 +59,8 @@ use crate::av1::encoder::svc_layercontext::{
     av1_set_svc_fixed_mode, av1_svc_check_reset_layer_rc_flag,
     av1_update_layer_context_change_config,
 };
+use crate::av1::encoder::temporal_filter::tf_dealloc_data;
+use crate::av1::encoder::tpl_model::tpl_dealloc_temp_buffers;
 use crate::av1::encoder::types::*;
 use crate::common::args_helper::{
     arg_match_helper, arg_parse_enum_helper, arg_parse_int_helper, arg_parse_list_helper,
@@ -257,12 +264,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
 #[inline]
 extern "C-unwind" fn valid_ref_frame_size(
     ref_width: i32,
@@ -294,29 +295,6 @@ unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
         || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
-#[inline]
 extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
     return (seq_level_idx as i32 == SEQ_LEVEL_MAX as i32
         || (seq_level_idx as i32) < SEQ_LEVELS as i32
@@ -334,36 +312,6 @@ extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
             && seq_level_idx as i32 != SEQ_LEVEL_8_1 as i32
             && seq_level_idx as i32 != SEQ_LEVEL_8_2 as i32
             && seq_level_idx as i32 != SEQ_LEVEL_8_3 as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn tf_dealloc_data(
-    tf_data: *mut TemporalFilterData,
-    is_high_bitdepth: i32,
-) {
-    if is_high_bitdepth != 0 {
-        (*tf_data).pred = (((*tf_data).pred as usize) << 1) as *mut u16 as *mut u8;
-    }
-    aom_free((*tf_data).tmp_mbmi as *mut core::ffi::c_void);
-    (*tf_data).tmp_mbmi = 0 as *mut MB_MODE_INFO;
-    aom_free((*tf_data).accum as *mut core::ffi::c_void);
-    (*tf_data).accum = 0 as *mut u32;
-    aom_free((*tf_data).count as *mut core::ffi::c_void);
-    (*tf_data).count = 0 as *mut u16;
-    aom_free((*tf_data).pred as *mut core::ffi::c_void);
-    (*tf_data).pred = 0 as *mut u8;
-}
-#[inline]
-unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBuffers) {
-    aom_free((*tpl_tmp_buffers).predictor8 as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).predictor8 = 0 as *mut u8;
-    aom_free((*tpl_tmp_buffers).src_diff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).src_diff = 0 as *mut i16;
-    aom_free((*tpl_tmp_buffers).coeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).coeff = 0 as *mut tran_low_t;
-    aom_free((*tpl_tmp_buffers).qcoeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).qcoeff = 0 as *mut tran_low_t;
-    aom_free((*tpl_tmp_buffers).dqcoeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).dqcoeff = 0 as *mut tran_low_t;
 }
 #[inline]
 unsafe extern "C-unwind" fn timebase_units_to_ticks(
@@ -384,73 +332,10 @@ unsafe extern "C-unwind" fn ticks_to_timebase_units(
     return (n * (*timestamp_ratio).den as i64 + round) / (*timestamp_ratio).num;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).compressor_stage as i32 == LAP_STAGE as i32)
-            || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-                && (*(*cpi).ppi).lap_enabled != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->compressor_stage == LAP_STAGE, cpi->oxcf.pass == AOM_RC_ONE_PASS && cpi->ppi->lap_enabled)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8
-                as *const core::ffi::c_char,
-            4142 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"is_stat_generation_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
-        || (*cpi).compressor_stage as i32 == LAP_STAGE as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage(cpi: *const AV1_COMP) -> i32 {
-    return (is_stat_consumption_stage_twopass(cpi) != 0
-        || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-            && (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32
-            && (*(*cpi).ppi).lap_enabled != 0
-            && (*cpi).oxcf.mode as i32 != REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_no_stats_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).lap_enabled != 0
-            || (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->ppi->lap_enabled, cpi->compressor_stage == ENCODE_STAGE)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4176 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"has_no_stats_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && ((*(*cpi).ppi).lap_enabled == 0 || (*cpi).oxcf.mode as i32 == REALTIME as i32))
-        as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
     return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
         && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
         && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_params(cpi: *const AV1_COMP) -> i32 {
-    return (has_no_stats_stage(cpi) != 0
-        && (*cpi).oxcf.gf_cfg.lag_in_frames == 0
-        && ((*cpi).oxcf.mode as i32 == REALTIME as i32 || (*cpi).svc.number_spatial_layers > 1))
-        as i32;
 }
 #[inline]
 extern "C-unwind" fn get_stats_buf_size(num_lap_buffer: i32, num_lag_buffer: i32) -> i32 {
@@ -645,39 +530,6 @@ unsafe extern "C-unwind" fn restore_extra_coding_context(cpi: *mut AV1_COMP) {
     (*cpi).frame_index_set = (*cc).frame_index_set;
 }
 #[inline]
-unsafe extern "C-unwind" fn release_scaled_references(cpi: *mut AV1_COMP) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let refresh_golden: bool = if (*cpi).refresh_frame.golden_frame as i32 != 0 {
-        1
-    } else {
-        0
-    } != 0;
-    let mut release_golden: bool = 1 != 0;
-    let mut i: i32 = 0;
-    while i < INTER_REFS_PER_FRAME as i32 {
-        let buf: *mut RefCntBuffer = (*cpi).scaled_ref_buf[i as usize];
-        let golden_ref: i32 = (i == GOLDEN_FRAME as i32 - 1) as i32;
-        if golden_ref != 0
-            && is_one_pass_rt_params(cpi) != 0
-            && (*(*cpi).ppi).use_svc == 0
-            && !buf.is_null()
-        {
-            let ref_0: *const RefCntBuffer =
-                get_ref_frame_buf(cm, GOLDEN_FRAME as i32 as MV_REFERENCE_FRAME);
-            let same_resoln: bool = (*buf).buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-                == (*ref_0).buf.c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-                && (*buf).buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-                    == (*ref_0).buf.c2rust_unnamed_2.c2rust_unnamed.y_crop_height;
-            release_golden = refresh_golden as i32 != 0 || same_resoln as i32 != 0;
-        }
-        if !buf.is_null() && (golden_ref == 0 || golden_ref != 0 && release_golden as i32 != 0) {
-            (*buf).ref_count -= 1;
-            (*cpi).scaled_ref_buf[i as usize] = 0 as *mut RefCntBuffer;
-        }
-        i += 1;
-    }
-}
-#[inline]
 unsafe extern "C-unwind" fn restore_all_coding_context(cpi: *mut AV1_COMP) {
     restore_extra_coding_context(cpi);
     if frame_is_intra_only(&raw mut (*cpi).common) == 0 {
@@ -703,17 +555,6 @@ unsafe extern "C-unwind" fn av1_is_resize_needed(oxcf: *const AV1EncoderConfig) 
     let resize_cfg: *const ResizeCfg = &(*oxcf).resize_cfg;
     let superres_cfg: *const SuperResCfg = &(*oxcf).superres_cfg;
     return (*resize_cfg).resize_mode as i32 != 0 || (*superres_cfg).superres_mode as u32 != 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn gm_dealloc_data(gm_data: *mut GlobalMotionData) {
-    aom_free((*gm_data).segment_map as *mut core::ffi::c_void);
-    (*gm_data).segment_map = 0 as *mut u8;
-    let mut m: i32 = 0;
-    while m < RANSAC_NUM_MOTIONS {
-        aom_free((*gm_data).motion_models[m as usize].inliers as *mut core::ffi::c_void);
-        (*gm_data).motion_models[m as usize].inliers = 0 as *mut i32;
-        m += 1;
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn release_obmc_buffers(obmc_buffer: *mut OBMCBuffer) {

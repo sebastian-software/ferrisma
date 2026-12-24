@@ -28,7 +28,8 @@ use crate::av1::common::av1_rtcd::{
 use crate::av1::common::quant_common::{
     av1_ac_quant_QTX, av1_dc_quant_QTX, av1_get_qindex, av1_use_qmatrix,
 };
-use crate::av1::encoder::rd::{av1_compute_rd_mult, av1_set_sad_per_bit};
+use crate::av1::encoder::encoder::is_stat_consumption_stage;
+use crate::av1::encoder::rd::{av1_compute_rd_mult, av1_set_error_per_bit, av1_set_sad_per_bit};
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::{memcpy, memset};
@@ -147,22 +148,6 @@ extern "C-unwind" fn aom_get_qmlevel_444_chroma(qindex: i32, first: i32, last: i
         chroma_qm_level = 2;
     }
     return clamp(chroma_qm_level, first, last);
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_set_error_per_bit(errorperbit: *mut i32, rdmult: i32) {
-    *errorperbit = if rdmult >> 6 > 1 { rdmult >> 6 } else { 1 };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage(cpi: *const AV1_COMP) -> i32 {
-    return (is_stat_consumption_stage_twopass(cpi) != 0
-        || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-            && (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32
-            && (*(*cpi).ppi).lap_enabled != 0
-            && (*cpi).oxcf.mode as i32 != REALTIME as i32) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_quantize_skip")]

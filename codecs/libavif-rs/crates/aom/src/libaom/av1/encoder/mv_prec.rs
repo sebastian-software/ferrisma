@@ -13,147 +13,17 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::common::av1_rtcd::av1_nn_predict;
+use crate::av1::common::blockd::is_inter_block;
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high, mi_size_wide, subsize_lookup,
+};
 use crate::av1::common::tile_common::{av1_tile_set_col, av1_tile_set_row};
-use crate::av1::encoder::cost::av1_prob_cost;
+use crate::av1::encoder::cost::av1_cost_symbol;
+use crate::av1::encoder::encodemv::{av1_get_mv_class, av1_get_mv_joint};
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::{abs, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static subsize_lookup: [[BLOCK_SIZE; 6]; 10] = [
-    [
-        BLOCK_4X4,
-        BLOCK_8X8,
-        BLOCK_16X16,
-        BLOCK_32X32,
-        BLOCK_64X64,
-        BLOCK_128X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_8X4,
-        BLOCK_16X8,
-        BLOCK_32X16,
-        BLOCK_64X32,
-        BLOCK_128X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_4X8,
-        BLOCK_8X16,
-        BLOCK_16X32,
-        BLOCK_32X64,
-        BLOCK_64X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_4X4,
-        BLOCK_8X8,
-        BLOCK_16X16,
-        BLOCK_32X32,
-        BLOCK_64X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_16X8,
-        BLOCK_32X16,
-        BLOCK_64X32,
-        BLOCK_128X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_16X8,
-        BLOCK_32X16,
-        BLOCK_64X32,
-        BLOCK_128X64,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_8X16,
-        BLOCK_16X32,
-        BLOCK_32X64,
-        BLOCK_64X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_8X16,
-        BLOCK_16X32,
-        BLOCK_32X64,
-        BLOCK_64X128,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_16X4,
-        BLOCK_32X8,
-        BLOCK_64X16,
-        BLOCK_INVALID,
-    ],
-    [
-        BLOCK_INVALID,
-        BLOCK_INVALID,
-        BLOCK_4X16,
-        BLOCK_8X32,
-        BLOCK_16X64,
-        BLOCK_INVALID,
-    ],
-];
-#[inline]
-unsafe extern "C-unwind" fn get_prob(num: u32, den: u32) -> u8 {
-    if cfg!(debug_assertions) as i32 != 0 && !(den != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"den != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/prob.h\0" as *const u8 as *const core::ffi::c_char,
-            101 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"get_prob\0")).as_ptr(),
-        );
-    } else {
-    };
-    let p: i32 = (num as u64)
-        .wrapping_mul(256 as u64)
-        .wrapping_add((den >> 1) as u64)
-        .wrapping_div(den as u64) as i32;
-    let clipped_prob: i32 = p | 255 - p >> 23 | (p == 0) as i32;
-    return clipped_prob as u8;
-}
 #[inline]
 unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: i32) {
     if cfg!(debug_assertions) as i32 != 0 && !(nsymbs < 17) {
@@ -185,15 +55,6 @@ unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: 
     }
     let fresh2 = &raw mut *cdf.offset(nsymbs as isize);
     *fresh2 = (*fresh2 as i32 + (count < 32) as i32) as aom_cdf_prob;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn has_second_ref(mbmi: *const MB_MODE_INFO) -> i32 {
@@ -462,33 +323,6 @@ unsafe extern "C-unwind" fn av1_ref_frame_type(rf: *const MV_REFERENCE_FRAME) ->
     return *rf.offset(0);
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_cost_symbol(mut p15: aom_cdf_prob) -> i32 {
-    p15 = clamp(p15 as i32, 1, CDF_PROB_TOP - 1) as aom_cdf_prob;
-    if cfg!(debug_assertions) as i32 != 0 && !(0 < p15 as i32 && (p15 as i32) < 1 << 15) {
-        crate::platform::ferrisma_assert_fail(
-            b"0 < p15 && p15 < CDF_PROB_TOP\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cost.h\0" as *const u8 as *const core::ffi::c_char,
-            37 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_cost_symbol\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    let shift: i32 = CDF_PROB_BITS - 1 - get_msb(p15 as u32) as i32;
-    let prob: i32 = get_prob(((p15 as i32) << shift) as u32, CDF_PROB_TOP as u32) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(prob >= 128) {
-        crate::platform::ferrisma_assert_fail(
-            b"prob >= 128\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cost.h\0" as *const u8 as *const core::ffi::c_char,
-            40 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_cost_symbol\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return av1_prob_cost[(prob - 128) as usize] as i32 + shift * (1 << AV1_PROB_COST_SHIFT);
-}
-#[inline]
 extern "C-unwind" fn get_mi_ext_idx(
     mi_row: i32,
     mi_col: i32,
@@ -499,50 +333,6 @@ extern "C-unwind" fn get_mi_ext_idx(
     let mi_ext_row: i32 = mi_row / mi_ext_size_1d;
     let mi_ext_col: i32 = mi_col / mi_ext_size_1d;
     return mi_ext_row * mbmi_ext_stride + mi_ext_col;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_mv_joint(mv: *const MV) -> MV_JOINT_TYPE {
-    return (((*mv).col != 0) as i32 | (((*mv).row != 0) as i32) << 1) as MV_JOINT_TYPE;
-}
-#[inline]
-extern "C-unwind" fn av1_mv_class_base(c: MV_CLASS_TYPE) -> i32 {
-    return if c as i32 != 0 {
-        CLASS0_SIZE << c as i32 + 2
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_log_in_base_2(n: u32) -> u8 {
-    return (if n == 0 as u32 { 0 } else { get_msb(n) }) as u8;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_mv_class(z: i32, offset: *mut i32) -> MV_CLASS_TYPE {
-    if cfg!(debug_assertions) as i32 != 0 && !(z >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"z >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.h\0" as *const u8 as *const core::ffi::c_char,
-            68 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_get_mv_class\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    let c: MV_CLASS_TYPE = av1_log_in_base_2((z >> 3) as u32);
-    if cfg!(debug_assertions) as i32 != 0 && !(c as i32 <= MV_CLASS_10 as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"c <= MV_CLASS_10\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemv.h\0" as *const u8 as *const core::ffi::c_char,
-            70 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_get_mv_class\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if !offset.is_null() {
-        *offset = z - av1_mv_class_base(c);
-    }
-    return c;
 }
 pub const NUM_LOGITS: i32 = 1;
 static av1_mv_prec_mean: [f32; 18] = [
@@ -1268,7 +1058,7 @@ static mut av1_mv_prec_dnn_config: NN_CONFIG = {
     init
 };
 #[inline]
-unsafe extern "C-unwind" fn av1_frame_allows_smart_mv(cpi: *const AV1_COMP) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn av1_frame_allows_smart_mv(cpi: *const AV1_COMP) -> i32 {
     let gf_group_index: i32 = (*cpi).gf_frame_index as i32;
     let gf_update_type: i32 = (*(*cpi).ppi).gf_group.update_type[gf_group_index as usize] as i32;
     return (frame_is_intra_only(&(*cpi).common) == 0
@@ -1276,7 +1066,7 @@ unsafe extern "C-unwind" fn av1_frame_allows_smart_mv(cpi: *const AV1_COMP) -> i
             || gf_update_type == OVERLAY_UPDATE as i32)) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_set_high_precision_mv(
+pub(crate) unsafe extern "C-unwind" fn av1_set_high_precision_mv(
     cpi: *mut AV1_COMP,
     allow_high_precision_mv: i32,
     cur_frame_force_integer_mv: i32,

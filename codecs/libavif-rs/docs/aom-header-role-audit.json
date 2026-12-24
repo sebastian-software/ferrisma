@@ -1,5 +1,5 @@
 {
-  "scope": "Complete static correspondence audit of AOM inline header roles, included test headers/templates, production macro subjects, indirect helper calls across all 169 Rust libaom source files, and scalar comparisons across all 149 selected C++ test compilation inputs (issue #147)",
+  "scope": "Complete static correspondence audit of AOM inline header roles, included test headers/templates, production macro subjects, indirect helper calls across all Rust libaom source files, and scalar comparisons across all 149 selected C++ test compilation inputs (issue #147)",
   "target": "aarch64-apple-darwin",
   "profile": "release",
   "direct_header_role_review_complete": true,
@@ -393,7 +393,7 @@
     }
   },
   "indirect_helper_calls": {
-    "translated_libaom_units_audited": 169,
+    "translated_libaom_units_audited": 173,
     "rtcd_function_pointers": 633,
     "rtcd_units": {
       "aom_dsp/aom_dsp_rtcd.rs": {
@@ -420,10 +420,10 @@
     "rtcd_x86_64_simd_targets_verified": 542,
     "non_rtcd_function_pointer_targets_verified": 1829,
     "unresolved_indirect_codec_targets": 0,
-    "rust_indirect_call_sites_total": 631,
+    "rust_indirect_call_sites_total": 626,
     "rust_indirect_call_units": 64,
     "rust_indirect_calls_rtcd_dispatch": 304,
-    "rust_indirect_calls_table_or_callback": 327,
+    "rust_indirect_calls_table_or_callback": 322,
     "test_external_codec_global_bindings": 1110
   },
   "scalar_self_comparisons": {

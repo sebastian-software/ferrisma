@@ -19,11 +19,17 @@ use crate::av1::common::alloccommon::av1_alloc_cdef_buffers;
 use crate::av1::common::av1_loopfilter::av1_loop_filter_frame_init;
 use crate::av1::common::blockd::av1_reset_loop_filter_delta;
 use crate::av1::common::cfl::cfl_init;
+use crate::av1::common::common_data::{
+    block_size_high, max_txsize_lookup, mi_size_high, mi_size_high_log2, mi_size_wide,
+    mi_size_wide_log2, num_pels_log2_lookup, tx_size_wide,
+};
+use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::common::restoration::av1_lr_count_units;
 use crate::av1::common::thread_common::{
     av1_get_intrabc_extra_top_right_sb_delay, av1_loop_filter_alloc, av1_loop_filter_dealloc,
     av1_loop_restoration_alloc, av1_loop_restoration_dealloc, av1_set_vert_loop_filter_done,
-    av1_thread_loop_filter_rows,
+    av1_thread_loop_filter_rows, get_lf_job_info, loop_filter_data_reset,
+    loop_filter_frame_mt_init, set_planes_to_loop_filter,
 };
 use crate::av1::common::tile_common::{
     av1_get_sb_cols_in_tile, av1_get_sb_rows_in_tile, av1_tile_init,
@@ -47,19 +53,30 @@ use crate::av1::encoder::encodeframe::{
 use crate::av1::encoder::encodeframe_utils::{av1_alloc_src_diff_buf, av1_dealloc_src_diff_buf};
 use crate::av1::encoder::encoder::{
     av1_decrement_ref_counts_fpmt, av1_get_compressed_data, av1_init_parallel_frame_context,
-    av1_release_scaled_references_fpmt,
+    av1_release_scaled_references_fpmt, derive_skip_apply_postproc_filters, get_lpf_opt_level,
+    is_cdef_used, is_loopfilter_used, is_restoration_used, is_stat_generation_stage,
+    set_postproc_filter_default_params,
 };
 use crate::av1::encoder::firstpass::{
     av1_first_pass_row, av1_get_unit_cols_in_tile, av1_get_unit_rows_in_tile,
 };
-use crate::av1::encoder::global_motion_facade::av1_compute_gm_for_valid_ref_frames;
+use crate::av1::encoder::global_motion_facade::{
+    av1_compute_gm_for_valid_ref_frames, gm_alloc_data, gm_dealloc_data,
+};
 use crate::av1::encoder::hash::av1_crc32c_calculator_init;
 use crate::av1::encoder::mcomp::av1_init_obmc_buffer;
-use crate::av1::encoder::pickcdef::av1_cdef_mse_calc_block;
+use crate::av1::encoder::pickcdef::{av1_cdef_mse_calc_block, cdef_sb_skip};
 use crate::av1::encoder::picklpf::av1_pick_filter_level;
 use crate::av1::encoder::rdopt::av1_inter_mode_data_init;
-use crate::av1::encoder::temporal_filter::av1_tf_do_filtering_row;
-use crate::av1::encoder::tpl_model::{av1_init_tpl_txfm_stats, av1_mc_flow_dispenser_row};
+use crate::av1::encoder::rdopt_utils::winner_mode_count_allowed;
+use crate::av1::encoder::temporal_filter::{
+    av1_tf_do_filtering_row, tf_alloc_and_reset_data, tf_dealloc_data, tf_restore_state,
+    tf_setup_macroblockd,
+};
+use crate::av1::encoder::tpl_model::{
+    av1_init_tpl_txfm_stats, av1_mc_flow_dispenser_row, convert_length_to_bsize,
+    tpl_alloc_temp_buffers, tpl_dealloc_temp_buffers,
+};
 use crate::av1::encoder::types::*;
 use crate::platform::libm::qsort;
 use crate::platform::{pthread_cond_t, pthread_condattr_t, pthread_mutex_t, pthread_mutexattr_t};
@@ -76,51 +93,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
-static num_pels_log2_lookup: [u8; 22] = [
-    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
-];
-static max_txsize_lookup: [TX_SIZE; 22] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
 #[inline]
 unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
     return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
@@ -213,169 +185,11 @@ unsafe extern "C-unwind" fn av1_zero_above_context(
         (aligned_width as usize).wrapping_mul(::core::mem::size_of::<TXFM_CONTEXT>() as usize),
     );
 }
-#[inline(always)]
-unsafe extern "C-unwind" fn skip_loop_filter_plane(
-    planes_to_lf: *const i32,
-    plane: i32,
-    lpf_opt_level: i32,
-) -> bool {
-    if lpf_opt_level == 2 {
-        if plane == AOM_PLANE_Y {
-            return *planes_to_lf.offset(plane as isize) == 0;
-        }
-        if plane == AOM_PLANE_U {
-            return *planes_to_lf.offset(1) == 0 && *planes_to_lf.offset(2) == 0;
-        }
-        if cfg!(debug_assertions) as i32 != 0 && !(plane == 2) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane == AOM_PLANE_V\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                224 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"skip_loop_filter_plane\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if plane == AOM_PLANE_V {
-            return 1 != 0;
-        }
-    }
-    return *planes_to_lf.offset(plane as isize) == 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn enqueue_lf_jobs(
-    lf_sync: *mut AV1LfSync,
-    start: i32,
-    stop: i32,
-    planes_to_lf: *const i32,
-    lpf_opt_level: i32,
-    num_mis_in_lpf_unit_height: i32,
-) {
-    let mut mi_row: i32 = 0;
-    let mut plane: i32 = 0;
-    let mut dir: i32 = 0;
-    let mut lf_job_queue: *mut AV1LfMTInfo = (*lf_sync).job_queue;
-    (*lf_sync).jobs_enqueued = 0;
-    (*lf_sync).jobs_dequeued = 0;
-    dir = 0;
-    while dir < 2 {
-        mi_row = start;
-        while mi_row < stop {
-            plane = 0;
-            while plane < MAX_MB_PLANE {
-                if !skip_loop_filter_plane(planes_to_lf, plane, lpf_opt_level) {
-                    if !(*planes_to_lf.offset(plane as isize) == 0) {
-                        (*lf_job_queue).mi_row = mi_row;
-                        (*lf_job_queue).plane = plane;
-                        (*lf_job_queue).dir = dir;
-                        (*lf_job_queue).lpf_opt_level = lpf_opt_level;
-                        lf_job_queue = lf_job_queue.offset(1);
-                        (*lf_sync).jobs_enqueued += 1;
-                    }
-                }
-                plane += 1;
-            }
-            mi_row += num_mis_in_lpf_unit_height;
-        }
-        dir += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn loop_filter_frame_mt_init(
-    cm: *mut AV1_COMMON,
-    start_mi_row: i32,
-    end_mi_row: i32,
-    planes_to_lf: *const i32,
-    num_workers: i32,
-    lf_sync: *mut AV1LfSync,
-    lpf_opt_level: i32,
-    num_mis_in_lpf_unit_height_log2: i32,
-) {
-    let sb_rows: i32 = (*cm).mi_params.mi_rows + (1 << num_mis_in_lpf_unit_height_log2) - 1
-        >> num_mis_in_lpf_unit_height_log2;
-    if (*lf_sync).sync_range == 0
-        || sb_rows != (*lf_sync).rows
-        || num_workers > (*lf_sync).num_workers
-    {
-        av1_loop_filter_dealloc(lf_sync);
-        av1_loop_filter_alloc(lf_sync, cm, sb_rows, (*cm).width, num_workers);
-    }
-    (*lf_sync).lf_mt_exit = 0 != 0;
-    let mut i: i32 = 0;
-    while i < MAX_MB_PLANE {
-        memset(
-            (*lf_sync).cur_sb_col[i as usize] as *mut core::ffi::c_void,
-            -1,
-            (::core::mem::size_of::<i32>() as usize).wrapping_mul(sb_rows as usize),
-        );
-        i += 1;
-    }
-    enqueue_lf_jobs(
-        lf_sync,
-        start_mi_row,
-        end_mi_row,
-        planes_to_lf,
-        lpf_opt_level,
-        1 << num_mis_in_lpf_unit_height_log2,
-    );
-}
-#[inline]
-unsafe extern "C-unwind" fn get_lf_job_info(lf_sync: *mut AV1LfSync) -> *mut AV1LfMTInfo {
-    let mut cur_job_info: *mut AV1LfMTInfo = 0 as *mut AV1LfMTInfo;
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock((*lf_sync).job_mutex));
-    if !(*lf_sync).lf_mt_exit && (*lf_sync).jobs_dequeued < (*lf_sync).jobs_enqueued {
-        cur_job_info = ((*lf_sync).job_queue).offset((*lf_sync).jobs_dequeued as isize);
-        (*lf_sync).jobs_dequeued += 1;
-    }
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock((*lf_sync).job_mutex));
-    return cur_job_info;
-}
-#[inline]
-unsafe extern "C-unwind" fn loop_filter_data_reset(
-    lf_data: *mut LFWorkerData,
-    frame_buffer: *mut YV12_BUFFER_CONFIG,
-    cm: *mut AV1Common,
-    xd: *mut MACROBLOCKD,
-) {
-    let pd: *mut macroblockd_plane = ((*xd).plane).as_mut_ptr();
-    (*lf_data).frame_buffer = frame_buffer;
-    (*lf_data).cm = cm;
-    (*lf_data).xd = xd;
-    let mut i: i32 = 0;
-    while i < MAX_MB_PLANE {
-        (*lf_data).planes[i as usize].dst = (*pd.offset(i as isize)).dst;
-        (*lf_data).planes[i as usize].subsampling_x = (*pd.offset(i as isize)).subsampling_x;
-        (*lf_data).planes[i as usize].subsampling_y = (*pd.offset(i as isize)).subsampling_y;
-        i += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn set_planes_to_loop_filter(
-    lf: *const loopfilter,
-    planes_to_lf: *mut i32,
-    plane_start: i32,
-    plane_end: i32,
-) {
-    *planes_to_lf.offset(0) = (((*lf).filter_level[0] != 0 || (*lf).filter_level[1] != 0)
-        && plane_start <= 0
-        && 0 < plane_end) as i32;
-    *planes_to_lf.offset(1) =
-        ((*lf).filter_level_u != 0 && plane_start <= 1 && 1 < plane_end) as i32;
-    *planes_to_lf.offset(2) =
-        ((*lf).filter_level_v != 0 && plane_start <= 2 && 2 < plane_end) as i32;
-}
 #[inline]
 unsafe extern "C-unwind" fn av1_allow_intrabc(cm: *const AV1_COMMON) -> i32 {
     return (frame_is_intra_only(cm) != 0
         && (*cm).features.allow_screen_content_tools as i32 != 0
         && (*cm).features.allow_intrabc as i32 != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).width != (*cm).superres_upscaled_width) as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_set_mv_row_limits(
@@ -394,132 +208,6 @@ unsafe extern "C-unwind" fn av1_set_mv_row_limits(
     (*mv_limits).row_max = if max1 < max2 { max1 } else { max2 };
 }
 #[inline]
-unsafe extern "C-unwind" fn sb_all_skip(
-    mi_params: *const CommonModeInfoParams,
-    mi_row: i32,
-    mi_col: i32,
-) -> i32 {
-    let maxr: i32 = if (*mi_params).mi_rows - mi_row < 64 >> 2 {
-        (*mi_params).mi_rows - mi_row
-    } else {
-        64 >> 2
-    };
-    let maxc: i32 = if (*mi_params).mi_cols - mi_col < 64 >> 2 {
-        (*mi_params).mi_cols - mi_col
-    } else {
-        64 >> 2
-    };
-    let stride: i32 = (*mi_params).mi_stride;
-    let mut mbmi: *mut *mut MB_MODE_INFO = ((*mi_params).mi_grid_base)
-        .offset((mi_row * stride) as isize)
-        .offset(mi_col as isize);
-    let mut r: i32 = 0;
-    while r < maxr {
-        let mut c: i32 = 0;
-        while c < maxc {
-            if (**mbmi.offset(c as isize)).skip_txfm == 0 {
-                return 0;
-            }
-            c += 1;
-        }
-        r += 1;
-        mbmi = mbmi.offset(stride as isize);
-    }
-    return 1;
-}
-#[inline]
-unsafe extern "C-unwind" fn cdef_sb_skip(
-    mi_params: *const CommonModeInfoParams,
-    fbr: i32,
-    fbc: i32,
-) -> i32 {
-    let mbmi: *const MB_MODE_INFO = *((*mi_params).mi_grid_base)
-        .offset((MI_SIZE_64X64 * fbr * (*mi_params).mi_stride + MI_SIZE_64X64 * fbc) as isize);
-    if sb_all_skip(mi_params, fbr * MI_SIZE_64X64, fbc * MI_SIZE_64X64) != 0 {
-        return 1;
-    }
-    if fbc & 1 != 0
-        && ((*mbmi).bsize as i32 == BLOCK_128X128 as i32
-            || (*mbmi).bsize as i32 == BLOCK_128X64 as i32)
-        || fbr & 1 != 0
-            && ((*mbmi).bsize as i32 == BLOCK_128X128 as i32
-                || (*mbmi).bsize as i32 == BLOCK_64X128 as i32)
-    {
-        return 1;
-    }
-    return 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn tf_alloc_and_reset_data(
-    tf_data: *mut TemporalFilterData,
-    num_pels: i32,
-    is_high_bitdepth: i32,
-) -> bool {
-    (*tf_data).tmp_mbmi = aom_calloc(1 as usize, ::core::mem::size_of::<MB_MODE_INFO>() as usize)
-        as *mut MB_MODE_INFO;
-    (*tf_data).accum = aom_memalign(
-        16 as usize,
-        (num_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
-    ) as *mut u32;
-    (*tf_data).count = aom_memalign(
-        16 as usize,
-        (num_pels as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
-    ) as *mut u16;
-    if is_high_bitdepth != 0 {
-        (*tf_data).pred = (aom_memalign(
-            32 as usize,
-            ((num_pels * 2) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        ) as usize
-            >> 1) as *mut u8;
-    } else {
-        (*tf_data).pred = aom_memalign(
-            32 as usize,
-            (num_pels as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        ) as *mut u8;
-    }
-    if !(!((*tf_data).tmp_mbmi).is_null()
-        && !((*tf_data).accum).is_null()
-        && !((*tf_data).count).is_null()
-        && !((*tf_data).pred).is_null())
-    {
-        return 0 != 0;
-    }
-    memset(
-        &raw mut (*tf_data).diff as *mut FRAME_DIFF as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<FRAME_DIFF>() as usize,
-    );
-    return 1 != 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn tf_setup_macroblockd(
-    mbd: *mut MACROBLOCKD,
-    tf_data: *mut TemporalFilterData,
-    scale: *const scale_factors,
-) {
-    (*mbd).block_ref_scale_factors[0] = scale;
-    (*mbd).block_ref_scale_factors[1] = scale;
-    (*mbd).mi = &raw mut (*tf_data).tmp_mbmi;
-    (**((*mbd).mi).offset(0)).motion_mode = SIMPLE_TRANSLATION as i32 as MOTION_MODE;
-}
-#[inline]
-unsafe extern "C-unwind" fn tf_dealloc_data(
-    tf_data: *mut TemporalFilterData,
-    is_high_bitdepth: i32,
-) {
-    if is_high_bitdepth != 0 {
-        (*tf_data).pred = (((*tf_data).pred as usize) << 1) as *mut u16 as *mut u8;
-    }
-    aom_free((*tf_data).tmp_mbmi as *mut core::ffi::c_void);
-    (*tf_data).tmp_mbmi = 0 as *mut MB_MODE_INFO;
-    aom_free((*tf_data).accum as *mut core::ffi::c_void);
-    (*tf_data).accum = 0 as *mut u32;
-    aom_free((*tf_data).count as *mut core::ffi::c_void);
-    (*tf_data).count = 0 as *mut u16;
-    aom_free((*tf_data).pred as *mut core::ffi::c_void);
-    (*tf_data).pred = 0 as *mut u8;
-}
-#[inline]
 unsafe extern "C-unwind" fn tf_save_state(
     mbd: *mut MACROBLOCKD,
     input_mbmi: *mut *mut *mut MB_MODE_INFO,
@@ -535,123 +223,8 @@ unsafe extern "C-unwind" fn tf_save_state(
     *input_mbmi = (*mbd).mi;
 }
 #[inline]
-unsafe extern "C-unwind" fn tf_restore_state(
-    mbd: *mut MACROBLOCKD,
-    input_mbmi: *mut *mut MB_MODE_INFO,
-    input_buffer: *mut *mut u8,
-    num_planes: i32,
-) {
-    let mut i: i32 = 0;
-    while i < num_planes {
-        (*mbd).plane[i as usize].pre[0].buf = *input_buffer.offset(i as isize);
-        i += 1;
-    }
-    (*mbd).mi = input_mbmi;
-}
-#[inline]
-unsafe extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
-    match length {
-        64 => return BLOCK_64X64,
-        32 => return BLOCK_32X32,
-        16 => return BLOCK_16X16,
-        8 => return BLOCK_8X8,
-        4 => return BLOCK_4X4,
-        _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid block size for tpl model\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    51 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"convert_length_to_bsize\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            return BLOCK_16X16;
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn tpl_dealloc_temp_buffers(tpl_tmp_buffers: *mut TplBuffers) {
-    aom_free((*tpl_tmp_buffers).predictor8 as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).predictor8 = 0 as *mut u8;
-    aom_free((*tpl_tmp_buffers).src_diff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).src_diff = 0 as *mut i16;
-    aom_free((*tpl_tmp_buffers).coeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).coeff = 0 as *mut tran_low_t;
-    aom_free((*tpl_tmp_buffers).qcoeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).qcoeff = 0 as *mut tran_low_t;
-    aom_free((*tpl_tmp_buffers).dqcoeff as *mut core::ffi::c_void);
-    (*tpl_tmp_buffers).dqcoeff = 0 as *mut tran_low_t;
-}
-#[inline]
-unsafe extern "C-unwind" fn tpl_alloc_temp_buffers(
-    tpl_tmp_buffers: *mut TplBuffers,
-    tpl_bsize_1d: u8,
-) -> bool {
-    let tpl_block_pels: i32 = tpl_bsize_1d as i32 * tpl_bsize_1d as i32;
-    (*tpl_tmp_buffers).predictor8 = aom_memalign(
-        32 as usize,
-        ((tpl_block_pels * 2) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-    ) as *mut u8;
-    (*tpl_tmp_buffers).src_diff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<i16>() as usize),
-    ) as *mut i16;
-    (*tpl_tmp_buffers).coeff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    ) as *mut tran_low_t;
-    (*tpl_tmp_buffers).qcoeff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    ) as *mut tran_low_t;
-    (*tpl_tmp_buffers).dqcoeff = aom_memalign(
-        32 as usize,
-        (tpl_block_pels as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
-    ) as *mut tran_low_t;
-    if !(!((*tpl_tmp_buffers).predictor8).is_null()
-        && !((*tpl_tmp_buffers).src_diff).is_null()
-        && !((*tpl_tmp_buffers).coeff).is_null()
-        && !((*tpl_tmp_buffers).qcoeff).is_null()
-        && !((*tpl_tmp_buffers).dqcoeff).is_null())
-    {
-        tpl_dealloc_temp_buffers(tpl_tmp_buffers);
-        return 0 != 0;
-    }
-    return 1 != 0;
-}
-#[inline]
 extern "C-unwind" fn get_num_blocks(frame_length: i32, mb_length: i32) -> i32 {
     return (frame_length + mb_length - 1) / mb_length;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).compressor_stage as i32 == LAP_STAGE as i32)
-            || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-                && (*(*cpi).ppi).lap_enabled != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->compressor_stage == LAP_STAGE, cpi->oxcf.pass == AOM_RC_ONE_PASS && cpi->ppi->lap_enabled)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8
-                as *const core::ffi::c_char,
-            4142 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"is_stat_generation_stage\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
-        || (*cpi).compressor_stage as i32 == LAP_STAGE as i32) as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_need_dv_costs(cpi: *const AV1_COMP) -> bool {
@@ -659,105 +232,6 @@ unsafe extern "C-unwind" fn av1_need_dv_costs(cpi: *const AV1_COMP) -> bool {
         && av1_allow_intrabc(&(*cpi).common) != 0
         && is_stat_generation_stage(cpi) == 0;
 }
-#[inline]
-unsafe extern "C-unwind" fn is_loopfilter_used(cm: *const AV1_COMMON) -> i32 {
-    return (!(*cm).features.coded_lossless && (*cm).tiles.large_scale == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_cdef_used(cm: *const AV1_COMMON) -> i32 {
-    return ((*(*cm).seq_params).enable_cdef as i32 != 0
-        && !(*cm).features.coded_lossless
-        && (*cm).tiles.large_scale == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_restoration_used(cm: *const AV1_COMMON) -> i32 {
-    return ((*(*cm).seq_params).enable_restoration as i32 != 0
-        && !(*cm).features.all_lossless
-        && (*cm).tiles.large_scale == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn derive_skip_apply_postproc_filters(
-    cpi: *const AV1_COMP,
-    use_loopfilter: i32,
-    use_cdef: i32,
-    use_superres: i32,
-    use_restoration: i32,
-) -> u32 {
-    if (*(*cpi).ppi).rtc_ref.non_reference_frame != 0 {
-        return (SKIP_APPLY_LOOPFILTER as i32 | SKIP_APPLY_CDEF as i32) as u32;
-    }
-    if !(*cpi).oxcf.algo_cfg.skip_postproc_filtering || (*(*cpi).ppi).b_calculate_psnr != 0 {
-        return 0 as u32;
-    }
-    if cfg!(debug_assertions) as i32 != 0 && !((*cpi).oxcf.mode as i32 == ALLINTRA as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->oxcf.mode == ALLINTRA\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder.h\0" as *const u8 as *const core::ffi::c_char,
-            4490 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"derive_skip_apply_postproc_filters\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if use_restoration != 0 {
-        return SKIP_APPLY_RESTORATION as i32 as u32;
-    }
-    if use_superres != 0 {
-        return SKIP_APPLY_SUPERRES as i32 as u32;
-    }
-    if use_cdef != 0 {
-        return (if (*cpi).sf.lpf_sf.cdef_pick_method as u32 == CDEF_PICK_FROM_Q as i32 as u32
-            && use_loopfilter != 0
-        {
-            SKIP_APPLY_LOOPFILTER as i32 | SKIP_APPLY_CDEF as i32
-        } else {
-            SKIP_APPLY_CDEF as i32
-        }) as u32;
-    }
-    if use_loopfilter != 0 {
-        return SKIP_APPLY_LOOPFILTER as i32 as u32;
-    }
-    return 0 as u32;
-}
-#[inline]
-unsafe extern "C-unwind" fn set_postproc_filter_default_params(cm: *mut AV1_COMMON) {
-    let lf: *mut loopfilter = &raw mut (*cm).lf;
-    let cdef_info: *mut CdefInfo = &raw mut (*cm).cdef_info;
-    let rst_info: *mut RestorationInfo = ((*cm).rst_info).as_mut_ptr();
-    (*lf).filter_level[0] = 0;
-    (*lf).filter_level[1] = 0;
-    (*lf).backup_filter_level[0] = 0;
-    (*lf).backup_filter_level[1] = 0;
-    (*cdef_info).cdef_bits = 0;
-    (*cdef_info).cdef_strengths[0] = 0;
-    (*cdef_info).nb_cdef_strengths = 1;
-    (*cdef_info).cdef_uv_strengths[0] = 0;
-    (*rst_info.offset(0)).frame_restoration_type = RESTORE_NONE;
-    (*rst_info.offset(1)).frame_restoration_type = RESTORE_NONE;
-    (*rst_info.offset(2)).frame_restoration_type = RESTORE_NONE;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_tx_size_search_level_one(
-    tx_sf: *const TX_SPEED_FEATURES,
-) -> i32 {
-    return ((*tx_sf).inter_tx_size_search_init_depth_rect >= 1
-        && (*tx_sf).inter_tx_size_search_init_depth_sqr >= 1) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_lpf_opt_level(sf: *const SPEED_FEATURES) -> i32 {
-    let mut lpf_opt_level: i32 = 0;
-    if is_inter_tx_size_search_level_one(&(*sf).tx_sf) != 0 {
-        lpf_opt_level = if (*sf).lpf_sf.lpf_pick as i32 == LPF_PICK_FROM_Q as i32 {
-            2
-        } else {
-            1
-        };
-    }
-    return lpf_opt_level;
-}
-static winner_mode_count_allowed: [i32; 3] = [1, 2, 3];
 #[inline]
 unsafe extern "C-unwind" fn av1_dealloc_mb_data(mb: *mut macroblock, num_planes: i32) {
     aom_free((*mb).txfm_search_info.mb_rd_record as *mut core::ffi::c_void);
@@ -974,103 +448,6 @@ unsafe extern "C-unwind" fn av1_alloc_mb_data(cpi: *const AV1_COMP, mb: *mut mac
                 b"Failed to allocate mb->dqcoeff_buf\0" as *const u8 as *const core::ffi::c_char,
             );
         }
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn gm_alloc_data(cpi: *mut AV1_COMP, gm_data: *mut GlobalMotionData) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let gm_info: *mut GlobalMotionInfo = &raw mut (*cpi).gm_info;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/global_motion_facade.h\0" as *const u8
-                as *const core::ffi::c_char,
-            28 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"gm_alloc_data\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    (*gm_data).segment_map = aom_malloc(
-        (::core::mem::size_of::<u8>() as usize)
-            .wrapping_mul((*gm_info).segment_map_w as usize)
-            .wrapping_mul((*gm_info).segment_map_h as usize),
-    ) as *mut u8;
-    if ((*gm_data).segment_map).is_null() {
-        if cfg!(debug_assertions) {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate gm_data->segment_map at %s:%d\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/global_motion_facade.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                28,
-            );
-        } else {
-            aom_internal_error(
-                (*cm).error,
-                AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate gm_data->segment_map\0" as *const u8
-                    as *const core::ffi::c_char,
-            );
-        }
-    }
-    memset(
-        ((*gm_data).motion_models).as_mut_ptr() as *mut core::ffi::c_void,
-        0,
-        (1 as usize).wrapping_mul(::core::mem::size_of::<MotionModel>() as usize),
-    );
-    let mut m: i32 = 0;
-    while m < RANSAC_NUM_MOTIONS {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/global_motion_facade.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                34 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"gm_alloc_data\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        (*gm_data).motion_models[m as usize].inliers = aom_malloc(
-            (::core::mem::size_of::<i32>() as usize)
-                .wrapping_mul(2 as usize)
-                .wrapping_mul(4096 as usize),
-        ) as *mut i32;
-        if ((*gm_data).motion_models[m as usize].inliers).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate gm_data->motion_models[m].inliers at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/global_motion_facade.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    34,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate gm_data->motion_models[m].inliers\0" as *const u8
-                        as *const core::ffi::c_char,
-                );
-            }
-        }
-        m += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn gm_dealloc_data(gm_data: *mut GlobalMotionData) {
-    aom_free((*gm_data).segment_map as *mut core::ffi::c_void);
-    (*gm_data).segment_map = 0 as *mut u8;
-    let mut m: i32 = 0;
-    while m < RANSAC_NUM_MOTIONS {
-        aom_free((*gm_data).motion_models[m as usize].inliers as *mut core::ffi::c_void);
-        (*gm_data).motion_models[m as usize].inliers = 0 as *mut i32;
-        m += 1;
     }
 }
 #[inline]

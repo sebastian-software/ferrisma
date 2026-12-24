@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/pred_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::blockd::is_inter_block;
 use crate::types::*;
 
 #[inline]
@@ -24,15 +25,6 @@ unsafe extern "C-unwind" fn av1_extract_interp_filter(
     } else {
         filters.as_filters.y_filter as i32
     }) as InterpFilter;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn has_second_ref(mbmi: *const MB_MODE_INFO) -> i32 {

@@ -19,14 +19,26 @@ use crate::aom_dsp::aom_convolve::{
 };
 use crate::aom_dsp::blend_a64_mask::{aom_blend_a64_mask_c, aom_highbd_blend_a64_mask_c};
 use crate::aom_dsp::variance::{aom_comp_mask_pred_c, aom_highbd_comp_mask_pred_c};
-use crate::av1::common::common_data::av1_ss_size_lookup;
+use crate::av1::common::blockd::{
+    get_plane_block_size, is_inter_block, is_intrabc_block, max_neighbor_obmc,
+};
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
+    mi_size_wide_log2,
+};
+use crate::av1::common::filter::{
+    av1_bilinear_filters, av1_intrabc_bilinear_filter, av1_sub_pel_filters_12sharp,
+    av1_sub_pel_filters_4, av1_sub_pel_filters_4smooth, av1_sub_pel_filters_8,
+    av1_sub_pel_filters_8sharp, av1_sub_pel_filters_8smooth,
+};
 use crate::av1::common::reconinter::{
     av1_build_compound_diffwtd_mask_c, av1_build_compound_diffwtd_mask_highbd_c,
     av1_build_interintra_predictor, av1_build_obmc_inter_prediction,
     av1_dist_wtd_comp_weight_assign, av1_get_compound_type_mask, av1_init_warp_params,
     av1_make_inter_predictor, av1_make_masked_inter_predictor, av1_setup_dst_planes,
-    av1_setup_obmc_dst_bufs, av1_setup_pre_planes, av1_skip_u4x4_pred_in_obmc,
+    av1_setup_obmc_dst_bufs, av1_setup_pre_planes, av1_skip_u4x4_pred_in_obmc, setup_pred_plane,
 };
+use crate::av1::common::scale::{av1_scaled_x, av1_scaled_y};
 use crate::types::*;
 
 #[inline]
@@ -39,24 +51,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide_log2: [u8; 22] = [
-    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
-];
-static mi_size_high_log2: [u8; 22] = [
-    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
-];
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
-static block_size_wide: [u8; 22] = [
-    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
-];
-static block_size_high: [u8; 22] = [
-    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
-];
 #[inline]
 extern "C-unwind" fn av1_broadcast_interp_filter(filter: InterpFilter) -> int_interpfilters {
     let mut filters: int_interpfilters = int_interpfilters { as_int: 0 };
@@ -64,101 +58,6 @@ extern "C-unwind" fn av1_broadcast_interp_filter(filter: InterpFilter) -> int_in
     filters.as_filters.y_filter = filter as u16;
     return filters;
 }
-static av1_bilinear_filters: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, 0, 120, 8, 0, 0, 0],
-        [0, 0, 0, 112, 16, 0, 0, 0],
-        [0, 0, 0, 104, 24, 0, 0, 0],
-        [0, 0, 0, 96, 32, 0, 0, 0],
-        [0, 0, 0, 88, 40, 0, 0, 0],
-        [0, 0, 0, 80, 48, 0, 0, 0],
-        [0, 0, 0, 72, 56, 0, 0, 0],
-        [0, 0, 0, 64, 64, 0, 0, 0],
-        [0, 0, 0, 56, 72, 0, 0, 0],
-        [0, 0, 0, 48, 80, 0, 0, 0],
-        [0, 0, 0, 40, 88, 0, 0, 0],
-        [0, 0, 0, 32, 96, 0, 0, 0],
-        [0, 0, 0, 24, 104, 0, 0, 0],
-        [0, 0, 0, 16, 112, 0, 0, 0],
-        [0, 0, 0, 8, 120, 0, 0, 0],
-    ]);
-static av1_sub_pel_filters_8: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 2, -6, 126, 8, -2, 0, 0],
-        [0, 2, -10, 122, 18, -4, 0, 0],
-        [0, 2, -12, 116, 28, -8, 2, 0],
-        [0, 2, -14, 110, 38, -10, 2, 0],
-        [0, 2, -14, 102, 48, -12, 2, 0],
-        [0, 2, -16, 94, 58, -12, 2, 0],
-        [0, 2, -14, 84, 66, -12, 2, 0],
-        [0, 2, -14, 76, 76, -14, 2, 0],
-        [0, 2, -12, 66, 84, -14, 2, 0],
-        [0, 2, -12, 58, 94, -16, 2, 0],
-        [0, 2, -12, 48, 102, -14, 2, 0],
-        [0, 2, -10, 38, 110, -14, 2, 0],
-        [0, 2, -8, 28, 116, -12, 2, 0],
-        [0, 0, -4, 18, 122, -10, 2, 0],
-        [0, 0, -2, 8, 126, -6, 2, 0],
-    ]);
-static av1_sub_pel_filters_8sharp: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [-2, 2, -6, 126, 8, -2, 2, 0],
-        [-2, 6, -12, 124, 16, -6, 4, -2],
-        [-2, 8, -18, 120, 26, -10, 6, -2],
-        [-4, 10, -22, 116, 38, -14, 6, -2],
-        [-4, 10, -22, 108, 48, -18, 8, -2],
-        [-4, 10, -24, 100, 60, -20, 8, -2],
-        [-4, 10, -24, 90, 70, -22, 10, -2],
-        [-4, 12, -24, 80, 80, -24, 12, -4],
-        [-2, 10, -22, 70, 90, -24, 10, -4],
-        [-2, 8, -20, 60, 100, -24, 10, -4],
-        [-2, 8, -18, 48, 108, -22, 10, -4],
-        [-2, 6, -14, 38, 116, -22, 10, -4],
-        [-2, 6, -10, 26, 120, -18, 8, -2],
-        [-2, 4, -6, 16, 124, -12, 6, -2],
-        [0, 2, -2, 8, 126, -6, 2, -2],
-    ]);
-static av1_sub_pel_filters_8smooth: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 2, 28, 62, 34, 2, 0, 0],
-        [0, 0, 26, 62, 36, 4, 0, 0],
-        [0, 0, 22, 62, 40, 4, 0, 0],
-        [0, 0, 20, 60, 42, 6, 0, 0],
-        [0, 0, 18, 58, 44, 8, 0, 0],
-        [0, 0, 16, 56, 46, 10, 0, 0],
-        [0, -2, 16, 54, 48, 12, 0, 0],
-        [0, -2, 14, 52, 52, 14, -2, 0],
-        [0, 0, 12, 48, 54, 16, -2, 0],
-        [0, 0, 10, 46, 56, 16, 0, 0],
-        [0, 0, 8, 44, 58, 18, 0, 0],
-        [0, 0, 6, 42, 60, 20, 0, 0],
-        [0, 0, 4, 40, 62, 22, 0, 0],
-        [0, 0, 4, 36, 62, 26, 0, 0],
-        [0, 0, 2, 34, 62, 28, 2, 0],
-    ]);
-static av1_sub_pel_filters_12sharp: crate::platform::Aligned256<[[i16; 12]; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 0, 0],
-        [0, 1, -2, 3, -7, 127, 8, -4, 2, -1, 1, 0],
-        [-1, 2, -3, 6, -13, 124, 18, -8, 4, -2, 2, -1],
-        [-1, 3, -4, 8, -18, 120, 28, -12, 7, -4, 2, -1],
-        [-1, 3, -6, 10, -21, 115, 38, -15, 8, -5, 3, -1],
-        [-2, 4, -6, 12, -24, 108, 49, -18, 10, -6, 3, -2],
-        [-2, 4, -7, 13, -25, 100, 60, -21, 11, -7, 4, -2],
-        [-2, 4, -7, 13, -26, 91, 71, -24, 13, -7, 4, -2],
-        [-2, 4, -7, 13, -25, 81, 81, -25, 13, -7, 4, -2],
-        [-2, 4, -7, 13, -24, 71, 91, -26, 13, -7, 4, -2],
-        [-2, 4, -7, 11, -21, 60, 100, -25, 13, -7, 4, -2],
-        [-2, 3, -6, 10, -18, 49, 108, -24, 12, -6, 4, -2],
-        [-1, 3, -5, 8, -15, 38, 115, -21, 10, -6, 3, -1],
-        [-1, 2, -4, 7, -12, 28, 120, -18, 8, -4, 3, -1],
-        [-1, 2, -2, 4, -8, 18, 124, -13, 6, -3, 2, -1],
-        [0, 1, -1, 2, -4, 8, 127, -7, 3, -2, 1, 0],
-    ]);
 static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
     [
         {
@@ -208,11 +107,6 @@ static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
         },
     ]
 };
-static av1_intrabc_bilinear_filter: crate::platform::Aligned256<[i16; 32]> =
-    crate::platform::Aligned256([
-        128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0,
-    ]);
 static mut av1_intrabc_filter_params: InterpFilterParams = {
     let init = InterpFilterParams {
         filter_ptr: core::ptr::addr_of!(av1_intrabc_bilinear_filter.0).cast::<i16>(),
@@ -221,44 +115,6 @@ static mut av1_intrabc_filter_params: InterpFilterParams = {
     };
     init
 };
-static av1_sub_pel_filters_4: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, -4, 126, 8, -2, 0, 0],
-        [0, 0, -8, 122, 18, -4, 0, 0],
-        [0, 0, -10, 116, 28, -6, 0, 0],
-        [0, 0, -12, 110, 38, -8, 0, 0],
-        [0, 0, -12, 102, 48, -10, 0, 0],
-        [0, 0, -14, 94, 58, -10, 0, 0],
-        [0, 0, -12, 84, 66, -10, 0, 0],
-        [0, 0, -12, 76, 76, -12, 0, 0],
-        [0, 0, -10, 66, 84, -12, 0, 0],
-        [0, 0, -10, 58, 94, -14, 0, 0],
-        [0, 0, -10, 48, 102, -12, 0, 0],
-        [0, 0, -8, 38, 110, -12, 0, 0],
-        [0, 0, -6, 28, 116, -10, 0, 0],
-        [0, 0, -4, 18, 122, -8, 0, 0],
-        [0, 0, -2, 8, 126, -4, 0, 0],
-    ]);
-static av1_sub_pel_filters_4smooth: crate::platform::Aligned256<[InterpKernel; 16]> =
-    crate::platform::Aligned256([
-        [0, 0, 0, 128, 0, 0, 0, 0],
-        [0, 0, 30, 62, 34, 2, 0, 0],
-        [0, 0, 26, 62, 36, 4, 0, 0],
-        [0, 0, 22, 62, 40, 4, 0, 0],
-        [0, 0, 20, 60, 42, 6, 0, 0],
-        [0, 0, 18, 58, 44, 8, 0, 0],
-        [0, 0, 16, 56, 46, 10, 0, 0],
-        [0, 0, 14, 54, 48, 12, 0, 0],
-        [0, 0, 12, 52, 52, 12, 0, 0],
-        [0, 0, 12, 48, 54, 14, 0, 0],
-        [0, 0, 10, 46, 56, 16, 0, 0],
-        [0, 0, 8, 44, 58, 18, 0, 0],
-        [0, 0, 6, 42, 60, 20, 0, 0],
-        [0, 0, 4, 40, 62, 22, 0, 0],
-        [0, 0, 4, 36, 62, 26, 0, 0],
-        [0, 0, 2, 34, 62, 30, 0, 0],
-    ]);
 static mut av1_interp_4tap: [InterpFilterParams; 4] = [
     {
         let init = InterpFilterParams {
@@ -440,26 +296,6 @@ unsafe extern "C-unwind" fn get_conv_params(
     return get_conv_params_no_round(do_average, plane, 0 as *mut CONV_BUF_TYPE, 0, 0, bd);
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_scaled_x(val: i32, sf: *const scale_factors) -> i32 {
-    let off: i32 = ((*sf).x_scale_fp - (1 << REF_SCALE_SHIFT)) * (1 << SUBPEL_BITS - 1);
-    let tval: i64 = val as i64 * (*sf).x_scale_fp as i64 + off as i64;
-    return (if tval < 0 as i64 {
-        -(-tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4))
-    } else {
-        tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4)
-    }) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_scaled_y(val: i32, sf: *const scale_factors) -> i32 {
-    let off: i32 = ((*sf).y_scale_fp - (1 << REF_SCALE_SHIFT)) * (1 << SUBPEL_BITS - 1);
-    let tval: i64 = val as i64 * (*sf).y_scale_fp as i64 + off as i64;
-    return (if tval < 0 as i64 {
-        -(-tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4))
-    } else {
-        tval + ((1 as i64) << 14 - (10 - 4) >> 1) >> 14 - (10 - 4)
-    }) as i32;
-}
-#[inline]
 extern "C-unwind" fn av1_unscaled_value(val: i32, sf: *const scale_factors) -> i32 {
     return val * (1 << SCALE_EXTRA_BITS);
 }
@@ -496,15 +332,6 @@ unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -> i32 {
 #[inline]
 extern "C-unwind" fn is_masked_compound_type(type_0: COMPOUND_TYPE) -> i32 {
     return (type_0 as i32 == COMPOUND_WEDGE as i32 || type_0 as i32 == COMPOUND_DIFFWTD as i32)
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
         as i32;
 }
 #[inline]
@@ -545,50 +372,6 @@ unsafe extern "C-unwind" fn get_buf_by_bd(xd: *const MACROBLOCKD, buf16: *mut u8
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn get_plane_block_size(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> BLOCK_SIZE {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1194 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_x >= 0 && subsampling_x < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_x >= 0 && subsampling_x < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(subsampling_y >= 0 && subsampling_y < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"subsampling_y >= 0 && subsampling_y < 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1196 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"get_plane_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return av1_ss_size_lookup[bsize as usize][subsampling_x as usize][subsampling_y as usize];
-}
-#[inline]
 extern "C-unwind" fn is_interintra_allowed_bsize(bsize: BLOCK_SIZE) -> i32 {
     return (bsize as i32 >= BLOCK_8X8 as i32 && bsize as i32 <= BLOCK_32X32 as i32) as i32;
 }
@@ -614,7 +397,6 @@ unsafe extern "C-unwind" fn is_interintra_pred(mbmi: *const MB_MODE_INFO) -> i32
         && (*mbmi).ref_frame[1] as i32 == INTRA_FRAME as i32
         && is_interintra_allowed(mbmi) != 0) as i32;
 }
-static max_neighbor_obmc: [i32; 6] = [0, 1, 2, 3, 4, 4];
 #[inline]
 unsafe extern "C-unwind" fn is_neighbor_overlappable(mbmi: *const MB_MODE_INFO) -> i32 {
     return is_inter_block(mbmi);
@@ -913,55 +695,6 @@ unsafe extern "C-unwind" fn av1_init_inter_params(
 #[inline]
 unsafe extern "C-unwind" fn av1_init_comp_mode(inter_pred_params: *mut InterPredParams) {
     (*inter_pred_params).comp_mode = UNIFORM_COMP;
-}
-#[inline]
-unsafe extern "C-unwind" fn scaled_buffer_offset(
-    x_offset: i32,
-    y_offset: i32,
-    stride: i32,
-    sf: *const scale_factors,
-) -> i64 {
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    if sf.is_null() {
-        x = x_offset;
-        y = y_offset;
-    } else if av1_is_scaled(sf) != 0 {
-        x = av1_scaled_x(x_offset, sf) >> SCALE_EXTRA_BITS;
-        y = av1_scaled_y(y_offset, sf) >> SCALE_EXTRA_BITS;
-    } else {
-        x = av1_unscaled_value(x_offset, sf) >> SCALE_EXTRA_BITS;
-        y = av1_unscaled_value(y_offset, sf) >> SCALE_EXTRA_BITS;
-    }
-    return y as i64 * stride as i64 + x as i64;
-}
-#[inline]
-unsafe extern "C-unwind" fn setup_pred_plane(
-    dst: *mut buf_2d,
-    bsize: BLOCK_SIZE,
-    src: *mut u8,
-    width: i32,
-    height: i32,
-    stride: i32,
-    mut mi_row: i32,
-    mut mi_col: i32,
-    scale: *const scale_factors,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) {
-    if subsampling_y != 0 && mi_row & 0x1 != 0 && mi_size_high[bsize as usize] as i32 == 1 {
-        mi_row -= 1;
-    }
-    if subsampling_x != 0 && mi_col & 0x1 != 0 && mi_size_wide[bsize as usize] as i32 == 1 {
-        mi_col -= 1;
-    }
-    let x: i32 = MI_SIZE * mi_col >> subsampling_x;
-    let y: i32 = MI_SIZE * mi_row >> subsampling_y;
-    (*dst).buf = src.offset(scaled_buffer_offset(x, y, stride, scale) as isize);
-    (*dst).buf0 = src;
-    (*dst).width = width;
-    (*dst).height = height;
-    (*dst).stride = stride;
 }
 #[inline]
 unsafe extern "C-unwind" fn enc_calc_subpel_params(

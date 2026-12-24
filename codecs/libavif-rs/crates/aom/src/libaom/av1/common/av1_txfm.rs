@@ -25,7 +25,7 @@ extern "C-unwind" fn clamp64(value: i64, low: i64, high: i64) -> i64 {
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
     if cfg!(debug_assertions) as i32 != 0 && !(bit >= 1) {
         crate::platform::ferrisma_assert_fail(
             b"bit >= 1\0" as *const u8 as *const core::ffi::c_char,
@@ -154,3 +154,7 @@ pub extern "C-unwind" fn av1_range_check_buf(
     bit: i8,
 ) {
 }
+
+pub(crate) static NewSqrt2: i32 = 5793;
+
+pub(crate) static cos_bit_min: i32 = 10;

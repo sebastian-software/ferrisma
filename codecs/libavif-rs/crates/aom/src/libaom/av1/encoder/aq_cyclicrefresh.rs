@@ -13,9 +13,12 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
+use crate::av1::common::blockd::is_inter_block;
+use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::seg_common::{
     av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata,
 };
+use crate::av1::encoder::encoder::{is_lossless_requested, is_stat_consumption_stage};
 use crate::av1::encoder::ratectrl::{
     av1_compute_qdelta_by_rate, av1_convert_qindex_to_q, av1_estimate_bits_at_q, av1_rc_bits_per_mb,
 };
@@ -38,12 +41,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static mi_size_wide: [u8; 22] = [
-    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
-];
-static mi_size_high: [u8; 22] = [
-    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
-];
 #[inline]
 unsafe extern "C-unwind" fn set_segment_id(
     mut segment_ids: *mut u8,
@@ -64,15 +61,6 @@ unsafe extern "C-unwind" fn set_segment_id(
         );
         y += 1;
     }
-}
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn has_second_ref(mbmi: *const MB_MODE_INFO) -> i32 {
@@ -231,22 +219,6 @@ extern "C-unwind" fn cyclic_refresh_segment_id(segment_id: i32) -> i32 {
     } else {
         return CR_SEGMENT_ID_BASE;
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_lossless_requested(rc_cfg: *const RateControlCfg) -> i32 {
-    return ((*rc_cfg).best_allowed_q == 0 && (*rc_cfg).worst_allowed_q == 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage_twopass(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 >= AOM_RC_SECOND_PASS as i32 as u32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_stat_consumption_stage(cpi: *const AV1_COMP) -> i32 {
-    return (is_stat_consumption_stage_twopass(cpi) != 0
-        || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-            && (*cpi).compressor_stage as i32 == ENCODE_STAGE as i32
-            && (*(*cpi).ppi).lap_enabled != 0
-            && (*cpi).oxcf.mode as i32 != REALTIME as i32) as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {

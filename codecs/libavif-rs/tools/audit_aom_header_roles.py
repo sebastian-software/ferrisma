@@ -9,7 +9,7 @@ Closes the open correspondence-review items tracked under GitHub issue #147:
    including the Rust OD_DIVU_SMALL macro subject and thin forwarding
    wrappers to Rust inline bridges or external Rust codec globals.
 3. Indirect helper calls across both the 149 original C++ test inputs (zero
-   indirect references to production-header inlines) and all 169 translated
+   indirect references to production-header inlines) and all translated
    Rust libaom units (RTCD function pointers, SIMD dispatch manifests, static
    function-pointer tables/values, and indirect call sites).
 4. Scalar self-comparisons across all 36 scalar-reference C++ inputs (20
@@ -599,7 +599,7 @@ def callback_targets(text: str, defined_rust_fns: set, rel: str) -> set:
 
 
 def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
-    """Audit RTCD globals, dispatch tables, and indirect calls across all 169 libaom source files."""
+    """Audit RTCD globals, dispatch tables, and indirect calls across all libaom source files."""
     aom_crate = root / 'crates/aom'
     libaom_dir = aom_crate / 'src/libaom'
     inventory = json.loads((root / 'tests/ports/fixtures/aom-test-bindings-macos-release.json').read_text())
@@ -690,7 +690,7 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
 
     # 2. Audit all non-RTCD `Some(function)` targets (each is a libaom function; the
     #    compiler requires that it has the type of its pointer) and every
-    #    `.expect("non-null function pointer")` indirect call site across all 169 source files.
+    #    `.expect("non-null function pointer")` indirect call site across all source files.
     rtcd_set = set(rtcd_files)
     non_rtcd_targets = set()
     indirect_calls_by_unit = {}
@@ -902,7 +902,7 @@ def build_audit_report(root: Path = ROOT) -> dict:
         'scope': (
             'Complete static correspondence audit of AOM inline header roles, '
             'included test headers/templates, production macro subjects, indirect '
-            'helper calls across all 169 Rust libaom source files, and scalar comparisons '
+            'helper calls across all Rust libaom source files, and scalar comparisons '
             'across all 149 selected C++ test compilation inputs (issue #147)'
         ),
         'target': 'aarch64-apple-darwin',

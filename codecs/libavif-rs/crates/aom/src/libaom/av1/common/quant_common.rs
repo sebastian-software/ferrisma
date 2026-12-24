@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/quant_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::common_data::tx_size_2d;
 use crate::types::*;
 
 #[inline]
@@ -24,10 +25,6 @@ extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
         value
     };
 }
-static tx_size_2d: [i32; 20] = [
-    16, 64, 256, 1024, 4096, 32, 32, 128, 128, 512, 512, 2048, 2048, 64, 64, 256, 256, 1024, 1024,
-    0,
-];
 #[inline]
 unsafe extern "C-unwind" fn segfeature_active(
     seg: *const segmentation,

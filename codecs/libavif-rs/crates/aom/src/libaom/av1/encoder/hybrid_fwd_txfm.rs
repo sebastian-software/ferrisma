@@ -23,16 +23,9 @@ use crate::av1::common::av1_rtcd::{
     av1_fwd_txfm2d_64x16, av1_fwd_txfm2d_64x32, av1_fwd_txfm2d_64x64, av1_fwd_txfm2d_8x16,
     av1_fwd_txfm2d_8x32, av1_fwd_txfm2d_8x4, av1_fwd_txfm2d_8x8, av1_fwht4x4, av1_lowbd_fwd_txfm,
 };
+use crate::av1::common::blockd::av1_ext_tx_used;
 use crate::types::*;
 
-static av1_ext_tx_used: [[i32; 16]; 6] = [
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fwht4x4_c")]
 pub unsafe extern "C-unwind" fn av1_fwht4x4_c(

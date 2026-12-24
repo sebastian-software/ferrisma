@@ -13,65 +13,24 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::common::av1_rtcd::{av1_get_nz_map_contexts, av1_txb_init_levels};
+use crate::av1::common::blockd::{
+    av1_ext_tx_set_lookup, av1_num_ext_tx_set, ext_tx_set_index, fimode_to_intradir, is_inter_block,
+};
+use crate::av1::common::common_data::{
+    tx_size_high, tx_size_high_log2, tx_size_wide, txsize_log2_minus4, txsize_sqr_map,
+    txsize_sqr_up_map,
+};
 use crate::av1::common::idct::av1_get_tx_scale;
 use crate::av1::common::quant_common::{av1_get_iqmatrix, av1_get_qmatrix};
 use crate::av1::common::scan::av1_scan_orders;
-use crate::av1::common::txb_common::{av1_eob_offset_bits, av1_nz_map_ctx_offset};
+use crate::av1::common::txb_common::{
+    av1_eob_offset_bits, av1_nz_map_ctx_offset, clip_max3, nz_map_ctx_offset_1d, tx_type_to_class,
+};
 use crate::av1::encoder::encodetxb::{av1_get_eob_pos_token, av1_get_txb_entropy_context};
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::abs;
 
-static tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
-static tx_size_high: [i32; 19] = [
-    4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16,
-];
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
-static txsize_sqr_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-];
-static txsize_sqr_up_map: [TX_SIZE; 19] = [
-    TX_4X4 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_8X8 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_16X16 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_32X32 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-    TX_64X64 as i32 as TX_SIZE,
-];
-static txsize_log2_minus4: [i8; 19] = [0, 2, 4, 6, 6, 1, 1, 3, 3, 5, 5, 6, 6, 2, 2, 4, 4, 5, 5];
 #[inline]
 unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
     if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
@@ -90,33 +49,6 @@ extern "C-unwind" fn get_txsize_entropy_ctx(txsize: TX_SIZE) -> TX_SIZE {
     return (txsize_sqr_map[txsize as usize] as i32 + txsize_sqr_up_map[txsize as usize] as i32 + 1
         >> 1) as TX_SIZE;
 }
-static fimode_to_intradir: [PREDICTION_MODE; 5] = [
-    DC_PRED as i32 as PREDICTION_MODE,
-    V_PRED as i32 as PREDICTION_MODE,
-    H_PRED as i32 as PREDICTION_MODE,
-    D157_PRED as i32 as PREDICTION_MODE,
-    DC_PRED as i32 as PREDICTION_MODE,
-];
-#[inline]
-unsafe extern "C-unwind" fn is_intrabc_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (*mbmi).use_intrabc() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_inter_block(mbmi: *const MB_MODE_INFO) -> i32 {
-    return (is_intrabc_block(mbmi) != 0 || (*mbmi).ref_frame[0] as i32 > INTRA_FRAME as i32)
-        as i32;
-}
-static av1_num_ext_tx_set: [i32; 6] = [1, 2, 5, 7, 12, 16];
-static av1_ext_tx_set_lookup: [[TxSetType; 2]; 2] = [
-    [
-        EXT_TX_SET_DTT4_IDTX_1DDCT as i32 as TxSetType,
-        EXT_TX_SET_DTT4_IDTX as i32 as TxSetType,
-    ],
-    [
-        EXT_TX_SET_ALL16 as i32 as TxSetType,
-        EXT_TX_SET_DTT9_IDTX_1DDCT as i32 as TxSetType,
-    ],
-];
 #[inline]
 extern "C-unwind" fn av1_get_ext_tx_set_type(
     tx_size: TX_SIZE,
@@ -145,7 +77,6 @@ extern "C-unwind" fn av1_get_ext_tx_set_type(
     return av1_ext_tx_set_lookup[is_inter as usize]
         [(tx_size_sqr as i32 == TX_16X16 as i32) as i32 as usize];
 }
-static ext_tx_set_index: [[i32; 6]; 2] = [[0, -1, 2, 1, -1, -1], [0, 3, -1, -1, 2, 1]];
 #[inline]
 extern "C-unwind" fn av1_get_adjusted_tx_size(tx_size: TX_SIZE) -> TX_SIZE {
     match tx_size as i32 {
@@ -163,24 +94,6 @@ extern "C-unwind" fn get_plane_type(plane: i32) -> PLANE_TYPE {
         PLANE_TYPE_UV as i32
     }) as PLANE_TYPE;
 }
-static tx_type_to_class: [TX_CLASS; 16] = [
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_2D as i32 as TX_CLASS,
-    TX_CLASS_VERT as i32 as TX_CLASS,
-    TX_CLASS_HORIZ as i32 as TX_CLASS,
-    TX_CLASS_VERT as i32 as TX_CLASS,
-    TX_CLASS_HORIZ as i32 as TX_CLASS,
-    TX_CLASS_VERT as i32 as TX_CLASS,
-    TX_CLASS_HORIZ as i32 as TX_CLASS,
-];
 #[inline]
 extern "C-unwind" fn get_txb_bhl(mut tx_size: TX_SIZE) -> i32 {
     tx_size = av1_get_adjusted_tx_size(tx_size);
@@ -267,16 +180,6 @@ unsafe extern "C-unwind" fn get_br_ctx(
     }
     return mag + 14;
 }
-static clip_max3: [u8; 256] = [
-    0, 1, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-];
 #[inline(always)]
 unsafe extern "C-unwind" fn get_nz_mag(levels: *const u8, bhl: i32, tx_class: TX_CLASS) -> i32 {
     let mut mag: i32 = 0;
@@ -301,40 +204,6 @@ unsafe extern "C-unwind" fn get_nz_mag(levels: *const u8, bhl: i32, tx_class: TX
     }
     return mag;
 }
-static nz_map_ctx_offset_1d: [i32; 32] = [
-    NZ_MAP_CTX_0,
-    NZ_MAP_CTX_5,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-    NZ_MAP_CTX_10,
-];
 #[inline(always)]
 unsafe extern "C-unwind" fn get_nz_map_ctx_from_stats(
     stats: i32,
