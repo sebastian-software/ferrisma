@@ -28,11 +28,22 @@ def assignment(kernel):
 
 SSE2 = f'    if flags & HAS_SSE2 != 0 {{\n        {assignment("foo_sse2")}\n    }}\n'
 AVX2 = f'    if flags & HAS_AVX2 != 0 {{\n        {assignment("foo_avx2")}\n    }}\n'
-UNIT = f'''pub static mut foo: Option<{FTYPE}> = None;
+DECLARATIONS = ''.join(f'    fn foo_{kind}(a: *const uint8_t, n: core::ffi::c_int) -> int64_t;\n' for kind in ('c', 'sse2', 'avx2'))
+UNIT = f'''extern "C-unwind" {{
+{DECLARATIONS}}}
+pub static mut foo: Option<
+    {FTYPE},
+> = None;
 unsafe extern "C-unwind" fn setup_rtcd_internal() {{
     let mut flags: core::ffi::c_int = x86_simd_caps();
     {assignment("foo_c")}
 {SSE2}{AVX2}}}
+'''
+SCALAR = '''pub unsafe extern "C-unwind" fn foo_c(
+    mut a: *const uint8_t,
+    n: core::ffi::c_int,
+) -> int64_t {
+}
 '''
 # The setjmp family by any name; the owned sources unwind instead (ADR 0036).
 NONLOCAL_CALL = re.compile(r'\b(?:_?setjmp|_?longjmp|__sigsetjmp|sigsetjmp|siglongjmp|__longjmp_chk)\s*\(')
@@ -41,7 +52,7 @@ NONLOCAL_CALL = re.compile(r'\b(?:_?setjmp|_?longjmp|__sigsetjmp|sigsetjmp|siglo
 class AomDispatchTest(unittest.TestCase):
     def problems(self, unit):
         try:
-            return dispatch.setup_problems(unit, HEADER, 'unit.rs')
+            return dispatch.setup_problems(unit, HEADER, 'unit.rs', dispatch.scalar_types(SCALAR))
         except SystemExit as error:
             return [str(error)]
 
@@ -69,6 +80,15 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace(f'as Option<{FTYPE}>;', 'as Option<unsafe extern "C-unwind" fn()>;', 1),
             UNIT.replace('fn setup_rtcd_internal', 'fn other'),
             UNIT + UNIT,
+            # Each kernel needs its declaration, and each pointer starts empty.
+            UNIT.replace('    fn foo_avx2(', '    fn other('),
+            UNIT.replace('    fn foo_avx2(', '    fn foo_sse2('),
+            UNIT.replace('extern "C-unwind" {\n    fn foo_c', 'use scalar::foo_c as foo_avx2;\nextern "C-unwind" {\n    fn foo_c')
+                .replace('    fn foo_avx2(', '    // fn foo_avx2('),
+            UNIT.replace('> = None;', '> = Some(foo_sse2);'),
+            UNIT.replace('pub static mut foo:', 'static mut foo:'),
+            UNIT.replace('*const uint8_t', '*mut uint8_t'),
+            UNIT + 'pub static mut bar: Option<fn()> = None;\n',
         ):
             self.assertNotEqual(changed, UNIT)
             self.assertNotEqual(self.problems(changed), [], changed)

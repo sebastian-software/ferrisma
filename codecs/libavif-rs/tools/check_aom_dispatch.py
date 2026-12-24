@@ -10,7 +10,9 @@ requires that
    are what the original `cmake/rtcd.pl` generates for the kernels listed in
    `crates/aom/rtcd/*.pl`;
 2. each `setup_rtcd_internal` holds exactly the assignments of its header, in
-   order and with the same CPU guard, and nothing else;
+   order and with the same CPU guard, and nothing else; the unit declares each
+   kernel once and exports exactly the dispatched functions as empty pointers
+   with the type of the scalar definition;
 3. no other unit uses the scalar `<function>_c` of a dispatched function,
    except where the original C unit uses that scalar function itself.
 
@@ -24,6 +26,7 @@ import hashlib
 import json
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 from aom_platform_projection import project
@@ -57,9 +60,39 @@ RUST_STATEMENT = re.compile(r'\s*(?:if flags & (HAS_\w+) != 0 \{([^;{}]*;)\s*\}|
 # `name = Some(kernel as <type>) as Option<<type>>;` without white space and trailing commas.
 RUST_ASSIGN = re.compile(r'(\w+)=Some\((\w+?)as(unsafeextern"C-unwind"fn\(.*)\)asOption<\3>;')
 
+EXTERN_BLOCK = re.compile(r'(?m)^extern "C-unwind" \{\n(.*?)^\}\n', re.S)
+DECLARATION = re.compile(r'(?m)^    fn (\w+)\(')
+POINTER = re.compile(r'(?m)^(?:pub )?static mut (\w+)\s*:')
+EMPTY_POINTER = re.compile(r'(?m)^pub static mut (\w+): Option<\s*(unsafe extern "C-unwind" fn\([^;={}]*)> = None;$')
+DEFINITION = re.compile(r'(?m)^pub unsafe extern "C-unwind" fn (\w+)_c\(([^{;]*?)\)\s*(->[^{;]*?)?\s*\{')
+PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
+# Two spellings of one type on every supported target.
+C_TYPES = {'core::ffi::c_uint': 'uint32_t', 'core::ffi::c_int': 'int32_t'}
+
 LITERAL_OR_COMMENT = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*.*?\*/''', re.S)
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
+
+
+def normalized(code):
+    """Code without white space and trailing commas."""
+    return re.sub(r',([)>]|$)', r'\1', re.sub(r'\s+', '', code))
+
+
+def function_type(code):
+    code = normalized(code)
+    for spelling, name in C_TYPES.items():
+        code = code.replace(spelling, name)
+    return code
+
+
+def scalar_types(source):
+    """{function: type of its scalar definition `<function>_c`} of a Rust unit."""
+    types = {}
+    for name, parameters, result in DEFINITION.findall(source):
+        parameters = PARAMETER_NAME.sub('', normalized(parameters))
+        types[name] = function_type(f'unsafe extern "C-unwind" fn({parameters}) {result or "-> ()"}')
+    return types
 
 
 def generated_header(name, platform):
@@ -99,7 +132,7 @@ def rust_setup(source, label):
     position, assignments = caps.end(), []
     while position < len(body):
         match = RUST_STATEMENT.match(body, position)
-        statement = re.sub(r',([)>])', r'\1', re.sub(r'\s+', '', match[2] or match[3])) if match else ''
+        statement = normalized(match[2] or match[3]) if match else ''
         assignment = RUST_ASSIGN.fullmatch(statement)
         if not assignment:
             raise SystemExit(f'{label}: unexpected statement in setup_rtcd_internal: '
@@ -109,7 +142,7 @@ def rust_setup(source, label):
     return caps[1], assignments
 
 
-def setup_problems(source, header, label):
+def setup_problems(source, header, label, types):
     """How a projected RTCD unit differs from its generated header."""
     expected_caps, expected = header_setup(header)
     caps, actual = rust_setup(source, label)
@@ -122,6 +155,16 @@ def setup_problems(source, header, label):
         problems.append(f'{label}: kernel selection differs from the header; '
                         f'only in Rust: {only_rust[:5]}, only in the header: {only_header[:5]}'
                         + ('' if only_rust or only_header else ' (same assignments in another order)'))
+    declared = Counter(name for block in EXTERN_BLOCK.findall(source) for name in DECLARATION.findall(block))
+    kernels = {kernel for _, _, kernel in expected}
+    if missing := sorted(kernel for kernel in kernels if declared[kernel] != 1):
+        problems.append(f'{label}: no single declaration of {missing[:5]}')
+    functions = sorted({function for _, function, _ in expected})
+    pointers = EMPTY_POINTER.findall(source)
+    if other := [name for name, kind in pointers if function_type(kind) != types.get(name)]:
+        problems.append(f'{label}: the scalar definition has another type: {other[:5]}')
+    if sorted(name for name, _ in pointers) != functions or sorted(POINTER.findall(source)) != functions:
+        problems.append(f'{label}: the exported pointers are not exactly the dispatched functions, each `None`')
     return problems
 
 
@@ -155,27 +198,29 @@ def check():
     record = json.loads(MANIFEST.read_text())
     units = record['units']
     tree = 'crates/aom/src/libaom'
-    problems, counts = [], {}
+    problems, counts, types = [], {}, {}
+    for unit in units:
+        types.update(scalar_types((ROOT / unit['rust']).read_text()))
     for platform, arch in TARGETS.items():
         reference = REFERENCE / platform
-        dispatch = record['targets'][platform]['rtcd_dispatch']
-        expected = dict(DISPATCH[platform], headers=dispatch['headers'],
-                        overlay_sha256=hashlib.sha256((ROOT / DISPATCH[platform]['overlay']).read_bytes()).hexdigest())
-        if dispatch != expected:
-            problems.append(f'{platform}: the rtcd_dispatch record in TRANSLATION.json differs')
-        dispatched, assignments = set(), 0
+        dispatched, assignments, digests = set(), 0, {}
         for name, (unit, _) in RTCD_UNITS.items():
             content = (reference / f'dispatch/config/{name}.h').read_bytes()
             if content != generated_header(name, platform):
                 problems.append(f'{platform} {name}.h: differs from the output of {GENERATOR}')
-            if hashlib.sha256(content).hexdigest() != dispatch['headers'][f'config/{name}.h']:
-                problems.append(f'{platform} {name}.h: differs from the digest in TRANSLATION.json')
+            digests[f'config/{name}.h'] = hashlib.sha256(content).hexdigest()
             header = content.decode()
             source = project((ROOT / tree / unit).read_text(), arch)
-            problems += setup_problems(source, header, f'{unit} ({arch})')
+            problems += setup_problems(source, header, f'{unit} ({arch})', types)
             entries = header_setup(header)[1]
             dispatched |= {function for _, function, _ in entries}
             assignments += len(entries)
+        target = record['targets'][platform]
+        presented = {name: digest for name, digest in target['presentation_headers'].items() if name.startswith('dispatch/')}
+        overlay = hashlib.sha256((ROOT / DISPATCH[platform]['overlay']).read_bytes()).hexdigest()
+        if target['rtcd_dispatch'] != dict(DISPATCH[platform], overlay_sha256=overlay, headers=digests) \
+                or presented != {f'dispatch/{name}': digest for name, digest in digests.items()}:
+            problems.append(f'{platform}: the dispatch record in TRANSLATION.json differs')
         for unit in units:
             rust = unit['rust']
             if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:

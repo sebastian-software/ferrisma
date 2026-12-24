@@ -1,7 +1,8 @@
 """The C symbol attributes of the AVIF crates (issue #497).
 
 By default every exported symbol is `ferrisma_<item name>`, and every
-declaration links the symbol of its own name. `tools/check_symbol_isolation.py`
+declaration links the symbol of its own name, unless an external library
+defines it. `tools/check_symbol_isolation.py`
 checks the compiled objects; this is the fast source check.
 """
 from pathlib import Path
@@ -13,13 +14,29 @@ UNPREFIXED = re.compile(r'#\[cfg_attr\((?:feature = "c-abi"|all\(debug_assertion
 PREFIXED = re.compile(
     r'#\[cfg_attr\(\s*(?:not\(feature = "c-abi"\)|all\(debug_assertions, not\(feature = "c-abi"\)\)),'
     r'\s*(?:export|link)_name = (?:"ferrisma_(\w+)"|concat!\("ferrisma_", stringify!\((\$\w+)\)\))\s*\)\]')
-ATTRIBUTE = re.compile(r'(?m)^[ \t]*(#\[[^\]]*\b(?:no_mangle|export_name|link_name)\b[^\]]*\])')
+ATTRIBUTE = re.compile(r'(?m)^[ \t]*(?:\$\()?(#\[[^\]]*\b(?:no_mangle|export_name|link_name)\b[^\]]*\])')
 OTHER_ATTRIBUTES = re.compile(r'(?:\s*(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]|//[^\n]*))*\s*')
 ITEM = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?'
                   r'(?:fn|static(?:\s+mut)?)\s+(\$?\w+)')
 EXTERN_BLOCK = re.compile(r'(?m)^[ \t]*(?:unsafe )?extern(?: "[^"]+")? \{')
 # The allocation tests of the SharpYUV adapter replace these two libc functions.
 SUBSTITUTED = {'sharp_test_malloc': 'malloc', 'sharp_test_free': 'free'}
+# Functions that exist only in builds with debug assertions.
+DEBUG_ONLY = {'aom_is_pyramid_valid', 'aom_is_corner_list_valid'}
+# Names that the C library, the operating system or an optional engine defines.
+EXTERNAL = set("""
+    AcquireSRWLockExclusive GetCurrentProcess GetSystemInfo InitializeConditionVariable InitializeSRWLock
+    K32GetProcessMemoryInfo ReleaseSRWLockExclusive SleepConditionVariableSRW VirtualAlloc VirtualFree VirtualProtect
+    WakeAllConditionVariable WakeConditionVariable __acrt_iob_func __assert_fail __assert_rtn __stderrp __stdoutp
+    _aligned_free _aligned_malloc _errno _fseeki64 _ftelli64 _time64 abort abs atoi calloc ceil ceilf cos exp exp2f
+    expf fabs fclose fedisableexcept feenableexcept feof ferror fgetc floor floorf fmax fmaxf fminf fopen fprintf
+    fread free fscanf fseek fwrite getenv isprint llabs log log10 log10f log1p log1pf log2 log2f logf lrint lround
+    malloc memcmp memcpy memmove memset pow powf printf qsort rand realloc rint round roundf snprintf sqrt sqrtf
+    stderr stdout strchr strcmp strlen strncmp strncpy strtol strtoll strtoul strtoull sysctlbyname tanh ungetc
+    vfprintf vsnprintf
+""".split())
+EXTERNAL_PREFIX = re.compile(r'pthread_|rav1e_|svt_av1_|avm_|Libgav1')
+LIBYUV = re.compile(r'[A-Z0-9]+(?:[aA]lpha)?To\w+|ARGB(?:Attenuate|Unattenuate)|Convert16To8Plane|HalfFloatPlane|kY(?:uv|vu)\w+Constants')
 
 
 def symbol_items(source):
@@ -47,35 +64,42 @@ def attribute_problems(source):
     problems = []
     for name, kinds, wrong in symbol_items(source).values():
         conditions = {'debug_assertions' in kinds[kind] for kind in ('no_mangle', 'export') if kind in kinds}
-        if wrong or set(kinds) not in ({'no_mangle', 'export'}, {'link'}) or len(conditions) > 1:
+        debug = any('debug_assertions' in attribute for attribute in kinds.values())
+        if (wrong or set(kinds) not in ({'no_mangle', 'export'}, {'link'}) or len(conditions) > 1
+                or debug != (name in DEBUG_ONLY)):
             problems.append(name)
     return problems
 
 
-def port_symbols(source):
-    """The symbols that a source exports or links under the prefix."""
-    return {name for name, kinds, _ in symbol_items(source).values() if kinds and name not in SUBSTITUTED.values()}
+def is_external(name, libyuv=False):
+    return bool(name in EXTERNAL or EXTERNAL_PREFIX.match(name) or libyuv and LIBYUV.fullmatch(name))
 
 
-def unlinked_declarations(source, symbols):
-    """Declarations of the port's own symbols in `extern` blocks without the `link_name` attribute."""
+def unlinked_declarations(source, libyuv=False):
+    """Declarations in `extern` blocks without `link_name` that no external library defines."""
     linked = {position for position, (_, kinds, _) in symbol_items(source).items() if 'link' in kinds}
     return [item[1] for block in EXTERN_BLOCK.finditer(source)
             for item in ITEM.finditer(source, block.end(), source.index('}', block.end()))
-            if item[1] in symbols and item.start() not in linked]
+            if item.start() not in linked and not is_external(item[1], libyuv)]
 
 
 class CAbiSymbolsTest(unittest.TestCase):
     def test_owned_sources_name_every_symbol_after_its_item(self):
-        sources = [path for tree in [ROOT / 'src', *sorted((ROOT / 'crates').glob('*/src'))]
-                   for path in sorted(tree.rglob('*.rs'))]
-        self.assertGreater(len(sources), 300)
-        texts = {path.relative_to(ROOT): path.read_text() for path in sources}
-        symbols = set().union(*map(port_symbols, texts.values()))
-        self.assertGreater(len(symbols), 5000)
-        for path, source in texts.items():
-            self.assertEqual(attribute_problems(source), [], path)
-            self.assertEqual(unlinked_declarations(source, symbols), [], path)
+        paths = [path for path in sorted(ROOT.rglob('*.rs'))
+                 if path.relative_to(ROOT).parts[0] not in ('build', 'target', 'tools', 'upstream')
+                 # It defines and links the unprefixed names on purpose.
+                 and path != ROOT / 'tests/symbol_isolation.rs']
+        exports, linked = set(), 0
+        for path in paths:
+            source, name = path.read_text(), path.relative_to(ROOT).as_posix()
+            self.assertEqual(attribute_problems(source), [], name)
+            self.assertEqual(unlinked_declarations(source, name.startswith('src/variants/libyuv/')), [], name)
+            for item, kinds, _ in symbol_items(source).values():
+                linked += 'link' in kinds
+                exports |= {item} if 'export' in kinds else set()
+        self.assertGreater(len(exports), 4500)
+        self.assertGreater(linked, 7000)
+        self.assertEqual([name for name in exports if is_external(name, libyuv=True)], [])
 
     def test_other_symbol_attributes_are_found(self):
         plain = '#[cfg_attr(feature = "c-abi", no_mangle)]'
@@ -91,6 +115,10 @@ class CAbiSymbolsTest(unittest.TestCase):
                             source.replace('(feature = "c-abi", no_mangle)',
                                            '(all(debug_assertions, feature = "c-abi"), no_mangle)')):
                 self.assertEqual(attribute_problems(changed), ['f'] if changed != source else [], changed)
+            debug = source.replace('not(feature = "c-abi")', 'all(debug_assertions, not(feature = "c-abi"))')
+            debug = debug.replace('cfg_attr(feature = "c-abi"', 'cfg_attr(all(debug_assertions, feature = "c-abi")')
+            self.assertIn('debug_assertions', debug)
+            self.assertEqual(attribute_problems(debug), ['f'], debug)
         for stray in ('#[no_mangle]', '#[unsafe(no_mangle)]', '#[export_name = "f"]', '#[link_name = "g"]',
                       '#[cfg_attr(target_arch = "aarch64", no_mangle)]'):
             self.assertEqual(attribute_problems(f'    {stray}\n    fn f() {{}}'), ['f'])
@@ -98,9 +126,12 @@ class CAbiSymbolsTest(unittest.TestCase):
     def test_unlinked_declarations_are_found(self):
         link = '    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_f")]\n'
         source = f'extern "C" {{\n    fn malloc(n: usize) -> *mut c_void;\n{link}    fn f(x: i32);\n}}\nfn g() {{}}\n'
-        self.assertEqual(unlinked_declarations(source, {'f', 'g'}), [])
-        self.assertEqual(unlinked_declarations(source.replace(link, ''), {'f', 'g'}), ['f'])
-        self.assertEqual(unlinked_declarations(source.replace(link + '    fn f(x: i32)', '    static mut f: i32'), {'f'}), ['f'])
+        self.assertEqual(unlinked_declarations(source), [])
+        self.assertEqual(unlinked_declarations(source.replace(link, '')), ['f'])
+        self.assertEqual(unlinked_declarations(source.replace(link + '    fn f(x: i32)', '    static mut f: i32')), ['f'])
+        macro = 'extern "C" {\n    $(#[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($name)))] fn $name();)*\n}\n'
+        self.assertEqual(attribute_problems(macro) + unlinked_declarations(macro), [])
+        self.assertEqual(unlinked_declarations('extern "C" {\n    $(fn $name();)*\n}\n'), ['$name'])
 
 
 if __name__ == '__main__':
