@@ -103,6 +103,31 @@ impl MemoryBudget {
         Ok(ManagedBuffer { data, reservation })
     }
 
+    /// [`Self::allocate_typed`] with the storage from `zeroed`, a component's
+    /// fallible allocator of zeroed vectors, which can leave the pages of a
+    /// large buffer untouched until they are written.
+    #[cfg(feature = "jpeg-xl-read")]
+    pub(crate) fn allocate_zeroed_by<T>(
+        &self,
+        elements: usize,
+        zeroed: impl FnOnce(usize) -> Option<Vec<T>>,
+    ) -> Result<ManagedBuffer<T>, Error> {
+        let bytes = elements
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or(Error::GeometryOverflow)?;
+        let reservation = self.reserve_bytes(bytes)?;
+        let data = zeroed(elements).ok_or(Error::AllocationFailed)?;
+        if data.len() != elements {
+            return Err(Error::PlanInvariant);
+        }
+        self.state.allocations.0.fetch_add(1, Ordering::Relaxed);
+        self.state
+            .allocated_bytes
+            .0
+            .fetch_add(bytes, Ordering::Relaxed);
+        Ok(ManagedBuffer { data, reservation })
+    }
+
     /// Reserve the full element capacity up front under the budget without
     /// zero-filling it. Callers populate the buffer sequentially with
     /// `ManagedBuffer::extend_from_slice` or `ManagedBuffer::extend_exact`,
@@ -449,6 +474,41 @@ mod tests {
         drop(buf);
         assert_eq!(budget.snapshot().live, 0);
         assert_eq!(budget.snapshot().peak, 5);
+    }
+
+    #[cfg(feature = "jpeg-xl-read")]
+    #[test]
+    fn allocate_zeroed_by_charges_like_allocate_typed_and_reports_failure() {
+        use crate::error::Error;
+
+        let budget = MemoryBudget::new(1024);
+        let buf = budget
+            .allocate_zeroed_by(100, |count| Some(vec![0_f32; count]))
+            .unwrap();
+        assert_eq!(buf.as_slice(), &[0.0; 100]);
+        let snap = budget.snapshot();
+        assert_eq!(
+            (snap.live, snap.allocations, snap.allocated_bytes),
+            (400, 1, 400)
+        );
+        drop(buf);
+
+        // The budget is checked before the allocator runs, and a failure or a
+        // wrong length releases the reservation.
+        assert!(matches!(
+            budget.allocate_zeroed_by::<f32>(257, |_| unreachable!()),
+            Err(Error::BudgetExceeded { .. })
+        ));
+        assert!(matches!(
+            budget.allocate_zeroed_by::<f32>(100, |_| None),
+            Err(Error::AllocationFailed)
+        ));
+        assert!(matches!(
+            budget.allocate_zeroed_by(100, |_| Some(vec![0_f32; 99])),
+            Err(Error::PlanInvariant)
+        ));
+        assert_eq!(budget.snapshot().live, 0);
+        assert_eq!(budget.snapshot().allocations, 1);
     }
 
     #[test]

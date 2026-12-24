@@ -1341,6 +1341,22 @@ pub fn can_render_linear_srgb(
     }
 }
 
+/// `count` zero samples for one of the decode functions, or `None` when the
+/// allocation fails. Unlike a reserved and then filled `Vec`, a large buffer
+/// comes zeroed from the system, so that the decoder's own writes are the
+/// first to touch its pages.
+pub fn zeroed_samples(count: usize) -> Option<Vec<f32>> {
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let layout = Layout::array::<f32>(count).ok()?;
+    // SAFETY: `layout` has a nonzero size.
+    let samples = NonNull::new(unsafe { alloc_zeroed(layout) })?;
+    // SAFETY: The global allocator returned this block for the layout of a
+    // `Vec<f32>` with capacity `count`, and all-zero bytes are valid samples.
+    Some(unsafe { Vec::from_raw_parts(samples.as_ptr().cast(), count, count) })
+}
+
 /// Reconstruct `region` as linear sRGB samples, without the round trip
 /// through the sRGB transfer function that [`decode_region_into_with_threads`]
 /// followed by a caller working in linear light would make. Alpha is
@@ -3399,6 +3415,18 @@ mod tests {
         assert_eq!(mt.live_bytes.load(Ordering::Acquire), 0);
         assert_eq!(mt.live_allocs.load(Ordering::Acquire), 0);
         assert!(mt.peak_bytes.load(Ordering::Acquire) > 0);
+    }
+
+    #[test]
+    fn zeroed_samples_are_zero_and_fail_without_aborting() {
+        assert_eq!(super::zeroed_samples(0), Some(Vec::new()));
+        for count in [1, 1000, 1 << 20] {
+            let samples = super::zeroed_samples(count).unwrap();
+            assert_eq!(samples.len(), count);
+            assert!(samples.iter().all(|sample| sample.to_bits() == 0));
+        }
+        assert_eq!(super::zeroed_samples(usize::MAX), None);
+        assert_eq!(super::zeroed_samples(isize::MAX as usize / 4), None);
     }
 
     #[test]

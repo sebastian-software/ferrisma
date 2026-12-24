@@ -16,7 +16,7 @@ use crate::memory::MemoryBudget;
 use ferrisma_jxl_decoder::{
     ColorSpace, EncodedColor, ImageInfo, Primaries, Region, Transfer, TransferFunction, WhitePoint,
     can_render_linear_srgb, decode_into_with_threads, decode_linear_srgb_region_into,
-    decode_region_into_with_threads, encode_srgb_row, inspect,
+    decode_region_into_with_threads, encode_srgb_row, inspect, zeroed_samples,
 };
 
 pub(crate) struct JxlSource<'a> {
@@ -414,7 +414,9 @@ impl DecodeSource for JxlSource<'_> {
             .image
             .region_sample_count(wanted)
             .map_err(map_decode_error)?;
-        let mut retained = budget.allocate_typed::<f32>(samples)?;
+        // The decoder writes every sample. Taking the buffer zeroed from the
+        // allocator saves clearing a full frame before that.
+        let mut retained = budget.allocate_zeroed_by(samples, zeroed_samples)?;
         if self.linear_srgb {
             decode_linear_srgb_region_into(
                 self.bytes,
