@@ -268,7 +268,7 @@ class SanitizerReferenceGuards(unittest.TestCase):
         with self.assertRaises(SystemExit):
             validator.library_commands(incomplete, 'address', units=units)
 
-    def test_sanitized_engine_cache_requires_pinned_task_local_engines(self):
+    def test_configuration_requires_exact_options_and_pinned_engines(self):
         deps = self.root / 'build/deps'
         rav1e = deps / 'rav1e-install/lib/librav1e.so'
         svt = deps / 'svt-av1-install/lib/libSvtAv1Enc.so'
@@ -276,7 +276,16 @@ class SanitizerReferenceGuards(unittest.TestCase):
         svt.parent.mkdir(parents=True)
         rav1e.touch()
         svt.touch()
-        valid = (
+        def check(cache, variant):
+            settings = validator.parse_cmake_cache(cache)
+            return validator.check_configuration(settings, variant, 'consumer', self.root)
+
+        container_off = (
+            'AVIF_ENABLE_EXPERIMENTAL_MINI:BOOL=OFF\n'
+            'AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI:BOOL=OFF\n'
+            'AVIF_CODEC_AVM:STRING=OFF\n'
+        )
+        valid = container_off + (
             'AVIF_CODEC_LIBGAV1:STRING=SYSTEM\n'
             'AVIF_CODEC_RAV1E:STRING=SYSTEM\n'
             'AVIF_CODEC_SVT:STRING=SYSTEM\n'
@@ -285,7 +294,7 @@ class SanitizerReferenceGuards(unittest.TestCase):
             f'SVT_LIBRARY:FILEPATH={svt}\n'
         )
         self.assertEqual(
-            validator.check_engine_cache(valid, 'libgav1-rav1e-svt-libyuv', self.root),
+            check(valid, 'libgav1-rav1e-svt-libyuv'),
             ['libgav1', 'rav1e', 'svt', 'libyuv'],
         )
         # System rav1e outside build/deps is rejected.
@@ -293,23 +302,32 @@ class SanitizerReferenceGuards(unittest.TestCase):
         system_rav1e.parent.mkdir(parents=True)
         system_rav1e.touch()
         with self.assertRaisesRegex(SystemExit, 'pinned task-local rav1e'):
-            validator.check_engine_cache(valid.replace(str(rav1e), str(system_rav1e)),
-                                         'libgav1-rav1e-svt-libyuv', self.root)
+            check(valid.replace(str(rav1e), str(system_rav1e)), 'libgav1-rav1e-svt-libyuv')
         # Disabled engine when requested is rejected.
         with self.assertRaisesRegex(SystemExit, 'AVIF_CODEC_SVT'):
-            validator.check_engine_cache(valid.replace('AVIF_CODEC_SVT:STRING=SYSTEM', 'AVIF_CODEC_SVT:STRING=OFF'),
-                                         'libgav1-rav1e-svt-libyuv', self.root)
+            check(valid.replace('AVIF_CODEC_SVT:STRING=SYSTEM', 'AVIF_CODEC_SVT:STRING=OFF'),
+                  'libgav1-rav1e-svt-libyuv')
         # Container-only variant requires all optional engines OFF.
-        container = (
+        container = container_off + (
             'AVIF_CODEC_LIBGAV1:STRING=OFF\n'
             'AVIF_CODEC_RAV1E:STRING=OFF\n'
             'AVIF_CODEC_SVT:STRING=OFF\n'
             'AVIF_LIBYUV:STRING=OFF\n'
         )
-        self.assertEqual(validator.check_engine_cache(container, 'default', self.root), [])
+        self.assertEqual(check(container, 'default'), [])
         with self.assertRaisesRegex(SystemExit, 'AVIF_CODEC_LIBGAV1'):
-            validator.check_engine_cache(container.replace('AVIF_CODEC_LIBGAV1:STRING=OFF', 'AVIF_CODEC_LIBGAV1:STRING=SYSTEM'),
-                                         'default', self.root)
+            check(container.replace('AVIF_CODEC_LIBGAV1:STRING=OFF', 'AVIF_CODEC_LIBGAV1:STRING=SYSTEM'), 'default')
+        # Container options must be exactly those of the variant, and AVM is separate.
+        mini = container.replace('EXPERIMENTAL_MINI:BOOL=OFF', 'EXPERIMENTAL_MINI:BOOL=ON')
+        self.assertEqual(check(mini, 'mini'), [])
+        for cache, variant, setting in [
+            (container, 'mini', 'EXPERIMENTAL_MINI'),
+            (mini, 'default', 'EXPERIMENTAL_MINI'),
+            (container, 'extended-pixi', 'EXPERIMENTAL_EXTENDED_PIXI'),
+            (container.replace('AVM:STRING=OFF', 'AVM:STRING=SYSTEM'), 'default', 'AVM'),
+        ]:
+            with self.assertRaisesRegex(SystemExit, setting):
+                check(cache, variant)
 
     def listing(self, *members):
         return ''.join(f'/x/libavif.a:{name}:{line}\n' for name, line in members)
@@ -570,10 +588,12 @@ class DebugReferenceGuards(unittest.TestCase):
             f'CMAKE_C_FLAGS:STRING={c_flags}\n'
             f'CMAKE_C_FLAGS_DEBUG:STRING=-g\n'
             f'CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG\n'
+            + ''.join(f'{option}:BOOL=OFF\n' for option in [
+                *root_variants.CONTAINER_OPTIONS.values(), *root_variants.CMAKE_OPTIONS.values(), 'AVIF_CODEC_AVM'])
         )
+        sources = [str(REPOSITORY / source) for source in root_variants.sources('default')]
         entries = []
-        for index in range(units):
-            source = f'/original/src/unit{index}.c'
+        for index, source in enumerate(sources[:units]):
             flags = ['-I' + str(build / 'include'), *shlex.split(c_flags), *profile_flags, *extra_unit_flags]
             if drop_flag and index == 0 and drop_flag in flags:
                 flags.remove(drop_flag)
@@ -638,7 +658,7 @@ class DebugReferenceGuards(unittest.TestCase):
             with self.subTest(profile=profile):
                 baseline = self.make_build(f'c-{profile}', profile=profile, include_ref_profile=True)
                 port = self.make_build(f'rust-{profile}', profile=profile)
-                record = dict(preprocessing_profile=profile, original_translation_units=28)
+                record = dict(preprocessing_profile=profile, variant='default', original_translation_units=28)
                 provenance = validator.verify_c_reference(baseline, port, record)
                 self.assertEqual(provenance['preprocessing_profile'], profile)
                 self.assertEqual(provenance['cmake_build_type'], expected_build_type)
@@ -657,8 +677,8 @@ class DebugReferenceGuards(unittest.TestCase):
         debug_port = self.make_build('rust-debug-ok', profile='debug')
         release_baseline = self.make_build('c-release-ok', profile='release', include_ref_profile=True)
         release_port = self.make_build('rust-release-ok', profile='release')
-        debug_record = dict(preprocessing_profile='debug', original_translation_units=28)
-        release_record = dict(preprocessing_profile='release', original_translation_units=28)
+        debug_record = dict(preprocessing_profile='debug', variant='default', original_translation_units=28)
+        release_record = dict(preprocessing_profile='release', variant='default', original_translation_units=28)
 
         # Debug profile paired with Release C baseline is rejected.
         with self.assertRaisesRegex(SystemExit, 'CMAKE_BUILD_TYPE'):
@@ -688,6 +708,34 @@ class DebugReferenceGuards(unittest.TestCase):
         (bad_ref / 'reference-profile.json').write_text(json.dumps(tampered))
         with self.assertRaisesRegex(SystemExit, 'reference-profile.json'):
             validator.verify_c_reference(bad_ref, debug_port, debug_record)
+
+    def test_validate_c_reference_rejects_another_configuration(self):
+        record = dict(preprocessing_profile='release', variant='default', original_translation_units=28)
+        baseline = self.make_build('c-release', profile='release')
+        port = self.make_build('rust-release', profile='release')
+        validator.verify_c_reference(baseline, port, record)
+        # The default reference does not stand in for another container configuration.
+        with self.assertRaisesRegex(SystemExit, 'original C reference container configuration'):
+            validator.verify_c_reference(baseline, port, dict(record, variant='extended-pixi'))
+        # A host engine is rejected without a sanitizer, too.
+        cache = baseline / 'CMakeCache.txt'
+        original = cache.read_text()
+        cache.write_text(original.replace('AVIF_CODEC_RAV1E:BOOL=OFF', 'AVIF_CODEC_RAV1E:STRING=SYSTEM')
+                         + 'RAV1E_LIBRARY:FILEPATH=/usr/lib/librav1e.so\n')
+        engine_units = len(root_variants.sources('rav1e'))
+        with self.assertRaisesRegex(SystemExit, 'pinned task-local rav1e'):
+            validator.verify_c_reference(baseline, port, dict(record, variant='rav1e',
+                                                              original_translation_units=engine_units))
+        cache.write_text(original)
+        # A substituted source with the same unit count is rejected.
+        database = baseline / 'compile_commands.json'
+        entries = json.loads(database.read_text())
+        for replacement in ['/original/src/alpha.c', entries[1]['file']]:
+            changed = [dict(entry) for entry in entries]
+            changed[0]['file'] = replacement
+            database.write_text(json.dumps(changed))
+            with self.assertRaises(SystemExit):
+                validator.verify_c_reference(baseline, port, record)
 
     def test_production_proof_rejects_debug_vs_release_mismatch(self):
         proof = dict(

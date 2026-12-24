@@ -182,7 +182,12 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
         source = (PORT_ROOT / 'crates/aom/src/test_macros.rs').read_text()
         self.assertTrue(audit_aom_header_roles.exports_function(source, name))
         commented = ''.join(f'// {line}\n' for line in source.splitlines())
-        for broken in (commented, f'/*\n{source}*/\n', source.replace(', no_mangle)', ', inline)'),
+        export = '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
+        for broken in (commented, f'/*\n{source}*/\n', f'/* /* */\n{source}*/\n',
+                       source.replace(export, '#[cfg(test)]\n' + export),
+                       source.replace(export, export + '#[cfg(test)]\n'),
+                       source.replace('pub extern', '#[cfg(test)]\npub extern'),
+                       '#![cfg(test)]\n' + source, source.replace(', no_mangle)', ', inline)'),
                        source.replace(f'fn {name}(', 'fn other(')):
             self.assertFalse(audit_aom_header_roles.exports_function(broken, name))
 

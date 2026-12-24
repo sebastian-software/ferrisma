@@ -13,6 +13,7 @@ CONTAINER = ['mini', 'extended-pixi']
 ENGINES = ['libgav1', 'rav1e', 'svt', 'libyuv']
 ORDER = CONTAINER + ENGINES
 ADAPTERS = {name: f'upstream/libavif/src/codec_{name}.c' for name in ['libgav1', 'rav1e', 'svt']}
+CONTAINER_OPTIONS = {'mini': 'AVIF_ENABLE_EXPERIMENTAL_MINI', 'extended-pixi': 'AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI'}
 CMAKE_OPTIONS = {'libgav1': 'AVIF_CODEC_LIBGAV1', 'rav1e': 'AVIF_CODEC_RAV1E', 'svt': 'AVIF_CODEC_SVT',
                  'libyuv': 'AVIF_LIBYUV'}
 BUNDLED_SCALER = '/third_party/libyuv/'

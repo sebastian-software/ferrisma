@@ -153,7 +153,7 @@ def has_debug_symbols(flags):
     return any(flag == '-g' or (flag.startswith('-g') and not flag.startswith('-g0')) for flag in flags)
 
 
-def verify_c_reference(baseline, port, record, sanitizer=None, generating=None):
+def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, dependency_root=None):
     """Verify both C baseline and Rust consumer builds match the profile's C preprocessing."""
     profile = record.get('preprocessing_profile')
     if profile not in ('debug', 'release'):
@@ -177,8 +177,11 @@ def verify_c_reference(baseline, port, record, sanitizer=None, generating=None):
             )
         if '-ffp-contract=off' not in shlex.split(cache.get('CMAKE_C_FLAGS', '')):
             raise SystemExit(f'The {label} lacks the ADR 0024 -ffp-contract=off contract')
+        check_configuration(cache, record['variant'], label, dependency_root)
 
     commands = library_commands(generating, units=units)
+    if set(commands) != {str(ROOT / source) for source in root_variants.sources(record['variant'])}:
+        raise SystemExit(f'The original C reference does not compile the exact sources of {record["variant"]}')
     debug_symbols = True
     for source, flags in commands.items():
         if '-ffp-contract=off' not in flags or any('rust_archive_anchor' in flag for flag in flags):
@@ -222,17 +225,26 @@ def verify_c_reference(baseline, port, record, sanitizer=None, generating=None):
     )
 
 
-def check_engine_cache(cache_text, variant, dependency_root=None):
-    """Verify CMakeCache.txt selects the declared optional engines from build/deps."""
+def check_configuration(settings, variant, label, dependency_root=None):
+    """Verify that a build selects exactly the container options and pinned engines of `variant`.
+
+    Each selected external engine must be the pinned task-local build, never an
+    unrelated host package found earlier on the default search path.
+    """
     deps = (Path(dependency_root) if dependency_root is not None else ROOT).resolve() / 'build/deps'
     selected_engines = root_variants.engines(variant)
-    settings = parse_cmake_cache(cache_text)
+    selected = root_variants.features(variant)
+    for feature, setting in root_variants.CONTAINER_OPTIONS.items():
+        if settings.get(setting) != ('ON' if feature in selected else 'OFF'):
+            raise SystemExit(f'The {label} container configuration differs: {setting}')
+    if settings.get('AVIF_CODEC_AVM') != 'OFF':
+        raise SystemExit(f'The {label} enables AVM/AV2, a separate configuration')
     for engine, setting in root_variants.CMAKE_OPTIONS.items():
         if settings.get(setting) != ('SYSTEM' if engine in selected_engines else 'OFF'):
-            raise SystemExit(f'The sanitized consumer engine configuration differs: {setting}')
+            raise SystemExit(f'The {label} engine configuration differs: {setting}')
     for engine, setting in [('rav1e', 'RAV1E_LIBRARY'), ('svt', 'SVT_LIBRARY')]:
         if engine in selected_engines and not Path(settings.get(setting, '/')).resolve().is_relative_to(deps):
-            raise SystemExit(f'The sanitized consumer did not link the pinned task-local {engine} build')
+            raise SystemExit(f'The {label} did not link the pinned task-local {engine} build')
     return selected_engines
 
 
@@ -367,8 +379,7 @@ def main():
         cache = (baseline / 'CMakeCache.txt').read_text()
         if f'LIBAVIF_RS_AOM_REFERENCE_BUILD:UNINITIALIZED={aom_reference}\n' not in cache:
             raise SystemExit('The sanitized C baseline is not linked to the instrumented original AOM closure')
-        selected_engines = check_engine_cache(cache, record['variant'])
-        check_engine_cache((port / 'CMakeCache.txt').read_text(), record['variant'])
+        selected_engines = root_variants.engines(record['variant'])
         if runtime.suffix == '.a':
             for label, consumer_cache in [('C baseline', cache), ('Rust consumer', (port / 'CMakeCache.txt').read_text())]:
                 settings = dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', consumer_cache, re.M))

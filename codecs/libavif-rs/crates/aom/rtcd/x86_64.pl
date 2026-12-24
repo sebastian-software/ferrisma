@@ -1,10 +1,9 @@
 # x86-64 specializations implemented by the hand-translated kernels in
-# crates/aom/src/simd (ADR 0056, ADR 0058). tools/transpile_aom.py passes this
-# file to the original cmake/rtcd.pl after aom_dsp_rtcd_defs.pl,
-# aom_scale_rtcd.pl, or av1_rtcd_defs.pl. It withdraws every SSE2, SSE4.1 and
-# AVX2 specialization that the port does not implement (SSSE3 too since
-# 2026-11-14, SSE3 since 2026-11-20, ADR 0058 amendments), so the generated
-# dispatch header names only existing functions. Every listed
+# crates/aom/src/simd (ADR 0056, ADR 0058). The RTCD units dispatch exactly the
+# listed functions, and tools/audit_aom_header_roles.py checks that they do: to
+# add a kernel, list it here and assign it in its RTCD unit. The file began as
+# an overlay for the original cmake/rtcd.pl, which withdrew every other SSE2,
+# SSE3, SSSE3, SSE4.1 and AVX2 specialization. Every listed
 # `<name>_<extension>` must be bit-exact with `<name>_c` for the same
 # arguments. Variants implemented only in NASM files are never listed.
 # aom_subtract_block_avx2 calls aom_subtract_block_sse2 for widths 4 and 8,

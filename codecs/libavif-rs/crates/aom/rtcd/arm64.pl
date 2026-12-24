@@ -1,9 +1,9 @@
 # Arm specializations implemented by the hand-translated kernels in
-# crates/aom/src/simd (ADR 0056). tools/transpile_aom.py passes this file to
-# the original cmake/rtcd.pl after aom_dsp_rtcd_defs.pl, aom_scale_rtcd.pl,
-# or av1_rtcd_defs.pl. It withdraws every Neon specialization that the port
-# does not implement, so the generated dispatch header names only existing
-# functions. Every listed function must have a `<name>_neon` definition that
+# crates/aom/src/simd (ADR 0056). The RTCD units dispatch exactly the listed
+# functions, and tools/audit_aom_header_roles.py checks that they do: to add a
+# kernel, list it here and assign it in its RTCD unit. The file began as an
+# overlay for the original cmake/rtcd.pl, which withdrew every other Neon
+# specialization. Every listed function must have a `<name>_neon` definition that
 # is bit-exact with `<name>_c` for the same arguments. The per-size
 # av1_inv_txfm2d_add_* Neon entry points are therefore not listed: several
 # take `dest` as a CONVERT_TO_BYTEPTR pointer while their `_c` versions take

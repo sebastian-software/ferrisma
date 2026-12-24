@@ -302,11 +302,21 @@ def scan_production_macros(aom_root: Path) -> dict:
 
 
 def exports_function(rust_source: str, name: str) -> bool:
-    """Whether handwritten Rust code, not a comment, exports the C function `name`."""
-    return re.search(
-        rf'(?m)^#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\n(?:#\[[^\n]*\n)*pub extern "C-unwind" fn {name}\(',
-        strip_c_comments(rust_source),
-    ) is not None
+    """Whether a Rust file exports the C function `name` with exactly the two export attributes.
+
+    The attributes and the signature must be consecutive top-level lines, so a
+    further attribute such as `cfg` is refused. Block comments are refused
+    altogether, because they can hide a definition and may nest.
+    """
+    lines = rust_source.splitlines()
+    expected = ['#[cfg_attr(feature = "c-abi", no_mangle)]',
+                f'#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_{name}")]']
+    starts = [index for index, line in enumerate(lines) if line.startswith(f'pub extern "C-unwind" fn {name}(')]
+    if '/*' in rust_source or '#![' in rust_source or len(starts) != 1:
+        return False
+    start = starts[0]
+    above = lines[start - 3] if start > 2 else ''
+    return start >= 2 and lines[start - 2:start] == expected and not above.startswith('#')
 
 
 def local_function_definitions(stripped_cpp: str) -> set:
