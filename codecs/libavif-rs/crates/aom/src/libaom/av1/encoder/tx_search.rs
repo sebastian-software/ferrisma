@@ -12401,6 +12401,7 @@ unsafe extern "C-unwind" fn recon_intra(
                     best_tx_type,
                     txb_ctx,
                     rate_cost,
+                    i32::MAX,
                 );
             }
         }
@@ -12599,31 +12600,17 @@ unsafe extern "C-unwind" fn dist_block_px_domain(
 static prune_factors: [i32; 5] = [200, 200, 120, 80, 40];
 static mul_factors: [i32; 5] = [80, 80, 70, 50, 30];
 #[inline]
-unsafe extern "C-unwind" fn sort_rd(rds: *mut i64, txk: *mut i32, len: i32) {
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    let mut k: i32 = 0;
-    i = 1;
-    while i <= len - 1 {
-        j = 0;
+fn sort_rd(rds: &mut [i64], txk: &mut [i32]) {
+    let mut i: usize = 1;
+    while i < rds.len() {
+        let mut j: usize = 0;
         while j < i {
-            if *rds.offset(j as isize) > *rds.offset(i as isize) {
-                let mut temprd: i64 = 0;
-                let mut tempi: i32 = 0;
-                temprd = *rds.offset(i as isize);
-                tempi = *txk.offset(i as isize);
-                k = i;
-                while k > j {
-                    *rds.offset(k as isize) = *rds.offset((k - 1) as isize);
-                    *txk.offset(k as isize) = *txk.offset((k - 1) as isize);
-                    k -= 1;
-                }
-                *rds.offset(j as isize) = temprd;
-                *txk.offset(j as isize) = tempi;
+            if rds[j] > rds[i] {
+                rds[j..=i].rotate_right(1);
+                txk[j..=i].rotate_right(1);
                 break;
-            } else {
-                j += 1;
             }
+            j += 1;
         }
         i += 1;
     }
@@ -12650,12 +12637,18 @@ unsafe extern "C-unwind" fn dist_block_tx_domain(
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     if !qmatrix.is_null() && (*x).txfm_search_params.use_qm_dist_metric != 0 {
         let n: usize = buffer_length as usize;
-        let (dist, sse) = crate::fast_paths::block_error_qm(
-            core::slice::from_raw_parts(coeff, n),
-            core::slice::from_raw_parts(dqcoeff, n),
-            core::slice::from_raw_parts(qmatrix, n),
-            core::slice::from_raw_parts(scan, n),
-        );
+        // SAFETY: the transform and the quantizer have written the `n`
+        // coefficients of this block to the plane's buffers, `qmatrix` and `scan` are the static
+        // tables of a transform with `n` coefficients, and nothing writes to
+        // any of them before the call returns.
+        let (dist, sse) = unsafe {
+            crate::fast_paths::block_error_qm(
+                core::slice::from_raw_parts(coeff, n),
+                core::slice::from_raw_parts(dqcoeff, n),
+                core::slice::from_raw_parts(qmatrix, n),
+                core::slice::from_raw_parts(scan, n),
+            )
+        };
         let shift: i32 = 2 * ((*xd).bd - 8);
         let rounding: i64 = (1 << shift >> 1) as i64;
         *out_dist = dist + rounding >> shift;
@@ -12835,7 +12828,7 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
         }
         idx += 1;
     }
-    sort_rd(rds_h.as_mut_ptr(), idx_h.as_mut_ptr(), 4);
+    sort_rd(&mut rds_h, &mut idx_h);
     idx = 1;
     while idx < 4 {
         if rds_h[idx as usize] as f64 > rds_h[0] as f64 * 1.2f64 {
@@ -12901,7 +12894,7 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
         }
         idx += 1;
     }
-    sort_rd(rds_v.as_mut_ptr(), idx_v.as_mut_ptr(), 4);
+    sort_rd(&mut rds_v, &mut idx_v);
     idx = 1;
     while idx < 4 {
         if rds_v[idx as usize] as f64 > rds_v[0] as f64 * 1.2f64 {
@@ -12935,7 +12928,10 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
         }
         i += 1;
     }
-    sort_rd(rds.as_mut_ptr(), txk_map as *mut i32, num_cand);
+    sort_rd(
+        &mut rds[..num_cand as usize],
+        core::slice::from_raw_parts_mut(txk_map, num_cand as usize),
+    );
     let mut prune: u16 = !(1 << *txk_map.offset(0)) as u16;
     num_sel = if num_sel < num_cand {
         num_sel
@@ -13071,7 +13067,10 @@ unsafe extern "C-unwind" fn prune_txk_type(
     if num_cand == 0 {
         return 0xffff as u16;
     }
-    sort_rd(rds.as_mut_ptr(), txk_map as *mut i32, num_cand);
+    sort_rd(
+        &mut rds[..num_cand as usize],
+        core::slice::from_raw_parts_mut(txk_map, num_cand as usize),
+    );
     let mut prune: u16 = !(1 << *txk_map.offset(0)) as u16;
     let mut factor: i64 = 0 as i64;
     let mut idx_0: i32 = 1;
@@ -14322,6 +14321,16 @@ unsafe extern "C-unwind" fn predict_dc_only_block(
         }
     }
 }
+/// The lowest rate that alone, without any distortion, costs more than `rd`:
+/// `RDCOST(rdmult, rate, 0) > rd`. `i32::MAX` when no useful one exists.
+fn lowest_rate_above(rdmult: i32, rd: i64) -> i32 {
+    if rdmult <= 0 || !(0..i64::MAX >> 10).contains(&rd) {
+        return i32::MAX;
+    }
+    let cost = (rd + 1 << 9) - (1 << 9 >> 1);
+    let rate = (cost + i64::from(rdmult) - 1) / i64::from(rdmult);
+    rate.min(i64::from(i32::MAX)) as i32
+}
 unsafe extern "C-unwind" fn search_tx_type(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
@@ -14616,6 +14625,7 @@ unsafe extern "C-unwind" fn search_tx_type(
                     tx_type_0,
                     txb_ctx,
                     &raw mut rate_cost,
+                    lowest_rate_above((*x).rdmult, best_rd),
                 );
             } else {
                 rate_cost = cost_coeffs(
@@ -17249,4 +17259,37 @@ pub unsafe extern "C-unwind" fn av1_txfm_search(
         (*mbmi).skip_txfm = 0 as u8;
     }
     return 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lowest_rate_above;
+
+    #[test]
+    fn lowest_rate_above_is_the_first_rate_over_the_cost() {
+        let rd_cost = |rate: i32, rdmult: i32| (i64::from(rate) * i64::from(rdmult) + 256) >> 9;
+        for rdmult in [1, 7, 255, 256, 257, 512, 513, 4_801, 90_000, 3_000_001] {
+            for rd in [
+                0,
+                1,
+                2,
+                255,
+                256,
+                511,
+                512,
+                513,
+                77_777,
+                1 << 24,
+                (1 << 31) + 5,
+            ] {
+                let rate = lowest_rate_above(rdmult, rd);
+                if rate < i32::MAX {
+                    assert!(rd_cost(rate, rdmult) > rd, "rdmult={rdmult} rd={rd}");
+                }
+                assert!(rd_cost(rate - 1, rdmult) <= rd, "rdmult={rdmult} rd={rd}");
+            }
+        }
+        assert_eq!(lowest_rate_above(0, 5), i32::MAX);
+        assert_eq!(lowest_rate_above(100, i64::MAX), i32::MAX);
+    }
 }

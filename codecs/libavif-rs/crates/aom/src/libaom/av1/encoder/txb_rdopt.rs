@@ -32,19 +32,6 @@ use crate::types::*;
 use libc::abs;
 
 #[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
 extern "C-unwind" fn get_txsize_entropy_ctx(txsize: TX_SIZE) -> TX_SIZE {
     return (txsize_sqr_map[txsize as usize] as i32 + txsize_sqr_up_map[txsize as usize] as i32 + 1
         >> 1) as TX_SIZE;
@@ -407,6 +394,7 @@ unsafe extern "C-unwind" fn get_coeff_dist(
     let error: i64 = diff * diff + (1 << 2 * AOM_QM_BITS - 1) as i64 >> 2 * AOM_QM_BITS;
     return error;
 }
+#[inline]
 unsafe extern "C-unwind" fn get_eob_cost(
     eob: i32,
     txb_eob_costs: *const LV_MAP_EOB_COST,
@@ -439,10 +427,10 @@ unsafe extern "C-unwind" fn get_eob_cost(
     return eob_cost;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_golomb_cost(abs_qc: i32) -> i32 {
+extern "C-unwind" fn get_golomb_cost(abs_qc: i32) -> i32 {
     if abs_qc >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE {
         let r: i32 = abs_qc - COEFF_BASE_RANGE - NUM_BASE_LEVELS;
-        let length: i32 = get_msb(r as u32) as i32 + 1;
+        let length: i32 = i32::BITS as i32 - r.leading_zeros() as i32;
         return (2 * length - 1) * (1 << AV1_PROB_COST_SHIFT);
     }
     return 0;
@@ -1001,23 +989,40 @@ unsafe extern "C-unwind" fn update_coeff_eob(
         let mut dqc_low: tran_low_t = 0 as tran_low_t;
         let mut abs_qc_low: tran_low_t = 0 as tran_low_t;
         let mut rate_low: i32 = 0;
-        if abs_qc == 1 as tran_low_t {
-            rate_low = (*txb_costs).base_cost[coeff_ctx as usize][0];
-        } else {
+        let mut rate: i32 = 0;
+        if abs_qc != 1 as tran_low_t {
             get_qc_dqc_low(abs_qc, sign, dqv, shift, &raw mut qc_low, &raw mut dqc_low);
             abs_qc_low = abs_qc - 1 as tran_low_t;
-            rate_low = get_coeff_cost_general(
-                0,
+        }
+        if ci != 0 {
+            // Both levels share their contexts, so one lookup gives both costs.
+            rate = get_two_coeff_cost_simple(
                 ci,
-                abs_qc_low,
-                sign,
+                abs_qc,
                 coeff_ctx,
-                dc_sign_ctx,
                 txb_costs,
                 bhl,
                 tx_class,
                 levels,
+                &raw mut rate_low,
             );
+        } else {
+            let dc_cost = |level: tran_low_t| {
+                get_coeff_cost_general(
+                    0,
+                    ci,
+                    level,
+                    sign,
+                    coeff_ctx,
+                    dc_sign_ctx,
+                    txb_costs,
+                    bhl,
+                    tx_class,
+                    levels,
+                )
+            };
+            rate = dc_cost(abs_qc);
+            rate_low = dc_cost(abs_qc_low);
         }
         let mut dist: i64 = 0;
         let mut dist_low: i64 = 0;
@@ -1038,18 +1043,6 @@ unsafe extern "C-unwind" fn update_coeff_eob(
                 get_coeff_dist(tqc, dqc_low, shift, qmatrix, ci) - dist0
             };
         }
-        let mut rate: i32 = get_coeff_cost_general(
-            0,
-            ci,
-            abs_qc,
-            sign,
-            coeff_ctx,
-            dc_sign_ctx,
-            txb_costs,
-            bhl,
-            tx_class,
-            levels,
-        );
         let mut rd: i64 = ((*accu_rate + rate) as i64 * rdmult + (1 << 9 >> 1) as i64 >> 9)
             + (*accu_dist + dist) * (1 << RDDIV_BITS) as i64;
         let rd_low: i64 = ((*accu_rate + rate_low) as i64 * rdmult + (1 << 9 >> 1) as i64 >> 9)
@@ -1288,8 +1281,9 @@ unsafe extern "C-unwind" fn update_coeff_simple_facade(
     sharpness: i32,
     iqmatrix: *const qm_val_t,
     qmatrix: *const qm_val_t,
+    rate_limit: i32,
 ) {
-    while *si >= 1 {
+    while *si >= 1 && *accu_rate < rate_limit {
         update_coeff_simple(
             accu_rate, *si, eob, tx_size, tx_class, bhl, rdmult, shift, dequant, scan, txb_costs,
             tcoeff, qcoeff, dqcoeff, levels, sharpness, iqmatrix, qmatrix,
@@ -1297,6 +1291,11 @@ unsafe extern "C-unwind" fn update_coeff_simple_facade(
         *si -= 1;
     }
 }
+/// Adds `rate_limit` to the source function, for a caller that has no use for a
+/// block costing that much or more. The rate only grows, so the search ends as
+/// soon as it gets there. `rate_cost` is then a lower bound of at least
+/// `rate_limit`, and the coefficients, the eob and the entropy context are not
+/// final. `i32::MAX` is the full search.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_optimize_txb")]
 pub unsafe extern "C-unwind" fn av1_optimize_txb(
@@ -1309,6 +1308,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
     txb_ctx: *const TXB_CTX,
     rate_cost: *mut i32,
     sharpness: i32,
+    rate_limit: i32,
 ) -> i32 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let p: *const macroblock_plane =
@@ -1582,6 +1582,17 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
             dqcoeff,
         );
     }
+    let tx_type_cost: i32 = get_tx_type_cost(
+        x,
+        xd,
+        plane,
+        tx_size,
+        tx_type,
+        (*cm).features.reduced_tx_set_used as i32,
+    ) as i32;
+    // What a block with coefficients pays on top of them.
+    let block_rate: i32 = non_skip_cost + tx_type_cost;
+    let coeff_rate_limit: i32 = rate_limit.saturating_sub(block_rate);
     match tx_class as i32 {
         0 => {
             update_coeff_simple_facade(
@@ -1603,6 +1614,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
                 sharpness,
                 iqmatrix,
                 qmatrix,
+                coeff_rate_limit,
             );
         }
         1 => {
@@ -1625,6 +1637,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
                 sharpness,
                 iqmatrix,
                 qmatrix,
+                coeff_rate_limit,
             );
         }
         2 => {
@@ -1647,6 +1660,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
                 sharpness,
                 iqmatrix,
                 qmatrix,
+                coeff_rate_limit,
             );
         }
         _ => {
@@ -1664,6 +1678,10 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
             } else {
             };
         }
+    }
+    if si > 0 {
+        *rate_cost = accu_rate + block_rate;
+        return eob;
     }
     if si == 0 {
         let mut dummy_dist: i64 = 0 as i64;
@@ -1690,18 +1708,10 @@ pub unsafe extern "C-unwind" fn av1_optimize_txb(
             qmatrix,
         );
     }
-    let tx_type_cost: i32 = get_tx_type_cost(
-        x,
-        xd,
-        plane,
-        tx_size,
-        tx_type,
-        (*cm).features.reduced_tx_set_used as i32,
-    ) as i32;
     if eob == 0 {
         accu_rate += skip_cost;
     } else {
-        accu_rate += non_skip_cost + tx_type_cost;
+        accu_rate += block_rate;
     }
     *((*p).eobs).offset(block as isize) = eob as u16;
     *((*p).txb_entropy_ctx).offset(block as isize) = av1_get_txb_entropy_context(

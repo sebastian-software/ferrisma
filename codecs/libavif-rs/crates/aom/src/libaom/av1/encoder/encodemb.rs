@@ -1620,6 +1620,7 @@ pub unsafe extern "C-unwind" fn av1_subtract_plane(
         do_border_pad,
     );
 }
+/// Adds the `rate_limit` of `av1_optimize_txb` to the source function.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_optimize_b")]
 pub unsafe extern "C-unwind" fn av1_optimize_b(
@@ -1631,6 +1632,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_b(
     tx_type: TX_TYPE,
     txb_ctx: *const TXB_CTX,
     rate_cost: *mut i32,
+    rate_limit: i32,
 ) -> i32 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let p: *mut macroblock_plane =
@@ -1654,6 +1656,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_b(
         txb_ctx,
         rate_cost,
         (*cpi).oxcf.algo_cfg.sharpness,
+        rate_limit,
     );
 }
 static DROPOUT_COEFF_MAX: tran_low_t = 2 as tran_low_t;
@@ -2118,6 +2121,7 @@ unsafe extern "C-unwind" fn encode_block(
                 tx_type,
                 &raw mut txb_ctx,
                 &raw mut dummy_rate_cost,
+                i32::MAX,
             );
         }
     } else {
@@ -2758,6 +2762,7 @@ unsafe extern "C-unwind" fn encode_block_intra(
                 tx_type,
                 &raw mut txb_ctx,
                 &raw mut dummy_rate_cost,
+                i32::MAX,
             );
         }
     }
