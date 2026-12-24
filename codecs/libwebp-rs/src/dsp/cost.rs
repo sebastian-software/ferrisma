@@ -262,7 +262,7 @@ mod table_positions {
     use super::{VP8_ENC_BANDS, VP8_LEVEL_FIXED_COSTS};
     use crate::dec::common_dec::{NUM_BANDS, NUM_CTX};
     use crate::enc::cost_enc::{VP8Residual, vp8_bit_cost};
-    use crate::enc::vp8i_enc::MAX_VARIABLE_LEVEL;
+    use crate::enc::vp8i_enc::{COST_ARRAY_MAP, MAX_VARIABLE_LEVEL};
 
     /// The entries of one cost row, `level_cost[type][band][ctx]`.
     #[expect(clippy::cast_possible_truncation, reason = "MAX_VARIABLE_LEVEL is 67")]
@@ -292,7 +292,8 @@ mod table_positions {
     /// `min(abs_levels[n], MAX_VARIABLE_LEVEL)`. The entry of the first coded
     /// coefficient is not read: its context is `ctx0`.
     ///
-    /// `res.last` is not negative.
+    /// `res.last` is not negative. `res.costs` always has the row mapping that
+    /// `COST_BAND_OFFSETS` assumes (`COST_ARRAY_MAP` in `src/enc/vp8i_enc.rs`).
     #[inline]
     #[expect(
         clippy::cast_sign_loss,
@@ -313,6 +314,7 @@ mod table_positions {
             .as_flattened()
             .try_into()
             .expect("the costs of one coefficient type have a fixed size");
+        debug_assert_eq!(*res.costs.remapped, COST_ARRAY_MAP);
         let first = res.first as usize;
         let last = (res.last as usize).max(first);
         positions[first] =

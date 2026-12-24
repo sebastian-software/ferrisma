@@ -1,22 +1,26 @@
 # Lossy WebP encoder on AArch64 and x86-64
 
-Four rewritten functions lower the lossy WebP encode time by 4% on a hosted
+Two rewritten functions lower the lossy WebP encode time by 4% on a hosted
 AArch64 runner and by 6% on a hosted x86-64 runner. On AArch64 the port is now
 4% faster than libwebp's SIMD build. On x86-64 it still takes 15% longer (23%
-before). Every output is byte-identical to libwebp's.
+before). With two further changes before the encoder, `resize-webp` batches take
+7% and 9% less wall time. Every output is byte-identical to libwebp's.
 
-The base is Ferrisma `db69abea`. The changes:
+The base is Ferrisma `db69abea`. The changes inside the timed encode:
 
 - `BitRun` in `src/utils/bit_writer_utils.rs` writes the tokens with the coder
   state in locals and without a branch on the bit.
 - `GetResidualCost` for NEON and SSE2 computes all table positions in vectors.
+
+The changes that only the batch scenarios include:
+
 - `AccumulateRGB` works on slices and resolves the gamma tables once per row
-  pair.
+  pair. `cwebp` and `cli_bench` import the picture before their timers start.
 - `Tables::encode` in the engine's `src/fast_execute.rs` finds the 8-bit sRGB
   code with one comparison instead of a search loop. This is part of the resize
-  stage, not of the encoder.
+  stage.
 
-The first three are deviations from the C structure, recorded in
+The changes in libwebp-rs are deviations from the C structure, recorded in
 [ADR 0008](../../codecs/libwebp-rs/docs/adr/0008-simd-modules.md).
 
 ## Encoder against libwebp

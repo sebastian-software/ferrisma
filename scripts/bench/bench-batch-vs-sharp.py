@@ -84,6 +84,10 @@ def rust_diy_binary() -> Path:
         if platform.system() == "Windows"
         else "ferrisma-rust-diy-bench"
     )
+    # Cargo builds a separate workspace into its own `target` directory unless
+    # `CARGO_TARGET_DIR` names one for both builds.
+    if os.environ.get("CARGO_TARGET_DIR"):
+        return resolve_target_dir() / "release" / exe
     return BENCH_DIR / "rust-diy-bench" / "target" / "release" / exe
 
 

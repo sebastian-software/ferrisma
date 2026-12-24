@@ -54,6 +54,13 @@ class BatchBenchTests(unittest.TestCase):
             self.assertEqual(env["CARGO_PROFILE_RELEASE_LTO"], "fat")
             self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "1")
 
+    def test_a_custom_target_dir_holds_both_rust_harnesses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(MOD.os.environ, {"CARGO_TARGET_DIR": tmp}):
+                release = Path(tmp).resolve() / "release"
+                self.assertEqual(MOD.rust_diy_binary().parent, release)
+                self.assertEqual(MOD.ferrisma_binary().parent.parent, release)
+
     def test_verify_dimension_parity_ok(self) -> None:
         ref = [
             {"key": "a.webp", "width": 400, "height": 400, "bytes": 1000},
