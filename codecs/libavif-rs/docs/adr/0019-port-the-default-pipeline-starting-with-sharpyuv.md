@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: superseded in part.** libyuv, libgav1, and SVT-AV1 are no longer planned as later milestones. Their adapters are removed, see [ADR 0007](0007-optional-codec-boundaries.md), and [`docs/codec-architecture.md`](../../../../docs/codec-architecture.md) records why they are not ported.
+
 Start with the standalone portable SharpYUV library from libwebp 1.6.0, at
 commit `4fa21912338357f89e4fd51cf2368325b59e9bd9` (SharpYUV API 0.4.2).
 Use its small independent library boundary to establish source translation,

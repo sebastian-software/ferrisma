@@ -192,6 +192,23 @@ class SanitizerReferenceGuards(unittest.TestCase):
         with self.assertRaises(SystemExit):
             validator.library_commands(build, 'address')
 
+    def test_the_one_configuration_is_the_default_of_the_port(self):
+        # Written out, so that a changed constant cannot move the C reference and its validation together.
+        self.assertEqual(root_production.CMAKE_OPTIONS, {
+            'AVIF_CODEC_AOM': 'SYSTEM',
+            'AVIF_CODEC_AOM_DECODE': 'ON',
+            'AVIF_CODEC_AOM_ENCODE': 'ON',
+            'AVIF_CODEC_DAV1D': 'SYSTEM',
+            'AVIF_CODEC_LIBGAV1': 'OFF',
+            'AVIF_CODEC_RAV1E': 'OFF',
+            'AVIF_CODEC_SVT': 'OFF',
+            'AVIF_CODEC_AVM': 'OFF',
+            'AVIF_LIBSHARPYUV': 'SYSTEM',
+            'AVIF_LIBYUV': 'OFF',
+            'AVIF_ENABLE_EXPERIMENTAL_MINI': 'OFF',
+            'AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI': 'OFF',
+        })
+
     def test_configuration_requires_each_exact_option(self):
         options = root_production.CMAKE_OPTIONS
         validator.check_configuration(options, 'consumer')

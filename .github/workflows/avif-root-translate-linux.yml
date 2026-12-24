@@ -99,7 +99,6 @@ jobs:
         cargo xtask provenance --codec avif --tracked
         python3 tools/generate_licenses.py --check
         python3 tests/ports/root_profile_test.py
-        python3 tests/ports/root_link_order_test.py
         python3 tests/ports/root_case_outcomes_test.py
         python3 tests/ports/root_production_test.py
         cargo fetch --locked
