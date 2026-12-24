@@ -80,18 +80,6 @@ SKIP_FILES = {"tools/rename_ports.py", "scripts/bench/ci-perf/engine.py"}
 # only when all the old names it needs are being renamed in this run.
 # (file, needed old names, old text, new text)
 FIXUPS = [
-    # The root-profile probe writes its own manifest with the three AVIF
-    # sub-crates as dependencies, naming them `libavif-{name}` (found by the
-    # AVIF root workflow on v1/rename-ports, 2026-11-20).
-    ("codecs/libavif-rs/tools/check_root_profile.py",
-     {"libavif-aom", "libavif-dav1d", "libavif-sharpyuv"},
-     r"""    for alias, name in [('aom', 'aom'), ('dav1d', 'dav1d'), ('sharpyuv', 'sharpyuv')]:
-        manifest += f'{alias}={{package="libavif-{name}",path={json.dumps(str(ROOT / "crates" / name))}}}\n'
-""",
-     r"""    for alias, name, package in [('aom', 'aom', 'ferrisma-libaom'), ('dav1d', 'dav1d', 'ferrisma-dav1d'),
-                                 ('sharpyuv', 'sharpyuv', 'ferrisma-libavif-sharpyuv')]:
-        manifest += f'{alias}={{package="{package}",path={json.dumps(str(ROOT / "crates" / name))}}}\n'
-"""),
 ]
 
 XTASK_DIR_BLOCK = re.compile(r'root\(\)\.join\("codecs"\)\.join\(match codec\.as_str\(\) \{.*?\}\);', re.S)

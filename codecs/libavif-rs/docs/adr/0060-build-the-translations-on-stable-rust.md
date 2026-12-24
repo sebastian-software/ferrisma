@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: historical.** The rewrite is part of the owned source; `tools/stable_rust.py` is removed, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md).
+
 This amends [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)
 (the frozen translations are owned code and change through committed tools)
 and [ADR 0040](0040-use-rust-va-list-for-array-decayed-libaom-control-callbacks.md)

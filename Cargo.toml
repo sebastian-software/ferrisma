@@ -46,7 +46,7 @@ inherits = "release"
 debug-assertions = true
 overflow-checks = true
 
-# The generated C2Rust packages express C wrapping arithmetic through ordinary
+# The packages translated by C2Rust express C wrapping arithmetic through ordinary
 # Rust operators. Preserve their established numeric contract only in these
 # packages; the engine and the other ports keep overflow checks (ADR-0026).
 [profile.dev.package.ferrisma-libavif]

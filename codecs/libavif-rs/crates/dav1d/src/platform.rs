@@ -700,10 +700,10 @@ pub(crate) unsafe fn run_once(once: &Once, init: unsafe extern "C" fn()) {
     });
 }
 
-// C11 atomics of the translation on stable Rust (tools/stable_rust.py, port
-// ADR 0060). C2Rust lowered each C `atomic_*` call to a
-// `core::intrinsics::atomic_*` call; the tool rewrites it to the helper below
-// that names the same operation and ordering, for example
+// C11 atomics of the translation on stable Rust (port ADR 0060). C2Rust
+// lowered each C `atomic_*` call to a `core::intrinsics::atomic_*` call; each
+// became a call of the helper below that names the same operation and
+// ordering, for example
 // `atomic_load::<_, {SeqCst}, false>` (a non-volatile load) to
 // `atomic_load_seqcst`. Each helper performs exactly one access through
 // `Atomic*::from_ptr`, which compiles to the same LLVM atomic instruction.

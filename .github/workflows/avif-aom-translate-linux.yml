@@ -4,11 +4,10 @@ name: 'AVIF: Validate native Linux libaom profiles'
   workflow_dispatch:
     inputs:
       mode:
-        description: Compile, generate macro subjects, or check DSP additions and oracles
+        description: Compile, or check DSP additions and oracles
         type: choice
         options:
         - compile
-        - macros
         - dsp
         - oracles
         default: compile
@@ -32,7 +31,7 @@ name: 'AVIF: Validate native Linux libaom profiles'
   workflow_call:
     inputs:
       mode:
-        description: compile, macros, dsp or oracles
+        description: compile, dsp or oracles
         type: string
         default: compile
       oracle_suite:
@@ -58,20 +57,16 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Install the pinned translation toolchain
+    - name: Install the reference build tools
       run: |
         sudo apt-get update
         sudo apt-get install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config cmake nasm
         rustup show active-toolchain
-        if [ "${{ inputs.mode }}" = macros ]; then
-          rustup toolchain install 1.80.1 --profile minimal
-          cargo +1.80.1 install c2rust --version 0.21.0 --locked
-        fi
     - name: Verify source and translation contracts
       run: |
         cargo xtask provenance --codec avif --tracked
         python3 tools/generate_licenses.py --check
-        python3 tests/ports/aom_jumps_test.py
+        python3 tests/ports/aom_dispatch_test.py
         python3 tools/review_aom_header_roles.py --check
     - name: Check committed Rust types before building original consumers
       run: |
@@ -83,14 +78,9 @@ jobs:
         python3 tools/build_aom.py --debug
         python3 tools/build_aom.py
         python3 tools/review_aom_scalar_roles.py --check
-    - name: Generate optional original macro subjects
-      if: inputs.mode == 'macros'
-      run: |
-        python3 tools/transpile_aom_macros.py
-        python3 tools/transpile_aom_macros.py --release
-    - name: Compile both generated profiles and compare public codec output
+    - name: Compile both profiles and compare public codec output
       id: consumers
-      if: inputs.mode != 'macros' && inputs.mode != 'dsp' && inputs.mode != 'oracles'
+      if: inputs.mode != 'dsp' && inputs.mode != 'oracles'
       run: |
         python3 tools/build_aom_consumers.py --debug --only aomenc --only aomdec --only test_libaom
         python3 tools/build_aom_consumers.py --only aomenc --only aomdec --only test_libaom
@@ -167,7 +157,7 @@ jobs:
       run: |
         python3 tools/check_aom_abi.py
         python3 tools/check_aom_abi.py --release
-    - name: Preserve generated source and scoped pilot evidence
+    - name: Preserve the evidence of every check
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -176,12 +166,6 @@ jobs:
           codecs/libavif-rs/crates/aom/TRANSLATION.json
           codecs/libavif-rs/crates/aom/reference/linux/
           codecs/libavif-rs/crates/aom/reference/one-source/linux/
-          codecs/libavif-rs/crates/aom/src/macros-linux-*.rs
-          codecs/libavif-rs/translations/aom-macros-linux-*.json
-          codecs/libavif-rs/build/aom-macro-translate/*/transpile.log
-          codecs/libavif-rs/build/aom-translate/*/transpile.log
-          codecs/libavif-rs/build/aom-translate/*/expected/
-          codecs/libavif-rs/build/aom-generated/
           codecs/libavif-rs/build/aom-native-*/reference-profile.json
           codecs/libavif-rs/build/aom-native-*/library-compile-commands.json
           codecs/libavif-rs/build/aom-native-*/test_*-inventory.json
@@ -240,15 +224,11 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Install the pinned translation toolchain
+    - name: Install the reference build tools
       run: |
         sudo apt-get update
         sudo apt-get install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config cmake nasm
         rustup show active-toolchain
-        rustup toolchain install 1.80.1 --profile minimal
-        if [ "${{ inputs.mode }}" != compile ] && [ "${{ inputs.mode }}" != dsp ] && [ "${{ inputs.mode }}" != oracles ]; then
-          cargo +1.80.1 install c2rust --version 0.21.0 --locked
-        fi
     - name: Build both original portable profiles
       run: |
         python3 tools/build_aom.py --debug
@@ -313,15 +293,11 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Install the pinned translation toolchain
+    - name: Install the reference build tools
       run: |
         sudo apt-get update
         sudo apt-get install -y clang-16 llvm-16-dev libclang-16-dev ninja-build pkg-config cmake nasm
         rustup show active-toolchain
-        rustup toolchain install 1.80.1 --profile minimal
-        if [ "${{ inputs.mode }}" != compile ] && [ "${{ inputs.mode }}" != dsp ] && [ "${{ inputs.mode }}" != oracles ]; then
-          cargo +1.80.1 install c2rust --version 0.21.0 --locked
-        fi
     - name: Build both original portable profiles
       run: |
         python3 tools/build_aom.py --debug

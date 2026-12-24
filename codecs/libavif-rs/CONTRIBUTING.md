@@ -34,41 +34,15 @@ ADR 0048 requires complete Release acceptance and focused Debug checks rather
 than exhaustive unoptimized Debug execution. ASan acceptance requires the
 separate complete instrumented C AOM reference closure.
 
-## Generate source
+## Change source
 
-C2Rust 0.21.0 and LLVM 16.0.6 are the recorded translation tools. Set
-`C2RUST_LIBRARY_PATH` if the installed translator needs a local LLVM runtime;
-this also works when macOS strips `DYLD_*` from the system Python interpreter.
-
-```sh
-export C2RUST_LIBRARY_PATH="$PWD/build/toolchain/llvm@16/16.0.6_1/lib:/opt/homebrew/lib"
-python3 tools/transpile.py \
-  --clang-include build/toolchain/llvm@16/16.0.6_1/lib/clang/16/include
-python3 tools/transpile.py --check \
-  --clang-include build/toolchain/llvm@16/16.0.6_1/lib/clang/16/include
-```
-
-Use an installed LLVM prefix instead if the task-local extracted toolchain is
-unavailable. CMake's actual compiler commands determine the configuration.
-`tools/import_translation.py` applies the documented mechanical corrections and
-records raw/corrected hashes. Avoid hand-editing generated implementation files.
-
-For `mini`, `extended-pixi`, `avm`, and their combinations, first build the
-corresponding C reference using the matching switches to `tools/build.py`.
-Then pass its build directory and profile name to `tools/transpile.py`:
-
-```sh
-python3 tools/build.py baseline --mini --extended-pixi --avm
-python3 tools/transpile.py --variant mini-extended-pixi-avm \
-  --build build/baseline-mini-extended-pixi-avm \
-  --clang-include build/toolchain/llvm@16/16.0.6_1/lib/clang/16/include
-python3 tools/update_modules.py
-cargo xtask codecs --codec avif --stage static
-```
-
-All seven non-default profile manifests must exist before updating module
-selectors. Unchanged corrected files remain shared. Generated dispatcher label
-numbers are canonicalized; the control-flow edges and conditions are preserved.
+The Rust sources are maintained by hand. They started as a C2Rust translation;
+the translator and its helper tools are gone. The one exception are the x86-64
+AOM kernels that `tools/x86_c2r` prints from the C intrinsics: change the
+printer, not its output, because CI compares the two (ADR 0058).
+Prefer ordinary, safe Rust when you touch a unit, and keep its results
+identical to the C original (ADR 0059). `TRANSLATION.json` and `translations/`
+record where each unit came from.
 
 ## Optional native dependencies and the complete configuration
 
@@ -94,20 +68,6 @@ and SVT-AV1 v4.2.0 from their pinned sources as shared libraries and record
 every engine identity in `build/deps/optional-engines.json`. Native Linux root
 profiles use these builds; see ADR 0053. The AVM helper repairs only its known stale macOS
 export-list entry; see ADR 0008. AVM's own TensorFlow dependencies remain native.
-
-To regenerate the additional AV1 adapters and the external libyuv path, build
-the optional reference configuration and translate it:
-
-```sh
-python3 tools/build.py baseline --libgav1 --rav1e --svt --libyuv
-python3 tools/translate_optional.py \
-  --clang-include build/toolchain/llvm@16/16.0.6_1/lib/clang/16/include
-```
-
-This also regenerates the all-codec registration table directly from `avif.c`.
-After changing that table, re-import the base and experimental configurations
-before running `cargo xtask codecs --codec avif --stage static`; the static
-stage checks upstream provenance, licenses, and port tests.
 
 ## Sanitizer and differential checks
 
@@ -186,9 +146,7 @@ python3 tools/check_sharpyuv_linkage.py
 python3 tools/diagnose_sharpyuv_numerics.py
 ```
 
-`python3 tools/transpile_sharpyuv.py --check` reproduces all seven translated
-units and the x86 CPU-query variant with C2Rust and LLVM 16 on the recorded
-translation host. The macOS-only
+The macOS-only
 `python3 tools/check_sharpyuv_alloc.py --asan` instruments both implementations
 and the allocation-failure driver with the matching Rust ASan runtime.
 
@@ -245,7 +203,6 @@ python3 -m venv build/dav1d-tools
 build/dav1d-tools/bin/python -m pip install meson==1.7.2
 python3 tools/build_dav1d.py --debug
 python3 tools/build_dav1d.py
-python3 tools/enable_dav1d_dispatch.py --check
 python3 tools/check_dav1d_abi.py
 python3 tools/build_dav1d_consumers.py
 python3 tools/run_dav1d_tests.py build/dav1d-rust-release --jobs 2
@@ -273,8 +230,7 @@ build/dav1d-tools/bin/meson test -C build/dav1d-reference-release --no-rebuild -
 ```
 
 The owned dav1d units live in one portable Rust tree (`crates/dav1d/src/`)
-shared across Debug and Release profiles (ADR 0059, issue #627); `tools/enable_dav1d_dispatch.py --check`
-verifies the `#[cfg(target_arch = ...)]` SIMD dispatch hooks. The candidate
+shared across Debug and Release profiles (ADR 0059, issue #627). The candidate
 consumers keep the exact original Meson test definitions with only the
 executable location replaced. Run the root build with its default features
 before `python3 tools/check_dav1d_linkage.py --root-library` if the shared Cargo
@@ -282,10 +238,9 @@ output was most recently built with optional features.
 
 ## Standalone AOM crate
 
-`crates/aom` contains the owned Rust translation of portable libaom 3.15.2
+`crates/aom` contains the owned Rust port of portable libaom 3.15.2
 (166 C units, built without VMAF tuning, ADR 0057). [ADR 0063](docs/adr/0063-translate-libaom-once-into-one-owned-source.md)
-records the one-tree freeze and its reproduction tools. `tools/transpile_aom.py`
-reproduces the former per-profile trees from a checkout before that freeze.
+records how its one source tree was made.
 The docstrings of `tools/build_aom.py` and `tools/build_aom_consumers.py`
 describe the reference boundary, original test inventories, and consumer
 bridge. ADR 0048 sets the acceptance policy. Build and verify the reference
@@ -364,11 +319,10 @@ select them with the runner's `--fixtures` option.
 
 ## Native root profiles
 
-The root harness builds isolated native profiles with the actual C compilation
-database and the pinned original decoder and conversion archives, and compares
-the original consumers against the Rust build (ADRs 0050 to 0054). Prepare Meson
-1.7.2, LLVM 16 with C2Rust 0.21.0, the pinned Rust nightly, and the native
-development dependencies first. For a native Linux Release default profile:
+The root harness builds the original C library with the pinned original decoder
+and conversion archives, and compares the original consumers against the Rust
+package (ADRs 0050 to 0054). Prepare Meson 1.7.2, LLVM 16, the pinned Rust
+nightly, and the native development dependencies first. For a native Linux Release default profile:
 
 ```sh
 python3 tools/build_root_references.py --jobs 2
@@ -377,15 +331,12 @@ python3 tools/build.py baseline --fetch-deps --jobs 2 \
   --aom-reference-build build/aom-native-release \
   --root-references build/root-references-x86_64-unknown-linux-gnu-release \
   --build-dir build/root-c-linux-release-default
-python3 tools/transpile_root.py --build build/root-c-linux-release-default \
-  --profile release --clang-include /usr/lib/llvm-16/lib/clang/16/include
 python3 tools/build.py port --jobs 2 \
   --root-references build/root-references-x86_64-unknown-linux-gnu-release \
-  --root-profile translations/root-linux-release-default.json \
-  --build-dir build/root-rust-linux-release-default
+  --owned-production --build-dir build/root-rust-linux-release-default
 python3 tools/validate_root_profile.py --baseline build/root-c-linux-release-default \
   --port build/root-rust-linux-release-default \
-  --root-profile translations/root-linux-release-default.json --tier full --jobs 2
+  --profile release --variant default --tier full --jobs 2
 ```
 
 Use the Debug counterparts with `--debug` (or `--debug --upstream-debug`, where
@@ -398,38 +349,31 @@ reference pairing (rejecting mismatched Release-vs-Debug C references, missing
 `-ffp-contract=off`, missing `-g` in Debug, or mismatched `NDEBUG` flags) and
 record the exact C reference configuration under `c_reference` in
 `root-validation/*/summary.json`. `tools/root_pipeline.py` runs the same phases
-and documents the AddressSanitizer, engine-variant, and production-package
-options. On macOS ARM64, Debug parity runs via the isolated profile
-(`--package profile --profile debug`), while the macOS production crate
-(`src/modules.rs`) remains Release-only until it adopts `debug_assertions`
-selection like Linux (ADR 0054). The `smoke` tier selects eight original test
+and documents the AddressSanitizer and engine-variant options. The `smoke` tier selects eight original test
 executables; the `full` tier requires every registration from the native CMake
-inventory and the exact ordered original GoogleTest cases. With
-`--package production` both tiers link the consumers to the real package.
+inventory and the exact ordered original GoogleTest cases. Both link the
+consumers to the `ferrisma-libavif` package.
 
 The nightly AVIF run calls
 [`avif-root.yml`](../../.github/workflows/avif-root.yml) with `tier: nightly`,
 running the `full` tier for all six Linux production configurations (in Release
 and Debug against their matching C Release and C Debug references), all four
 Linux container configurations under AddressSanitizer in Release, and the
-`default` macOS ARM64 isolated (Release and Debug) and production (Release)
-configurations. Dispatching `tier: debug` runs the dedicated matching C Debug
+`default` macOS ARM64 configuration (Release and Debug). Dispatching `tier: debug` runs the dedicated matching C Debug
 reference matrix across all six Linux production configurations and all four
-macOS isolated container configurations. The weekly `deep` tier (and manual `tier: all` dispatches) adds Linux
+macOS container configurations. The weekly `deep` tier (and manual `tier: all` dispatches) adds Linux
 optional-engine AddressSanitizer parity (`linux-asan-deep`:
 `libgav1-rav1e-svt-libyuv` and `mini-extended-pixi-libgav1-rav1e-svt-libyuv`
-in Release, ADRs 0052 and 0053), the remaining macOS ARM64 isolated container
-configurations (`mini`, `extended-pixi`, and `mini-extended-pixi` in Release
-and Debug), the `mini-extended-pixi` macOS production configuration, and macOS
+in Release, ADRs 0052 and 0053), the remaining macOS ARM64 container configurations
+(`mini`, `extended-pixi`, and `mini-extended-pixi` in Release and Debug), and macOS
 ARM64 AddressSanitizer parity (`macos-asan-deep`) across all four container
 configurations (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) in
 Release (ADRs 0009 and 0052). Dispatch
 [`avif-root-translate-linux.yml`](../../.github/workflows/avif-root-translate-linux.yml)
 manually to run one host and configuration. The shared [PR workflow](../../.github/workflows/ci.yml) instead
-selects affected components and runs the bounded Rust, provenance, translation,
-license, SharpYUV cross-port, and C-confirmed AOM golden checks. The central
+selects affected components and runs the bounded Rust, provenance, license, SharpYUV cross-port, and C-confirmed AOM golden checks. The central
 nightly and manual deep runs retain broader reference coverage; some exhaustive
-AOM original-consumer, recovery, and translation workflows remain manual. See
+AOM original-consumer and recovery workflows remain manual. See
 [Ferrisma ADR-0027](../../docs/adr/0027-tiered-validation-and-rust-test-orchestration.md).
 A workflow status alone does not establish complete target or release acceptance:
 review the reports for the exact revision and configuration.

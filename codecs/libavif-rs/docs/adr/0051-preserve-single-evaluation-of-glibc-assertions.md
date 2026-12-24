@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: historical.** The correction is part of the owned source; the tool that applied it is removed, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md).
+
 The native Linux Debug root profile exposes a C2Rust 0.21.0 duplication of
 glibc's assertion expansion. The original macro's `sizeof` operand is
 unevaluated; its following statement expression evaluates the predicate once.

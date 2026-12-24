@@ -1,7 +1,6 @@
 """Unit tests for the complete AOM header-role, macro, indirect-call, and scalar audit."""
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,6 @@ if str(TOOLS_DIR) not in sys.path:
 
 import audit_aom_header_roles  # noqa: E402
 import check_aom_oracles  # noqa: E402
-from dav1d_storage import tokens  # noqa: E402
 
 
 class AomHeaderRoleHelpersTest(unittest.TestCase):
@@ -107,7 +105,6 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
         macros = self.report['macro_subjects']
         self.assertEqual(macros['invoked_production_macros'], 23)
         self.assertEqual(macros['unclassified_production_macros'], 0)
-        self.assertEqual(macros['generated_rust_macro_manifests_verified'], 4)
         self.assertEqual(macros['category_counts']['rust_macro_subject'], 1)
         self.assertEqual(macros['category_counts']['forwarding_to_rust_inline_bridge'], 1)
         self.assertEqual(macros['category_counts']['forwarding_to_rust_codec_global'], 4)
@@ -153,7 +150,7 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
         for suite_name in new_suites:
             suite = check_aom_oracles.SUITES[suite_name]
             original = (aom_root / suite['source']).read_text()
-            lexemes = tokens(original)
+            lexemes = check_aom_oracles.tokens(original)
             oracle_sites = suite['sites']
             matched = {name: [] for name in oracle_sites}
             for idx, token in enumerate(lexemes[:-1]):
@@ -179,6 +176,24 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 audit_aom_header_roles.audit_macro_subjects(PORT_ROOT, defined)
         self.assertIn('OD_DIVU_SMALL', str(ctx.exception))
+
+    def test_macro_subject_must_be_exported_code(self):
+        name = 'port_aom_macro_OD_DIVU_SMALL'
+        source = (PORT_ROOT / 'crates/aom/src/test_macros.rs').read_text()
+        self.assertTrue(audit_aom_header_roles.exports_function(source, name))
+        commented = ''.join(f'// {line}\n' for line in source.splitlines())
+        export = '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
+        for broken in (commented, f'/*\n{source}*/\n', f'/* /* */\n{source}*/\n',
+                       source.replace(export, '#[cfg(test)]\n' + export),
+                       source.replace(export, '#[cfg(test)]\n\n' + export),
+                       source.replace(export, '#[cfg(test)]\n// A comment.\n\n' + export),
+                       source.replace(export, '#[cfg(test)] // A comment.\n' + export),
+                       source.replace(export, '#[cfg(any(\n    test,\n))]\n' + export),
+                       source.replace(export, export + '#[cfg(test)]\n'),
+                       source.replace('pub extern', '#[cfg(test)]\npub extern'),
+                       '#![cfg(test)]\n' + source, source.replace(', no_mangle)', ', inline)'),
+                       source.replace(f'fn {name}(', 'fn other(')):
+            self.assertFalse(audit_aom_header_roles.exports_function(broken, name))
 
     def test_audit_detects_missing_rust_rtcd_target(self):
         defined = audit_aom_header_roles.collect_defined_rust_fns(PORT_ROOT / 'crates/aom/src/libaom')

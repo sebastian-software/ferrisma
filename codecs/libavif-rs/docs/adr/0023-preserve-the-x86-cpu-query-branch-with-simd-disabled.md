@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: amended.** The rewrite is part of the owned source; `tools/stable_rust.py` and `tools/transpile_sharpyuv.py` are removed and CI no longer runs a check mode for them, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md). The comparison through the original C driver stays.
+
 The original x86 CPU detector remains compiled when `WEBP_ENABLE_SIMD=OFF`.
 Keep a separately generated x86 variant of `sharpyuv_cpu.c` and its included
 `src/dsp/cpu.c` body, rather than carrying ARM's NULL callback initializer onto

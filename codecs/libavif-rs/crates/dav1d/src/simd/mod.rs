@@ -3,9 +3,8 @@
 //!
 //! dav1d 1.5.4 has its DSP kernels only in assembly. The translation is made
 //! with `-Denable_asm=false`, so its `*_dsp_init` functions assign the C
-//! kernels and `dav1d_init_cpu` reports nothing. `tools/enable_dav1d_dispatch.py`
-//! makes two reproducible edits in the translated units (each with a check
-//! mode): `dav1d_init_cpu` stores the flags of `cpu::dav1d_get_cpu_flags_native`,
+//! kernels and `dav1d_init_cpu` reports nothing. The owned units differ from it
+//! in two places: `dav1d_init_cpu` stores the flags of `cpu::dav1d_get_cpu_flags_native`,
 //! and each enabled `dav1d_<family>_dsp_init_<bpc>` calls the matching
 //! `<family>_dsp_init_<arch>_<bpc>` here where the original calls its
 //! `*_dsp_init_arm/_x86`. The C kernels stay selectable with

@@ -6,7 +6,7 @@
   "complete_included_template_and_indirect_role_review": true,
   "execution_coverage_claimed_by_this_review": false,
   "provenance_manifest_sha256": "85399208db4cee40ddb3b9564e2aa7e451813f17b663982958c5d4868ba4bf5f",
-  "translation_manifest_sha256": "9beae9bc2cc6f5c8b7e9957ef674017b02546b24204a123196129b21ea4cd5e4",
+  "translation_manifest_sha256": "b1f60f1419c4d0e2590416cf7266808782d932a55eaf1ae7ede775041bf651af",
   "dsp_golden_sha256": "41665e4af6f34b9ea4587ad74e43b1454443ef3e50cd656a73d7aa04c83fcdc9",
   "inline_and_template_roles": {
     "original_test_cc_inputs": 149,
@@ -77,45 +77,6 @@
       "native_oracle_arithmetic_macro": 2,
       "rust_macro_subject": 1
     },
-    "generated_rust_macro_manifests_verified": 4,
-    "generated_rust_macro_manifests": [
-      {
-        "manifest": "translations/aom-macros-macos-debug.json",
-        "manifest_sha256": "3f0df9a4295fe0438fa066872011e0288ce6c3688e49be47aa05185278fe4525",
-        "target": "aarch64-apple-darwin",
-        "profile": "debug",
-        "subjects": [
-          "OD_DIVU_SMALL"
-        ]
-      },
-      {
-        "manifest": "translations/aom-macros-macos-release.json",
-        "manifest_sha256": "9f90247af24562ea8cdbe49972fd9915e3f0230f805505ce15f0aaaada7e53cb",
-        "target": "aarch64-apple-darwin",
-        "profile": "release",
-        "subjects": [
-          "OD_DIVU_SMALL"
-        ]
-      },
-      {
-        "manifest": "translations/aom-macros-linux-debug.json",
-        "manifest_sha256": "d52286dacc7f1e0e13af54e5c9106c00c386b606eb59c92ae866b4ff349a368e",
-        "target": "x86_64-unknown-linux-gnu",
-        "profile": "debug",
-        "subjects": [
-          "OD_DIVU_SMALL"
-        ]
-      },
-      {
-        "manifest": "translations/aom-macros-linux-release.json",
-        "manifest_sha256": "9d86caa4049f76d33b109e09efc0b7c85179cf07d39a8c7c1ed7731ce5a83ce6",
-        "target": "x86_64-unknown-linux-gnu",
-        "profile": "release",
-        "subjects": [
-          "OD_DIVU_SMALL"
-        ]
-      }
-    ],
     "macros": {
       "ALIGN_POWER_OF_TWO": {
         "category": "native_fixture_or_abi_macro",
@@ -315,7 +276,7 @@
         ],
         "invoking_file_count": 1,
         "rust_target": "port_aom_macro_OD_DIVU_SMALL",
-        "rationale": "Translated from upstream header via transpile_aom_macros.py behind port-macro-tests and verified against C in check_aom_macros.py."
+        "rationale": "Rust form in crates/aom/src/test_macros.rs behind port-macro-tests, verified against the original test in check_aom_macros.py."
       },
       "ROUND_POWER_OF_TWO": {
         "category": "native_oracle_arithmetic_macro",

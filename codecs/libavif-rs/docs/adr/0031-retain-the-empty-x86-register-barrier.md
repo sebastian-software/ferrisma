@@ -5,6 +5,8 @@ Status: Superseded by engine [ADR-0044](../../../../docs/adr/0044-no-assembly-ac
 > **2026-11-16: superseded.** Engine [ADR-0044](../../../../docs/adr/0044-no-assembly-acceleration-through-rust-intrinsics.md)
 > allows no inline assembly, and the barrier is deleted. See the
 > [amendment](#amendment-the-barrier-is-deleted-2026-11-16).
+> The tools named below were removed on 2026-12-24
+> ([ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)).
 
 The original scalar reconstruction code contains an empty GNU asm statement
 with read/write constraints on the 64-bit `mask` and `mul` registers, even when

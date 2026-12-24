@@ -81,7 +81,7 @@ pub struct Aligned128<T>(pub T);
 #[repr(C, align(256))]
 pub struct Aligned256<T>(pub T);
 
-// Platform layer of the one-source translation (route B, tools/aom_one_source.py).
+// Platform layer of the one owned source (ADR 0063).
 // The prepared C inputs reach the C library only through these shims where
 // Darwin and glibc differ; everything else is the same translated code.
 

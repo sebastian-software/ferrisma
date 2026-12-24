@@ -7,9 +7,9 @@
 //! (`#define dav1d_msac_decode_symbol_adapt4 dav1d_msac_decode_symbol_adapt4_neon`,
 //! …), in every unit that includes the header. The translation is made
 //! without assembly, so its call sites call the C functions by name
-//! (`dav1d_msac_decode_symbol_adapt_c` for all three symbol sizes);
-//! `tools/enable_dav1d_dispatch.py` (entry `msac_arm`) renames each call
-//! site to the function below that the original's macro names there.
+//! (`dav1d_msac_decode_symbol_adapt_c` for all three symbol sizes); each call
+//! site was renamed to the function below that the original's macro names
+//! there.
 //!
 //! Each function calls the rebuilt NEON kernel (`simd/arm64/msac.rs`); the
 //! choice is made at compile time, as the original makes it (NEON is

@@ -23,7 +23,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shlex
 import subprocess
@@ -38,7 +37,6 @@ from abi_probe import (
     parse_rust_records,
     parse_rust_statics,
     resolve_records,
-    walk,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,9 +46,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=ROOT / "build/baseline")
     parser.add_argument("--features", default="", help="Comma-separated Cargo features matching the C reference configuration")
-    parser.add_argument('--root-profile', type=Path, help='Native generated profile used by the isolated consumer build')
-    parser.add_argument('--production-profile', type=Path,
-                        help='Probe the production package, which compiles this generated native profile')
     parser.add_argument('--production', action='store_true',
                         help='Probe the single owned production package directly (issue #627)')
     parser.add_argument('--profile', choices=['release', 'debug'], default='release',
@@ -60,7 +55,7 @@ def main():
                if "avif_obj.dir" in entry["command"]]
     manifest = {unit["source"]: unit for unit in json.loads((ROOT / "TRANSLATION.json").read_text())["units"]}
     features = [feature for feature in args.features.split(",") if feature]
-    rust_package, rust_root, rust_profile = 'ferrisma-libavif', ROOT, 'release'
+    rust_profile = 'release'
     profile = "-".join(feature for feature in ["mini", "extended-pixi", "avm"] if feature in features)
     if profile:
         manifest.update({unit["source"]: unit for unit in json.loads((ROOT / "translations" / f"{profile}.json").read_text())["units"]})
@@ -69,8 +64,6 @@ def main():
             if Path(unit["source"]).stem.startswith("codec_") or "libyuv" in features:
                 manifest[unit["source"]] = unit
     work = ROOT / "build/abi"
-    if sum(bool(flag) for flag in (args.root_profile, args.production_profile, args.production)) > 1:
-        parser.error('Probe either an isolated native profile, a production profile, or owned --production')
     production_target = None
     if args.production:
         from root_production import cargo_target, native_target
@@ -80,35 +73,7 @@ def main():
         work = ROOT / f'build/abi-production-{target}-{rust_profile}-{variant}'
         production_target = cargo_target(features)
         os.environ.setdefault('LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT', str(ROOT))
-    if args.production_profile:
-        from check_root_profile import validate_profile
-        from root_production import cargo_target, native_target
-        target = native_target()
-        generated = validate_profile(args.production_profile.resolve(), target)
-        if generated['variant'] != ('-'.join(features) or 'default'):
-            parser.error('ABI probe features must match the production native profile')
-        manifest = {unit['source']: unit for unit in generated['units']}
-        # The probe consumes the production package; on Linux its Cargo
-        # profile selects the matching Debug or Release native translation.
-        rust_profile = generated['preprocessing_profile']
-        work = ROOT / f'build/abi-production-{target}-{rust_profile}-{generated["variant"]}'
-        production_target = cargo_target(features)
-        os.environ.setdefault('LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT', str(ROOT))
-    if args.root_profile:
-        from check_root_profile import validate_profile, profile_work, profile_target
-        target = ('aarch64-apple-darwin' if platform.system() == 'Darwin' and platform.machine() == 'arm64'
-                  else 'x86_64-unknown-linux-gnu' if platform.system() == 'Linux' and platform.machine() == 'x86_64'
-                  else None)
-        generated = validate_profile(args.root_profile.resolve(), target)
-        if generated['variant'] != ('-'.join(features) or 'default'):
-            parser.error('ABI probe features must match the generated native root profile')
-        manifest = {unit['source']: unit for unit in generated['units']}
-        rust_package, rust_root = 'libavif-native-root-profile', profile_work(generated)
-        if not (rust_root / 'Cargo.toml').is_file():
-            parser.error('Build the isolated native root profile before probing its ABI')
-        rust_profile = generated['preprocessing_profile']
-        work = ROOT / f'build/abi-{target}-{rust_profile}-{generated["variant"]}'
-    if args.root_profile or args.production_profile or args.production:
+    if args.production:
         expected_build_type = 'Debug' if rust_profile == 'debug' else 'Release'
         cache_path = args.build / 'CMakeCache.txt'
         if not cache_path.is_file():
@@ -193,7 +158,7 @@ def main():
     (work / "Cargo.toml").write_text(
         '[package]\nname = "libavif-rs-abi-probe"\nversion = "0.0.0"\nedition = "2021"\n'
         '[workspace]\n[[bin]]\nname = "probe"\npath = "probe.rs"\n'
-        f'[dependencies]\navif = {{ package = {json.dumps(rust_package)}, path = {json.dumps(str(rust_root))}, features = {json.dumps(features)} }}\n'
+        f'[dependencies]\navif = {{ package = "ferrisma-libavif", path = {json.dumps(str(ROOT))}, features = {json.dumps(features)} }}\n'
         '[profile.dev]\npanic = "unwind"\noverflow-checks = false\n'
         '[profile.release]\npanic = "unwind"\noverflow-checks = false\n'
         # The workspace's dev setting for dav1d's fearless_simd kernels (root
@@ -204,17 +169,15 @@ def main():
     # path for the same locally built AVM dylib that CMake consumers link.
     local_avm = ROOT / "build/deps/avm-build"
     links = [f"cargo:rustc-link-arg=-Wl,-rpath,{local_avm}"] if "avm" in features and local_avm.exists() else []
-    if args.root_profile or args.production_profile or args.production:
+    if args.production:
         # Selected shared optional engines likewise resolve through the probe.
         from root_variants import native_links
-        probe_variant = generated['variant'] if (args.root_profile or args.production_profile) else variant
-        links += [f"cargo:rustc-link-arg=-Wl,-rpath,{path}" for path in native_links(probe_variant)[1]]
+        links += [f"cargo:rustc-link-arg=-Wl,-rpath,{path}" for path in native_links(variant)[1]]
     (work / "build.rs").write_text(
         "fn main() {" + "".join(f" println!({json.dumps(link)});" for link in links) + " }\n"
     )
     command = ["cargo", "run", "--offline", "--quiet", "--manifest-path", str(work / "Cargo.toml"),
-               "--target-dir", str(profile_target(generated) if args.root_profile
-                                   else production_target or ROOT.parents[1] / 'target')]
+               "--target-dir", str(production_target or ROOT.parents[1] / 'target')]
     if rust_profile == 'release':
         command.append('--release')
     actual = [int(line) for line in subprocess.check_output(command, cwd=ROOT, text=True).splitlines()]

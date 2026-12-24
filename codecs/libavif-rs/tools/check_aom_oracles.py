@@ -38,9 +38,9 @@ from aom_reference import PREFIX, reference_archive
 from build_aom import library_entries, test_names
 from check_abi import compiler_flags
 from check_aom_linkage import consumer_owners
-from dav1d_storage import tokens
 
 ROOT = Path(__file__).resolve().parents[1]
+LEXEME = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|b?"(?:\\.|[^"\\])*"|[A-Za-z_]\w*|::|[^\s]')
 SOURCE = 'test/av1_convolve_test.cc'
 # Reviewed oracle calls only. Parameter initializers and indirect subjects keep
 # their original names. Include disabled speed-call sites without enabling them.
@@ -237,6 +237,12 @@ SUITES['warp-affine-highbd'] = dict(source='test/warp_filter_test_util.cc',
     filter='PortScalar/AV1HighbdWarpFilterTest.CheckOutput/*', cases=240,
     headers=['config/av1_rtcd.h'], supplementary=True,
     added_registrations=480, added_disabled=240)
+
+
+def tokens(text):
+    """Return the lexemes of a source without its comments and strings."""
+    return [match for match in LEXEME.finditer(text)
+            if not match[0].startswith(('//', '/*', '"', 'b"'))]
 
 
 def supplementary_registrations(original, suite, reference_prefix=''):

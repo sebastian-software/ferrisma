@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: superseded in part.** Every target compiles the one owned tree since 2026-12-18, and the generated root profiles with their tools are removed, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md).
+
 Admit GNU Linux x86-64 to the production `libavif-rs` package by compiling
 the generated native profile of its identical original C configuration, as
 ADR 0050 requires. Keep the macOS ARM64 module tree and build-script output

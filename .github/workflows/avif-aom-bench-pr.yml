@@ -11,8 +11,6 @@ on:
       - 'codecs/libavif-rs/crates/aom/rtcd/**'
       - 'codecs/libavif-rs/src/**'
       - 'codecs/libavif-rs/examples/encode_still.rs'
-      - 'codecs/libavif-rs/tools/optimize_aom_overheads.py'
-      - 'codecs/libavif-rs/tools/enable_aom_dispatch.py'
       - 'codecs/libavif-rs/tools/x86_c2r/**'
       - 'codecs/libavif-rs/tools/bench_aom_pr.py'
       - 'codecs/libavif-rs/tools/check_aom_golden.py'

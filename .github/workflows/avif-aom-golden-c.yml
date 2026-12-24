@@ -50,7 +50,6 @@ jobs:
         test "$(uname -m)" = x86_64
         sudo apt-get update
         sudo apt-get install -y clang-16 llvm-16 ninja-build pkg-config python3-venv cmake libpng-dev libjpeg-dev libxml2-dev
-        echo CLANG_INCLUDE=/usr/lib/llvm-16/lib/clang/16/include >> "$GITHUB_ENV"
     - name: Prepare macOS ARM64 reference tools
       if: matrix.runner == 'macos-26'
       run: |
@@ -59,7 +58,6 @@ jobs:
           brew list --formula "$tool" >/dev/null 2>&1 || brew install "$tool"
         done
         echo "PKG_CONFIG_PATH=$(brew --prefix libxml2)/lib/pkgconfig" >> "$GITHUB_ENV"
-        echo "CLANG_INCLUDE=$(clang -print-resource-dir)/include" >> "$GITHUB_ENV"
     - name: Install Meson for the dav1d reference
       run: |
         python3 -m venv build/root-tools
@@ -68,7 +66,7 @@ jobs:
     - name: Build the original C references of root parity validation
       run: |
         python3 tools/root_pipeline.py --phase references --profile release --variant default \
-          --tier smoke --jobs 4 --clang-include "$CLANG_INCLUDE"
+          --tier smoke --jobs 4
     - name: Compare C reference output with the golden record
       run: |
         python3 tools/check_aom_golden.py --implementation c \

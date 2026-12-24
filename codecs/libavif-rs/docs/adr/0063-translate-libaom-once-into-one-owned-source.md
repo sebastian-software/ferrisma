@@ -14,6 +14,8 @@
   [0058](0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md) are unchanged
 - **Related:** issues #128 and #208; `docs/publishing.md` section 2.
   Number 0061 is used by the unmerged branch `v1/avif-drop-dav1d`.
+- **Amended 2026-12-24:** `tools/aom_one_source.py`, `tools/merge_aom_platforms.py`, and the other tools that made the tree are removed; they remain in the Git history, see
+  [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)
 
 ## Context
 

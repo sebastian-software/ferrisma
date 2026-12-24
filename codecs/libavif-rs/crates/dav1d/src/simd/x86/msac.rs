@@ -18,9 +18,8 @@
 //! port runs its C kernel, as every DSP init mirror does.
 //! The translation is made without assembly, so its call sites call the C
 //! functions by name (`dav1d_msac_decode_symbol_adapt_c` for all three
-//! symbol sizes); `tools/enable_dav1d_dispatch.py` (entry `msac_x86`)
-//! renames each call site to the function below that the original's macro
-//! names there.
+//! symbol sizes); each call site was renamed to the function below that the
+//! original's macro names there.
 //!
 //! The six functions with a compile-time choice call the rebuilt SSE2
 //! kernel (`simd/x86_64/msac.rs`) directly, as in the original; a call site

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the unchanged original small-division tests through a generated Rust macro."""
+"""Run the unchanged original small-division tests through the Rust form of the macro."""
 import argparse
 import hashlib
 import json
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+import aom_manifest
 from build_aom import library_entries, test_names
 from check_abi import compiler_flags
 from check_aom_linkage import consumer_owners, definitions
@@ -16,6 +17,9 @@ from check_aom_linkage import consumer_owners, definitions
 ROOT = Path(__file__).resolve().parents[1]
 EXPORT = 'port_aom_macro_OD_DIVU_SMALL'
 SOURCE = 'test/divu_small_test.cc'
+# The header of the macro and the original headers it includes.
+HEADERS = ['aom_dsp/odintrin.h', 'aom_dsp/aom_dsp_common.h', 'aom_ports/bitops.h', 'aom/aom_integer.h']
+SUBJECT = 'crates/aom/src/test_macros.rs'
 
 
 def main():
@@ -30,26 +34,19 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     (work / 'summary.json').unlink(missing_ok=True)
     provenance = json.loads((ROOT / 'provenance/aom-source.json').read_text())['files']
-    manifest = json.loads((ROOT / f'translations/aom-macros-{platform}-{profile}.json').read_text())
-    expected_target = 'aarch64-apple-darwin' if platform == 'macos' else 'x86_64-unknown-linux-gnu'
-    if (manifest['generation_target'] != expected_target or manifest['preprocessing_profile'] != profile
-            or manifest['source_wrapper_sha256'] != hashlib.sha256((ROOT / 'tests/ports/aom_macro_subjects.c').read_bytes()).hexdigest()
-            or manifest['source_manifest_sha256'] != hashlib.sha256((ROOT / 'provenance/aom-source.json').read_bytes()).hexdigest()):
-        raise SystemExit('Macro generation inputs or target differ from their provenance')
-    if (manifest['config_sha256'] != hashlib.sha256((build / 'config/aom_config.h').read_bytes()).hexdigest()
-            or json.loads((build / 'reference-profile.json').read_text())['profile'] != profile):
-        raise SystemExit('Macro and native reference preprocessing differ')
-    for unit in manifest['units']:
-        if hashlib.sha256((ROOT / unit['rust']).read_bytes()).hexdigest() != unit['rust_sha256']:
-            raise SystemExit('Macro subject differs from its recorded generation')
+    if json.loads((build / 'reference-profile.json').read_text())['profile'] != profile:
+        raise SystemExit('The native reference was built with the other profile')
+    for name, expected in aom_manifest.view(platform, profile)['generated_reference_headers'].items():
+        if hashlib.sha256((build / name).read_bytes()).hexdigest() != expected:
+            raise SystemExit(f'The native reference configuration differs: {name}')
     entries = json.loads((build / 'compile_commands.json').read_text())
     entry = next(value for value in entries if Path(value['file']).name == 'divu_small_test.cc')
     source = Path(entry['file'])
     source_root = source.parents[1]
     if hashlib.sha256(source.read_bytes()).hexdigest() != provenance[SOURCE]:
         raise SystemExit('Modified original division test source')
-    for name, expected in manifest['original_headers'].items():
-        if expected != provenance[name] or hashlib.sha256((source_root / name).read_bytes()).hexdigest() != expected:
+    for name in HEADERS:
+        if hashlib.sha256((source_root / name).read_bytes()).hexdigest() != provenance[name]:
             raise SystemExit(f'Modified original macro header: {name}')
     command = ['cargo', 'rustc', '-p', 'ferrisma-libaom', '--lib', '--crate-type', 'staticlib',
                '--features', 'c-abi,port-macro-tests',
@@ -131,14 +128,14 @@ def main():
     report = dict(profile=profile, original_registrations=len(names), executed_original_cases=2,
                   original_source=SOURCE, original_source_sha256=provenance[SOURCE],
                   original_inputs_assertions_loops_and_disabled_flags_unchanged=True,
-                  original_cpp_division_oracle_retained=True, generated_rust_macro_subject=EXPORT,
+                  original_cpp_division_oracle_retained=True, rust_macro_subject=EXPORT,
                   rust_constant_table='OD_DIVU_SMALL_CONSTS',
-                  macro_manifest_sha256=hashlib.sha256((ROOT / f'translations/aom-macros-{platform}-{profile}.json').read_bytes()).hexdigest(),
+                  rust_macro_source_sha256=hashlib.sha256((ROOT / SUBJECT).read_bytes()).hexdigest(),
                   rust_archive_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
                   forced_include_sha256=hashlib.sha256(include.read_bytes()).hexdigest(),
                   map_sha256=hashlib.sha256(linkmap.read_bytes()).hexdigest(), cases=records[1])
     (work / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('Two unchanged original division cases exercise the generated Rust macro and table; all 18,729 registrations preserved')
+    print('Two unchanged original division cases exercise the Rust macro and table; all 18,729 registrations preserved')
 
 
 if __name__ == '__main__':

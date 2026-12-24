@@ -59,8 +59,8 @@ or other sanitizer coverage.
   `elf_dynamic_graph()`, matching GNU ld `--cref` link-map ownership of
   `__asan_init` and loaded ASan archives when `<exe>.map` exists on static `.a`
   builds, and exact resolved `.so` runtime linkage when given a shared ELF
-  runtime) plus `check_engine_cache()` verifying both sanitized consumer caches
-  resolve pinned task-local optional engines inside `build/deps`. Wire
+  runtime) plus `check_configuration()` (until 2026-12-24 `check_engine_cache()`)
+  verifying that the caches of both sanitized consumers resolve pinned task-local optional engines inside `build/deps`. Wire
   `linux-asan-deep` in `.github/workflows/avif-root.yml` covering
   `libgav1-rav1e-svt-libyuv` and
   `mini-extended-pixi-libgav1-rav1e-svt-libyuv` in the weekly `deep` tier (and
