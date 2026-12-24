@@ -84,10 +84,11 @@ def is_external(name, libyuv=False):
 
 def unlinked_declarations(source, libyuv=False):
     """Declarations in `extern` blocks without `link_name` that no external library defines."""
+    code = blank(source, literals=True)
     source = blank(source)
     linked = {position for position, (_, kinds, _) in symbol_items(source).items() if 'link' in kinds}
     return [item[1] for block in EXTERN_BLOCK.finditer(source)
-            for item in ITEM.finditer(source, block.end(), source.index('}', block.end()))
+            for item in ITEM.finditer(source, block.end(), code.index('}', block.end()))
             if item.start() not in linked and not is_external(item[1], libyuv)]
 
 
@@ -138,7 +139,8 @@ class CAbiSymbolsTest(unittest.TestCase):
         self.assertEqual(unlinked_declarations(source.replace(link, '')), ['f'])
         self.assertEqual(unlinked_declarations(source.replace(link + '    fn f(x: i32)', '    static mut f: i32')), ['f'])
         for declaration in ('#[cfg(test)] extern "C" { fn f() -> i32; }', 'mod tests { unsafe extern "C" { fn f(); } }',
-                            'extern "C" {\n    // A comment with }.\n    fn f();\n}', 'extern\n"C"\n{ /* } */ static f: i32; }'):
+                            'extern "C" {\n    // A comment with }.\n    fn f();\n}', 'extern\n"C"\n{ /* } */ static f: i32; }',
+                            'extern "C" {\n    #[doc = "Context { }"]\n    fn f();\n}'):
             self.assertEqual(unlinked_declarations(declaration), ['f'], declaration)
         self.assertEqual(attribute_problems('#[inline] #[no_mangle] fn f() {}'), ['f'])
         macro = 'extern "C" {\n    $(#[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($name)))] fn $name();)*\n}\n'

@@ -114,6 +114,10 @@ def header_setup(header):
         if match := HEADER_CAPS.fullmatch(line):
             caps = match[1]
         elif match := HEADER_ASSIGN.fullmatch(line):
+            guard, function, kernel = match.groups()
+            # The generator only assigns a function's own kernels, each under its own extension.
+            if kernel != f'{function}_{guard.removeprefix("HAS_").lower() if guard else "c"}':
+                raise SystemExit(f'{kernel} is not the {guard or "scalar"} kernel of {function}')
             assignments.append(match.groups())
         else:
             raise SystemExit(f'Unexpected statement in a generated setup_rtcd_internal: {line}')
@@ -145,9 +149,9 @@ def rust_setup(source, label):
 def setup_problems(source, header, label, types):
     """How a projected RTCD unit differs from its generated header."""
     expected_caps, expected = header_setup(header)
+    source = blank(source)
     caps, actual = rust_setup(source, label)
     problems = []
-    source = blank(source)
     if caps != expected_caps:
         problems.append(f'{label}: CPU flags come from {caps}, the header uses {expected_caps}')
     if actual != expected:
@@ -175,7 +179,7 @@ def scalar_names(c_source):
     An uppercase segment next to `##` is a macro parameter. A name that starts
     its line, or follows only a return type there, is a definition or prototype.
     """
-    c_source = blank(c_source, literals=True)
+    c_source = blank(c_source, literals=True, nested=False)
     patterns = set()
     for match in C_SCALAR_NAME.finditer(c_source):
         before = c_source[c_source.rfind('\n', 0, match.start()) + 1:match.start()]

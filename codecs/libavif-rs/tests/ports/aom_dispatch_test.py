@@ -88,11 +88,19 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace('    fn foo_avx2(', '/*\n    fn foo_avx2(').replace('-> int64_t;\n}', '-> int64_t;\n*/\n}'),
             UNIT.replace('> = None;', '> = Some(foo_sse2);'),
             UNIT.replace('pub static mut foo:', 'static mut foo:'),
+            UNIT.replace('unsafe extern "C-unwind" fn setup', '/*\nunsafe extern "C-unwind" fn setup')
+            + '*/\nunsafe extern "C-unwind" fn setup_rtcd_internal() {}\n',
             UNIT.replace('*const uint8_t', '*mut uint8_t'),
             UNIT + 'pub static mut bar: Option<fn()> = None;\n',
         ):
             self.assertNotEqual(changed, UNIT)
             self.assertNotEqual(self.problems(changed), [], changed)
+
+    def test_a_kernel_of_another_function_or_extension_is_rejected(self):
+        for changed in (HEADER.replace('foo = foo_avx2', 'foo = bar_avx2'), HEADER.replace('foo = foo_c', 'foo = bar_c'),
+                        HEADER.replace('foo = foo_avx2', 'foo = foo_sse2')):
+            with self.assertRaisesRegex(SystemExit, 'kernel of foo'):
+                dispatch.header_setup(changed)
 
     def test_direct_scalar_use_needs_a_counterpart_in_the_original(self):
         declaration = 'extern "C-unwind" {\n    fn foo_c(n: i32) -> i32;\n}\n'
@@ -110,7 +118,10 @@ class AomDispatchTest(unittest.TestCase):
             ('fn g() { foo_c(0) }', 'static INLINE const int *foo_c(int n);\n// foo_c(0)\n/* foo_c(0) */\n', ['foo']),
             ('fn g() { foo_c(0) }', 'int\nfoo_c(int n) {}', ['foo']),
             ('fn g() { foo8x16_c(0) }', '#define V(W, H) \\\n  int foo##W##x##H##_c(int n) {}', ['foo8x16']),
-            ('fn g() { q = r#"a " b"#; foo_c(0); q = r#"a " b"#; }', original, ['foo']),
+            *((f'fn g() {{ q = {kind}#"a " b"#; foo_c(0); q = {kind}#"a " b"#; }}', original, ['foo'])
+              for kind in ('r', 'br', 'cr')),
+            ('fn g() { /* /* /* */ */ foo_c(0) */ }', original, []),
+            ('fn g() { foo_c(0) }', '/* /* */ int g(void) { return foo_c(0); }', []),
             ("fn g() { q = b'\"'; foo_c(0); q = b'\"'; }", original, ['foo']),
         ):
             self.assertEqual(dispatch.bypassed(source, c_source, dispatched), expected, source)
