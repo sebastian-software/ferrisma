@@ -137,10 +137,15 @@ class CAbiSymbolsTest(unittest.TestCase):
         self.assertGreater(linked, 700)
         self.assertEqual([name for name in exports if is_external(name)], [])
 
-    def test_every_dispatched_kernel_has_its_c_symbol(self):
-        exported = set()
+    def test_shared_items_and_dispatched_kernels_have_their_c_symbols(self):
+        exported, public = set(), re.compile(r'(?m)^pub (?:(?:unsafe )?(?:extern "C-unwind" )?fn|static(?: mut)?) (\w+)')
         for path in sorted((ROOT / 'crates/aom/src').rglob('*.rs')):
-            exported |= exported_names(path.read_text())
+            source = path.read_text()
+            names = exported_names(source)
+            exported |= names
+            # What the units share is what C shares between its files.
+            if path.is_relative_to(ROOT / 'crates/aom/src/libaom'):
+                self.assertEqual([name for name in public.findall(blank(source)) if name not in names], [], path.name)
         for platform in dispatch.TARGETS:
             kernels = dispatch.dispatched_kernels(platform)
             self.assertGreater(len(kernels), 900)
