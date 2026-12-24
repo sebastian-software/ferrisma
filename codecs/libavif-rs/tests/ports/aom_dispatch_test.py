@@ -139,8 +139,11 @@ class AomDispatchTest(unittest.TestCase):
 
     def test_a_local_cpu_flag_fails_in_any_unit(self):
         # The first has no guarded assignment on x86-64, only the CPU detection; the second dispatches nothing.
-        names = ('aom_scale/aom_scale_rtcd.rs', 'av1/encoder/encoder.rs')
-        message = self.check_with({f'crates/aom/src/libaom/{name}': lambda text: text + 'pub const HAS_AVX2: i32 = 0x4;\n'
+        # The others have no C unit: the tables of headers and the modules outside the tree.
+        names = ('libaom/aom_scale/aom_scale_rtcd.rs', 'libaom/av1/encoder/encoder.rs', 'libaom/aom_dsp/mathutils.rs',
+                 'libaom/av1/common/filter.rs', 'libaom/av1/common/mv.rs', 'libaom/av1/encoder/rdopt_utils.rs',
+                 'platform.rs')
+        message = self.check_with({f'crates/aom/src/{name}': lambda text: text + 'pub(crate) const HAS_AVX2: i32 = 0x4;\n'
                                    for name in names})
         for name in names:
             self.assertIn(f'{name} (x86_64): the CPU flags do not all come from types.rs', message)
