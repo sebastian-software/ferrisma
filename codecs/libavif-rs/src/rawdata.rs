@@ -5,18 +5,16 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
-    fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
+    fn avifAlloc(size: usize) -> *mut core::ffi::c_void;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
     fn memcpy(
         __dst: *mut core::ffi::c_void,
         __src: *const core::ffi::c_void,
-        __n: size_t,
+        __n: usize,
     ) -> *mut core::ffi::c_void;
 }
-pub type size_t = usize;
-pub type uint8_t = u8;
-pub type avifResult = core::ffi::c_uint;
+pub type avifResult = u32;
 pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
 pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
 pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
@@ -56,22 +54,22 @@ pub const AVIF_RESULT_OK: avifResult = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifRWData {
-    pub data: *mut uint8_t,
-    pub size: size_t,
+    pub data: *mut u8,
+    pub size: usize,
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataRealloc")]
 pub unsafe extern "C" fn avifRWDataRealloc(
     mut raw: *mut avifRWData,
-    mut newSize: size_t,
+    mut newSize: usize,
 ) -> avifResult {
     if (*raw).size != newSize {
-        if newSize == 0 as size_t {
+        if newSize == 0 as usize {
             avifRWDataFree(raw);
             return AVIF_RESULT_OK;
         }
-        let mut newData: *mut uint8_t = avifAlloc(newSize) as *mut uint8_t;
+        let mut newData: *mut u8 = avifAlloc(newSize) as *mut u8;
         if newData.is_null() {
             return AVIF_RESULT_OUT_OF_MEMORY;
         }
@@ -92,13 +90,13 @@ pub unsafe extern "C" fn avifRWDataRealloc(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataSet")]
 pub unsafe extern "C" fn avifRWDataSet(
     mut raw: *mut avifRWData,
-    mut data: *const uint8_t,
-    mut len: size_t,
+    mut data: *const u8,
+    mut len: usize,
 ) -> avifResult {
     if len != 0 {
         let result__: avifResult = avifRWDataRealloc(raw, len) as avifResult;
-        if result__ as core::ffi::c_uint
-            != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
+        if result__ as u32
+            != AVIF_RESULT_OK as i32 as u32
         {
             return result__;
         }
@@ -116,6 +114,6 @@ pub unsafe extern "C" fn avifRWDataSet(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataFree")]
 pub unsafe extern "C" fn avifRWDataFree(mut raw: *mut avifRWData) {
     avifFree((*raw).data as *mut core::ffi::c_void);
-    (*raw).data = 0 as *mut uint8_t;
-    (*raw).size = 0 as size_t;
+    (*raw).data = 0 as *mut u8;
+    (*raw).size = 0 as usize;
 }

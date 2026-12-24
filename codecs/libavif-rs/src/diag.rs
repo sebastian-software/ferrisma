@@ -6,20 +6,19 @@
 extern "C" {
     fn vsnprintf(
         __str: *mut core::ffi::c_char,
-        __size: size_t,
+        __size: usize,
         __format: *const core::ffi::c_char,
         _: va_list,
-    ) -> core::ffi::c_int;
+    ) -> i32;
 }
 pub type __builtin_va_list = *mut core::ffi::c_char;
-pub type size_t = usize;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifDiagnostics {
     pub error: [core::ffi::c_char; 256],
 }
 pub type va_list<'a> = core::ffi::VaList<'a>;
-pub const AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE: core::ffi::c_int = 256 as core::ffi::c_int;
+pub const AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE: i32 = 256 as i32;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsClearError")]
 pub unsafe extern "C" fn avifDiagnosticsClearError(mut diag: *mut avifDiagnostics) {
@@ -41,11 +40,11 @@ pub unsafe extern "C" fn avifDiagnosticsPrintf(
     let args_0 = args.clone();
     vsnprintf(
         ((*diag).error).as_mut_ptr(),
-        AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE as size_t,
+        AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE as usize,
         format,
         args_0,
     );
     (*diag)
-        .error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1 as core::ffi::c_int) as usize] = '\0'
+        .error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1 as i32) as usize] = '\0'
         as i32 as core::ffi::c_char;
 }

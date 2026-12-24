@@ -3,13 +3,8 @@
 
 // Mechanically translated from upstream/libavif/src/reformat_libyuv.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type size_t = usize;
-pub type int32_t = i32;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type avifBool = core::ffi::c_int;
-pub type avifResult = core::ffi::c_uint;
+pub type avifBool = i32;
+pub type avifResult = u32;
 pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
 pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
 pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
@@ -49,88 +44,88 @@ pub const AVIF_RESULT_OK: avifResult = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifRWData {
-    pub data: *mut uint8_t,
-    pub size: size_t,
+    pub data: *mut u8,
+    pub size: usize,
 }
-pub type avifPixelFormat = core::ffi::c_uint;
+pub type avifPixelFormat = u32;
 pub const AVIF_PIXEL_FORMAT_COUNT: avifPixelFormat = 5;
 pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
 pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
 pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
 pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
 pub const AVIF_PIXEL_FORMAT_NONE: avifPixelFormat = 0;
-pub type avifChromaSamplePosition = core::ffi::c_uint;
+pub type avifChromaSamplePosition = u32;
 pub const AVIF_CHROMA_SAMPLE_POSITION_RESERVED: avifChromaSamplePosition = 3;
 pub const AVIF_CHROMA_SAMPLE_POSITION_COLOCATED: avifChromaSamplePosition = 2;
 pub const AVIF_CHROMA_SAMPLE_POSITION_VERTICAL: avifChromaSamplePosition = 1;
 pub const AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN: avifChromaSamplePosition = 0;
-pub type avifRange = core::ffi::c_uint;
+pub type avifRange = u32;
 pub const AVIF_RANGE_FULL: avifRange = 1;
 pub const AVIF_RANGE_LIMITED: avifRange = 0;
-pub type avifColorPrimaries = uint16_t;
-pub type avifTransferCharacteristics = uint16_t;
-pub type avifMatrixCoefficients = uint16_t;
+pub type avifColorPrimaries = u16;
+pub type avifTransferCharacteristics = u16;
+pub type avifMatrixCoefficients = u16;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifSignedFraction {
-    pub n: int32_t,
-    pub d: uint32_t,
+    pub n: i32,
+    pub d: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifUnsignedFraction {
-    pub n: uint32_t,
-    pub d: uint32_t,
+    pub n: u32,
+    pub d: u32,
 }
-pub type avifTransformFlags = uint32_t;
+pub type avifTransformFlags = u32;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifPixelAspectRatioBox {
-    pub hSpacing: uint32_t,
-    pub vSpacing: uint32_t,
+    pub hSpacing: u32,
+    pub vSpacing: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifCleanApertureBox {
-    pub widthN: uint32_t,
-    pub widthD: uint32_t,
-    pub heightN: uint32_t,
-    pub heightD: uint32_t,
-    pub horizOffN: uint32_t,
-    pub horizOffD: uint32_t,
-    pub vertOffN: uint32_t,
-    pub vertOffD: uint32_t,
+    pub widthN: u32,
+    pub widthD: u32,
+    pub heightN: u32,
+    pub heightD: u32,
+    pub horizOffN: u32,
+    pub horizOffD: u32,
+    pub vertOffN: u32,
+    pub vertOffD: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageRotation {
-    pub angle: uint8_t,
+    pub angle: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageMirror {
-    pub axis: uint8_t,
+    pub axis: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifContentLightLevelInformationBox {
-    pub maxCLL: uint16_t,
-    pub maxPALL: uint16_t,
+    pub maxCLL: u16,
+    pub maxPALL: u16,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
     pub yuvFormat: avifPixelFormat,
     pub yuvRange: avifRange,
     pub yuvChromaSamplePosition: avifChromaSamplePosition,
-    pub yuvPlanes: [*mut uint8_t; 3],
-    pub yuvRowBytes: [uint32_t; 3],
+    pub yuvPlanes: [*mut u8; 3],
+    pub yuvRowBytes: [u32; 3],
     pub imageOwnsYUVPlanes: avifBool,
-    pub alphaPlane: *mut uint8_t,
-    pub alphaRowBytes: uint32_t,
+    pub alphaPlane: *mut u8,
+    pub alphaRowBytes: u32,
     pub imageOwnsAlphaPlane: avifBool,
     pub alphaPremultiplied: avifBool,
     pub icc: avifRWData,
@@ -146,7 +141,7 @@ pub struct avifImage {
     pub exif: avifRWData,
     pub xmp: avifRWData,
     pub properties: *mut avifImageItemProperty,
-    pub numProperties: size_t,
+    pub numProperties: usize,
     pub gainMap: *mut avifGainMap,
 }
 #[derive(Copy, Clone)]
@@ -166,18 +161,18 @@ pub struct avifGainMap {
     pub altTransferCharacteristics: avifTransferCharacteristics,
     pub altMatrixCoefficients: avifMatrixCoefficients,
     pub altYUVRange: avifRange,
-    pub altDepth: uint32_t,
-    pub altPlaneCount: uint32_t,
+    pub altDepth: u32,
+    pub altPlaneCount: u32,
     pub altCLLI: avifContentLightLevelInformationBox,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageItemProperty {
-    pub boxtype: [uint8_t; 4],
-    pub usertype: [uint8_t; 16],
+    pub boxtype: [u8; 4],
+    pub usertype: [u8; 16],
     pub boxPayload: avifRWData,
 }
-pub type avifRGBFormat = core::ffi::c_uint;
+pub type avifRGBFormat = u32;
 pub const AVIF_RGB_FORMAT_COUNT: avifRGBFormat = 10;
 pub const AVIF_RGB_FORMAT_AGRAY: avifRGBFormat = 9;
 pub const AVIF_RGB_FORMAT_GRAYA: avifRGBFormat = 8;
@@ -189,13 +184,13 @@ pub const AVIF_RGB_FORMAT_BGR: avifRGBFormat = 3;
 pub const AVIF_RGB_FORMAT_ARGB: avifRGBFormat = 2;
 pub const AVIF_RGB_FORMAT_RGBA: avifRGBFormat = 1;
 pub const AVIF_RGB_FORMAT_RGB: avifRGBFormat = 0;
-pub type avifChromaUpsampling = core::ffi::c_uint;
+pub type avifChromaUpsampling = u32;
 pub const AVIF_CHROMA_UPSAMPLING_BILINEAR: avifChromaUpsampling = 4;
 pub const AVIF_CHROMA_UPSAMPLING_NEAREST: avifChromaUpsampling = 3;
 pub const AVIF_CHROMA_UPSAMPLING_BEST_QUALITY: avifChromaUpsampling = 2;
 pub const AVIF_CHROMA_UPSAMPLING_FASTEST: avifChromaUpsampling = 1;
 pub const AVIF_CHROMA_UPSAMPLING_AUTOMATIC: avifChromaUpsampling = 0;
-pub type avifChromaDownsampling = core::ffi::c_uint;
+pub type avifChromaDownsampling = u32;
 pub const AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV: avifChromaDownsampling = 4;
 pub const AVIF_CHROMA_DOWNSAMPLING_AVERAGE: avifChromaDownsampling = 3;
 pub const AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY: avifChromaDownsampling = 2;
@@ -204,9 +199,9 @@ pub const AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC: avifChromaDownsampling = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifRGBImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
     pub format: avifRGBFormat,
     pub chromaUpsampling: avifChromaUpsampling,
     pub chromaDownsampling: avifChromaDownsampling,
@@ -214,11 +209,11 @@ pub struct avifRGBImage {
     pub ignoreAlpha: avifBool,
     pub alphaPremultiplied: avifBool,
     pub isFloat: avifBool,
-    pub maxThreads: core::ffi::c_int,
-    pub pixels: *mut uint8_t,
-    pub rowBytes: uint32_t,
+    pub maxThreads: i32,
+    pub pixels: *mut u8,
+    pub rowBytes: u32,
 }
-pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
+pub const AVIF_FALSE: i32 = 0 as i32;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageRGBToYUVLibYUV")]
 pub unsafe extern "C" fn avifImageRGBToYUVLibYUV(
@@ -261,6 +256,6 @@ pub unsafe extern "C" fn avifRGBImageToF16LibYUV(
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifLibYUVVersion")]
-pub unsafe extern "C" fn avifLibYUVVersion() -> core::ffi::c_uint {
-    return 0 as core::ffi::c_uint;
+pub unsafe extern "C" fn avifLibYUVVersion() -> u32 {
+    return 0 as u32;
 }

@@ -12,45 +12,43 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_CopyRow_C")]
-    fn CopyRow_C(src: *const uint8_t, dst: *mut uint8_t, count: core::ffi::c_int);
+    fn CopyRow_C(src: *const u8, dst: *mut u8, count: i32);
 }
-pub type uint8_t = u8;
-pub type uint16_t = u16;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane")]
 pub unsafe extern "C" fn CopyPlane(
-    mut src_y: *const uint8_t,
-    mut src_stride_y: core::ffi::c_int,
-    mut dst_y: *mut uint8_t,
-    mut dst_stride_y: core::ffi::c_int,
-    mut width: core::ffi::c_int,
-    mut height: core::ffi::c_int,
+    mut src_y: *const u8,
+    mut src_stride_y: i32,
+    mut dst_y: *mut u8,
+    mut dst_stride_y: i32,
+    mut width: i32,
+    mut height: i32,
 ) {
-    let mut y: core::ffi::c_int = 0;
+    let mut y: i32 = 0;
     let mut CopyRow: Option<
-        unsafe extern "C" fn(*const uint8_t, *mut uint8_t, core::ffi::c_int) -> (),
+        unsafe extern "C" fn(*const u8, *mut u8, i32) -> (),
     > = Some(
         CopyRow_C
-            as unsafe extern "C" fn(*const uint8_t, *mut uint8_t, core::ffi::c_int) -> (),
+            as unsafe extern "C" fn(*const u8, *mut u8, i32) -> (),
     );
-    if width <= 0 as core::ffi::c_int || height == 0 as core::ffi::c_int {
+    if width <= 0 as i32 || height == 0 as i32 {
         return;
     }
-    if height < 0 as core::ffi::c_int {
+    if height < 0 as i32 {
         height = -height;
-        dst_y = dst_y.offset(((height - 1 as core::ffi::c_int) * dst_stride_y) as isize);
+        dst_y = dst_y.offset(((height - 1 as i32) * dst_stride_y) as isize);
         dst_stride_y = -dst_stride_y;
     }
     if src_stride_y == width && dst_stride_y == width {
         width *= height;
-        height = 1 as core::ffi::c_int;
-        dst_stride_y = 0 as core::ffi::c_int;
+        height = 1 as i32;
+        dst_stride_y = 0 as i32;
         src_stride_y = dst_stride_y;
     }
-    if src_y == dst_y as *const uint8_t && src_stride_y == dst_stride_y {
+    if src_y == dst_y as *const u8 && src_stride_y == dst_stride_y {
         return;
     }
-    y = 0 as core::ffi::c_int;
+    y = 0 as i32;
     while y < height {
         CopyRow.expect("non-null function pointer")(src_y, dst_y, width);
         src_y = src_y.offset(src_stride_y as isize);
@@ -61,19 +59,19 @@ pub unsafe extern "C" fn CopyPlane(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane_16")]
 pub unsafe extern "C" fn CopyPlane_16(
-    mut src_y: *const uint16_t,
-    mut src_stride_y: core::ffi::c_int,
-    mut dst_y: *mut uint16_t,
-    mut dst_stride_y: core::ffi::c_int,
-    mut width: core::ffi::c_int,
-    mut height: core::ffi::c_int,
+    mut src_y: *const u16,
+    mut src_stride_y: i32,
+    mut dst_y: *mut u16,
+    mut dst_stride_y: i32,
+    mut width: i32,
+    mut height: i32,
 ) {
     CopyPlane(
-        src_y as *const uint8_t,
-        src_stride_y * 2 as core::ffi::c_int,
-        dst_y as *mut uint8_t,
-        dst_stride_y * 2 as core::ffi::c_int,
-        width * 2 as core::ffi::c_int,
+        src_y as *const u8,
+        src_stride_y * 2 as i32,
+        dst_y as *mut u8,
+        dst_stride_y * 2 as i32,
+        width * 2 as i32,
         height,
     );
 }

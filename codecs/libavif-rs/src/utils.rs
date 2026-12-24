@@ -5,223 +5,216 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
-    fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
+    fn avifAlloc(size: usize) -> *mut core::ffi::c_void;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
     fn avifFree(p: *mut core::ffi::c_void);
-    fn fabs(_: core::ffi::c_double) -> core::ffi::c_double;
-    fn floorf(_: core::ffi::c_float) -> core::ffi::c_float;
-    fn floor(_: core::ffi::c_double) -> core::ffi::c_double;
-    fn round(_: core::ffi::c_double) -> core::ffi::c_double;
+    fn fabs(_: f64) -> f64;
+    fn floorf(_: f32) -> f32;
+    fn floor(_: f64) -> f64;
+    fn round(_: f64) -> f64;
     fn memcpy(
         __dst: *mut core::ffi::c_void,
         __src: *const core::ffi::c_void,
-        __n: size_t,
+        __n: usize,
     ) -> *mut core::ffi::c_void;
     fn memset(
         __b: *mut core::ffi::c_void,
-        __c: core::ffi::c_int,
-        __len: size_t,
+        __c: i32,
+        __len: usize,
     ) -> *mut core::ffi::c_void;
 }
-pub type size_t = usize;
-pub type int32_t = i32;
-pub type int64_t = i64;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type uint64_t = u64;
-pub type avifBool = core::ffi::c_int;
+pub type avifBool = i32;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifFraction {
-    pub n: int32_t,
-    pub d: int32_t,
+    pub n: i32,
+    pub d: i32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifSignedFraction {
-    pub n: int32_t,
-    pub d: uint32_t,
+    pub n: i32,
+    pub d: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifUnsignedFraction {
-    pub n: uint32_t,
-    pub d: uint32_t,
+    pub n: u32,
+    pub d: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifArrayInternal {
-    pub ptr: *mut uint8_t,
-    pub elementSize: uint32_t,
-    pub count: uint32_t,
-    pub capacity: uint32_t,
+    pub ptr: *mut u8,
+    pub elementSize: u32,
+    pub count: u32,
+    pub capacity: u32,
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const INT32_MAX: core::ffi::c_int = 2147483647 as core::ffi::c_int;
-pub const INT32_MIN: core::ffi::c_int = -INT32_MAX - 1 as core::ffi::c_int;
-pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
+pub const INT32_MAX: i32 = 2147483647 as i32;
+pub const INT32_MIN: i32 = -INT32_MAX - 1 as i32;
+pub const UINT32_MAX: u32 = 4294967295 as u32;
 pub const UINTPTR_MAX: usize = usize::MAX;
 pub const SIZE_MAX: usize = UINTPTR_MAX;
-pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
+pub const AVIF_TRUE: i32 = 1 as i32;
+pub const AVIF_FALSE: i32 = 0 as i32;
 #[inline(always)]
-unsafe extern "C" fn __inline_isnanf(mut __x: core::ffi::c_float) -> core::ffi::c_int {
-    return (__x != __x) as core::ffi::c_int;
+unsafe extern "C" fn __inline_isnanf(mut __x: f32) -> i32 {
+    return (__x != __x) as i32;
 }
 #[inline(always)]
-unsafe extern "C" fn __inline_isnand(mut __x: core::ffi::c_double) -> core::ffi::c_int {
-    return (__x != __x) as core::ffi::c_int;
+unsafe extern "C" fn __inline_isnand(mut __x: f64) -> i32 {
+    return (__x != __x) as i32;
 }
 #[inline(always)]
-unsafe extern "C" fn __inline_isnanl(mut __x: core::ffi::c_double) -> core::ffi::c_int {
-    return (__x != __x) as core::ffi::c_int;
+unsafe extern "C" fn __inline_isnanl(mut __x: f64) -> i32 {
+    return (__x != __x) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRoundf")]
-pub unsafe extern "C" fn avifRoundf(mut v: core::ffi::c_float) -> core::ffi::c_float {
+pub unsafe extern "C" fn avifRoundf(mut v: f32) -> f32 {
     return floorf(v + 0.5f32);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifHTONS")]
-pub unsafe extern "C" fn avifHTONS(mut s: uint16_t) -> uint16_t {
-    let mut result: uint16_t = 0 as uint16_t;
-    let mut data: *mut uint8_t = &mut result as *mut uint16_t as *mut uint8_t;
-    *data.offset(0 as core::ffi::c_int as isize) = (s as core::ffi::c_int
-        >> 8 as core::ffi::c_int & 0xff as core::ffi::c_int) as uint8_t;
-    *data.offset(1 as core::ffi::c_int as isize) = (s as core::ffi::c_int
-        >> 0 as core::ffi::c_int & 0xff as core::ffi::c_int) as uint8_t;
+pub unsafe extern "C" fn avifHTONS(mut s: u16) -> u16 {
+    let mut result: u16 = 0 as u16;
+    let mut data: *mut u8 = &mut result as *mut u16 as *mut u8;
+    *data.offset(0 as i32 as isize) = (s as i32
+        >> 8 as i32 & 0xff as i32) as u8;
+    *data.offset(1 as i32 as isize) = (s as i32
+        >> 0 as i32 & 0xff as i32) as u8;
     return result;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifNTOHS")]
-pub unsafe extern "C" fn avifNTOHS(mut s: uint16_t) -> uint16_t {
-    let mut data: *const uint8_t = &mut s as *mut uint16_t as *const uint8_t;
-    return ((*data.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int)
-        << 0 as core::ffi::c_int
-        | (*data.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            << 8 as core::ffi::c_int) as uint16_t;
+pub unsafe extern "C" fn avifNTOHS(mut s: u16) -> u16 {
+    let mut data: *const u8 = &mut s as *mut u16 as *const u8;
+    return ((*data.offset(1 as i32 as isize) as i32)
+        << 0 as i32
+        | (*data.offset(0 as i32 as isize) as i32)
+            << 8 as i32) as u16;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCTOHS")]
-pub unsafe extern "C" fn avifCTOHS(mut s: uint16_t) -> uint16_t {
-    let mut data: *const uint8_t = &mut s as *mut uint16_t as *const uint8_t;
-    return ((*data.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-        << 0 as core::ffi::c_int
-        | (*data.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int)
-            << 8 as core::ffi::c_int) as uint16_t;
+pub unsafe extern "C" fn avifCTOHS(mut s: u16) -> u16 {
+    let mut data: *const u8 = &mut s as *mut u16 as *const u8;
+    return ((*data.offset(0 as i32 as isize) as i32)
+        << 0 as i32
+        | (*data.offset(1 as i32 as isize) as i32)
+            << 8 as i32) as u16;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifHTONL")]
-pub unsafe extern "C" fn avifHTONL(mut l: uint32_t) -> uint32_t {
-    let mut result: uint32_t = 0 as uint32_t;
-    let mut data: *mut uint8_t = &mut result as *mut uint32_t as *mut uint8_t;
-    *data.offset(0 as core::ffi::c_int as isize) = (l >> 24 as core::ffi::c_int
-        & 0xff as uint32_t) as uint8_t;
-    *data.offset(1 as core::ffi::c_int as isize) = (l >> 16 as core::ffi::c_int
-        & 0xff as uint32_t) as uint8_t;
-    *data.offset(2 as core::ffi::c_int as isize) = (l >> 8 as core::ffi::c_int
-        & 0xff as uint32_t) as uint8_t;
-    *data.offset(3 as core::ffi::c_int as isize) = (l >> 0 as core::ffi::c_int
-        & 0xff as uint32_t) as uint8_t;
+pub unsafe extern "C" fn avifHTONL(mut l: u32) -> u32 {
+    let mut result: u32 = 0 as u32;
+    let mut data: *mut u8 = &mut result as *mut u32 as *mut u8;
+    *data.offset(0 as i32 as isize) = (l >> 24 as i32
+        & 0xff as u32) as u8;
+    *data.offset(1 as i32 as isize) = (l >> 16 as i32
+        & 0xff as u32) as u8;
+    *data.offset(2 as i32 as isize) = (l >> 8 as i32
+        & 0xff as u32) as u8;
+    *data.offset(3 as i32 as isize) = (l >> 0 as i32
+        & 0xff as u32) as u8;
     return result;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifNTOHL")]
-pub unsafe extern "C" fn avifNTOHL(mut l: uint32_t) -> uint32_t {
-    let mut data: *const uint8_t = &mut l as *mut uint32_t as *const uint8_t;
-    return (*data.offset(3 as core::ffi::c_int as isize) as uint32_t)
-        << 0 as core::ffi::c_int
-        | (*data.offset(2 as core::ffi::c_int as isize) as uint32_t)
-            << 8 as core::ffi::c_int
-        | (*data.offset(1 as core::ffi::c_int as isize) as uint32_t)
-            << 16 as core::ffi::c_int
-        | (*data.offset(0 as core::ffi::c_int as isize) as uint32_t)
-            << 24 as core::ffi::c_int;
+pub unsafe extern "C" fn avifNTOHL(mut l: u32) -> u32 {
+    let mut data: *const u8 = &mut l as *mut u32 as *const u8;
+    return (*data.offset(3 as i32 as isize) as u32)
+        << 0 as i32
+        | (*data.offset(2 as i32 as isize) as u32)
+            << 8 as i32
+        | (*data.offset(1 as i32 as isize) as u32)
+            << 16 as i32
+        | (*data.offset(0 as i32 as isize) as u32)
+            << 24 as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCTOHL")]
-pub unsafe extern "C" fn avifCTOHL(mut l: uint32_t) -> uint32_t {
-    let mut data: *const uint8_t = &mut l as *mut uint32_t as *const uint8_t;
-    return (*data.offset(0 as core::ffi::c_int as isize) as uint32_t)
-        << 0 as core::ffi::c_int
-        | (*data.offset(1 as core::ffi::c_int as isize) as uint32_t)
-            << 8 as core::ffi::c_int
-        | (*data.offset(2 as core::ffi::c_int as isize) as uint32_t)
-            << 16 as core::ffi::c_int
-        | (*data.offset(3 as core::ffi::c_int as isize) as uint32_t)
-            << 24 as core::ffi::c_int;
+pub unsafe extern "C" fn avifCTOHL(mut l: u32) -> u32 {
+    let mut data: *const u8 = &mut l as *mut u32 as *const u8;
+    return (*data.offset(0 as i32 as isize) as u32)
+        << 0 as i32
+        | (*data.offset(1 as i32 as isize) as u32)
+            << 8 as i32
+        | (*data.offset(2 as i32 as isize) as u32)
+            << 16 as i32
+        | (*data.offset(3 as i32 as isize) as u32)
+            << 24 as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifHTON64")]
-pub unsafe extern "C" fn avifHTON64(mut l: uint64_t) -> uint64_t {
-    let mut result: uint64_t = 0 as uint64_t;
-    let mut data: *mut uint8_t = &mut result as *mut uint64_t as *mut uint8_t;
-    *data.offset(0 as core::ffi::c_int as isize) = (l >> 56 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
-    *data.offset(1 as core::ffi::c_int as isize) = (l >> 48 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
-    *data.offset(2 as core::ffi::c_int as isize) = (l >> 40 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
-    *data.offset(3 as core::ffi::c_int as isize) = (l >> 32 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
-    *data.offset(4 as core::ffi::c_int as isize) = (l >> 24 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
-    *data.offset(5 as core::ffi::c_int as isize) = (l >> 16 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
-    *data.offset(6 as core::ffi::c_int as isize) = (l >> 8 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
-    *data.offset(7 as core::ffi::c_int as isize) = (l >> 0 as core::ffi::c_int
-        & 0xff as uint64_t) as uint8_t;
+pub unsafe extern "C" fn avifHTON64(mut l: u64) -> u64 {
+    let mut result: u64 = 0 as u64;
+    let mut data: *mut u8 = &mut result as *mut u64 as *mut u8;
+    *data.offset(0 as i32 as isize) = (l >> 56 as i32
+        & 0xff as u64) as u8;
+    *data.offset(1 as i32 as isize) = (l >> 48 as i32
+        & 0xff as u64) as u8;
+    *data.offset(2 as i32 as isize) = (l >> 40 as i32
+        & 0xff as u64) as u8;
+    *data.offset(3 as i32 as isize) = (l >> 32 as i32
+        & 0xff as u64) as u8;
+    *data.offset(4 as i32 as isize) = (l >> 24 as i32
+        & 0xff as u64) as u8;
+    *data.offset(5 as i32 as isize) = (l >> 16 as i32
+        & 0xff as u64) as u8;
+    *data.offset(6 as i32 as isize) = (l >> 8 as i32
+        & 0xff as u64) as u8;
+    *data.offset(7 as i32 as isize) = (l >> 0 as i32
+        & 0xff as u64) as u8;
     return result;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifNTOH64")]
-pub unsafe extern "C" fn avifNTOH64(mut l: uint64_t) -> uint64_t {
-    let mut data: *const uint8_t = &mut l as *mut uint64_t as *const uint8_t;
-    return (*data.offset(7 as core::ffi::c_int as isize) as uint64_t)
-        << 0 as core::ffi::c_int
-        | (*data.offset(6 as core::ffi::c_int as isize) as uint64_t)
-            << 8 as core::ffi::c_int
-        | (*data.offset(5 as core::ffi::c_int as isize) as uint64_t)
-            << 16 as core::ffi::c_int
-        | (*data.offset(4 as core::ffi::c_int as isize) as uint64_t)
-            << 24 as core::ffi::c_int
-        | (*data.offset(3 as core::ffi::c_int as isize) as uint64_t)
-            << 32 as core::ffi::c_int
-        | (*data.offset(2 as core::ffi::c_int as isize) as uint64_t)
-            << 40 as core::ffi::c_int
-        | (*data.offset(1 as core::ffi::c_int as isize) as uint64_t)
-            << 48 as core::ffi::c_int
-        | (*data.offset(0 as core::ffi::c_int as isize) as uint64_t)
-            << 56 as core::ffi::c_int;
+pub unsafe extern "C" fn avifNTOH64(mut l: u64) -> u64 {
+    let mut data: *const u8 = &mut l as *mut u64 as *const u8;
+    return (*data.offset(7 as i32 as isize) as u64)
+        << 0 as i32
+        | (*data.offset(6 as i32 as isize) as u64)
+            << 8 as i32
+        | (*data.offset(5 as i32 as isize) as u64)
+            << 16 as i32
+        | (*data.offset(4 as i32 as isize) as u64)
+            << 24 as i32
+        | (*data.offset(3 as i32 as isize) as u64)
+            << 32 as i32
+        | (*data.offset(2 as i32 as isize) as u64)
+            << 40 as i32
+        | (*data.offset(1 as i32 as isize) as u64)
+            << 48 as i32
+        | (*data.offset(0 as i32 as isize) as u64)
+            << 56 as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayCreate")]
 pub unsafe extern "C" fn avifArrayCreate(
     mut arrayStruct: *mut core::ffi::c_void,
-    mut elementSize: uint32_t,
-    mut initialCapacity: uint32_t,
+    mut elementSize: u32,
+    mut initialCapacity: u32,
 ) -> avifBool {
     let mut arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
-    (*arr).elementSize = if elementSize != 0 { elementSize } else { 1 as uint32_t };
-    (*arr).count = 0 as uint32_t;
+    (*arr).elementSize = if elementSize != 0 { elementSize } else { 1 as u32 };
+    (*arr).count = 0 as u32;
     (*arr).capacity = initialCapacity;
     if (*arr).capacity as usize
         > SIZE_MAX.wrapping_div((*arr).elementSize as usize)
     {
-        (*arr).ptr = 0 as *mut uint8_t;
-        (*arr).capacity = 0 as uint32_t;
+        (*arr).ptr = 0 as *mut u8;
+        (*arr).capacity = 0 as u32;
         return AVIF_FALSE;
     }
-    let mut byteCount: size_t = ((*arr).elementSize as size_t)
-        .wrapping_mul((*arr).capacity as size_t);
-    (*arr).ptr = avifAlloc(byteCount) as *mut uint8_t;
+    let mut byteCount: usize = ((*arr).elementSize as usize)
+        .wrapping_mul((*arr).capacity as usize);
+    (*arr).ptr = avifAlloc(byteCount) as *mut u8;
     if ((*arr).ptr).is_null() {
-        (*arr).capacity = 0 as uint32_t;
+        (*arr).capacity = 0 as u32;
         return AVIF_FALSE;
     }
-    memset((*arr).ptr as *mut core::ffi::c_void, 0 as core::ffi::c_int, byteCount);
+    memset((*arr).ptr as *mut core::ffi::c_void, 0 as i32, byteCount);
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -231,23 +224,23 @@ pub unsafe extern "C" fn avifArrayPush(
 ) -> *mut core::ffi::c_void {
     let mut arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
     if (*arr).count == (*arr).capacity {
-        let mut oldPtr: *mut uint8_t = (*arr).ptr;
-        let mut oldByteCount: size_t = ((*arr).elementSize as size_t)
-            .wrapping_mul((*arr).capacity as size_t);
-        if oldByteCount > (SIZE_MAX as size_t).wrapping_div(2 as size_t)
-            || (*arr).capacity > (UINT32_MAX as uint32_t).wrapping_div(2 as uint32_t)
+        let mut oldPtr: *mut u8 = (*arr).ptr;
+        let mut oldByteCount: usize = ((*arr).elementSize as usize)
+            .wrapping_mul((*arr).capacity as usize);
+        if oldByteCount > (SIZE_MAX as usize).wrapping_div(2 as usize)
+            || (*arr).capacity > (UINT32_MAX as u32).wrapping_div(2 as u32)
         {
             return NULL;
         }
-        let mut newByteCount: size_t = oldByteCount.wrapping_mul(2 as size_t);
-        let mut newPtr: *mut uint8_t = avifAlloc(newByteCount) as *mut uint8_t;
+        let mut newByteCount: usize = oldByteCount.wrapping_mul(2 as usize);
+        let mut newPtr: *mut u8 = avifAlloc(newByteCount) as *mut u8;
         if newPtr.is_null() {
             return NULL;
         }
         (*arr).ptr = newPtr;
         memset(
             ((*arr).ptr).offset(oldByteCount as isize) as *mut core::ffi::c_void,
-            0 as core::ffi::c_int,
+            0 as i32,
             oldByteCount,
         );
         memcpy(
@@ -255,15 +248,15 @@ pub unsafe extern "C" fn avifArrayPush(
             oldPtr as *const core::ffi::c_void,
             oldByteCount,
         );
-        (*arr).capacity = ((*arr).capacity).wrapping_mul(2 as uint32_t);
+        (*arr).capacity = ((*arr).capacity).wrapping_mul(2 as u32);
         avifFree(oldPtr as *mut core::ffi::c_void);
     }
     (*arr).count = ((*arr).count).wrapping_add(1);
     return &mut *((*arr).ptr)
         .offset(
-            (((*arr).count).wrapping_sub(1 as uint32_t) as size_t)
-                .wrapping_mul((*arr).elementSize as size_t) as isize,
-        ) as *mut uint8_t as *mut core::ffi::c_void;
+            (((*arr).count).wrapping_sub(1 as u32) as usize)
+                .wrapping_mul((*arr).elementSize as usize) as isize,
+        ) as *mut u8 as *mut core::ffi::c_void;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayPop")]
@@ -273,11 +266,11 @@ pub unsafe extern "C" fn avifArrayPop(mut arrayStruct: *mut core::ffi::c_void) {
     memset(
         &mut *((*arr).ptr)
             .offset(
-                ((*arr).count as size_t).wrapping_mul((*arr).elementSize as size_t)
+                ((*arr).count as usize).wrapping_mul((*arr).elementSize as usize)
                     as isize,
-            ) as *mut uint8_t as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (*arr).elementSize as size_t,
+            ) as *mut u8 as *mut core::ffi::c_void,
+        0 as i32,
+        (*arr).elementSize as usize,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -286,23 +279,23 @@ pub unsafe extern "C" fn avifArrayDestroy(mut arrayStruct: *mut core::ffi::c_voi
     let mut arr: *mut avifArrayInternal = arrayStruct as *mut avifArrayInternal;
     if !((*arr).ptr).is_null() {
         avifFree((*arr).ptr as *mut core::ffi::c_void);
-        (*arr).ptr = 0 as *mut uint8_t;
+        (*arr).ptr = 0 as *mut u8;
     }
     memset(
         arr as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<avifArrayInternal>() as size_t,
+        0 as i32,
+        ::core::mem::size_of::<avifArrayInternal>() as usize,
     );
 }
-unsafe extern "C" fn calcGCD(mut a: int64_t, mut b: int64_t) -> int64_t {
-    if a < 0 as int64_t {
-        a *= -(1 as core::ffi::c_int) as int64_t;
+unsafe extern "C" fn calcGCD(mut a: i64, mut b: i64) -> i64 {
+    if a < 0 as i64 {
+        a *= -(1 as i32) as i64;
     }
-    if b < 0 as int64_t {
-        b *= -(1 as core::ffi::c_int) as int64_t;
+    if b < 0 as i64 {
+        b *= -(1 as i32) as i64;
     }
-    while b != 0 as int64_t {
-        let mut r: int64_t = a % b;
+    while b != 0 as i64 {
+        let mut r: i64 = a % b;
         a = b;
         b = r;
     }
@@ -311,14 +304,14 @@ unsafe extern "C" fn calcGCD(mut a: int64_t, mut b: int64_t) -> int64_t {
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFractionSimplify")]
 pub unsafe extern "C" fn avifFractionSimplify(mut f: *mut avifFraction) {
-    let mut gcd: int64_t = calcGCD((*f).n as int64_t, (*f).d as int64_t);
-    if gcd > 1 as int64_t {
-        (*f).n = ((*f).n as int64_t / gcd) as int32_t;
-        (*f).d = ((*f).d as int64_t / gcd) as int32_t;
+    let mut gcd: i64 = calcGCD((*f).n as i64, (*f).d as i64);
+    if gcd > 1 as i64 {
+        (*f).n = ((*f).n as i64 / gcd) as i32;
+        (*f).d = ((*f).d as i64 / gcd) as i32;
     }
 }
-unsafe extern "C" fn overflowsInt32(mut x: int64_t) -> avifBool {
-    return (x < INT32_MIN as int64_t || x > INT32_MAX as int64_t) as core::ffi::c_int;
+unsafe extern "C" fn overflowsInt32(mut x: i64) -> avifBool {
+    return (x < INT32_MIN as i64 || x > INT32_MAX as i64) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFractionCD")]
@@ -329,21 +322,21 @@ pub unsafe extern "C" fn avifFractionCD(
     avifFractionSimplify(a);
     avifFractionSimplify(b);
     if (*a).d != (*b).d {
-        let ad: int64_t = (*a).d as int64_t;
-        let bd: int64_t = (*b).d as int64_t;
-        let anNew: int64_t = (*a).n as int64_t * bd;
-        let adNew: int64_t = (*a).d as int64_t * bd;
-        let bnNew: int64_t = (*b).n as int64_t * ad;
-        let bdNew: int64_t = (*b).d as int64_t * ad;
+        let ad: i64 = (*a).d as i64;
+        let bd: i64 = (*b).d as i64;
+        let anNew: i64 = (*a).n as i64 * bd;
+        let adNew: i64 = (*a).d as i64 * bd;
+        let bnNew: i64 = (*b).n as i64 * ad;
+        let bdNew: i64 = (*b).d as i64 * ad;
         if overflowsInt32(anNew) != 0 || overflowsInt32(adNew) != 0
             || overflowsInt32(bnNew) != 0 || overflowsInt32(bdNew) != 0
         {
             return AVIF_FALSE;
         }
-        (*a).n = anNew as int32_t;
-        (*a).d = adNew as int32_t;
-        (*b).n = bnNew as int32_t;
-        (*b).d = bdNew as int32_t;
+        (*a).n = anNew as i32;
+        (*a).d = adNew as i32;
+        (*b).n = bnNew as i32;
+        (*b).d = bdNew as i32;
     }
     return AVIF_TRUE;
 }
@@ -357,11 +350,11 @@ pub unsafe extern "C" fn avifFractionAdd(
     if avifFractionCD(&mut a, &mut b) == 0 {
         return AVIF_FALSE;
     }
-    let resultN: int64_t = a.n as int64_t + b.n as int64_t;
+    let resultN: i64 = a.n as i64 + b.n as i64;
     if overflowsInt32(resultN) != 0 {
         return AVIF_FALSE;
     }
-    (*result).n = resultN as int32_t;
+    (*result).n = resultN as i32;
     (*result).d = a.d;
     avifFractionSimplify(result);
     return AVIF_TRUE;
@@ -376,102 +369,102 @@ pub unsafe extern "C" fn avifFractionSub(
     if avifFractionCD(&mut a, &mut b) == 0 {
         return AVIF_FALSE;
     }
-    let resultN: int64_t = a.n as int64_t - b.n as int64_t;
+    let resultN: i64 = a.n as i64 - b.n as i64;
     if overflowsInt32(resultN) != 0 {
         return AVIF_FALSE;
     }
-    (*result).n = resultN as int32_t;
+    (*result).n = resultN as i32;
     (*result).d = a.d;
     avifFractionSimplify(result);
     return AVIF_TRUE;
 }
 unsafe extern "C" fn avifDoubleToUnsignedFractionImpl(
-    mut v: core::ffi::c_double,
-    mut maxNumerator: uint32_t,
-    mut numerator: *mut uint32_t,
-    mut denominator: *mut uint32_t,
+    mut v: f64,
+    mut maxNumerator: u32,
+    mut numerator: *mut u32,
+    mut denominator: *mut u32,
 ) -> avifBool {
-    if (if ::core::mem::size_of::<core::ffi::c_double>() as usize
-        == ::core::mem::size_of::<core::ffi::c_float>() as usize
+    if (if ::core::mem::size_of::<f64>() as usize
+        == ::core::mem::size_of::<f32>() as usize
     {
-        __inline_isnanf(v as core::ffi::c_float)
+        __inline_isnanf(v as f32)
     } else {
-        (if ::core::mem::size_of::<core::ffi::c_double>() as usize
-            == ::core::mem::size_of::<core::ffi::c_double>() as usize
+        (if ::core::mem::size_of::<f64>() as usize
+            == ::core::mem::size_of::<f64>() as usize
         {
             __inline_isnand(v)
         } else {
-            __inline_isnanl(v as core::ffi::c_double)
+            __inline_isnanl(v as f64)
         })
-    }) != 0 || v < 0 as core::ffi::c_int as core::ffi::c_double
-        || v > maxNumerator as core::ffi::c_double
+    }) != 0 || v < 0 as i32 as f64
+        || v > maxNumerator as f64
     {
         return AVIF_FALSE;
     }
-    let maxD: uint32_t = if v <= 1 as core::ffi::c_int as core::ffi::c_double {
-        UINT32_MAX as uint32_t
+    let maxD: u32 = if v <= 1 as i32 as f64 {
+        UINT32_MAX as u32
     } else {
-        floor(maxNumerator as core::ffi::c_double / v) as uint32_t
+        floor(maxNumerator as f64 / v) as u32
     };
-    *denominator = 1 as uint32_t;
-    let mut previousD: uint32_t = 0 as uint32_t;
-    let mut currentV: core::ffi::c_double = v - floor(v);
-    let mut iter: core::ffi::c_int = 0 as core::ffi::c_int;
-    let maxIter: core::ffi::c_int = 39 as core::ffi::c_int;
+    *denominator = 1 as u32;
+    let mut previousD: u32 = 0 as u32;
+    let mut currentV: f64 = v - floor(v);
+    let mut iter: i32 = 0 as i32;
+    let maxIter: i32 = 39 as i32;
     while iter < maxIter {
-        let numeratorDouble: core::ffi::c_double = *denominator as core::ffi::c_double
+        let numeratorDouble: f64 = *denominator as f64
             * v;
-        *numerator = round(numeratorDouble) as uint32_t;
-        if fabs(numeratorDouble - *numerator as core::ffi::c_double) == 0.0f64 {
+        *numerator = round(numeratorDouble) as u32;
+        if fabs(numeratorDouble - *numerator as f64) == 0.0f64 {
             return AVIF_TRUE;
         }
         currentV = 1.0f64 / currentV;
-        let newD: core::ffi::c_double = previousD as core::ffi::c_double
-            + floor(currentV) as core::ffi::c_double
-                * *denominator as core::ffi::c_double;
-        if newD > maxD as core::ffi::c_double {
+        let newD: f64 = previousD as f64
+            + floor(currentV) as f64
+                * *denominator as f64;
+        if newD > maxD as f64 {
             return AVIF_TRUE;
         }
         previousD = *denominator;
-        *denominator = newD as uint32_t;
+        *denominator = newD as u32;
         currentV -= floor(currentV);
         iter += 1;
     }
-    *numerator = round(*denominator as core::ffi::c_double * v) as uint32_t;
+    *numerator = round(*denominator as f64 * v) as u32;
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDoubleToSignedFraction")]
 pub unsafe extern "C" fn avifDoubleToSignedFraction(
-    mut v: core::ffi::c_double,
+    mut v: f64,
     mut fraction: *mut avifSignedFraction,
 ) -> avifBool {
-    let mut positive_numerator: uint32_t = 0;
+    let mut positive_numerator: u32 = 0;
     if avifDoubleToUnsignedFractionImpl(
         fabs(v),
-        INT32_MAX as uint32_t,
+        INT32_MAX as u32,
         &mut positive_numerator,
         &mut (*fraction).d,
     ) == 0
     {
         return AVIF_FALSE;
     }
-    (*fraction).n = positive_numerator as int32_t;
-    if v < 0 as core::ffi::c_int as core::ffi::c_double {
-        (*fraction).n = ((*fraction).n as core::ffi::c_int * -(1 as core::ffi::c_int))
-            as int32_t;
+    (*fraction).n = positive_numerator as i32;
+    if v < 0 as i32 as f64 {
+        (*fraction).n = ((*fraction).n as i32 * -(1 as i32))
+            as i32;
     }
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDoubleToUnsignedFraction")]
 pub unsafe extern "C" fn avifDoubleToUnsignedFraction(
-    mut v: core::ffi::c_double,
+    mut v: f64,
     mut fraction: *mut avifUnsignedFraction,
 ) -> avifBool {
     return avifDoubleToUnsignedFractionImpl(
         v,
-        UINT32_MAX as uint32_t,
+        UINT32_MAX as u32,
         &mut (*fraction).n,
         &mut (*fraction).d,
     );

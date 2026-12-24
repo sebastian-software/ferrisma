@@ -7,17 +7,14 @@ extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatHasAlpha")]
     fn avifRGBFormatHasAlpha(format: avifRGBFormat) -> avifBool;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRoundf")]
-    fn avifRoundf(v: core::ffi::c_float) -> core::ffi::c_float;
+    fn avifRoundf(v: f32) -> f32;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImagePremultiplyAlphaLibYUV")]
     fn avifRGBImagePremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> avifResult;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImageUnpremultiplyAlphaLibYUV")]
     fn avifRGBImageUnpremultiplyAlphaLibYUV(rgb: *mut avifRGBImage) -> avifResult;
 }
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type avifBool = core::ffi::c_int;
-pub type avifResult = core::ffi::c_uint;
+pub type avifBool = i32;
+pub type avifResult = u32;
 pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
 pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
 pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
@@ -54,7 +51,7 @@ pub const AVIF_RESULT_NO_CONTENT: avifResult = 3;
 pub const AVIF_RESULT_INVALID_FTYP: avifResult = 2;
 pub const AVIF_RESULT_UNKNOWN_ERROR: avifResult = 1;
 pub const AVIF_RESULT_OK: avifResult = 0;
-pub type avifRGBFormat = core::ffi::c_uint;
+pub type avifRGBFormat = u32;
 pub const AVIF_RGB_FORMAT_COUNT: avifRGBFormat = 10;
 pub const AVIF_RGB_FORMAT_AGRAY: avifRGBFormat = 9;
 pub const AVIF_RGB_FORMAT_GRAYA: avifRGBFormat = 8;
@@ -66,13 +63,13 @@ pub const AVIF_RGB_FORMAT_BGR: avifRGBFormat = 3;
 pub const AVIF_RGB_FORMAT_ARGB: avifRGBFormat = 2;
 pub const AVIF_RGB_FORMAT_RGBA: avifRGBFormat = 1;
 pub const AVIF_RGB_FORMAT_RGB: avifRGBFormat = 0;
-pub type avifChromaUpsampling = core::ffi::c_uint;
+pub type avifChromaUpsampling = u32;
 pub const AVIF_CHROMA_UPSAMPLING_BILINEAR: avifChromaUpsampling = 4;
 pub const AVIF_CHROMA_UPSAMPLING_NEAREST: avifChromaUpsampling = 3;
 pub const AVIF_CHROMA_UPSAMPLING_BEST_QUALITY: avifChromaUpsampling = 2;
 pub const AVIF_CHROMA_UPSAMPLING_FASTEST: avifChromaUpsampling = 1;
 pub const AVIF_CHROMA_UPSAMPLING_AUTOMATIC: avifChromaUpsampling = 0;
-pub type avifChromaDownsampling = core::ffi::c_uint;
+pub type avifChromaDownsampling = u32;
 pub const AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV: avifChromaDownsampling = 4;
 pub const AVIF_CHROMA_DOWNSAMPLING_AVERAGE: avifChromaDownsampling = 3;
 pub const AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY: avifChromaDownsampling = 2;
@@ -81,9 +78,9 @@ pub const AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC: avifChromaDownsampling = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifRGBImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
     pub format: avifRGBFormat,
     pub chromaUpsampling: avifChromaUpsampling,
     pub chromaDownsampling: avifChromaDownsampling,
@@ -91,40 +88,40 @@ pub struct avifRGBImage {
     pub ignoreAlpha: avifBool,
     pub alphaPremultiplied: avifBool,
     pub isFloat: avifBool,
-    pub maxThreads: core::ffi::c_int,
-    pub pixels: *mut uint8_t,
-    pub rowBytes: uint32_t,
+    pub maxThreads: i32,
+    pub pixels: *mut u8,
+    pub rowBytes: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifAlphaParams {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub srcDepth: uint32_t,
-    pub srcPlane: *const uint8_t,
-    pub srcRowBytes: uint32_t,
-    pub srcOffsetBytes: uint32_t,
-    pub srcPixelBytes: uint32_t,
-    pub dstDepth: uint32_t,
-    pub dstPlane: *mut uint8_t,
-    pub dstRowBytes: uint32_t,
-    pub dstOffsetBytes: uint32_t,
-    pub dstPixelBytes: uint32_t,
+    pub width: u32,
+    pub height: u32,
+    pub srcDepth: u32,
+    pub srcPlane: *const u8,
+    pub srcRowBytes: u32,
+    pub srcOffsetBytes: u32,
+    pub srcPixelBytes: u32,
+    pub dstDepth: u32,
+    pub dstPlane: *mut u8,
+    pub dstRowBytes: u32,
+    pub dstOffsetBytes: u32,
+    pub dstPixelBytes: u32,
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFillAlpha")]
 pub unsafe extern "C" fn avifFillAlpha(mut params: *const avifAlphaParams) {
-    if (*params).dstDepth > 8 as uint32_t {
-        let maxChannel: uint16_t = (((1 as core::ffi::c_int) << (*params).dstDepth)
-            - 1 as core::ffi::c_int) as uint16_t;
-        let mut dstRow: *mut uint8_t = &mut *((*params).dstPlane)
-            .offset((*params).dstOffsetBytes as isize) as *mut uint8_t;
-        let mut j: uint32_t = 0 as uint32_t;
+    if (*params).dstDepth > 8 as u32 {
+        let maxChannel: u16 = (((1 as i32) << (*params).dstDepth)
+            - 1 as i32) as u16;
+        let mut dstRow: *mut u8 = &mut *((*params).dstPlane)
+            .offset((*params).dstOffsetBytes as isize) as *mut u8;
+        let mut j: u32 = 0 as u32;
         while j < (*params).height {
-            let mut dstPixel: *mut uint8_t = dstRow;
-            let mut i: uint32_t = 0 as uint32_t;
+            let mut dstPixel: *mut u8 = dstRow;
+            let mut i: u32 = 0 as u32;
             while i < (*params).width {
-                *(dstPixel as *mut uint16_t) = maxChannel;
+                *(dstPixel as *mut u16) = maxChannel;
                 dstPixel = dstPixel.offset((*params).dstPixelBytes as isize);
                 i = i.wrapping_add(1);
             }
@@ -132,13 +129,13 @@ pub unsafe extern "C" fn avifFillAlpha(mut params: *const avifAlphaParams) {
             j = j.wrapping_add(1);
         }
     } else {
-        let maxChannel_0: uint8_t = 255 as uint8_t;
-        let mut dstRow_0: *mut uint8_t = &mut *((*params).dstPlane)
-            .offset((*params).dstOffsetBytes as isize) as *mut uint8_t;
-        let mut j_0: uint32_t = 0 as uint32_t;
+        let maxChannel_0: u8 = 255 as u8;
+        let mut dstRow_0: *mut u8 = &mut *((*params).dstPlane)
+            .offset((*params).dstOffsetBytes as isize) as *mut u8;
+        let mut j_0: u32 = 0 as u32;
         while j_0 < (*params).height {
-            let mut dstPixel_0: *mut uint8_t = dstRow_0;
-            let mut i_0: uint32_t = 0 as uint32_t;
+            let mut dstPixel_0: *mut u8 = dstRow_0;
+            let mut i_0: u32 = 0 as u32;
             while i_0 < (*params).width {
                 *dstPixel_0 = maxChannel_0;
                 dstPixel_0 = dstPixel_0.offset((*params).dstPixelBytes as isize);
@@ -152,25 +149,25 @@ pub unsafe extern "C" fn avifFillAlpha(mut params: *const avifAlphaParams) {
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifReformatAlpha")]
 pub unsafe extern "C" fn avifReformatAlpha(mut params: *const avifAlphaParams) {
-    let srcMaxChannel: core::ffi::c_int = ((1 as core::ffi::c_int) << (*params).srcDepth)
-        - 1 as core::ffi::c_int;
-    let dstMaxChannel: core::ffi::c_int = ((1 as core::ffi::c_int) << (*params).dstDepth)
-        - 1 as core::ffi::c_int;
-    let srcMaxChannelF: core::ffi::c_float = srcMaxChannel as core::ffi::c_float;
-    let dstMaxChannelF: core::ffi::c_float = dstMaxChannel as core::ffi::c_float;
+    let srcMaxChannel: i32 = ((1 as i32) << (*params).srcDepth)
+        - 1 as i32;
+    let dstMaxChannel: i32 = ((1 as i32) << (*params).dstDepth)
+        - 1 as i32;
+    let srcMaxChannelF: f32 = srcMaxChannel as f32;
+    let dstMaxChannelF: f32 = dstMaxChannel as f32;
     if (*params).srcDepth == (*params).dstDepth {
-        if (*params).srcDepth > 8 as uint32_t {
-            let mut srcRow: *const uint8_t = &*((*params).srcPlane)
-                .offset((*params).srcOffsetBytes as isize) as *const uint8_t;
-            let mut dstRow: *mut uint8_t = &mut *((*params).dstPlane)
-                .offset((*params).dstOffsetBytes as isize) as *mut uint8_t;
-            let mut j: uint32_t = 0 as uint32_t;
+        if (*params).srcDepth > 8 as u32 {
+            let mut srcRow: *const u8 = &*((*params).srcPlane)
+                .offset((*params).srcOffsetBytes as isize) as *const u8;
+            let mut dstRow: *mut u8 = &mut *((*params).dstPlane)
+                .offset((*params).dstOffsetBytes as isize) as *mut u8;
+            let mut j: u32 = 0 as u32;
             while j < (*params).height {
-                let mut srcPixel: *const uint8_t = srcRow;
-                let mut dstPixel: *mut uint8_t = dstRow;
-                let mut i: uint32_t = 0 as uint32_t;
+                let mut srcPixel: *const u8 = srcRow;
+                let mut dstPixel: *mut u8 = dstRow;
+                let mut i: u32 = 0 as u32;
                 while i < (*params).width {
-                    *(dstPixel as *mut uint16_t) = *(srcPixel as *const uint16_t);
+                    *(dstPixel as *mut u16) = *(srcPixel as *const u16);
                     srcPixel = srcPixel.offset((*params).srcPixelBytes as isize);
                     dstPixel = dstPixel.offset((*params).dstPixelBytes as isize);
                     i = i.wrapping_add(1);
@@ -180,15 +177,15 @@ pub unsafe extern "C" fn avifReformatAlpha(mut params: *const avifAlphaParams) {
                 j = j.wrapping_add(1);
             }
         } else {
-            let mut srcRow_0: *const uint8_t = &*((*params).srcPlane)
-                .offset((*params).srcOffsetBytes as isize) as *const uint8_t;
-            let mut dstRow_0: *mut uint8_t = &mut *((*params).dstPlane)
-                .offset((*params).dstOffsetBytes as isize) as *mut uint8_t;
-            let mut j_0: uint32_t = 0 as uint32_t;
+            let mut srcRow_0: *const u8 = &*((*params).srcPlane)
+                .offset((*params).srcOffsetBytes as isize) as *const u8;
+            let mut dstRow_0: *mut u8 = &mut *((*params).dstPlane)
+                .offset((*params).dstOffsetBytes as isize) as *mut u8;
+            let mut j_0: u32 = 0 as u32;
             while j_0 < (*params).height {
-                let mut srcPixel_0: *const uint8_t = srcRow_0;
-                let mut dstPixel_0: *mut uint8_t = dstRow_0;
-                let mut i_0: uint32_t = 0 as uint32_t;
+                let mut srcPixel_0: *const u8 = srcRow_0;
+                let mut dstPixel_0: *mut u8 = dstRow_0;
+                let mut i_0: u32 = 0 as u32;
                 while i_0 < (*params).width {
                     *dstPixel_0 = *srcPixel_0;
                     srcPixel_0 = srcPixel_0.offset((*params).srcPixelBytes as isize);
@@ -200,32 +197,32 @@ pub unsafe extern "C" fn avifReformatAlpha(mut params: *const avifAlphaParams) {
                 j_0 = j_0.wrapping_add(1);
             }
         }
-    } else if (*params).srcDepth > 8 as uint32_t {
-        if (*params).dstDepth > 8 as uint32_t {
-            let mut srcRow_1: *const uint8_t = &*((*params).srcPlane)
-                .offset((*params).srcOffsetBytes as isize) as *const uint8_t;
-            let mut dstRow_1: *mut uint8_t = &mut *((*params).dstPlane)
-                .offset((*params).dstOffsetBytes as isize) as *mut uint8_t;
-            let mut j_1: uint32_t = 0 as uint32_t;
+    } else if (*params).srcDepth > 8 as u32 {
+        if (*params).dstDepth > 8 as u32 {
+            let mut srcRow_1: *const u8 = &*((*params).srcPlane)
+                .offset((*params).srcOffsetBytes as isize) as *const u8;
+            let mut dstRow_1: *mut u8 = &mut *((*params).dstPlane)
+                .offset((*params).dstOffsetBytes as isize) as *mut u8;
+            let mut j_1: u32 = 0 as u32;
             while j_1 < (*params).height {
-                let mut srcPixel_1: *const uint8_t = srcRow_1;
-                let mut dstPixel_1: *mut uint8_t = dstRow_1;
-                let mut i_1: uint32_t = 0 as uint32_t;
+                let mut srcPixel_1: *const u8 = srcRow_1;
+                let mut dstPixel_1: *mut u8 = dstRow_1;
+                let mut i_1: u32 = 0 as u32;
                 while i_1 < (*params).width {
-                    let mut srcAlpha: core::ffi::c_int = *(srcPixel_1 as *const uint16_t)
-                        as core::ffi::c_int;
-                    let mut alphaF: core::ffi::c_float = srcAlpha as core::ffi::c_float
+                    let mut srcAlpha: i32 = *(srcPixel_1 as *const u16)
+                        as i32;
+                    let mut alphaF: f32 = srcAlpha as f32
                         / srcMaxChannelF;
-                    let mut dstAlpha: core::ffi::c_int = (0.5f32
-                        + alphaF * dstMaxChannelF) as core::ffi::c_int;
-                    dstAlpha = if dstAlpha < 0 as core::ffi::c_int {
-                        0 as core::ffi::c_int
+                    let mut dstAlpha: i32 = (0.5f32
+                        + alphaF * dstMaxChannelF) as i32;
+                    dstAlpha = if dstAlpha < 0 as i32 {
+                        0 as i32
                     } else if dstMaxChannel < dstAlpha {
                         dstMaxChannel
                     } else {
                         dstAlpha
                     };
-                    *(dstPixel_1 as *mut uint16_t) = dstAlpha as uint16_t;
+                    *(dstPixel_1 as *mut u16) = dstAlpha as u16;
                     srcPixel_1 = srcPixel_1.offset((*params).srcPixelBytes as isize);
                     dstPixel_1 = dstPixel_1.offset((*params).dstPixelBytes as isize);
                     i_1 = i_1.wrapping_add(1);
@@ -235,30 +232,30 @@ pub unsafe extern "C" fn avifReformatAlpha(mut params: *const avifAlphaParams) {
                 j_1 = j_1.wrapping_add(1);
             }
         } else {
-            let mut srcRow_2: *const uint8_t = &*((*params).srcPlane)
-                .offset((*params).srcOffsetBytes as isize) as *const uint8_t;
-            let mut dstRow_2: *mut uint8_t = &mut *((*params).dstPlane)
-                .offset((*params).dstOffsetBytes as isize) as *mut uint8_t;
-            let mut j_2: uint32_t = 0 as uint32_t;
+            let mut srcRow_2: *const u8 = &*((*params).srcPlane)
+                .offset((*params).srcOffsetBytes as isize) as *const u8;
+            let mut dstRow_2: *mut u8 = &mut *((*params).dstPlane)
+                .offset((*params).dstOffsetBytes as isize) as *mut u8;
+            let mut j_2: u32 = 0 as u32;
             while j_2 < (*params).height {
-                let mut srcPixel_2: *const uint8_t = srcRow_2;
-                let mut dstPixel_2: *mut uint8_t = dstRow_2;
-                let mut i_2: uint32_t = 0 as uint32_t;
+                let mut srcPixel_2: *const u8 = srcRow_2;
+                let mut dstPixel_2: *mut u8 = dstRow_2;
+                let mut i_2: u32 = 0 as u32;
                 while i_2 < (*params).width {
-                    let mut srcAlpha_0: core::ffi::c_int = *(srcPixel_2
-                        as *const uint16_t) as core::ffi::c_int;
-                    let mut alphaF_0: core::ffi::c_float = srcAlpha_0
-                        as core::ffi::c_float / srcMaxChannelF;
-                    let mut dstAlpha_0: core::ffi::c_int = (0.5f32
-                        + alphaF_0 * dstMaxChannelF) as core::ffi::c_int;
-                    dstAlpha_0 = if dstAlpha_0 < 0 as core::ffi::c_int {
-                        0 as core::ffi::c_int
+                    let mut srcAlpha_0: i32 = *(srcPixel_2
+                        as *const u16) as i32;
+                    let mut alphaF_0: f32 = srcAlpha_0
+                        as f32 / srcMaxChannelF;
+                    let mut dstAlpha_0: i32 = (0.5f32
+                        + alphaF_0 * dstMaxChannelF) as i32;
+                    dstAlpha_0 = if dstAlpha_0 < 0 as i32 {
+                        0 as i32
                     } else if dstMaxChannel < dstAlpha_0 {
                         dstMaxChannel
                     } else {
                         dstAlpha_0
                     };
-                    *dstPixel_2 = dstAlpha_0 as uint8_t;
+                    *dstPixel_2 = dstAlpha_0 as u8;
                     srcPixel_2 = srcPixel_2.offset((*params).srcPixelBytes as isize);
                     dstPixel_2 = dstPixel_2.offset((*params).dstPixelBytes as isize);
                     i_2 = i_2.wrapping_add(1);
@@ -269,29 +266,29 @@ pub unsafe extern "C" fn avifReformatAlpha(mut params: *const avifAlphaParams) {
             }
         }
     } else {
-        let mut srcRow_3: *const uint8_t = &*((*params).srcPlane)
-            .offset((*params).srcOffsetBytes as isize) as *const uint8_t;
-        let mut dstRow_3: *mut uint8_t = &mut *((*params).dstPlane)
-            .offset((*params).dstOffsetBytes as isize) as *mut uint8_t;
-        let mut j_3: uint32_t = 0 as uint32_t;
+        let mut srcRow_3: *const u8 = &*((*params).srcPlane)
+            .offset((*params).srcOffsetBytes as isize) as *const u8;
+        let mut dstRow_3: *mut u8 = &mut *((*params).dstPlane)
+            .offset((*params).dstOffsetBytes as isize) as *mut u8;
+        let mut j_3: u32 = 0 as u32;
         while j_3 < (*params).height {
-            let mut srcPixel_3: *const uint8_t = srcRow_3;
-            let mut dstPixel_3: *mut uint8_t = dstRow_3;
-            let mut i_3: uint32_t = 0 as uint32_t;
+            let mut srcPixel_3: *const u8 = srcRow_3;
+            let mut dstPixel_3: *mut u8 = dstRow_3;
+            let mut i_3: u32 = 0 as u32;
             while i_3 < (*params).width {
-                let mut srcAlpha_1: core::ffi::c_int = *srcPixel_3 as core::ffi::c_int;
-                let mut alphaF_1: core::ffi::c_float = srcAlpha_1 as core::ffi::c_float
+                let mut srcAlpha_1: i32 = *srcPixel_3 as i32;
+                let mut alphaF_1: f32 = srcAlpha_1 as f32
                     / srcMaxChannelF;
-                let mut dstAlpha_1: core::ffi::c_int = (0.5f32
-                    + alphaF_1 * dstMaxChannelF) as core::ffi::c_int;
-                dstAlpha_1 = if dstAlpha_1 < 0 as core::ffi::c_int {
-                    0 as core::ffi::c_int
+                let mut dstAlpha_1: i32 = (0.5f32
+                    + alphaF_1 * dstMaxChannelF) as i32;
+                dstAlpha_1 = if dstAlpha_1 < 0 as i32 {
+                    0 as i32
                 } else if dstMaxChannel < dstAlpha_1 {
                     dstMaxChannel
                 } else {
                     dstAlpha_1
                 };
-                *(dstPixel_3 as *mut uint16_t) = dstAlpha_1 as uint16_t;
+                *(dstPixel_3 as *mut u16) = dstAlpha_1 as u16;
                 srcPixel_3 = srcPixel_3.offset((*params).srcPixelBytes as isize);
                 dstPixel_3 = dstPixel_3.offset((*params).dstPixelBytes as isize);
                 i_3 = i_3.wrapping_add(1);
@@ -314,149 +311,149 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     let mut libyuvResult: avifResult = avifRGBImagePremultiplyAlphaLibYUV(rgb);
-    if libyuvResult as core::ffi::c_uint
-        != AVIF_RESULT_NOT_IMPLEMENTED as core::ffi::c_int as core::ffi::c_uint
+    if libyuvResult as u32
+        != AVIF_RESULT_NOT_IMPLEMENTED as i32 as u32
     {
         return libyuvResult;
     }
-    let mut max: uint32_t = (((1 as core::ffi::c_int) << (*rgb).depth)
-        - 1 as core::ffi::c_int) as uint32_t;
-    let mut maxF: core::ffi::c_float = max as core::ffi::c_float;
-    if (*rgb).depth > 8 as uint32_t {
-        if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_RGBA as core::ffi::c_int as core::ffi::c_uint
-            || (*rgb).format as core::ffi::c_uint
-                == AVIF_RGB_FORMAT_BGRA as core::ffi::c_int as core::ffi::c_uint
+    let mut max: u32 = (((1 as i32) << (*rgb).depth)
+        - 1 as i32) as u32;
+    let mut maxF: f32 = max as f32;
+    if (*rgb).depth > 8 as u32 {
+        if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_RGBA as i32 as u32
+            || (*rgb).format as u32
+                == AVIF_RGB_FORMAT_BGRA as i32 as u32
         {
-            let mut row: *mut uint8_t = (*rgb).pixels;
-            let mut j: uint32_t = 0 as uint32_t;
+            let mut row: *mut u8 = (*rgb).pixels;
+            let mut j: u32 = 0 as u32;
             while j < (*rgb).height {
-                let mut pixel: *mut uint16_t = row as *mut uint16_t;
-                let mut i: uint32_t = 0 as uint32_t;
+                let mut pixel: *mut u16 = row as *mut u16;
+                let mut i: u32 = 0 as u32;
                 while i < (*rgb).width {
-                    let mut a: uint16_t = *pixel.offset(3 as core::ffi::c_int as isize);
-                    if !(a as uint32_t >= max) {
-                        if a as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel.offset(0 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel.offset(1 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel.offset(2 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a: u16 = *pixel.offset(3 as i32 as isize);
+                    if !(a as u32 >= max) {
+                        if a as i32 == 0 as i32 {
+                            *pixel.offset(0 as i32 as isize) = 0
+                                as u16;
+                            *pixel.offset(1 as i32 as isize) = 0
+                                as u16;
+                            *pixel.offset(2 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            *pixel.offset(0 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel.offset(0 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a as core::ffi::c_float / maxF,
-                            ) as uint16_t;
-                            *pixel.offset(1 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel.offset(1 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a as core::ffi::c_float / maxF,
-                            ) as uint16_t;
-                            *pixel.offset(2 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel.offset(2 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a as core::ffi::c_float / maxF,
-                            ) as uint16_t;
+                            *pixel.offset(0 as i32 as isize) = avifRoundf(
+                                *pixel.offset(0 as i32 as isize)
+                                    as f32 * a as f32 / maxF,
+                            ) as u16;
+                            *pixel.offset(1 as i32 as isize) = avifRoundf(
+                                *pixel.offset(1 as i32 as isize)
+                                    as f32 * a as f32 / maxF,
+                            ) as u16;
+                            *pixel.offset(2 as i32 as isize) = avifRoundf(
+                                *pixel.offset(2 as i32 as isize)
+                                    as f32 * a as f32 / maxF,
+                            ) as u16;
                         }
                     }
-                    pixel = pixel.offset(4 as core::ffi::c_int as isize);
+                    pixel = pixel.offset(4 as i32 as isize);
                     i = i.wrapping_add(1);
                 }
                 row = row.offset((*rgb).rowBytes as isize);
                 j = j.wrapping_add(1);
             }
-        } else if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_ARGB as core::ffi::c_int as core::ffi::c_uint
-            || (*rgb).format as core::ffi::c_uint
-                == AVIF_RGB_FORMAT_ABGR as core::ffi::c_int as core::ffi::c_uint
+        } else if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_ARGB as i32 as u32
+            || (*rgb).format as u32
+                == AVIF_RGB_FORMAT_ABGR as i32 as u32
         {
-            let mut row_0: *mut uint8_t = (*rgb).pixels;
-            let mut j_0: uint32_t = 0 as uint32_t;
+            let mut row_0: *mut u8 = (*rgb).pixels;
+            let mut j_0: u32 = 0 as u32;
             while j_0 < (*rgb).height {
-                let mut pixel_0: *mut uint16_t = row_0 as *mut uint16_t;
-                let mut i_0: uint32_t = 0 as uint32_t;
+                let mut pixel_0: *mut u16 = row_0 as *mut u16;
+                let mut i_0: u32 = 0 as u32;
                 while i_0 < (*rgb).width {
-                    let mut a_0: uint16_t = *pixel_0
-                        .offset(0 as core::ffi::c_int as isize);
-                    if !(a_0 as uint32_t >= max) {
-                        if a_0 as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel_0.offset(1 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel_0.offset(2 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel_0.offset(3 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a_0: u16 = *pixel_0
+                        .offset(0 as i32 as isize);
+                    if !(a_0 as u32 >= max) {
+                        if a_0 as i32 == 0 as i32 {
+                            *pixel_0.offset(1 as i32 as isize) = 0
+                                as u16;
+                            *pixel_0.offset(2 as i32 as isize) = 0
+                                as u16;
+                            *pixel_0.offset(3 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            *pixel_0.offset(1 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel_0.offset(1 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a_0 as core::ffi::c_float / maxF,
-                            ) as uint16_t;
-                            *pixel_0.offset(2 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel_0.offset(2 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a_0 as core::ffi::c_float / maxF,
-                            ) as uint16_t;
-                            *pixel_0.offset(3 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel_0.offset(3 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a_0 as core::ffi::c_float / maxF,
-                            ) as uint16_t;
+                            *pixel_0.offset(1 as i32 as isize) = avifRoundf(
+                                *pixel_0.offset(1 as i32 as isize)
+                                    as f32 * a_0 as f32 / maxF,
+                            ) as u16;
+                            *pixel_0.offset(2 as i32 as isize) = avifRoundf(
+                                *pixel_0.offset(2 as i32 as isize)
+                                    as f32 * a_0 as f32 / maxF,
+                            ) as u16;
+                            *pixel_0.offset(3 as i32 as isize) = avifRoundf(
+                                *pixel_0.offset(3 as i32 as isize)
+                                    as f32 * a_0 as f32 / maxF,
+                            ) as u16;
                         }
                     }
-                    pixel_0 = pixel_0.offset(4 as core::ffi::c_int as isize);
+                    pixel_0 = pixel_0.offset(4 as i32 as isize);
                     i_0 = i_0.wrapping_add(1);
                 }
                 row_0 = row_0.offset((*rgb).rowBytes as isize);
                 j_0 = j_0.wrapping_add(1);
             }
-        } else if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_GRAYA as core::ffi::c_int as core::ffi::c_uint
+        } else if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_GRAYA as i32 as u32
         {
-            let mut row_1: *mut uint8_t = (*rgb).pixels;
-            let mut j_1: uint32_t = 0 as uint32_t;
+            let mut row_1: *mut u8 = (*rgb).pixels;
+            let mut j_1: u32 = 0 as u32;
             while j_1 < (*rgb).height {
-                let mut pixel_1: *mut uint16_t = row_1 as *mut uint16_t;
-                let mut i_1: uint32_t = 0 as uint32_t;
+                let mut pixel_1: *mut u16 = row_1 as *mut u16;
+                let mut i_1: u32 = 0 as u32;
                 while i_1 < (*rgb).width {
-                    let mut a_1: uint16_t = *pixel_1
-                        .offset(1 as core::ffi::c_int as isize);
-                    if !(a_1 as uint32_t >= max) {
-                        if a_1 as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel_1.offset(0 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a_1: u16 = *pixel_1
+                        .offset(1 as i32 as isize);
+                    if !(a_1 as u32 >= max) {
+                        if a_1 as i32 == 0 as i32 {
+                            *pixel_1.offset(0 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            *pixel_1.offset(0 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel_1.offset(0 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a_1 as core::ffi::c_float / maxF,
-                            ) as uint16_t;
+                            *pixel_1.offset(0 as i32 as isize) = avifRoundf(
+                                *pixel_1.offset(0 as i32 as isize)
+                                    as f32 * a_1 as f32 / maxF,
+                            ) as u16;
                         }
                     }
-                    pixel_1 = pixel_1.offset(2 as core::ffi::c_int as isize);
+                    pixel_1 = pixel_1.offset(2 as i32 as isize);
                     i_1 = i_1.wrapping_add(1);
                 }
                 row_1 = row_1.offset((*rgb).rowBytes as isize);
                 j_1 = j_1.wrapping_add(1);
             }
-        } else if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_AGRAY as core::ffi::c_int as core::ffi::c_uint
+        } else if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_AGRAY as i32 as u32
         {
-            let mut row_2: *mut uint8_t = (*rgb).pixels;
-            let mut j_2: uint32_t = 0 as uint32_t;
+            let mut row_2: *mut u8 = (*rgb).pixels;
+            let mut j_2: u32 = 0 as u32;
             while j_2 < (*rgb).height {
-                let mut pixel_2: *mut uint16_t = row_2 as *mut uint16_t;
-                let mut i_2: uint32_t = 0 as uint32_t;
+                let mut pixel_2: *mut u16 = row_2 as *mut u16;
+                let mut i_2: u32 = 0 as u32;
                 while i_2 < (*rgb).width {
-                    let mut a_2: uint16_t = *pixel_2
-                        .offset(0 as core::ffi::c_int as isize);
-                    if !(a_2 as uint32_t >= max) {
-                        if a_2 as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel_2.offset(1 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a_2: u16 = *pixel_2
+                        .offset(0 as i32 as isize);
+                    if !(a_2 as u32 >= max) {
+                        if a_2 as i32 == 0 as i32 {
+                            *pixel_2.offset(1 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            *pixel_2.offset(1 as core::ffi::c_int as isize) = avifRoundf(
-                                *pixel_2.offset(1 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * a_2 as core::ffi::c_float / maxF,
-                            ) as uint16_t;
+                            *pixel_2.offset(1 as i32 as isize) = avifRoundf(
+                                *pixel_2.offset(1 as i32 as isize)
+                                    as f32 * a_2 as f32 / maxF,
+                            ) as u16;
                         }
                     }
-                    pixel_2 = pixel_2.offset(2 as core::ffi::c_int as isize);
+                    pixel_2 = pixel_2.offset(2 as i32 as isize);
                     i_2 = i_2.wrapping_add(1);
                 }
                 row_2 = row_2.offset((*rgb).rowBytes as isize);
@@ -465,129 +462,129 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(
         } else {
             return AVIF_RESULT_NOT_IMPLEMENTED
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_RGBA as core::ffi::c_int as core::ffi::c_uint
-        || (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_BGRA as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_RGBA as i32 as u32
+        || (*rgb).format as u32
+            == AVIF_RGB_FORMAT_BGRA as i32 as u32
     {
-        let mut row_3: *mut uint8_t = (*rgb).pixels;
-        let mut j_3: uint32_t = 0 as uint32_t;
+        let mut row_3: *mut u8 = (*rgb).pixels;
+        let mut j_3: u32 = 0 as u32;
         while j_3 < (*rgb).height {
-            let mut pixel_3: *mut uint8_t = row_3;
-            let mut i_3: uint32_t = 0 as uint32_t;
+            let mut pixel_3: *mut u8 = row_3;
+            let mut i_3: u32 = 0 as u32;
             while i_3 < (*rgb).width {
-                let mut a_3: uint8_t = *pixel_3.offset(3 as core::ffi::c_int as isize);
-                if !(a_3 as uint32_t == max) {
-                    if a_3 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_3.offset(0 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_3.offset(1 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_3.offset(2 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_3: u8 = *pixel_3.offset(3 as i32 as isize);
+                if !(a_3 as u32 == max) {
+                    if a_3 as i32 == 0 as i32 {
+                        *pixel_3.offset(0 as i32 as isize) = 0 as u8;
+                        *pixel_3.offset(1 as i32 as isize) = 0 as u8;
+                        *pixel_3.offset(2 as i32 as isize) = 0 as u8;
                     } else {
-                        *pixel_3.offset(0 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_3.offset(0 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_3 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
-                        *pixel_3.offset(1 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_3.offset(1 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_3 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
-                        *pixel_3.offset(2 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_3.offset(2 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_3 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
+                        *pixel_3.offset(0 as i32 as isize) = avifRoundf(
+                            *pixel_3.offset(0 as i32 as isize)
+                                as f32 * a_3 as f32 / maxF,
+                        ) as u8;
+                        *pixel_3.offset(1 as i32 as isize) = avifRoundf(
+                            *pixel_3.offset(1 as i32 as isize)
+                                as f32 * a_3 as f32 / maxF,
+                        ) as u8;
+                        *pixel_3.offset(2 as i32 as isize) = avifRoundf(
+                            *pixel_3.offset(2 as i32 as isize)
+                                as f32 * a_3 as f32 / maxF,
+                        ) as u8;
                     }
                 }
-                pixel_3 = pixel_3.offset(4 as core::ffi::c_int as isize);
+                pixel_3 = pixel_3.offset(4 as i32 as isize);
                 i_3 = i_3.wrapping_add(1);
             }
             row_3 = row_3.offset((*rgb).rowBytes as isize);
             j_3 = j_3.wrapping_add(1);
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_ARGB as core::ffi::c_int as core::ffi::c_uint
-        || (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_ABGR as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_ARGB as i32 as u32
+        || (*rgb).format as u32
+            == AVIF_RGB_FORMAT_ABGR as i32 as u32
     {
-        let mut row_4: *mut uint8_t = (*rgb).pixels;
-        let mut j_4: uint32_t = 0 as uint32_t;
+        let mut row_4: *mut u8 = (*rgb).pixels;
+        let mut j_4: u32 = 0 as u32;
         while j_4 < (*rgb).height {
-            let mut pixel_4: *mut uint8_t = row_4;
-            let mut i_4: uint32_t = 0 as uint32_t;
+            let mut pixel_4: *mut u8 = row_4;
+            let mut i_4: u32 = 0 as u32;
             while i_4 < (*rgb).width {
-                let mut a_4: uint8_t = *pixel_4.offset(0 as core::ffi::c_int as isize);
-                if !(a_4 as uint32_t == max) {
-                    if a_4 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_4.offset(1 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_4.offset(2 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_4.offset(3 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_4: u8 = *pixel_4.offset(0 as i32 as isize);
+                if !(a_4 as u32 == max) {
+                    if a_4 as i32 == 0 as i32 {
+                        *pixel_4.offset(1 as i32 as isize) = 0 as u8;
+                        *pixel_4.offset(2 as i32 as isize) = 0 as u8;
+                        *pixel_4.offset(3 as i32 as isize) = 0 as u8;
                     } else {
-                        *pixel_4.offset(1 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_4.offset(1 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_4 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
-                        *pixel_4.offset(2 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_4.offset(2 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_4 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
-                        *pixel_4.offset(3 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_4.offset(3 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_4 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
+                        *pixel_4.offset(1 as i32 as isize) = avifRoundf(
+                            *pixel_4.offset(1 as i32 as isize)
+                                as f32 * a_4 as f32 / maxF,
+                        ) as u8;
+                        *pixel_4.offset(2 as i32 as isize) = avifRoundf(
+                            *pixel_4.offset(2 as i32 as isize)
+                                as f32 * a_4 as f32 / maxF,
+                        ) as u8;
+                        *pixel_4.offset(3 as i32 as isize) = avifRoundf(
+                            *pixel_4.offset(3 as i32 as isize)
+                                as f32 * a_4 as f32 / maxF,
+                        ) as u8;
                     }
                 }
-                pixel_4 = pixel_4.offset(4 as core::ffi::c_int as isize);
+                pixel_4 = pixel_4.offset(4 as i32 as isize);
                 i_4 = i_4.wrapping_add(1);
             }
             row_4 = row_4.offset((*rgb).rowBytes as isize);
             j_4 = j_4.wrapping_add(1);
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_GRAYA as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_GRAYA as i32 as u32
     {
-        let mut row_5: *mut uint8_t = (*rgb).pixels;
-        let mut j_5: uint32_t = 0 as uint32_t;
+        let mut row_5: *mut u8 = (*rgb).pixels;
+        let mut j_5: u32 = 0 as u32;
         while j_5 < (*rgb).height {
-            let mut pixel_5: *mut uint8_t = row_5;
-            let mut i_5: uint32_t = 0 as uint32_t;
+            let mut pixel_5: *mut u8 = row_5;
+            let mut i_5: u32 = 0 as u32;
             while i_5 < (*rgb).width {
-                let mut a_5: uint8_t = *pixel_5.offset(1 as core::ffi::c_int as isize);
-                if !(a_5 as uint32_t == max) {
-                    if a_5 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_5.offset(0 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_5: u8 = *pixel_5.offset(1 as i32 as isize);
+                if !(a_5 as u32 == max) {
+                    if a_5 as i32 == 0 as i32 {
+                        *pixel_5.offset(0 as i32 as isize) = 0 as u8;
                     } else {
-                        *pixel_5.offset(0 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_5.offset(0 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_5 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
+                        *pixel_5.offset(0 as i32 as isize) = avifRoundf(
+                            *pixel_5.offset(0 as i32 as isize)
+                                as f32 * a_5 as f32 / maxF,
+                        ) as u8;
                     }
                 }
-                pixel_5 = pixel_5.offset(2 as core::ffi::c_int as isize);
+                pixel_5 = pixel_5.offset(2 as i32 as isize);
                 i_5 = i_5.wrapping_add(1);
             }
             row_5 = row_5.offset((*rgb).rowBytes as isize);
             j_5 = j_5.wrapping_add(1);
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_AGRAY as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_AGRAY as i32 as u32
     {
-        let mut row_6: *mut uint8_t = (*rgb).pixels;
-        let mut j_6: uint32_t = 0 as uint32_t;
+        let mut row_6: *mut u8 = (*rgb).pixels;
+        let mut j_6: u32 = 0 as u32;
         while j_6 < (*rgb).height {
-            let mut pixel_6: *mut uint8_t = row_6;
-            let mut i_6: uint32_t = 0 as uint32_t;
+            let mut pixel_6: *mut u8 = row_6;
+            let mut i_6: u32 = 0 as u32;
             while i_6 < (*rgb).width {
-                let mut a_6: uint8_t = *pixel_6.offset(0 as core::ffi::c_int as isize);
-                if !(a_6 as uint32_t == max) {
-                    if a_6 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_6.offset(1 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_6: u8 = *pixel_6.offset(0 as i32 as isize);
+                if !(a_6 as u32 == max) {
+                    if a_6 as i32 == 0 as i32 {
+                        *pixel_6.offset(1 as i32 as isize) = 0 as u8;
                     } else {
-                        *pixel_6.offset(1 as core::ffi::c_int as isize) = avifRoundf(
-                            *pixel_6.offset(1 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * a_6 as core::ffi::c_float / maxF,
-                        ) as uint8_t;
+                        *pixel_6.offset(1 as i32 as isize) = avifRoundf(
+                            *pixel_6.offset(1 as i32 as isize)
+                                as f32 * a_6 as f32 / maxF,
+                        ) as u8;
                     }
                 }
-                pixel_6 = pixel_6.offset(2 as core::ffi::c_int as isize);
+                pixel_6 = pixel_6.offset(2 as i32 as isize);
                 i_6 = i_6.wrapping_add(1);
             }
             row_6 = row_6.offset((*rgb).rowBytes as isize);
@@ -610,202 +607,202 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(
         return AVIF_RESULT_REFORMAT_FAILED;
     }
     let mut libyuvResult: avifResult = avifRGBImageUnpremultiplyAlphaLibYUV(rgb);
-    if libyuvResult as core::ffi::c_uint
-        != AVIF_RESULT_NOT_IMPLEMENTED as core::ffi::c_int as core::ffi::c_uint
+    if libyuvResult as u32
+        != AVIF_RESULT_NOT_IMPLEMENTED as i32 as u32
     {
         return libyuvResult;
     }
-    let mut max: uint32_t = (((1 as core::ffi::c_int) << (*rgb).depth)
-        - 1 as core::ffi::c_int) as uint32_t;
-    let mut maxF: core::ffi::c_float = max as core::ffi::c_float;
-    if (*rgb).depth > 8 as uint32_t {
-        if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_RGBA as core::ffi::c_int as core::ffi::c_uint
-            || (*rgb).format as core::ffi::c_uint
-                == AVIF_RGB_FORMAT_BGRA as core::ffi::c_int as core::ffi::c_uint
+    let mut max: u32 = (((1 as i32) << (*rgb).depth)
+        - 1 as i32) as u32;
+    let mut maxF: f32 = max as f32;
+    if (*rgb).depth > 8 as u32 {
+        if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_RGBA as i32 as u32
+            || (*rgb).format as u32
+                == AVIF_RGB_FORMAT_BGRA as i32 as u32
         {
-            let mut row: *mut uint8_t = (*rgb).pixels;
-            let mut j: uint32_t = 0 as uint32_t;
+            let mut row: *mut u8 = (*rgb).pixels;
+            let mut j: u32 = 0 as u32;
             while j < (*rgb).height {
-                let mut pixel: *mut uint16_t = row as *mut uint16_t;
-                let mut i: uint32_t = 0 as uint32_t;
+                let mut pixel: *mut u16 = row as *mut u16;
+                let mut i: u32 = 0 as u32;
                 while i < (*rgb).width {
-                    let mut a: uint16_t = *pixel.offset(3 as core::ffi::c_int as isize);
-                    if !(a as uint32_t >= max) {
-                        if a as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel.offset(0 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel.offset(1 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel.offset(2 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a: u16 = *pixel.offset(3 as i32 as isize);
+                    if !(a as u32 >= max) {
+                        if a as i32 == 0 as i32 {
+                            *pixel.offset(0 as i32 as isize) = 0
+                                as u16;
+                            *pixel.offset(1 as i32 as isize) = 0
+                                as u16;
+                            *pixel.offset(2 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            let mut c1: core::ffi::c_float = avifRoundf(
-                                *pixel.offset(0 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a as core::ffi::c_float,
+                            let mut c1: f32 = avifRoundf(
+                                *pixel.offset(0 as i32 as isize)
+                                    as f32 * maxF / a as f32,
                             );
-                            let mut c2: core::ffi::c_float = avifRoundf(
-                                *pixel.offset(1 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a as core::ffi::c_float,
+                            let mut c2: f32 = avifRoundf(
+                                *pixel.offset(1 as i32 as isize)
+                                    as f32 * maxF / a as f32,
                             );
-                            let mut c3: core::ffi::c_float = avifRoundf(
-                                *pixel.offset(2 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a as core::ffi::c_float,
+                            let mut c3: f32 = avifRoundf(
+                                *pixel.offset(2 as i32 as isize)
+                                    as f32 * maxF / a as f32,
                             );
-                            *pixel.offset(0 as core::ffi::c_int as isize) = (if c1 < maxF
+                            *pixel.offset(0 as i32 as isize) = (if c1 < maxF
                             {
                                 c1
                             } else {
                                 maxF
-                            }) as uint16_t;
-                            *pixel.offset(1 as core::ffi::c_int as isize) = (if c2 < maxF
+                            }) as u16;
+                            *pixel.offset(1 as i32 as isize) = (if c2 < maxF
                             {
                                 c2
                             } else {
                                 maxF
-                            }) as uint16_t;
-                            *pixel.offset(2 as core::ffi::c_int as isize) = (if c3 < maxF
+                            }) as u16;
+                            *pixel.offset(2 as i32 as isize) = (if c3 < maxF
                             {
                                 c3
                             } else {
                                 maxF
-                            }) as uint16_t;
+                            }) as u16;
                         }
                     }
-                    pixel = pixel.offset(4 as core::ffi::c_int as isize);
+                    pixel = pixel.offset(4 as i32 as isize);
                     i = i.wrapping_add(1);
                 }
                 row = row.offset((*rgb).rowBytes as isize);
                 j = j.wrapping_add(1);
             }
-        } else if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_ARGB as core::ffi::c_int as core::ffi::c_uint
-            || (*rgb).format as core::ffi::c_uint
-                == AVIF_RGB_FORMAT_ABGR as core::ffi::c_int as core::ffi::c_uint
+        } else if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_ARGB as i32 as u32
+            || (*rgb).format as u32
+                == AVIF_RGB_FORMAT_ABGR as i32 as u32
         {
-            let mut row_0: *mut uint8_t = (*rgb).pixels;
-            let mut j_0: uint32_t = 0 as uint32_t;
+            let mut row_0: *mut u8 = (*rgb).pixels;
+            let mut j_0: u32 = 0 as u32;
             while j_0 < (*rgb).height {
-                let mut pixel_0: *mut uint16_t = row_0 as *mut uint16_t;
-                let mut i_0: uint32_t = 0 as uint32_t;
+                let mut pixel_0: *mut u16 = row_0 as *mut u16;
+                let mut i_0: u32 = 0 as u32;
                 while i_0 < (*rgb).width {
-                    let mut a_0: uint16_t = *pixel_0
-                        .offset(0 as core::ffi::c_int as isize);
-                    if !(a_0 as uint32_t >= max) {
-                        if a_0 as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel_0.offset(1 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel_0.offset(2 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
-                            *pixel_0.offset(3 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a_0: u16 = *pixel_0
+                        .offset(0 as i32 as isize);
+                    if !(a_0 as u32 >= max) {
+                        if a_0 as i32 == 0 as i32 {
+                            *pixel_0.offset(1 as i32 as isize) = 0
+                                as u16;
+                            *pixel_0.offset(2 as i32 as isize) = 0
+                                as u16;
+                            *pixel_0.offset(3 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            let mut c1_0: core::ffi::c_float = avifRoundf(
-                                *pixel_0.offset(1 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a_0 as core::ffi::c_float,
+                            let mut c1_0: f32 = avifRoundf(
+                                *pixel_0.offset(1 as i32 as isize)
+                                    as f32 * maxF / a_0 as f32,
                             );
-                            let mut c2_0: core::ffi::c_float = avifRoundf(
-                                *pixel_0.offset(2 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a_0 as core::ffi::c_float,
+                            let mut c2_0: f32 = avifRoundf(
+                                *pixel_0.offset(2 as i32 as isize)
+                                    as f32 * maxF / a_0 as f32,
                             );
-                            let mut c3_0: core::ffi::c_float = avifRoundf(
-                                *pixel_0.offset(3 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a_0 as core::ffi::c_float,
+                            let mut c3_0: f32 = avifRoundf(
+                                *pixel_0.offset(3 as i32 as isize)
+                                    as f32 * maxF / a_0 as f32,
                             );
-                            *pixel_0.offset(1 as core::ffi::c_int as isize) = (if c1_0
+                            *pixel_0.offset(1 as i32 as isize) = (if c1_0
                                 < maxF
                             {
                                 c1_0
                             } else {
                                 maxF
-                            }) as uint16_t;
-                            *pixel_0.offset(2 as core::ffi::c_int as isize) = (if c2_0
+                            }) as u16;
+                            *pixel_0.offset(2 as i32 as isize) = (if c2_0
                                 < maxF
                             {
                                 c2_0
                             } else {
                                 maxF
-                            }) as uint16_t;
-                            *pixel_0.offset(3 as core::ffi::c_int as isize) = (if c3_0
+                            }) as u16;
+                            *pixel_0.offset(3 as i32 as isize) = (if c3_0
                                 < maxF
                             {
                                 c3_0
                             } else {
                                 maxF
-                            }) as uint16_t;
+                            }) as u16;
                         }
                     }
-                    pixel_0 = pixel_0.offset(4 as core::ffi::c_int as isize);
+                    pixel_0 = pixel_0.offset(4 as i32 as isize);
                     i_0 = i_0.wrapping_add(1);
                 }
                 row_0 = row_0.offset((*rgb).rowBytes as isize);
                 j_0 = j_0.wrapping_add(1);
             }
-        } else if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_GRAYA as core::ffi::c_int as core::ffi::c_uint
+        } else if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_GRAYA as i32 as u32
         {
-            let mut row_1: *mut uint8_t = (*rgb).pixels;
-            let mut j_1: uint32_t = 0 as uint32_t;
+            let mut row_1: *mut u8 = (*rgb).pixels;
+            let mut j_1: u32 = 0 as u32;
             while j_1 < (*rgb).height {
-                let mut pixel_1: *mut uint16_t = row_1 as *mut uint16_t;
-                let mut i_1: uint32_t = 0 as uint32_t;
+                let mut pixel_1: *mut u16 = row_1 as *mut u16;
+                let mut i_1: u32 = 0 as u32;
                 while i_1 < (*rgb).width {
-                    let mut a_1: uint16_t = *pixel_1
-                        .offset(1 as core::ffi::c_int as isize);
-                    if !(a_1 as uint32_t >= max) {
-                        if a_1 as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel_1.offset(0 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a_1: u16 = *pixel_1
+                        .offset(1 as i32 as isize);
+                    if !(a_1 as u32 >= max) {
+                        if a_1 as i32 == 0 as i32 {
+                            *pixel_1.offset(0 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            let mut c1_1: core::ffi::c_float = avifRoundf(
-                                *pixel_1.offset(0 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a_1 as core::ffi::c_float,
+                            let mut c1_1: f32 = avifRoundf(
+                                *pixel_1.offset(0 as i32 as isize)
+                                    as f32 * maxF / a_1 as f32,
                             );
-                            *pixel_1.offset(0 as core::ffi::c_int as isize) = (if c1_1
+                            *pixel_1.offset(0 as i32 as isize) = (if c1_1
                                 < maxF
                             {
                                 c1_1
                             } else {
                                 maxF
-                            }) as uint16_t;
+                            }) as u16;
                         }
                     }
-                    pixel_1 = pixel_1.offset(2 as core::ffi::c_int as isize);
+                    pixel_1 = pixel_1.offset(2 as i32 as isize);
                     i_1 = i_1.wrapping_add(1);
                 }
                 row_1 = row_1.offset((*rgb).rowBytes as isize);
                 j_1 = j_1.wrapping_add(1);
             }
-        } else if (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_AGRAY as core::ffi::c_int as core::ffi::c_uint
+        } else if (*rgb).format as u32
+            == AVIF_RGB_FORMAT_AGRAY as i32 as u32
         {
-            let mut row_2: *mut uint8_t = (*rgb).pixels;
-            let mut j_2: uint32_t = 0 as uint32_t;
+            let mut row_2: *mut u8 = (*rgb).pixels;
+            let mut j_2: u32 = 0 as u32;
             while j_2 < (*rgb).height {
-                let mut pixel_2: *mut uint16_t = row_2 as *mut uint16_t;
-                let mut i_2: uint32_t = 0 as uint32_t;
+                let mut pixel_2: *mut u16 = row_2 as *mut u16;
+                let mut i_2: u32 = 0 as u32;
                 while i_2 < (*rgb).width {
-                    let mut a_2: uint16_t = *pixel_2
-                        .offset(0 as core::ffi::c_int as isize);
-                    if !(a_2 as uint32_t >= max) {
-                        if a_2 as core::ffi::c_int == 0 as core::ffi::c_int {
-                            *pixel_2.offset(1 as core::ffi::c_int as isize) = 0
-                                as uint16_t;
+                    let mut a_2: u16 = *pixel_2
+                        .offset(0 as i32 as isize);
+                    if !(a_2 as u32 >= max) {
+                        if a_2 as i32 == 0 as i32 {
+                            *pixel_2.offset(1 as i32 as isize) = 0
+                                as u16;
                         } else {
-                            let mut c1_2: core::ffi::c_float = avifRoundf(
-                                *pixel_2.offset(1 as core::ffi::c_int as isize)
-                                    as core::ffi::c_float * maxF / a_2 as core::ffi::c_float,
+                            let mut c1_2: f32 = avifRoundf(
+                                *pixel_2.offset(1 as i32 as isize)
+                                    as f32 * maxF / a_2 as f32,
                             );
-                            *pixel_2.offset(1 as core::ffi::c_int as isize) = (if c1_2
+                            *pixel_2.offset(1 as i32 as isize) = (if c1_2
                                 < maxF
                             {
                                 c1_2
                             } else {
                                 maxF
-                            }) as uint16_t;
+                            }) as u16;
                         }
                     }
-                    pixel_2 = pixel_2.offset(2 as core::ffi::c_int as isize);
+                    pixel_2 = pixel_2.offset(2 as i32 as isize);
                     i_2 = i_2.wrapping_add(1);
                 }
                 row_2 = row_2.offset((*rgb).rowBytes as isize);
@@ -814,177 +811,177 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(
         } else {
             return AVIF_RESULT_NOT_IMPLEMENTED
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_RGBA as core::ffi::c_int as core::ffi::c_uint
-        || (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_BGRA as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_RGBA as i32 as u32
+        || (*rgb).format as u32
+            == AVIF_RGB_FORMAT_BGRA as i32 as u32
     {
-        let mut row_3: *mut uint8_t = (*rgb).pixels;
-        let mut j_3: uint32_t = 0 as uint32_t;
+        let mut row_3: *mut u8 = (*rgb).pixels;
+        let mut j_3: u32 = 0 as u32;
         while j_3 < (*rgb).height {
-            let mut pixel_3: *mut uint8_t = row_3;
-            let mut i_3: uint32_t = 0 as uint32_t;
+            let mut pixel_3: *mut u8 = row_3;
+            let mut i_3: u32 = 0 as u32;
             while i_3 < (*rgb).width {
-                let mut a_3: uint8_t = *pixel_3.offset(3 as core::ffi::c_int as isize);
-                if !(a_3 as uint32_t == max) {
-                    if a_3 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_3.offset(0 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_3.offset(1 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_3.offset(2 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_3: u8 = *pixel_3.offset(3 as i32 as isize);
+                if !(a_3 as u32 == max) {
+                    if a_3 as i32 == 0 as i32 {
+                        *pixel_3.offset(0 as i32 as isize) = 0 as u8;
+                        *pixel_3.offset(1 as i32 as isize) = 0 as u8;
+                        *pixel_3.offset(2 as i32 as isize) = 0 as u8;
                     } else {
-                        let mut c1_3: core::ffi::c_float = avifRoundf(
-                            *pixel_3.offset(0 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_3 as core::ffi::c_float,
+                        let mut c1_3: f32 = avifRoundf(
+                            *pixel_3.offset(0 as i32 as isize)
+                                as f32 * maxF / a_3 as f32,
                         );
-                        let mut c2_1: core::ffi::c_float = avifRoundf(
-                            *pixel_3.offset(1 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_3 as core::ffi::c_float,
+                        let mut c2_1: f32 = avifRoundf(
+                            *pixel_3.offset(1 as i32 as isize)
+                                as f32 * maxF / a_3 as f32,
                         );
-                        let mut c3_1: core::ffi::c_float = avifRoundf(
-                            *pixel_3.offset(2 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_3 as core::ffi::c_float,
+                        let mut c3_1: f32 = avifRoundf(
+                            *pixel_3.offset(2 as i32 as isize)
+                                as f32 * maxF / a_3 as f32,
                         );
-                        *pixel_3.offset(0 as core::ffi::c_int as isize) = (if c1_3 < maxF
+                        *pixel_3.offset(0 as i32 as isize) = (if c1_3 < maxF
                         {
                             c1_3
                         } else {
                             maxF
-                        }) as uint8_t;
-                        *pixel_3.offset(1 as core::ffi::c_int as isize) = (if c2_1 < maxF
+                        }) as u8;
+                        *pixel_3.offset(1 as i32 as isize) = (if c2_1 < maxF
                         {
                             c2_1
                         } else {
                             maxF
-                        }) as uint8_t;
-                        *pixel_3.offset(2 as core::ffi::c_int as isize) = (if c3_1 < maxF
+                        }) as u8;
+                        *pixel_3.offset(2 as i32 as isize) = (if c3_1 < maxF
                         {
                             c3_1
                         } else {
                             maxF
-                        }) as uint8_t;
+                        }) as u8;
                     }
                 }
-                pixel_3 = pixel_3.offset(4 as core::ffi::c_int as isize);
+                pixel_3 = pixel_3.offset(4 as i32 as isize);
                 i_3 = i_3.wrapping_add(1);
             }
             row_3 = row_3.offset((*rgb).rowBytes as isize);
             j_3 = j_3.wrapping_add(1);
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_ARGB as core::ffi::c_int as core::ffi::c_uint
-        || (*rgb).format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_ABGR as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_ARGB as i32 as u32
+        || (*rgb).format as u32
+            == AVIF_RGB_FORMAT_ABGR as i32 as u32
     {
-        let mut row_4: *mut uint8_t = (*rgb).pixels;
-        let mut j_4: uint32_t = 0 as uint32_t;
+        let mut row_4: *mut u8 = (*rgb).pixels;
+        let mut j_4: u32 = 0 as u32;
         while j_4 < (*rgb).height {
-            let mut pixel_4: *mut uint8_t = row_4;
-            let mut i_4: uint32_t = 0 as uint32_t;
+            let mut pixel_4: *mut u8 = row_4;
+            let mut i_4: u32 = 0 as u32;
             while i_4 < (*rgb).width {
-                let mut a_4: uint8_t = *pixel_4.offset(0 as core::ffi::c_int as isize);
-                if !(a_4 as uint32_t == max) {
-                    if a_4 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_4.offset(1 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_4.offset(2 as core::ffi::c_int as isize) = 0 as uint8_t;
-                        *pixel_4.offset(3 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_4: u8 = *pixel_4.offset(0 as i32 as isize);
+                if !(a_4 as u32 == max) {
+                    if a_4 as i32 == 0 as i32 {
+                        *pixel_4.offset(1 as i32 as isize) = 0 as u8;
+                        *pixel_4.offset(2 as i32 as isize) = 0 as u8;
+                        *pixel_4.offset(3 as i32 as isize) = 0 as u8;
                     } else {
-                        let mut c1_4: core::ffi::c_float = avifRoundf(
-                            *pixel_4.offset(1 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_4 as core::ffi::c_float,
+                        let mut c1_4: f32 = avifRoundf(
+                            *pixel_4.offset(1 as i32 as isize)
+                                as f32 * maxF / a_4 as f32,
                         );
-                        let mut c2_2: core::ffi::c_float = avifRoundf(
-                            *pixel_4.offset(2 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_4 as core::ffi::c_float,
+                        let mut c2_2: f32 = avifRoundf(
+                            *pixel_4.offset(2 as i32 as isize)
+                                as f32 * maxF / a_4 as f32,
                         );
-                        let mut c3_2: core::ffi::c_float = avifRoundf(
-                            *pixel_4.offset(3 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_4 as core::ffi::c_float,
+                        let mut c3_2: f32 = avifRoundf(
+                            *pixel_4.offset(3 as i32 as isize)
+                                as f32 * maxF / a_4 as f32,
                         );
-                        *pixel_4.offset(1 as core::ffi::c_int as isize) = (if c1_4 < maxF
+                        *pixel_4.offset(1 as i32 as isize) = (if c1_4 < maxF
                         {
                             c1_4
                         } else {
                             maxF
-                        }) as uint8_t;
-                        *pixel_4.offset(2 as core::ffi::c_int as isize) = (if c2_2 < maxF
+                        }) as u8;
+                        *pixel_4.offset(2 as i32 as isize) = (if c2_2 < maxF
                         {
                             c2_2
                         } else {
                             maxF
-                        }) as uint8_t;
-                        *pixel_4.offset(3 as core::ffi::c_int as isize) = (if c3_2 < maxF
+                        }) as u8;
+                        *pixel_4.offset(3 as i32 as isize) = (if c3_2 < maxF
                         {
                             c3_2
                         } else {
                             maxF
-                        }) as uint8_t;
+                        }) as u8;
                     }
                 }
-                pixel_4 = pixel_4.offset(4 as core::ffi::c_int as isize);
+                pixel_4 = pixel_4.offset(4 as i32 as isize);
                 i_4 = i_4.wrapping_add(1);
             }
             row_4 = row_4.offset((*rgb).rowBytes as isize);
             j_4 = j_4.wrapping_add(1);
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_GRAYA as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_GRAYA as i32 as u32
     {
-        let mut row_5: *mut uint8_t = (*rgb).pixels;
-        let mut j_5: uint32_t = 0 as uint32_t;
+        let mut row_5: *mut u8 = (*rgb).pixels;
+        let mut j_5: u32 = 0 as u32;
         while j_5 < (*rgb).height {
-            let mut pixel_5: *mut uint8_t = row_5;
-            let mut i_5: uint32_t = 0 as uint32_t;
+            let mut pixel_5: *mut u8 = row_5;
+            let mut i_5: u32 = 0 as u32;
             while i_5 < (*rgb).width {
-                let mut a_5: uint8_t = *pixel_5.offset(1 as core::ffi::c_int as isize);
-                if !(a_5 as uint32_t == max) {
-                    if a_5 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_5.offset(0 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_5: u8 = *pixel_5.offset(1 as i32 as isize);
+                if !(a_5 as u32 == max) {
+                    if a_5 as i32 == 0 as i32 {
+                        *pixel_5.offset(0 as i32 as isize) = 0 as u8;
                     } else {
-                        let mut c1_5: core::ffi::c_float = avifRoundf(
-                            *pixel_5.offset(0 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_5 as core::ffi::c_float,
+                        let mut c1_5: f32 = avifRoundf(
+                            *pixel_5.offset(0 as i32 as isize)
+                                as f32 * maxF / a_5 as f32,
                         );
-                        *pixel_5.offset(0 as core::ffi::c_int as isize) = (if c1_5 < maxF
+                        *pixel_5.offset(0 as i32 as isize) = (if c1_5 < maxF
                         {
                             c1_5
                         } else {
                             maxF
-                        }) as uint8_t;
+                        }) as u8;
                     }
                 }
-                pixel_5 = pixel_5.offset(2 as core::ffi::c_int as isize);
+                pixel_5 = pixel_5.offset(2 as i32 as isize);
                 i_5 = i_5.wrapping_add(1);
             }
             row_5 = row_5.offset((*rgb).rowBytes as isize);
             j_5 = j_5.wrapping_add(1);
         }
-    } else if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_AGRAY as core::ffi::c_int as core::ffi::c_uint
+    } else if (*rgb).format as u32
+        == AVIF_RGB_FORMAT_AGRAY as i32 as u32
     {
-        let mut row_6: *mut uint8_t = (*rgb).pixels;
-        let mut j_6: uint32_t = 0 as uint32_t;
+        let mut row_6: *mut u8 = (*rgb).pixels;
+        let mut j_6: u32 = 0 as u32;
         while j_6 < (*rgb).height {
-            let mut pixel_6: *mut uint8_t = row_6;
-            let mut i_6: uint32_t = 0 as uint32_t;
+            let mut pixel_6: *mut u8 = row_6;
+            let mut i_6: u32 = 0 as u32;
             while i_6 < (*rgb).width {
-                let mut a_6: uint8_t = *pixel_6.offset(0 as core::ffi::c_int as isize);
-                if !(a_6 as uint32_t == max) {
-                    if a_6 as core::ffi::c_int == 0 as core::ffi::c_int {
-                        *pixel_6.offset(1 as core::ffi::c_int as isize) = 0 as uint8_t;
+                let mut a_6: u8 = *pixel_6.offset(0 as i32 as isize);
+                if !(a_6 as u32 == max) {
+                    if a_6 as i32 == 0 as i32 {
+                        *pixel_6.offset(1 as i32 as isize) = 0 as u8;
                     } else {
-                        let mut c1_6: core::ffi::c_float = avifRoundf(
-                            *pixel_6.offset(1 as core::ffi::c_int as isize)
-                                as core::ffi::c_float * maxF / a_6 as core::ffi::c_float,
+                        let mut c1_6: f32 = avifRoundf(
+                            *pixel_6.offset(1 as i32 as isize)
+                                as f32 * maxF / a_6 as f32,
                         );
-                        *pixel_6.offset(1 as core::ffi::c_int as isize) = (if c1_6 < maxF
+                        *pixel_6.offset(1 as i32 as isize) = (if c1_6 < maxF
                         {
                             c1_6
                         } else {
                             maxF
-                        }) as uint8_t;
+                        }) as u8;
                     }
                 }
-                pixel_6 = pixel_6.offset(2 as core::ffi::c_int as isize);
+                pixel_6 = pixel_6.offset(2 as i32 as isize);
                 i_6 = i_6.wrapping_add(1);
             }
             row_6 = row_6.offset((*rgb).rowBytes as isize);

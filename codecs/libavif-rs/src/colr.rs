@@ -6,24 +6,19 @@
 use crate::platform::fabsf;
 
 extern "C" {
-    fn expf(_: core::ffi::c_float) -> core::ffi::c_float;
-    fn logf(_: core::ffi::c_float) -> core::ffi::c_float;
-    fn log10f(_: core::ffi::c_float) -> core::ffi::c_float;
-    fn powf(_: core::ffi::c_float, _: core::ffi::c_float) -> core::ffi::c_float;
-    fn sqrtf(_: core::ffi::c_float) -> core::ffi::c_float;
+    fn expf(_: f32) -> f32;
+    fn logf(_: f32) -> f32;
+    fn log10f(_: f32) -> f32;
+    fn powf(_: f32, _: f32) -> f32;
+    fn sqrtf(_: f32) -> f32;
     fn memcpy(
         __dst: *mut core::ffi::c_void,
         __src: *const core::ffi::c_void,
-        __n: size_t,
+        __n: usize,
     ) -> *mut core::ffi::c_void;
 }
-pub type size_t = usize;
-pub type int32_t = i32;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type avifBool = core::ffi::c_int;
-pub type avifResult = core::ffi::c_uint;
+pub type avifBool = i32;
+pub type avifResult = u32;
 pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
 pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
 pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
@@ -63,151 +58,148 @@ pub const AVIF_RESULT_OK: avifResult = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifRWData {
-    pub data: *mut uint8_t,
-    pub size: size_t,
+    pub data: *mut u8,
+    pub size: usize,
 }
-pub type avifPixelFormat = core::ffi::c_uint;
+pub type avifPixelFormat = u32;
 pub const AVIF_PIXEL_FORMAT_COUNT: avifPixelFormat = 5;
 pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
 pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
 pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
 pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
 pub const AVIF_PIXEL_FORMAT_NONE: avifPixelFormat = 0;
-pub type avifChromaSamplePosition = core::ffi::c_uint;
+pub type avifChromaSamplePosition = u32;
 pub const AVIF_CHROMA_SAMPLE_POSITION_RESERVED: avifChromaSamplePosition = 3;
 pub const AVIF_CHROMA_SAMPLE_POSITION_COLOCATED: avifChromaSamplePosition = 2;
 pub const AVIF_CHROMA_SAMPLE_POSITION_VERTICAL: avifChromaSamplePosition = 1;
 pub const AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN: avifChromaSamplePosition = 0;
-pub type avifRange = core::ffi::c_uint;
+pub type avifRange = u32;
 pub const AVIF_RANGE_FULL: avifRange = 1;
 pub const AVIF_RANGE_LIMITED: avifRange = 0;
-pub type C2RustUnnamed = core::ffi::c_uint;
-pub const AVIF_COLOR_PRIMARIES_EBU3213: C2RustUnnamed = 22;
-pub const AVIF_COLOR_PRIMARIES_DCI_P3: C2RustUnnamed = 12;
-pub const AVIF_COLOR_PRIMARIES_SMPTE432: C2RustUnnamed = 12;
-pub const AVIF_COLOR_PRIMARIES_SMPTE431: C2RustUnnamed = 11;
-pub const AVIF_COLOR_PRIMARIES_XYZ: C2RustUnnamed = 10;
-pub const AVIF_COLOR_PRIMARIES_BT2100: C2RustUnnamed = 9;
-pub const AVIF_COLOR_PRIMARIES_BT2020: C2RustUnnamed = 9;
-pub const AVIF_COLOR_PRIMARIES_GENERIC_FILM: C2RustUnnamed = 8;
-pub const AVIF_COLOR_PRIMARIES_SMPTE240: C2RustUnnamed = 7;
-pub const AVIF_COLOR_PRIMARIES_BT601: C2RustUnnamed = 6;
-pub const AVIF_COLOR_PRIMARIES_BT470BG: C2RustUnnamed = 5;
-pub const AVIF_COLOR_PRIMARIES_BT470M: C2RustUnnamed = 4;
-pub const AVIF_COLOR_PRIMARIES_UNSPECIFIED: C2RustUnnamed = 2;
-pub const AVIF_COLOR_PRIMARIES_IEC61966_2_4: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_SRGB: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_BT709: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_UNKNOWN: C2RustUnnamed = 0;
-pub type avifColorPrimaries = uint16_t;
+pub const AVIF_COLOR_PRIMARIES_EBU3213: avifColorPrimaries = 22;
+pub const AVIF_COLOR_PRIMARIES_DCI_P3: avifColorPrimaries = 12;
+pub const AVIF_COLOR_PRIMARIES_SMPTE432: avifColorPrimaries = 12;
+pub const AVIF_COLOR_PRIMARIES_SMPTE431: avifColorPrimaries = 11;
+pub const AVIF_COLOR_PRIMARIES_XYZ: avifColorPrimaries = 10;
+pub const AVIF_COLOR_PRIMARIES_BT2100: avifColorPrimaries = 9;
+pub const AVIF_COLOR_PRIMARIES_BT2020: avifColorPrimaries = 9;
+pub const AVIF_COLOR_PRIMARIES_GENERIC_FILM: avifColorPrimaries = 8;
+pub const AVIF_COLOR_PRIMARIES_SMPTE240: avifColorPrimaries = 7;
+pub const AVIF_COLOR_PRIMARIES_BT601: avifColorPrimaries = 6;
+pub const AVIF_COLOR_PRIMARIES_BT470BG: avifColorPrimaries = 5;
+pub const AVIF_COLOR_PRIMARIES_BT470M: avifColorPrimaries = 4;
+pub const AVIF_COLOR_PRIMARIES_UNSPECIFIED: avifColorPrimaries = 2;
+pub const AVIF_COLOR_PRIMARIES_IEC61966_2_4: avifColorPrimaries = 1;
+pub const AVIF_COLOR_PRIMARIES_SRGB: avifColorPrimaries = 1;
+pub const AVIF_COLOR_PRIMARIES_BT709: avifColorPrimaries = 1;
+pub const AVIF_COLOR_PRIMARIES_UNKNOWN: avifColorPrimaries = 0;
+pub type avifColorPrimaries = u16;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifColorPrimariesTable {
     pub colorPrimariesEnum: avifColorPrimaries,
     pub name: *const core::ffi::c_char,
-    pub primaries: [core::ffi::c_float; 8],
+    pub primaries: [f32; 8],
 }
-pub type C2RustUnnamed_0 = core::ffi::c_uint;
-pub const AVIF_TRANSFER_CHARACTERISTICS_HLG: C2RustUnnamed_0 = 18;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE428: C2RustUnnamed_0 = 17;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084: C2RustUnnamed_0 = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_PQ: C2RustUnnamed_0 = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT: C2RustUnnamed_0 = 15;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT: C2RustUnnamed_0 = 14;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SRGB: C2RustUnnamed_0 = 13;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT1361: C2RustUnnamed_0 = 12;
-pub const AVIF_TRANSFER_CHARACTERISTICS_IEC61966: C2RustUnnamed_0 = 11;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10: C2RustUnnamed_0 = 10;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100: C2RustUnnamed_0 = 9;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LINEAR: C2RustUnnamed_0 = 8;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE240: C2RustUnnamed_0 = 7;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT601: C2RustUnnamed_0 = 6;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470BG: C2RustUnnamed_0 = 5;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470M: C2RustUnnamed_0 = 4;
-pub const AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED: C2RustUnnamed_0 = 2;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT709: C2RustUnnamed_0 = 1;
-pub const AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN: C2RustUnnamed_0 = 0;
-pub type avifTransferCharacteristics = uint16_t;
-pub type C2RustUnnamed_1 = core::ffi::c_uint;
-pub const AVIF_MATRIX_COEFFICIENTS_LAST: C2RustUnnamed_1 = 18;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RO: C2RustUnnamed_1 = 17;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RE: C2RustUnnamed_1 = 16;
-pub const AVIF_MATRIX_COEFFICIENTS_ICTCP: C2RustUnnamed_1 = 14;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL: C2RustUnnamed_1 = 13;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL: C2RustUnnamed_1 = 12;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE2085: C2RustUnnamed_1 = 11;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_CL: C2RustUnnamed_1 = 10;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_NCL: C2RustUnnamed_1 = 9;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO: C2RustUnnamed_1 = 8;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE240: C2RustUnnamed_1 = 7;
-pub const AVIF_MATRIX_COEFFICIENTS_BT601: C2RustUnnamed_1 = 6;
-pub const AVIF_MATRIX_COEFFICIENTS_BT470BG: C2RustUnnamed_1 = 5;
-pub const AVIF_MATRIX_COEFFICIENTS_FCC: C2RustUnnamed_1 = 4;
-pub const AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED: C2RustUnnamed_1 = 2;
-pub const AVIF_MATRIX_COEFFICIENTS_BT709: C2RustUnnamed_1 = 1;
-pub const AVIF_MATRIX_COEFFICIENTS_IDENTITY: C2RustUnnamed_1 = 0;
-pub type avifMatrixCoefficients = uint16_t;
+pub const AVIF_TRANSFER_CHARACTERISTICS_HLG: avifTransferCharacteristics = 18;
+pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE428: avifTransferCharacteristics = 17;
+pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084: avifTransferCharacteristics = 16;
+pub const AVIF_TRANSFER_CHARACTERISTICS_PQ: avifTransferCharacteristics = 16;
+pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT: avifTransferCharacteristics = 15;
+pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT: avifTransferCharacteristics = 14;
+pub const AVIF_TRANSFER_CHARACTERISTICS_SRGB: avifTransferCharacteristics = 13;
+pub const AVIF_TRANSFER_CHARACTERISTICS_BT1361: avifTransferCharacteristics = 12;
+pub const AVIF_TRANSFER_CHARACTERISTICS_IEC61966: avifTransferCharacteristics = 11;
+pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10: avifTransferCharacteristics = 10;
+pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100: avifTransferCharacteristics = 9;
+pub const AVIF_TRANSFER_CHARACTERISTICS_LINEAR: avifTransferCharacteristics = 8;
+pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE240: avifTransferCharacteristics = 7;
+pub const AVIF_TRANSFER_CHARACTERISTICS_BT601: avifTransferCharacteristics = 6;
+pub const AVIF_TRANSFER_CHARACTERISTICS_BT470BG: avifTransferCharacteristics = 5;
+pub const AVIF_TRANSFER_CHARACTERISTICS_BT470M: avifTransferCharacteristics = 4;
+pub const AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED: avifTransferCharacteristics = 2;
+pub const AVIF_TRANSFER_CHARACTERISTICS_BT709: avifTransferCharacteristics = 1;
+pub const AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN: avifTransferCharacteristics = 0;
+pub type avifTransferCharacteristics = u16;
+pub const AVIF_MATRIX_COEFFICIENTS_LAST: avifMatrixCoefficients = 18;
+pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RO: avifMatrixCoefficients = 17;
+pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RE: avifMatrixCoefficients = 16;
+pub const AVIF_MATRIX_COEFFICIENTS_ICTCP: avifMatrixCoefficients = 14;
+pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL: avifMatrixCoefficients = 13;
+pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL: avifMatrixCoefficients = 12;
+pub const AVIF_MATRIX_COEFFICIENTS_SMPTE2085: avifMatrixCoefficients = 11;
+pub const AVIF_MATRIX_COEFFICIENTS_BT2020_CL: avifMatrixCoefficients = 10;
+pub const AVIF_MATRIX_COEFFICIENTS_BT2020_NCL: avifMatrixCoefficients = 9;
+pub const AVIF_MATRIX_COEFFICIENTS_YCGCO: avifMatrixCoefficients = 8;
+pub const AVIF_MATRIX_COEFFICIENTS_SMPTE240: avifMatrixCoefficients = 7;
+pub const AVIF_MATRIX_COEFFICIENTS_BT601: avifMatrixCoefficients = 6;
+pub const AVIF_MATRIX_COEFFICIENTS_BT470BG: avifMatrixCoefficients = 5;
+pub const AVIF_MATRIX_COEFFICIENTS_FCC: avifMatrixCoefficients = 4;
+pub const AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED: avifMatrixCoefficients = 2;
+pub const AVIF_MATRIX_COEFFICIENTS_BT709: avifMatrixCoefficients = 1;
+pub const AVIF_MATRIX_COEFFICIENTS_IDENTITY: avifMatrixCoefficients = 0;
+pub type avifMatrixCoefficients = u16;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifSignedFraction {
-    pub n: int32_t,
-    pub d: uint32_t,
+    pub n: i32,
+    pub d: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifUnsignedFraction {
-    pub n: uint32_t,
-    pub d: uint32_t,
+    pub n: u32,
+    pub d: u32,
 }
-pub type avifTransformFlags = uint32_t;
+pub type avifTransformFlags = u32;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifPixelAspectRatioBox {
-    pub hSpacing: uint32_t,
-    pub vSpacing: uint32_t,
+    pub hSpacing: u32,
+    pub vSpacing: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifCleanApertureBox {
-    pub widthN: uint32_t,
-    pub widthD: uint32_t,
-    pub heightN: uint32_t,
-    pub heightD: uint32_t,
-    pub horizOffN: uint32_t,
-    pub horizOffD: uint32_t,
-    pub vertOffN: uint32_t,
-    pub vertOffD: uint32_t,
+    pub widthN: u32,
+    pub widthD: u32,
+    pub heightN: u32,
+    pub heightD: u32,
+    pub horizOffN: u32,
+    pub horizOffD: u32,
+    pub vertOffN: u32,
+    pub vertOffD: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageRotation {
-    pub angle: uint8_t,
+    pub angle: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageMirror {
-    pub axis: uint8_t,
+    pub axis: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifContentLightLevelInformationBox {
-    pub maxCLL: uint16_t,
-    pub maxPALL: uint16_t,
+    pub maxCLL: u16,
+    pub maxPALL: u16,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
     pub yuvFormat: avifPixelFormat,
     pub yuvRange: avifRange,
     pub yuvChromaSamplePosition: avifChromaSamplePosition,
-    pub yuvPlanes: [*mut uint8_t; 3],
-    pub yuvRowBytes: [uint32_t; 3],
+    pub yuvPlanes: [*mut u8; 3],
+    pub yuvRowBytes: [u32; 3],
     pub imageOwnsYUVPlanes: avifBool,
-    pub alphaPlane: *mut uint8_t,
-    pub alphaRowBytes: uint32_t,
+    pub alphaPlane: *mut u8,
+    pub alphaRowBytes: u32,
     pub imageOwnsAlphaPlane: avifBool,
     pub alphaPremultiplied: avifBool,
     pub icc: avifRWData,
@@ -223,7 +215,7 @@ pub struct avifImage {
     pub exif: avifRWData,
     pub xmp: avifRWData,
     pub properties: *mut avifImageItemProperty,
-    pub numProperties: size_t,
+    pub numProperties: usize,
     pub gainMap: *mut avifGainMap,
 }
 #[derive(Copy, Clone)]
@@ -243,15 +235,15 @@ pub struct avifGainMap {
     pub altTransferCharacteristics: avifTransferCharacteristics,
     pub altMatrixCoefficients: avifMatrixCoefficients,
     pub altYUVRange: avifRange,
-    pub altDepth: uint32_t,
-    pub altPlaneCount: uint32_t,
+    pub altDepth: u32,
+    pub altPlaneCount: u32,
     pub altCLLI: avifContentLightLevelInformationBox,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageItemProperty {
-    pub boxtype: [uint8_t; 4],
-    pub usertype: [uint8_t; 16],
+    pub boxtype: [u8; 4],
+    pub usertype: [u8; 16],
     pub boxPayload: avifRWData,
 }
 #[derive(Copy, Clone)]
@@ -259,11 +251,11 @@ pub struct avifImageItemProperty {
 pub struct avifMatrixCoefficientsTable {
     pub matrixCoefficientsEnum: avifMatrixCoefficients,
     pub name: *const core::ffi::c_char,
-    pub kr: core::ffi::c_float,
-    pub kb: core::ffi::c_float,
+    pub kr: f32,
+    pub kb: f32,
 }
 pub type avifTransferFunction = Option<
-    unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+    unsafe extern "C" fn(f32) -> f32,
 >;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -274,12 +266,12 @@ pub struct avifTransferCharacteristicsTable {
     pub toGamma: avifTransferFunction,
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
+pub const AVIF_TRUE: i32 = 1 as i32;
+pub const AVIF_FALSE: i32 = 0 as i32;
 static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT709 as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT709 as i32
                 as avifColorPrimaries,
             name: b"BT.709\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -297,7 +289,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470M as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470M as i32
                 as avifColorPrimaries,
             name: b"BT.470-6 System M\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -315,7 +307,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470BG as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470BG as i32
                 as avifColorPrimaries,
             name: b"BT.470-6 System BG\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -333,7 +325,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT601 as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT601 as i32
                 as avifColorPrimaries,
             name: b"BT.601\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -351,7 +343,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE240 as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE240 as i32
                 as avifColorPrimaries,
             name: b"SMPTE 240M\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -369,7 +361,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_GENERIC_FILM as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_GENERIC_FILM as i32
                 as avifColorPrimaries,
             name: b"Generic film\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -387,7 +379,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT2020 as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT2020 as i32
                 as avifColorPrimaries,
             name: b"BT.2020\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -405,7 +397,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_XYZ as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_XYZ as i32
                 as avifColorPrimaries,
             name: b"XYZ\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -423,7 +415,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE431 as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE431 as i32
                 as avifColorPrimaries,
             name: b"SMPTE RP 431-2\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -441,7 +433,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE432 as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE432 as i32
                 as avifColorPrimaries,
             name: b"SMPTE EG 432-1 (DCI P3)\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -459,7 +451,7 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     },
     {
         let mut init = avifColorPrimariesTable {
-            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_EBU3213 as core::ffi::c_int
+            colorPrimariesEnum: AVIF_COLOR_PRIMARIES_EBU3213 as i32
                 as avifColorPrimaries,
             name: b"EBU Tech. 3213-E\0" as *const u8 as *const core::ffi::c_char,
             primaries: [
@@ -476,23 +468,23 @@ static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
         init
     },
 ];
-static mut avifColorPrimariesTableSize: core::ffi::c_int = 0;
+static mut avifColorPrimariesTableSize: i32 = 0;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesGetValues")]
 pub unsafe extern "C" fn avifColorPrimariesGetValues(
     mut acp: avifColorPrimaries,
-    mut outPrimaries: *mut core::ffi::c_float,
+    mut outPrimaries: *mut f32,
 ) {
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < avifColorPrimariesTableSize {
-        if avifColorPrimariesTables[i as usize].colorPrimariesEnum as core::ffi::c_int
-            == acp as core::ffi::c_int
+        if avifColorPrimariesTables[i as usize].colorPrimariesEnum as i32
+            == acp as i32
         {
             memcpy(
                 outPrimaries as *mut core::ffi::c_void,
                 (avifColorPrimariesTables[i as usize].primaries).as_ptr()
                     as *const core::ffi::c_void,
-                ::core::mem::size_of::<[core::ffi::c_float; 8]>() as size_t,
+                ::core::mem::size_of::<[f32; 8]>() as usize,
             );
             return;
         }
@@ -500,64 +492,64 @@ pub unsafe extern "C" fn avifColorPrimariesGetValues(
     }
     memcpy(
         outPrimaries as *mut core::ffi::c_void,
-        (avifColorPrimariesTables[0 as core::ffi::c_int as usize].primaries).as_ptr()
+        (avifColorPrimariesTables[0 as i32 as usize].primaries).as_ptr()
             as *const core::ffi::c_void,
-        ::core::mem::size_of::<[core::ffi::c_float; 8]>() as size_t,
+        ::core::mem::size_of::<[f32; 8]>() as usize,
     );
 }
 unsafe extern "C" fn matchesTo3RoundedPlaces(
-    mut a: core::ffi::c_float,
-    mut b: core::ffi::c_float,
+    mut a: f32,
+    mut b: f32,
 ) -> avifBool {
-    return (fabsf(a - b) < 0.001f32) as core::ffi::c_int;
+    return (fabsf(a - b) < 0.001f32) as i32;
 }
 unsafe extern "C" fn primariesMatch(
-    mut p1: *const core::ffi::c_float,
-    mut p2: *const core::ffi::c_float,
+    mut p1: *const f32,
+    mut p2: *const f32,
 ) -> avifBool {
     return (matchesTo3RoundedPlaces(
-        *p1.offset(0 as core::ffi::c_int as isize),
-        *p2.offset(0 as core::ffi::c_int as isize),
+        *p1.offset(0 as i32 as isize),
+        *p2.offset(0 as i32 as isize),
     ) != 0
         && matchesTo3RoundedPlaces(
-            *p1.offset(1 as core::ffi::c_int as isize),
-            *p2.offset(1 as core::ffi::c_int as isize),
+            *p1.offset(1 as i32 as isize),
+            *p2.offset(1 as i32 as isize),
         ) != 0
         && matchesTo3RoundedPlaces(
-            *p1.offset(2 as core::ffi::c_int as isize),
-            *p2.offset(2 as core::ffi::c_int as isize),
+            *p1.offset(2 as i32 as isize),
+            *p2.offset(2 as i32 as isize),
         ) != 0
         && matchesTo3RoundedPlaces(
-            *p1.offset(3 as core::ffi::c_int as isize),
-            *p2.offset(3 as core::ffi::c_int as isize),
+            *p1.offset(3 as i32 as isize),
+            *p2.offset(3 as i32 as isize),
         ) != 0
         && matchesTo3RoundedPlaces(
-            *p1.offset(4 as core::ffi::c_int as isize),
-            *p2.offset(4 as core::ffi::c_int as isize),
+            *p1.offset(4 as i32 as isize),
+            *p2.offset(4 as i32 as isize),
         ) != 0
         && matchesTo3RoundedPlaces(
-            *p1.offset(5 as core::ffi::c_int as isize),
-            *p2.offset(5 as core::ffi::c_int as isize),
+            *p1.offset(5 as i32 as isize),
+            *p2.offset(5 as i32 as isize),
         ) != 0
         && matchesTo3RoundedPlaces(
-            *p1.offset(6 as core::ffi::c_int as isize),
-            *p2.offset(6 as core::ffi::c_int as isize),
+            *p1.offset(6 as i32 as isize),
+            *p2.offset(6 as i32 as isize),
         ) != 0
         && matchesTo3RoundedPlaces(
-            *p1.offset(7 as core::ffi::c_int as isize),
-            *p2.offset(7 as core::ffi::c_int as isize),
-        ) != 0) as core::ffi::c_int;
+            *p1.offset(7 as i32 as isize),
+            *p2.offset(7 as i32 as isize),
+        ) != 0) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesFind")]
 pub unsafe extern "C" fn avifColorPrimariesFind(
-    mut inPrimaries: *const core::ffi::c_float,
+    mut inPrimaries: *const f32,
     mut outName: *mut *const core::ffi::c_char,
 ) -> avifColorPrimaries {
     if !outName.is_null() {
         *outName = 0 as *const core::ffi::c_char;
     }
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < avifColorPrimariesTableSize {
         if primariesMatch(
             inPrimaries,
@@ -571,18 +563,18 @@ pub unsafe extern "C" fn avifColorPrimariesFind(
         }
         i += 1;
     }
-    return AVIF_COLOR_PRIMARIES_UNKNOWN as core::ffi::c_int as avifColorPrimaries;
+    return AVIF_COLOR_PRIMARIES_UNKNOWN as i32 as avifColorPrimaries;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifTransferCharacteristicsGetGamma")]
 pub unsafe extern "C" fn avifTransferCharacteristicsGetGamma(
     mut atc: avifTransferCharacteristics,
-    mut gamma: *mut core::ffi::c_float,
+    mut gamma: *mut f32,
 ) -> avifResult {
     if gamma.is_null() {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    match atc as core::ffi::c_int {
+    match atc as i32 {
         4 => {
             *gamma = 2.2f32;
             return AVIF_RESULT_OK;
@@ -601,25 +593,25 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGamma(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifTransferCharacteristicsFindByGamma")]
 pub unsafe extern "C" fn avifTransferCharacteristicsFindByGamma(
-    mut gamma: core::ffi::c_float,
+    mut gamma: f32,
 ) -> avifTransferCharacteristics {
     if matchesTo3RoundedPlaces(gamma, 2.2f32) != 0 {
-        return AVIF_TRANSFER_CHARACTERISTICS_BT470M as core::ffi::c_int
+        return AVIF_TRANSFER_CHARACTERISTICS_BT470M as i32
             as avifTransferCharacteristics
     } else if matchesTo3RoundedPlaces(gamma, 1.0f32) != 0 {
-        return AVIF_TRANSFER_CHARACTERISTICS_LINEAR as core::ffi::c_int
+        return AVIF_TRANSFER_CHARACTERISTICS_LINEAR as i32
             as avifTransferCharacteristics
     } else if matchesTo3RoundedPlaces(gamma, 2.8f32) != 0 {
-        return AVIF_TRANSFER_CHARACTERISTICS_BT470BG as core::ffi::c_int
+        return AVIF_TRANSFER_CHARACTERISTICS_BT470BG as i32
             as avifTransferCharacteristics
     }
-    return AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN as core::ffi::c_int
+    return AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN as i32
         as avifTransferCharacteristics;
 }
 static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     {
         let mut init = avifMatrixCoefficientsTable {
-            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT709 as core::ffi::c_int
+            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT709 as i32
                 as avifMatrixCoefficients,
             name: b"BT.709\0" as *const u8 as *const core::ffi::c_char,
             kr: 0.2126f32,
@@ -629,7 +621,7 @@ static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     },
     {
         let mut init = avifMatrixCoefficientsTable {
-            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_FCC as core::ffi::c_int
+            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_FCC as i32
                 as avifMatrixCoefficients,
             name: b"FCC USFC 73.682\0" as *const u8 as *const core::ffi::c_char,
             kr: 0.30f32,
@@ -639,7 +631,7 @@ static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     },
     {
         let mut init = avifMatrixCoefficientsTable {
-            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT470BG as core::ffi::c_int
+            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT470BG as i32
                 as avifMatrixCoefficients,
             name: b"BT.470-6 System BG\0" as *const u8 as *const core::ffi::c_char,
             kr: 0.299f32,
@@ -649,7 +641,7 @@ static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     },
     {
         let mut init = avifMatrixCoefficientsTable {
-            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT601 as core::ffi::c_int
+            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT601 as i32
                 as avifMatrixCoefficients,
             name: b"BT.601\0" as *const u8 as *const core::ffi::c_char,
             kr: 0.299f32,
@@ -659,7 +651,7 @@ static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     },
     {
         let mut init = avifMatrixCoefficientsTable {
-            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_SMPTE240 as core::ffi::c_int
+            matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_SMPTE240 as i32
                 as avifMatrixCoefficients,
             name: b"SMPTE ST 240\0" as *const u8 as *const core::ffi::c_char,
             kr: 0.212f32,
@@ -670,7 +662,7 @@ static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     {
         let mut init = avifMatrixCoefficientsTable {
             matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT2020_NCL
-                as core::ffi::c_int as avifMatrixCoefficients,
+                as i32 as avifMatrixCoefficients,
             name: b"BT.2020 (non-constant luminance)\0" as *const u8
                 as *const core::ffi::c_char,
             kr: 0.2627f32,
@@ -679,29 +671,29 @@ static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
         init
     },
 ];
-static mut avifMatrixCoefficientsTableSize: core::ffi::c_int = 0;
+static mut avifMatrixCoefficientsTableSize: i32 = 0;
 unsafe extern "C" fn calcYUVInfoFromCICP(
     mut image: *const avifImage,
-    mut coeffs: *mut core::ffi::c_float,
+    mut coeffs: *mut f32,
 ) -> avifBool {
-    if (*image).matrixCoefficients as core::ffi::c_int
-        == AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL as core::ffi::c_int
+    if (*image).matrixCoefficients as i32
+        == AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL as i32
     {
         avifColorPrimariesComputeYCoeffs((*image).colorPrimaries, coeffs);
         return AVIF_TRUE;
     } else {
-        let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i: i32 = 0 as i32;
         while i < avifMatrixCoefficientsTableSize {
             let table: *const avifMatrixCoefficientsTable = &*core::ptr::addr_of!(matrixCoefficientsTables).cast::<avifMatrixCoefficientsTable>()
                 .offset(i as isize) as *const avifMatrixCoefficientsTable;
-            if (*table).matrixCoefficientsEnum as core::ffi::c_int
-                == (*image).matrixCoefficients as core::ffi::c_int
+            if (*table).matrixCoefficientsEnum as i32
+                == (*image).matrixCoefficients as i32
             {
-                *coeffs.offset(0 as core::ffi::c_int as isize) = (*table).kr;
-                *coeffs.offset(2 as core::ffi::c_int as isize) = (*table).kb;
-                *coeffs.offset(1 as core::ffi::c_int as isize) = 1.0f32
-                    - *coeffs.offset(0 as core::ffi::c_int as isize)
-                    - *coeffs.offset(2 as core::ffi::c_int as isize);
+                *coeffs.offset(0 as i32 as isize) = (*table).kr;
+                *coeffs.offset(2 as i32 as isize) = (*table).kb;
+                *coeffs.offset(1 as i32 as isize) = 1.0f32
+                    - *coeffs.offset(0 as i32 as isize)
+                    - *coeffs.offset(2 as i32 as isize);
                 return AVIF_TRUE;
             }
             i += 1;
@@ -713,26 +705,26 @@ unsafe extern "C" fn calcYUVInfoFromCICP(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCalcYUVCoefficients")]
 pub unsafe extern "C" fn avifCalcYUVCoefficients(
     mut image: *const avifImage,
-    mut outR: *mut core::ffi::c_float,
-    mut outG: *mut core::ffi::c_float,
-    mut outB: *mut core::ffi::c_float,
+    mut outR: *mut f32,
+    mut outG: *mut f32,
+    mut outB: *mut f32,
 ) {
-    let mut kr: core::ffi::c_float = 0.299f32;
-    let mut kb: core::ffi::c_float = 0.114f32;
-    let mut kg: core::ffi::c_float = 1.0f32 - kr - kb;
-    let mut coeffs: [core::ffi::c_float; 3] = [0.; 3];
+    let mut kr: f32 = 0.299f32;
+    let mut kb: f32 = 0.114f32;
+    let mut kg: f32 = 1.0f32 - kr - kb;
+    let mut coeffs: [f32; 3] = [0.; 3];
     if calcYUVInfoFromCICP(image, coeffs.as_mut_ptr()) != 0 {
-        kr = coeffs[0 as core::ffi::c_int as usize];
-        kg = coeffs[1 as core::ffi::c_int as usize];
-        kb = coeffs[2 as core::ffi::c_int as usize];
+        kr = coeffs[0 as i32 as usize];
+        kg = coeffs[1 as i32 as usize];
+        kb = coeffs[2 as i32 as usize];
     }
     *outR = kr;
     *outG = kg;
     *outB = kb;
 }
 unsafe extern "C" fn avifToLinear709(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     if gamma < 0.0f32 {
         return 0.0f32
     } else if gamma < 4.5f32 * 0.018053968510807f32 {
@@ -747,8 +739,8 @@ unsafe extern "C" fn avifToLinear709(
     };
 }
 unsafe extern "C" fn avifToGamma709(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     if linear < 0.0f32 {
         return 0.0f32
     } else if linear < 0.018053968510807f32 {
@@ -760,40 +752,40 @@ unsafe extern "C" fn avifToGamma709(
     };
 }
 unsafe extern "C" fn avifToLinear470M(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     return powf(
         if gamma < 0.0f32 { 0.0f32 } else if 1.0f32 < gamma { 1.0f32 } else { gamma },
         2.2f32,
     );
 }
 unsafe extern "C" fn avifToGamma470M(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     return powf(
         if linear < 0.0f32 { 0.0f32 } else if 1.0f32 < linear { 1.0f32 } else { linear },
         1.0f32 / 2.2f32,
     );
 }
 unsafe extern "C" fn avifToLinear470BG(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     return powf(
         if gamma < 0.0f32 { 0.0f32 } else if 1.0f32 < gamma { 1.0f32 } else { gamma },
         2.8f32,
     );
 }
 unsafe extern "C" fn avifToGamma470BG(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     return powf(
         if linear < 0.0f32 { 0.0f32 } else if 1.0f32 < linear { 1.0f32 } else { linear },
         1.0f32 / 2.8f32,
     );
 }
 unsafe extern "C" fn avifToLinearSMPTE240(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     if gamma < 0.0f32 {
         return 0.0f32
     } else if gamma < 4.0f32 * 0.022821585529445f32 {
@@ -808,8 +800,8 @@ unsafe extern "C" fn avifToLinearSMPTE240(
     };
 }
 unsafe extern "C" fn avifToGammaSMPTE240(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     if linear < 0.0f32 {
         return 0.0f32
     } else if linear < 0.022821585529445f32 {
@@ -821,14 +813,14 @@ unsafe extern "C" fn avifToGammaSMPTE240(
     };
 }
 unsafe extern "C" fn avifToGammaLinear(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     return if gamma < 0.0f32 { 0.0f32 } else if 1.0f32 < gamma { 1.0f32 } else { gamma };
 }
 unsafe extern "C" fn avifToLinearLog100(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
-    let mid_interval: core::ffi::c_float = 0.01f32 / 2.0f32;
+    mut gamma: f32,
+) -> f32 {
+    let mid_interval: f32 = 0.01f32 / 2.0f32;
     return if gamma <= 0.0f32 {
         mid_interval
     } else {
@@ -836,8 +828,8 @@ unsafe extern "C" fn avifToLinearLog100(
     };
 }
 unsafe extern "C" fn avifToGammaLog100(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     return if linear <= 0.01f32 {
         0.0f32
     } else {
@@ -845,9 +837,9 @@ unsafe extern "C" fn avifToGammaLog100(
     };
 }
 unsafe extern "C" fn avifToLinearLog100Sqrt10(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
-    let mid_interval: core::ffi::c_float = 0.00316227766f32 / 2.0f32;
+    mut gamma: f32,
+) -> f32 {
+    let mid_interval: f32 = 0.00316227766f32 / 2.0f32;
     return if gamma <= 0.0f32 {
         mid_interval
     } else {
@@ -855,8 +847,8 @@ unsafe extern "C" fn avifToLinearLog100Sqrt10(
     };
 }
 unsafe extern "C" fn avifToGammaLog100Sqrt10(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     return if linear <= 0.00316227766f32 {
         0.0f32
     } else {
@@ -864,8 +856,8 @@ unsafe extern "C" fn avifToGammaLog100Sqrt10(
     };
 }
 unsafe extern "C" fn avifToLinearIEC61966(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     if gamma < -4.5f32 * 0.018053968510807f32 {
         return -powf(
             (gamma - 0.09929682680944f32) / -1.09929682680944f32,
@@ -881,8 +873,8 @@ unsafe extern "C" fn avifToLinearIEC61966(
     };
 }
 unsafe extern "C" fn avifToGammaIEC61966(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     if linear < -0.018053968510807f32 {
         return -1.09929682680944f32 * powf(-linear, 0.45f32) + 0.09929682680944f32
     } else if linear < 0.018053968510807f32 {
@@ -892,8 +884,8 @@ unsafe extern "C" fn avifToGammaIEC61966(
     };
 }
 unsafe extern "C" fn avifToLinearBT1361(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     if gamma < -0.25f32 {
         return -0.25f32
     } else if gamma < 0.0f32 {
@@ -913,8 +905,8 @@ unsafe extern "C" fn avifToLinearBT1361(
     };
 }
 unsafe extern "C" fn avifToGammaBT1361(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     if linear < -0.25f32 {
         return -0.25f32
     } else if linear < 0.0f32 {
@@ -929,8 +921,8 @@ unsafe extern "C" fn avifToGammaBT1361(
     };
 }
 unsafe extern "C" fn avifToLinearSRGB(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     if gamma < 0.0f32 {
         return 0.0f32
     } else if gamma < 12.92f32 * 0.0030412825601275209f32 {
@@ -942,8 +934,8 @@ unsafe extern "C" fn avifToLinearSRGB(
     };
 }
 unsafe extern "C" fn avifToGammaSRGB(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     if linear < 0.0f32 {
         return 0.0f32
     } else if linear < 0.0030412825601275209f32 {
@@ -955,37 +947,37 @@ unsafe extern "C" fn avifToGammaSRGB(
         return 1.0f32
     };
 }
-pub const PQ_MAX_NITS: core::ffi::c_float = 10000.0f32;
-pub const HLG_PEAK_LUMINANCE_NITS: core::ffi::c_float = 1000.0f32;
-pub const SDR_WHITE_NITS: core::ffi::c_float = 203.0f32;
+pub const PQ_MAX_NITS: f32 = 10000.0f32;
+pub const HLG_PEAK_LUMINANCE_NITS: f32 = 1000.0f32;
+pub const SDR_WHITE_NITS: f32 = 203.0f32;
 unsafe extern "C" fn avifToLinearPQ(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     if gamma > 0.0f32 {
-        let powGamma: core::ffi::c_float = powf(gamma, 1.0f32 / 78.84375f32)
-            as core::ffi::c_float;
-        let num: core::ffi::c_float = if powGamma - 0.8359375f32 > 0.0f32 {
+        let powGamma: f32 = powf(gamma, 1.0f32 / 78.84375f32)
+            as f32;
+        let num: f32 = if powGamma - 0.8359375f32 > 0.0f32 {
             powGamma - 0.8359375f32
         } else {
             0.0f32
         };
-        let den: core::ffi::c_float = if 18.8515625f32 - 18.6875f32 * powGamma
+        let den: f32 = if 18.8515625f32 - 18.6875f32 * powGamma
             > 1.17549435e-38f32
         {
             18.8515625f32 - 18.6875f32 * powGamma
         } else {
             1.17549435e-38f32
         };
-        let linear: core::ffi::c_float = powf(num / den, 1.0f32 / 0.1593017578125f32)
-            as core::ffi::c_float;
+        let linear: f32 = powf(num / den, 1.0f32 / 0.1593017578125f32)
+            as f32;
         return linear * PQ_MAX_NITS / SDR_WHITE_NITS;
     } else {
         return 0.0f32
     };
 }
 unsafe extern "C" fn avifToGammaPQ(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     if linear > 0.0f32 {
         linear = if linear * 203.0f32 / 10000.0f32 < 0.0f32 {
             0.0f32
@@ -994,36 +986,36 @@ unsafe extern "C" fn avifToGammaPQ(
         } else {
             linear * 203.0f32 / 10000.0f32
         };
-        let powLinear: core::ffi::c_float = powf(linear, 0.1593017578125f32)
-            as core::ffi::c_float;
-        let num: core::ffi::c_float = 0.1640625f32 * powLinear - 0.1640625f32;
-        let den: core::ffi::c_float = 1.0f32 + 18.6875f32 * powLinear;
+        let powLinear: f32 = powf(linear, 0.1593017578125f32)
+            as f32;
+        let num: f32 = 0.1640625f32 * powLinear - 0.1640625f32;
+        let den: f32 = 1.0f32 + 18.6875f32 * powLinear;
         return powf(1.0f32 + num / den, 78.84375f32);
     } else {
         return 0.0f32
     };
 }
 unsafe extern "C" fn avifToLinearSMPTE428(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     return powf((if gamma > 0.0f32 { gamma } else { 0.0f32 }), 2.6f32)
         / 0.91655527974030934f32;
 }
 unsafe extern "C" fn avifToGammaSMPTE428(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     return powf(
         0.91655527974030934f32 * (if linear > 0.0f32 { linear } else { 0.0f32 }),
         1.0f32 / 2.6f32,
     );
 }
 unsafe extern "C" fn avifToLinearHLG(
-    mut gamma: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut gamma: f32,
+) -> f32 {
     if gamma < 0.0f32 {
         return 0.0f32;
     }
-    let mut linear: core::ffi::c_float = 0.0f32;
+    let mut linear: f32 = 0.0f32;
     if gamma <= 0.5f32 {
         linear = powf(gamma * gamma * (1.0f32 / 3.0f32), 1.2f32);
     } else {
@@ -1035,8 +1027,8 @@ unsafe extern "C" fn avifToLinearHLG(
     return linear * HLG_PEAK_LUMINANCE_NITS / SDR_WHITE_NITS;
 }
 unsafe extern "C" fn avifToGammaHLG(
-    mut linear: core::ffi::c_float,
-) -> core::ffi::c_float {
+    mut linear: f32,
+) -> f32 {
     linear = if linear * 203.0f32 / 1000.0f32 < 0.0f32 {
         0.0f32
     } else if 1.0f32 < linear * 203.0f32 / 1000.0f32 {
@@ -1058,15 +1050,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT709
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"BT.709\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinear709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGamma709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1074,15 +1066,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT470M
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"BT.470-6 System M\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinear470M
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGamma470M
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1090,15 +1082,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT470BG
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"BT.470-6 System BG\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinear470BG
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGamma470BG
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1106,15 +1098,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT601
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"BT.601\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinear709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGamma709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1122,15 +1114,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE240
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"SMPTE 240M\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearSMPTE240
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaSMPTE240
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1138,15 +1130,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LINEAR
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"Linear\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToGammaLinear
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaLinear
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1154,15 +1146,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LOG100
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"100:1 Log\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearLog100
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaLog100
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1170,15 +1162,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"100sqrt(10):1 Log\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearLog100Sqrt10
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaLog100Sqrt10
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1186,15 +1178,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_IEC61966
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"IEC 61966-2-4\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearIEC61966
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaIEC61966
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1202,15 +1194,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT1361
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"BT.1361\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearBT1361
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaBT1361
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1218,15 +1210,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SRGB
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"sRGB\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearSRGB
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaSRGB
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1234,15 +1226,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"10bit BT.2020\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinear709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGamma709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1250,15 +1242,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"12bit BT.2020\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinear709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGamma709
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1266,15 +1258,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"SMPTE ST 2084 (PQ)\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearPQ
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaPQ
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1282,15 +1274,15 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE428
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"SMPTE ST 428-1\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearSMPTE428
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaSMPTE428
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
@@ -1298,40 +1290,40 @@ static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16]
         {
             let mut init = avifTransferCharacteristicsTable {
                 transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_HLG
-                    as core::ffi::c_int as avifTransferCharacteristics,
+                    as i32 as avifTransferCharacteristics,
                 name: b"ARIB STD-B67 (HLG)\0" as *const u8 as *const core::ffi::c_char,
                 toLinear: Some(
                     avifToLinearHLG
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
                 toGamma: Some(
                     avifToGammaHLG
-                        as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+                        as unsafe extern "C" fn(f32) -> f32,
                 ),
             };
             init
         },
     ]
 };
-static mut avifTransferCharacteristicsTableSize: core::ffi::c_int = 0;
+static mut avifTransferCharacteristicsTableSize: i32 = 0;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifTransferCharacteristicsGetGammaToLinearFunction")]
 pub unsafe extern "C" fn avifTransferCharacteristicsGetGammaToLinearFunction(
     mut atc: avifTransferCharacteristics,
 ) -> avifTransferFunction {
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < avifTransferCharacteristicsTableSize {
         let table: *const avifTransferCharacteristicsTable = &*core::ptr::addr_of!(transferCharacteristicsTables).cast::<avifTransferCharacteristicsTable>()
             .offset(i as isize) as *const avifTransferCharacteristicsTable;
-        if (*table).transferCharacteristicsEnum as core::ffi::c_int
-            == atc as core::ffi::c_int
+        if (*table).transferCharacteristicsEnum as i32
+            == atc as i32
         {
             return (*table).toLinear;
         }
         i += 1;
     }
     return Some(
-        avifToLinear709 as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+        avifToLinear709 as unsafe extern "C" fn(f32) -> f32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1339,76 +1331,76 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGammaToLinearFunction(
 pub unsafe extern "C" fn avifTransferCharacteristicsGetLinearToGammaFunction(
     mut atc: avifTransferCharacteristics,
 ) -> avifTransferFunction {
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < avifTransferCharacteristicsTableSize {
         let table: *const avifTransferCharacteristicsTable = &*core::ptr::addr_of!(transferCharacteristicsTables).cast::<avifTransferCharacteristicsTable>()
             .offset(i as isize) as *const avifTransferCharacteristicsTable;
-        if (*table).transferCharacteristicsEnum as core::ffi::c_int
-            == atc as core::ffi::c_int
+        if (*table).transferCharacteristicsEnum as i32
+            == atc as i32
         {
             return (*table).toGamma;
         }
         i += 1;
     }
     return Some(
-        avifToGamma709 as unsafe extern "C" fn(core::ffi::c_float) -> core::ffi::c_float,
+        avifToGamma709 as unsafe extern "C" fn(f32) -> f32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifColorPrimariesComputeYCoeffs")]
 pub unsafe extern "C" fn avifColorPrimariesComputeYCoeffs(
     mut colorPrimaries: avifColorPrimaries,
-    mut coeffs: *mut core::ffi::c_float,
+    mut coeffs: *mut f32,
 ) {
-    let mut primaries: [core::ffi::c_float; 8] = [0.; 8];
+    let mut primaries: [f32; 8] = [0.; 8];
     avifColorPrimariesGetValues(colorPrimaries, primaries.as_mut_ptr());
-    let rX: core::ffi::c_float = primaries[0 as core::ffi::c_int as usize];
-    let rY: core::ffi::c_float = primaries[1 as core::ffi::c_int as usize];
-    let gX: core::ffi::c_float = primaries[2 as core::ffi::c_int as usize];
-    let gY: core::ffi::c_float = primaries[3 as core::ffi::c_int as usize];
-    let bX: core::ffi::c_float = primaries[4 as core::ffi::c_int as usize];
-    let bY: core::ffi::c_float = primaries[5 as core::ffi::c_int as usize];
-    let wX: core::ffi::c_float = primaries[6 as core::ffi::c_int as usize];
-    let wY: core::ffi::c_float = primaries[7 as core::ffi::c_int as usize];
-    let rZ: core::ffi::c_float = 1.0f32 - (rX + rY);
-    let gZ: core::ffi::c_float = 1.0f32 - (gX + gY);
-    let bZ: core::ffi::c_float = 1.0f32 - (bX + bY);
-    let wZ: core::ffi::c_float = 1.0f32 - (wX + wY);
-    let kr: core::ffi::c_float = rY
+    let rX: f32 = primaries[0 as i32 as usize];
+    let rY: f32 = primaries[1 as i32 as usize];
+    let gX: f32 = primaries[2 as i32 as usize];
+    let gY: f32 = primaries[3 as i32 as usize];
+    let bX: f32 = primaries[4 as i32 as usize];
+    let bY: f32 = primaries[5 as i32 as usize];
+    let wX: f32 = primaries[6 as i32 as usize];
+    let wY: f32 = primaries[7 as i32 as usize];
+    let rZ: f32 = 1.0f32 - (rX + rY);
+    let gZ: f32 = 1.0f32 - (gX + gY);
+    let bZ: f32 = 1.0f32 - (bX + bY);
+    let wZ: f32 = 1.0f32 - (wX + wY);
+    let kr: f32 = rY
         * (wX * (gY * bZ - bY * gZ) + wY * (bX * gZ - gX * bZ)
             + wZ * (gX * bY - bX * gY))
         / (wY
             * (rX * (gY * bZ - bY * gZ) + gX * (bY * rZ - rY * bZ)
                 + bX * (rY * gZ - gY * rZ)));
-    let kb: core::ffi::c_float = bY
+    let kb: f32 = bY
         * (wX * (rY * gZ - gY * rZ) + wY * (gX * rZ - rX * gZ)
             + wZ * (rX * gY - gX * rY))
         / (wY
             * (rX * (gY * bZ - bY * gZ) + gX * (bY * rZ - rY * bZ)
                 + bX * (rY * gZ - gY * rZ)));
-    *coeffs.offset(0 as core::ffi::c_int as isize) = kr;
-    *coeffs.offset(2 as core::ffi::c_int as isize) = kb;
-    *coeffs.offset(1 as core::ffi::c_int as isize) = 1.0f32
-        - *coeffs.offset(0 as core::ffi::c_int as isize)
-        - *coeffs.offset(2 as core::ffi::c_int as isize);
+    *coeffs.offset(0 as i32 as isize) = kr;
+    *coeffs.offset(2 as i32 as isize) = kb;
+    *coeffs.offset(1 as i32 as isize) = 1.0f32
+        - *coeffs.offset(0 as i32 as isize)
+        - *coeffs.offset(2 as i32 as isize);
 }
 unsafe extern "C" fn run_static_initializers() {
     avifColorPrimariesTableSize = (::core::mem::size_of::<
         [avifColorPrimariesTable; 11],
     >() as usize)
         .wrapping_div(::core::mem::size_of::<avifColorPrimariesTable>() as usize)
-        as core::ffi::c_int;
+        as i32;
     avifMatrixCoefficientsTableSize = (::core::mem::size_of::<
         [avifMatrixCoefficientsTable; 6],
     >() as usize)
         .wrapping_div(::core::mem::size_of::<avifMatrixCoefficientsTable>() as usize)
-        as core::ffi::c_int;
+        as i32;
     avifTransferCharacteristicsTableSize = (::core::mem::size_of::<
         [avifTransferCharacteristicsTable; 16],
     >() as usize)
         .wrapping_div(
             ::core::mem::size_of::<avifTransferCharacteristicsTable>() as usize,
-        ) as core::ffi::c_int;
+        ) as i32;
 }
 #[used]
 #[cfg_attr(target_os = "linux", link_section = ".init_array")]

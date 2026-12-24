@@ -7,8 +7,8 @@ extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataSet")]
     fn avifRWDataSet(
         raw: *mut avifRWData,
-        data: *const uint8_t,
-        len: size_t,
+        data: *const u8,
+        len: usize,
     ) -> avifResult;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamStart")]
     fn avifROStreamStart(
@@ -18,36 +18,31 @@ extern "C" {
         diagContext: *const core::ffi::c_char,
     );
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamOffset")]
-    fn avifROStreamOffset(stream: *const avifROStream) -> size_t;
+    fn avifROStreamOffset(stream: *const avifROStream) -> usize;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamSetOffset")]
-    fn avifROStreamSetOffset(stream: *mut avifROStream, offset: size_t);
+    fn avifROStreamSetOffset(stream: *mut avifROStream, offset: usize);
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamSkip")]
-    fn avifROStreamSkip(stream: *mut avifROStream, byteCount: size_t) -> avifBool;
+    fn avifROStreamSkip(stream: *mut avifROStream, byteCount: usize) -> avifBool;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamReadU16Endianness")]
     fn avifROStreamReadU16Endianness(
         stream: *mut avifROStream,
-        v: *mut uint16_t,
+        v: *mut u16,
         littleEndian: avifBool,
     ) -> avifBool;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifROStreamReadU32Endianness")]
     fn avifROStreamReadU32Endianness(
         stream: *mut avifROStream,
-        v: *mut uint32_t,
+        v: *mut u32,
         littleEndian: avifBool,
     ) -> avifBool;
     fn memcmp(
         __s1: *const core::ffi::c_void,
         __s2: *const core::ffi::c_void,
-        __n: size_t,
-    ) -> core::ffi::c_int;
+        __n: usize,
+    ) -> i32;
 }
-pub type size_t = usize;
-pub type int32_t = i32;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type avifBool = core::ffi::c_int;
-pub type avifResult = core::ffi::c_uint;
+pub type avifBool = i32;
+pub type avifResult = u32;
 pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
 pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
 pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
@@ -87,21 +82,21 @@ pub const AVIF_RESULT_OK: avifResult = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifROData {
-    pub data: *const uint8_t,
-    pub size: size_t,
+    pub data: *const u8,
+    pub size: usize,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifRWData {
-    pub data: *mut uint8_t,
-    pub size: size_t,
+    pub data: *mut u8,
+    pub size: usize,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifROStream {
     pub raw: *mut avifROData,
-    pub offset: size_t,
-    pub numUsedBitsInPartialByte: size_t,
+    pub offset: usize,
+    pub numUsedBitsInPartialByte: usize,
     pub diag: *mut avifDiagnostics,
     pub diagContext: *const core::ffi::c_char,
 }
@@ -110,91 +105,91 @@ pub struct avifROStream {
 pub struct avifDiagnostics {
     pub error: [core::ffi::c_char; 256],
 }
-pub type avifPixelFormat = core::ffi::c_uint;
+pub type avifPixelFormat = u32;
 pub const AVIF_PIXEL_FORMAT_COUNT: avifPixelFormat = 5;
 pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
 pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
 pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
 pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
 pub const AVIF_PIXEL_FORMAT_NONE: avifPixelFormat = 0;
-pub type avifChromaSamplePosition = core::ffi::c_uint;
+pub type avifChromaSamplePosition = u32;
 pub const AVIF_CHROMA_SAMPLE_POSITION_RESERVED: avifChromaSamplePosition = 3;
 pub const AVIF_CHROMA_SAMPLE_POSITION_COLOCATED: avifChromaSamplePosition = 2;
 pub const AVIF_CHROMA_SAMPLE_POSITION_VERTICAL: avifChromaSamplePosition = 1;
 pub const AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN: avifChromaSamplePosition = 0;
-pub type avifRange = core::ffi::c_uint;
+pub type avifRange = u32;
 pub const AVIF_RANGE_FULL: avifRange = 1;
 pub const AVIF_RANGE_LIMITED: avifRange = 0;
-pub type avifColorPrimaries = uint16_t;
-pub type avifTransferCharacteristics = uint16_t;
-pub type avifMatrixCoefficients = uint16_t;
+pub type avifColorPrimaries = u16;
+pub type avifTransferCharacteristics = u16;
+pub type avifMatrixCoefficients = u16;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifSignedFraction {
-    pub n: int32_t,
-    pub d: uint32_t,
+    pub n: i32,
+    pub d: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifUnsignedFraction {
-    pub n: uint32_t,
-    pub d: uint32_t,
+    pub n: u32,
+    pub d: u32,
 }
-pub type avifTransformFlag = core::ffi::c_uint;
+pub type avifTransformFlag = u32;
 pub const AVIF_TRANSFORM_IMIR: avifTransformFlag = 8;
 pub const AVIF_TRANSFORM_IROT: avifTransformFlag = 4;
 pub const AVIF_TRANSFORM_CLAP: avifTransformFlag = 2;
 pub const AVIF_TRANSFORM_PASP: avifTransformFlag = 1;
 pub const AVIF_TRANSFORM_NONE: avifTransformFlag = 0;
-pub type avifTransformFlags = uint32_t;
+pub type avifTransformFlags = u32;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifPixelAspectRatioBox {
-    pub hSpacing: uint32_t,
-    pub vSpacing: uint32_t,
+    pub hSpacing: u32,
+    pub vSpacing: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifCleanApertureBox {
-    pub widthN: uint32_t,
-    pub widthD: uint32_t,
-    pub heightN: uint32_t,
-    pub heightD: uint32_t,
-    pub horizOffN: uint32_t,
-    pub horizOffD: uint32_t,
-    pub vertOffN: uint32_t,
-    pub vertOffD: uint32_t,
+    pub widthN: u32,
+    pub widthD: u32,
+    pub heightN: u32,
+    pub heightD: u32,
+    pub horizOffN: u32,
+    pub horizOffD: u32,
+    pub vertOffN: u32,
+    pub vertOffD: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageRotation {
-    pub angle: uint8_t,
+    pub angle: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageMirror {
-    pub axis: uint8_t,
+    pub axis: u8,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifContentLightLevelInformationBox {
-    pub maxCLL: uint16_t,
-    pub maxPALL: uint16_t,
+    pub maxCLL: u16,
+    pub maxPALL: u16,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
     pub yuvFormat: avifPixelFormat,
     pub yuvRange: avifRange,
     pub yuvChromaSamplePosition: avifChromaSamplePosition,
-    pub yuvPlanes: [*mut uint8_t; 3],
-    pub yuvRowBytes: [uint32_t; 3],
+    pub yuvPlanes: [*mut u8; 3],
+    pub yuvRowBytes: [u32; 3],
     pub imageOwnsYUVPlanes: avifBool,
-    pub alphaPlane: *mut uint8_t,
-    pub alphaRowBytes: uint32_t,
+    pub alphaPlane: *mut u8,
+    pub alphaRowBytes: u32,
     pub imageOwnsAlphaPlane: avifBool,
     pub alphaPremultiplied: avifBool,
     pub icc: avifRWData,
@@ -210,7 +205,7 @@ pub struct avifImage {
     pub exif: avifRWData,
     pub xmp: avifRWData,
     pub properties: *mut avifImageItemProperty,
-    pub numProperties: size_t,
+    pub numProperties: usize,
     pub gainMap: *mut avifGainMap,
 }
 #[derive(Copy, Clone)]
@@ -230,55 +225,55 @@ pub struct avifGainMap {
     pub altTransferCharacteristics: avifTransferCharacteristics,
     pub altMatrixCoefficients: avifMatrixCoefficients,
     pub altYUVRange: avifRange,
-    pub altDepth: uint32_t,
-    pub altPlaneCount: uint32_t,
+    pub altDepth: u32,
+    pub altPlaneCount: u32,
     pub altCLLI: avifContentLightLevelInformationBox,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifImageItemProperty {
-    pub boxtype: [uint8_t; 4],
-    pub usertype: [uint8_t; 16],
+    pub boxtype: [u8; 4],
+    pub usertype: [u8; 16],
     pub boxPayload: avifRWData,
 }
 pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetExifTiffHeaderOffset")]
 pub unsafe extern "C" fn avifGetExifTiffHeaderOffset(
-    mut exif: *const uint8_t,
-    mut exifSize: size_t,
-    mut offset: *mut size_t,
+    mut exif: *const u8,
+    mut exifSize: usize,
+    mut offset: *mut usize,
 ) -> avifResult {
-    let tiffHeaderBE: [uint8_t; 4] = [
-        'M' as i32 as uint8_t,
-        'M' as i32 as uint8_t,
-        0 as core::ffi::c_int as uint8_t,
-        42 as core::ffi::c_int as uint8_t,
+    let tiffHeaderBE: [u8; 4] = [
+        'M' as i32 as u8,
+        'M' as i32 as u8,
+        0 as i32 as u8,
+        42 as i32 as u8,
     ];
-    let tiffHeaderLE: [uint8_t; 4] = [
-        'I' as i32 as uint8_t,
-        'I' as i32 as uint8_t,
-        42 as core::ffi::c_int as uint8_t,
-        0 as core::ffi::c_int as uint8_t,
+    let tiffHeaderLE: [u8; 4] = [
+        'I' as i32 as u8,
+        'I' as i32 as u8,
+        42 as i32 as u8,
+        0 as i32 as u8,
     ];
-    exifSize = if exifSize < 4294967295 as size_t {
+    exifSize = if exifSize < 4294967295 as usize {
         exifSize
     } else {
-        4294967295 as size_t
+        4294967295 as usize
     };
-    *offset = 0 as size_t;
-    while (*offset).wrapping_add(4 as size_t) <= exifSize {
+    *offset = 0 as usize;
+    while (*offset).wrapping_add(4 as usize) <= exifSize {
         if memcmp(
-            &*exif.offset(*offset as isize) as *const uint8_t
+            &*exif.offset(*offset as isize) as *const u8
                 as *const core::ffi::c_void,
             tiffHeaderBE.as_ptr() as *const core::ffi::c_void,
-            4 as size_t,
+            4 as usize,
         ) == 0
             || memcmp(
-                &*exif.offset(*offset as isize) as *const uint8_t
+                &*exif.offset(*offset as isize) as *const u8
                     as *const core::ffi::c_void,
                 tiffHeaderLE.as_ptr() as *const core::ffi::c_void,
-                4 as size_t,
+                4 as usize,
             ) == 0
         {
             return AVIF_RESULT_OK;
@@ -290,14 +285,14 @@ pub unsafe extern "C" fn avifGetExifTiffHeaderOffset(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetExifOrientationOffset")]
 pub unsafe extern "C" fn avifGetExifOrientationOffset(
-    mut exif: *const uint8_t,
-    mut exifSize: size_t,
-    mut offset: *mut size_t,
+    mut exif: *const u8,
+    mut exifSize: usize,
+    mut offset: *mut usize,
 ) -> avifResult {
     let result: avifResult = avifGetExifTiffHeaderOffset(exif, exifSize, offset)
         as avifResult;
-    if result as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
+    if result as u32
+        != AVIF_RESULT_OK as i32 as u32
     {
         return result;
     }
@@ -308,8 +303,8 @@ pub unsafe extern "C" fn avifGetExifOrientationOffset(
         };
         init
     };
-    let littleEndian: avifBool = (*(raw.data).offset(0 as core::ffi::c_int as isize)
-        as core::ffi::c_int == 'I' as i32) as core::ffi::c_int;
+    let littleEndian: avifBool = (*(raw.data).offset(0 as i32 as isize)
+        as i32 == 'I' as i32) as i32;
     let mut stream: avifROStream = avifROStream {
         raw: 0 as *mut avifROData,
         offset: 0,
@@ -323,24 +318,24 @@ pub unsafe extern "C" fn avifGetExifOrientationOffset(
         0 as *mut avifDiagnostics,
         0 as *const core::ffi::c_char,
     );
-    let mut offsetTo0thIfd: uint32_t = 0;
-    if avifROStreamSkip(&mut stream, 4 as size_t) == 0
+    let mut offsetTo0thIfd: u32 = 0;
+    if avifROStreamSkip(&mut stream, 4 as usize) == 0
         || avifROStreamReadU32Endianness(&mut stream, &mut offsetTo0thIfd, littleEndian)
             == 0
     {
         return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
     }
-    avifROStreamSetOffset(&mut stream, offsetTo0thIfd as size_t);
-    let mut fieldCount: uint16_t = 0;
+    avifROStreamSetOffset(&mut stream, offsetTo0thIfd as usize);
+    let mut fieldCount: u16 = 0;
     if avifROStreamReadU16Endianness(&mut stream, &mut fieldCount, littleEndian) == 0 {
         return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
     }
-    let mut field: uint16_t = 0 as uint16_t;
-    while (field as core::ffi::c_int) < fieldCount as core::ffi::c_int {
-        let mut tag: uint16_t = 0;
-        let mut type_0: uint16_t = 0;
-        let mut count: uint32_t = 0;
-        let mut firstHalfOfValueOffset: uint16_t = 0;
+    let mut field: u16 = 0 as u16;
+    while (field as i32) < fieldCount as i32 {
+        let mut tag: u16 = 0;
+        let mut type_0: u16 = 0;
+        let mut count: u32 = 0;
+        let mut firstHalfOfValueOffset: u16 = 0;
         if avifROStreamReadU16Endianness(&mut stream, &mut tag, littleEndian) == 0
             || avifROStreamReadU16Endianness(&mut stream, &mut type_0, littleEndian) == 0
             || avifROStreamReadU32Endianness(&mut stream, &mut count, littleEndian) == 0
@@ -348,27 +343,27 @@ pub unsafe extern "C" fn avifGetExifOrientationOffset(
                 &mut stream,
                 &mut firstHalfOfValueOffset,
                 littleEndian,
-            ) == 0 || avifROStreamSkip(&mut stream, 2 as size_t) == 0
+            ) == 0 || avifROStreamSkip(&mut stream, 2 as usize) == 0
         {
             return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
         }
-        let shortType: uint16_t = 0x3 as uint16_t;
-        if tag as core::ffi::c_int == 0x112 as core::ffi::c_int
-            && type_0 as core::ffi::c_int == shortType as core::ffi::c_int
-            && count == 0x1 as uint32_t
+        let shortType: u16 = 0x3 as u16;
+        if tag as i32 == 0x112 as i32
+            && type_0 as i32 == shortType as i32
+            && count == 0x1 as u32
         {
-            if firstHalfOfValueOffset as core::ffi::c_int >= 1 as core::ffi::c_int
-                && firstHalfOfValueOffset as core::ffi::c_int <= 8 as core::ffi::c_int
+            if firstHalfOfValueOffset as i32 >= 1 as i32
+                && firstHalfOfValueOffset as i32 <= 8 as i32
             {
                 *offset = (*offset)
                     .wrapping_add(
                         (avifROStreamOffset(&mut stream))
                             .wrapping_sub(
                                 (if littleEndian != 0 {
-                                    4 as core::ffi::c_int
+                                    4 as i32
                                 } else {
-                                    3 as core::ffi::c_int
-                                }) as size_t,
+                                    3 as i32
+                                }) as usize,
                             ),
                     );
                 return AVIF_RESULT_OK;
@@ -385,98 +380,98 @@ pub unsafe extern "C" fn avifImageExtractExifOrientationToIrotImir(
     mut image: *mut avifImage,
 ) -> avifResult {
     let otherFlags: avifTransformFlags = (*image).transformFlags
-        & !(AVIF_TRANSFORM_IROT as core::ffi::c_int
-            | AVIF_TRANSFORM_IMIR as core::ffi::c_int) as avifTransformFlags;
-    let mut offset: size_t = 0;
+        & !(AVIF_TRANSFORM_IROT as i32
+            | AVIF_TRANSFORM_IMIR as i32) as avifTransformFlags;
+    let mut offset: usize = 0;
     let result: avifResult = avifGetExifOrientationOffset(
         (*image).exif.data,
         (*image).exif.size,
         &mut offset,
     ) as avifResult;
-    if result as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
+    if result as u32
+        != AVIF_RESULT_OK as i32 as u32
     {
         return result;
     }
     if offset < (*image).exif.size {
-        let orientation: uint8_t = *((*image).exif.data).offset(offset as isize);
-        match orientation as core::ffi::c_int {
+        let orientation: u8 = *((*image).exif.data).offset(offset as isize);
+        match orientation as i32 {
             1 => {
                 (*image).transformFlags = otherFlags;
-                (*image).irot.angle = 0 as uint8_t;
-                (*image).imir.axis = 0 as uint8_t;
+                (*image).irot.angle = 0 as u8;
+                (*image).imir.axis = 0 as u8;
                 return AVIF_RESULT_OK;
             }
             2 => {
                 (*image).transformFlags = otherFlags
-                    | AVIF_TRANSFORM_IMIR as core::ffi::c_int as avifTransformFlags;
-                (*image).irot.angle = 0 as uint8_t;
-                (*image).imir.axis = 1 as uint8_t;
+                    | AVIF_TRANSFORM_IMIR as i32 as avifTransformFlags;
+                (*image).irot.angle = 0 as u8;
+                (*image).imir.axis = 1 as u8;
                 return AVIF_RESULT_OK;
             }
             3 => {
                 (*image).transformFlags = otherFlags
-                    | AVIF_TRANSFORM_IROT as core::ffi::c_int as avifTransformFlags;
-                (*image).irot.angle = 2 as uint8_t;
-                (*image).imir.axis = 0 as uint8_t;
+                    | AVIF_TRANSFORM_IROT as i32 as avifTransformFlags;
+                (*image).irot.angle = 2 as u8;
+                (*image).imir.axis = 0 as u8;
                 return AVIF_RESULT_OK;
             }
             4 => {
                 (*image).transformFlags = otherFlags
-                    | AVIF_TRANSFORM_IMIR as core::ffi::c_int as avifTransformFlags;
-                (*image).irot.angle = 0 as uint8_t;
-                (*image).imir.axis = 0 as uint8_t;
+                    | AVIF_TRANSFORM_IMIR as i32 as avifTransformFlags;
+                (*image).irot.angle = 0 as u8;
+                (*image).imir.axis = 0 as u8;
                 return AVIF_RESULT_OK;
             }
             5 => {
                 (*image).transformFlags = otherFlags
-                    | AVIF_TRANSFORM_IROT as core::ffi::c_int as avifTransformFlags
-                    | AVIF_TRANSFORM_IMIR as core::ffi::c_int as avifTransformFlags;
-                (*image).irot.angle = 1 as uint8_t;
-                (*image).imir.axis = 0 as uint8_t;
+                    | AVIF_TRANSFORM_IROT as i32 as avifTransformFlags
+                    | AVIF_TRANSFORM_IMIR as i32 as avifTransformFlags;
+                (*image).irot.angle = 1 as u8;
+                (*image).imir.axis = 0 as u8;
                 return AVIF_RESULT_OK;
             }
             6 => {
                 (*image).transformFlags = otherFlags
-                    | AVIF_TRANSFORM_IROT as core::ffi::c_int as avifTransformFlags;
-                (*image).irot.angle = 3 as uint8_t;
-                (*image).imir.axis = 0 as uint8_t;
+                    | AVIF_TRANSFORM_IROT as i32 as avifTransformFlags;
+                (*image).irot.angle = 3 as u8;
+                (*image).imir.axis = 0 as u8;
                 return AVIF_RESULT_OK;
             }
             7 => {
                 (*image).transformFlags = otherFlags
-                    | AVIF_TRANSFORM_IROT as core::ffi::c_int as avifTransformFlags
-                    | AVIF_TRANSFORM_IMIR as core::ffi::c_int as avifTransformFlags;
-                (*image).irot.angle = 3 as uint8_t;
-                (*image).imir.axis = 0 as uint8_t;
+                    | AVIF_TRANSFORM_IROT as i32 as avifTransformFlags
+                    | AVIF_TRANSFORM_IMIR as i32 as avifTransformFlags;
+                (*image).irot.angle = 3 as u8;
+                (*image).imir.axis = 0 as u8;
                 return AVIF_RESULT_OK;
             }
             8 => {
                 (*image).transformFlags = otherFlags
-                    | AVIF_TRANSFORM_IROT as core::ffi::c_int as avifTransformFlags;
-                (*image).irot.angle = 1 as uint8_t;
-                (*image).imir.axis = 0 as uint8_t;
+                    | AVIF_TRANSFORM_IROT as i32 as avifTransformFlags;
+                (*image).irot.angle = 1 as u8;
+                (*image).imir.axis = 0 as u8;
                 return AVIF_RESULT_OK;
             }
             _ => {}
         }
     }
     (*image).transformFlags = otherFlags;
-    (*image).irot.angle = 0 as uint8_t;
-    (*image).imir.axis = 0 as uint8_t;
+    (*image).irot.angle = 0 as u8;
+    (*image).imir.axis = 0 as u8;
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageSetMetadataExif")]
 pub unsafe extern "C" fn avifImageSetMetadataExif(
     mut image: *mut avifImage,
-    mut exif: *const uint8_t,
-    mut exifSize: size_t,
+    mut exif: *const u8,
+    mut exifSize: usize,
 ) -> avifResult {
     let result__: avifResult = avifRWDataSet(&mut (*image).exif, exif, exifSize)
         as avifResult;
-    if result__ as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
+    if result__ as u32
+        != AVIF_RESULT_OK as i32 as u32
     {
         return result__;
     }

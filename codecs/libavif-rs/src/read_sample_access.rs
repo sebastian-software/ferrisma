@@ -71,7 +71,7 @@ unsafe fn item_properties<'a>(item: &'a avifDecoderItem) -> &'a [avifProperty] {
     }
 }
 
-unsafe fn item_dimg_inputs<'a>(item: &'a avifDecoderItem) -> &'a [uint32_t] {
+unsafe fn item_dimg_inputs<'a>(item: &'a avifDecoderItem) -> &'a [u32] {
     if item.dimgInputs.count == 0 || item.dimgInputs.id.is_null() {
         &[]
     } else {
