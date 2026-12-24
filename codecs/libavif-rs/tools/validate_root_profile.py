@@ -11,14 +11,12 @@ Facts that shape the checks:
   elapsed time is nondeterministic and excluded.
 - Each validation attempt preserves its actual XML, complete logs,
   configurations, paired report, and byte products separately; later tests do
-  not replace that retained proof. Each container configuration also has its
-  own Cargo output directory, so building another feature set cannot replace an
-  earlier archive or shared library.
+  not replace that retained proof.
 - The sanitizer reference is the ordinary original C build. The
   AddressSanitizer C baseline must equal the
   configuration's libavif compile commands exactly, apart from the two appended
   instrumentation flags, and links the complete instrumented original AOM
-  closure (plus the same uninstrumented pinned optional engines when enabled).
+  closure.
   The Rust package uses a separate Cargo target directory, and both
   consumer sets link the selected nightly's ASan runtime (on ELF, either
   statically once per executable with no conflicting dynamic ASan library and
@@ -38,8 +36,8 @@ import tempfile
 
 from check_aom_root_linkage import dynamic_info, elf_dynamic_graph
 from compare_results import results
-from root_production import ROOT, digest, native_target, verify_owned_build, verify_root_references
-import root_variants
+from root_production import (
+    CMAKE_OPTIONS, ROOT, digest, native_target, translation_units, verify_owned_build, verify_root_references)
 
 SMOKE = ['avif16bittest', 'avifallocationtest', 'avifbasictest', 'avifchangesettingtest',
          'avifcodectest', 'avifdecodetest', 'avifimagetest', 'avifsize0test']
@@ -155,8 +153,7 @@ def has_debug_symbols(flags):
     return any(flag == '-g' or (flag.startswith('-g') and not flag.startswith('-g0')) for flag in flags)
 
 
-def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, dependency_root=None,
-                       aom_reference=None):
+def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, aom_reference=None):
     """Verify both C baseline and Rust consumer builds match the profile's C preprocessing."""
     profile = record.get('preprocessing_profile')
     if profile not in ('debug', 'release'):
@@ -180,7 +177,7 @@ def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, 
             )
         if '-ffp-contract=off' not in shlex.split(cache.get('CMAKE_C_FLAGS', '')):
             raise SystemExit(f'The {label} lacks the ADR 0024 -ffp-contract=off contract')
-        check_configuration(cache, record['variant'], label, dependency_root)
+        check_configuration(cache, label)
         check_reference_archives(cache, profile, label)
     if port_cache.get('LIBAVIF_RS_AOM_IN_RUST') != 'ON':
         raise SystemExit('The Rust consumer does not take AOM from the Rust archive')
@@ -190,8 +187,8 @@ def verify_c_reference(baseline, port, record, sanitizer=None, generating=None, 
         raise SystemExit(f'The original C reference does not link the pinned original AOM archive: {aom_reference}')
 
     commands = library_commands(generating, units=units)
-    if set(commands) != {str(ROOT / source) for source in root_variants.sources(record['variant'])}:
-        raise SystemExit(f'The original C reference does not compile the exact sources of {record["variant"]}')
+    if set(commands) != {str(ROOT / source) for source in translation_units()}:
+        raise SystemExit('The original C reference does not compile the exact translated sources')
     debug_symbols = True
     for source, flags in commands.items():
         if '-ffp-contract=off' not in flags or any('rust_archive_anchor' in flag for flag in flags):
@@ -243,36 +240,11 @@ def check_reference_archives(settings, profile, label):
             raise SystemExit(f'The {label} does not link the pinned original {name} archive: {setting}')
 
 
-def check_configuration(settings, variant, label, dependency_root=None):
-    """Verify that a build selects exactly the container options and pinned engines of `variant`.
-
-    Each selected external engine must be the pinned task-local build, never an
-    unrelated host package found earlier on the default search path.
-    """
-    root = (Path(dependency_root) if dependency_root is not None else ROOT).resolve()
-    deps = root / 'build/deps'
-    selected_engines = root_variants.engines(variant)
-    selected = root_variants.features(variant)
-    for feature, setting in root_variants.CONTAINER_OPTIONS.items():
-        if settings.get(setting) != ('ON' if feature in selected else 'OFF'):
-            raise SystemExit(f'The {label} container configuration differs: {setting}')
-    for setting, value in root_variants.REQUIRED_OPTIONS.items():
+def check_configuration(settings, label):
+    """Verify that a build selects exactly the configuration that the package contains."""
+    for setting, value in CMAKE_OPTIONS.items():
         if settings.get(setting) != value:
-            raise SystemExit(f'The {label} codec configuration differs: {setting} is not {value}')
-    for engine, setting in root_variants.CMAKE_OPTIONS.items():
-        if settings.get(setting) != ('SYSTEM' if engine in selected_engines else 'OFF'):
-            raise SystemExit(f'The {label} engine configuration differs: {setting}')
-    for engine, setting in [('rav1e', 'RAV1E_LIBRARY'), ('svt', 'SVT_LIBRARY')]:
-        if engine in selected_engines and not Path(settings.get(setting, '/')).resolve().is_relative_to(deps):
-            raise SystemExit(f'The {label} did not link the pinned task-local {engine} build')
-    for engine, (archive, setting) in root_variants.IMPORTED_ENGINES.items():
-        # CMake searches the host, and then records what it found in `setting`,
-        # only if local-dependencies.cmake did not import the pinned archive.
-        if engine in selected_engines and (
-                Path(settings.get('LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT', '/')).resolve() != root
-                or not (deps / archive).is_file() or setting in settings):
-            raise SystemExit(f'The {label} did not link the pinned task-local {engine} build')
-    return selected_engines
+            raise SystemExit(f'The {label} configuration differs: {setting} is not {value}')
 
 
 def runtime_linked(path, runtime=None):
@@ -363,8 +335,6 @@ def main():
     parser.add_argument('--port', type=Path, required=True)
     parser.add_argument('--profile', choices=['release', 'debug'], default='release',
                         help='Compilation profile of both implementations')
-    parser.add_argument('--variant', default='default',
-                        help='Container/codec variant of both implementations')
     parser.add_argument('--aom-reference-build', type=Path, help='Read an existing matching original AOM archive without rebuilding it')
     parser.add_argument('--tier', choices=['smoke', 'regression', 'full'], required=True)
     parser.add_argument('--jobs', type=int, default=2)
@@ -383,8 +353,7 @@ def main():
     record = dict(
         generation_target=native_target(),
         preprocessing_profile=args.profile,
-        variant=args.variant,
-        original_translation_units=len(root_variants.sources(args.variant)),
+        original_translation_units=len(translation_units()),
     )
     if args.sanitizer and record['preprocessing_profile'] != 'release':
         parser.error('The sanitizer configuration uses original Release preprocessing')
@@ -407,7 +376,6 @@ def main():
         cache = (baseline / 'CMakeCache.txt').read_text()
         if f'LIBAVIF_RS_AOM_REFERENCE_BUILD:UNINITIALIZED={aom_reference}\n' not in cache:
             raise SystemExit('The sanitized C baseline is not linked to the instrumented original AOM closure')
-        selected_engines = root_variants.engines(record['variant'])
         if runtime.suffix == '.a':
             for label, consumer_cache in [('C baseline', cache), ('Rust consumer', (port / 'CMakeCache.txt').read_text())]:
                 settings = dict(re.findall(r'^([^#\s:][^\n:]*):[^\n=]+=(.*)$', consumer_cache, re.M))
@@ -417,8 +385,7 @@ def main():
         sanitizer_record = dict(sanitizer=args.sanitizer, runtime=str(runtime), runtime_sha256=digest(runtime),
                                 original_aom_reference_sha256=aom_record['original_sha256'],
                                 original_aom_translation_units=166,
-                                original_c_flags_match_profile_preprocessing=True,
-                                **({'uninstrumented_optional_engines': selected_engines} if selected_engines else {}))
+                                original_c_flags_match_profile_preprocessing=True)
     full = inventory(baseline)
     if full != inventory(port):
         raise SystemExit('The original C/Rust CTest registration inventories differ')
@@ -427,15 +394,14 @@ def main():
     if not set(expected).issubset(full):
         raise SystemExit('The original native reference is missing required smoke registrations')
     production = json.loads((port / 'production-package.json').read_text())
-    verify_owned_build(production, record['generation_target'], record['preprocessing_profile'], record['variant'])
+    verify_owned_build(production, record['generation_target'], record['preprocessing_profile'])
     parent = port / 'root-validation'
     parent.mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix=args.tier + '-', dir=parent))
     summary = output / 'summary.json'
-    feature = [] if record['variant'] == 'default' else ['--features', root_variants.cargo_features(record['variant'])]
     if not args.sanitizer:
         run(['python3', 'tools/check_abi.py', '--build', baseline,
-             '--production', '--profile', record['preprocessing_profile'], *feature])
+             '--production', '--profile', record['preprocessing_profile']])
     archive = Path(production['artifacts']['libavif.a']['path'])
     if args.sanitizer:
         c_archive = baseline / 'libavif.a'
@@ -480,7 +446,7 @@ def main():
         run(['python3', 'tools/smoke_shared.py', '--library', shared])
     run(['cargo', 'run', '--locked', '-p', 'ferrisma-xtask', '--', 'provenance', '--codec', 'avif', '--tracked'])
     # Every test above used the recorded production artifacts unchanged.
-    verify_owned_build(production, record['generation_target'], record['preprocessing_profile'], record['variant'])
+    verify_owned_build(production, record['generation_target'], record['preprocessing_profile'])
     snapshots = {}
     if args.sanitizer:
         snapshots[aom_reference / 'build.json'] = output / 'configuration/aom-asan-reference.json'
@@ -488,7 +454,7 @@ def main():
             snapshots[generating / name] = output / 'configuration/reference' / name
     else:
         snapshots[ROOT / (f'build/abi-production-{record["generation_target"]}-'
-                          f'{record["preprocessing_profile"]}-{record["variant"]}/summary.json')] = output / 'configuration/abi.json'
+                          f'{record["preprocessing_profile"]}/summary.json')] = output / 'configuration/abi.json'
     snapshots[port / 'production-package.json'] = output / 'configuration/production-package.json'
     for implementation, build in [('c', baseline), ('rust', port)]:
         for name in ['CMakeCache.txt', 'compile_commands.json']:
@@ -501,7 +467,7 @@ def main():
         shutil.copyfile(source, destination)
     evidence = [path for path in output.rglob('*') if path.is_file()]
     summary.write_text(json.dumps(dict(target=record['generation_target'], profile=record['preprocessing_profile'],
-        variant=record['variant'], tier=args.tier, complete_original_root_suite=args.tier == 'full',
+        tier=args.tier, complete_original_root_suite=args.tier == 'full',
         c_reference=c_reference,
         **({'sanitizer_parity': sanitizer_record} if sanitizer_record else {}),
         all_features_acceptance_claimed=False, production_target_admission_claimed=False,

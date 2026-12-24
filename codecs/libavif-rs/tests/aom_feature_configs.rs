@@ -473,15 +473,25 @@ fn decode_only_rejects_aom_encode() {
     let err = aom_enc.write(&image).unwrap_err();
     assert_eq!(err.code(), ErrorCode::NoCodecAvailable);
 
-    // Without optional encoders enabled, Auto encode must also report NoCodecAvailable.
-    #[cfg(not(any(feature = "rav1e", feature = "svt", feature = "avm")))]
-    {
-        let mut auto_enc = Encoder::new().unwrap();
-        auto_enc
-            .set_codec_choice(CodecChoice::Auto)
-            .set_max_threads(1);
-        let auto_err = auto_enc.write(&image).unwrap_err();
-        assert_eq!(auto_err.code(), ErrorCode::NoCodecAvailable);
+    // Auto encode has no other encoder to fall back to.
+    let mut auto_enc = Encoder::new().unwrap();
+    auto_enc
+        .set_codec_choice(CodecChoice::Auto)
+        .set_max_threads(1);
+    let auto_err = auto_enc.write(&image).unwrap_err();
+    assert_eq!(auto_err.code(), ErrorCode::NoCodecAvailable);
+}
+
+#[test]
+fn engines_outside_the_port_are_not_available() {
+    for choice in [
+        CodecChoice::Libgav1,
+        CodecChoice::Rav1e,
+        CodecChoice::Svt,
+        CodecChoice::Avm,
+    ] {
+        assert_eq!(choice.decode_name(), None, "{choice:?}");
+        assert_eq!(choice.encode_name(), None, "{choice:?}");
     }
 }
 

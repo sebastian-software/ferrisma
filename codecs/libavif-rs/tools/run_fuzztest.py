@@ -198,12 +198,9 @@ def default_build_dir(
     mode: str,
     profile: str,
     host_name: str,
-    features: list[str],
     root: Path = ROOT,
 ) -> Path:
     suffix = f"{host_name}-{profile}-{mode}"
-    if features:
-        suffix += "-" + "-".join(features)
     return root / "build" / f"fuzztest-{suffix}"
 
 
@@ -218,7 +215,6 @@ def default_archive_path(
 
 def build_cargo_command(
     profile: str,
-    features: list[str],
     cargo_target_dir: Path | None = None,
 ) -> list[str]:
     command = [
@@ -233,8 +229,7 @@ def build_cargo_command(
     ]
     if profile == "release":
         command.append("--release")
-    all_features = ["c-abi", *(feature for feature in features if feature != "c-abi")]
-    command += ["--features", ",".join(all_features)]
+    command += ["--features", "c-abi"]
     if cargo_target_dir is not None:
         command += ["--target-dir", str(cargo_target_dir)]
     return command
@@ -265,7 +260,6 @@ def build_cmake_configure_command(
     fuzztest_source_dir: Path,
     mode: str,
     profile: str,
-    features: list[str],
     root: Path = ROOT,
     c_compiler: str | None = None,
     cxx_compiler: str | None = None,
@@ -277,7 +271,6 @@ def build_cmake_configure_command(
     if profile not in ("release", "debug"):
         raise ValueError(f"Unsupported profile: {profile}")
 
-    feature_set = set(features)
     command = [
         "cmake",
         "-S",
@@ -302,13 +295,12 @@ def build_cmake_configure_command(
         "-DAVIF_CODEC_AOM=SYSTEM",
         "-DAVIF_CODEC_DAV1D=SYSTEM",
         "-DAVIF_LIBSHARPYUV=SYSTEM",
-        f"-DAVIF_LIBYUV={'SYSTEM' if 'libyuv' in feature_set else 'OFF'}",
+        "-DAVIF_LIBYUV=OFF",
         "-DAVIF_LIBXML2=SYSTEM",
-        f"-DAVIF_ENABLE_EXPERIMENTAL_MINI={'ON' if 'mini' in feature_set else 'OFF'}",
-        f"-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI={'ON' if 'extended-pixi' in feature_set else 'OFF'}",
+        "-DAVIF_ENABLE_EXPERIMENTAL_MINI=OFF",
+        "-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=OFF",
         "-DLIBAVIF_RS_AOM_IN_RUST=ON",
         f"-DLIBAVIF_RS_ARCHIVE={archive_path}",
-        f"-DLIBAVIF_RS_NATIVE_DEPENDENCY_ROOT={root}",
         f"-DCMAKE_PROJECT_libavif_INCLUDE={root / 'tools/local-dependencies.cmake'}",
         # Satisfy Finddav1d / Findlibsharpyuv without requiring native system
         # codec installs; rust-library.cmake removes dav1d/sharpyuv from link
@@ -753,7 +745,6 @@ def summarize_run(
     target_triple: str,
     mode: str,
     profile: str,
-    features: list[str],
     seed: str | None,
     stack_limit_kb: int,
     fuzz_for: str | None,
@@ -779,7 +770,6 @@ def summarize_run(
         },
         "mode": mode,
         "profile": profile,
-        "features": list(features),
         "build_only": build_only,
         "fuzztest": {
             "tag": FUZZTEST_TAG,
@@ -892,17 +882,6 @@ def parse_args(
         type=Path,
         help="Path to write JSON summary report (default: <build-dir>/fuzztest-summary.json)",
     )
-    parser.add_argument("--mini", action="store_true", help="Enable experimental AVIF mini feature")
-    parser.add_argument(
-        "--extended-pixi",
-        action="store_true",
-        help="Enable experimental AVIF extended-pixi feature",
-    )
-    parser.add_argument(
-        "--libyuv",
-        action="store_true",
-        help="Enable optional external libyuv (must be prepared under build/deps/libyuv-build)",
-    )
 
     args = parser.parse_args(argv)
     if args.jobs < 1:
@@ -917,15 +896,6 @@ def parse_args(
     except ValueError as err:
         parser.error(str(err))
 
-    args.features = [
-        name
-        for name, enabled in (
-            ("mini", args.mini),
-            ("extended-pixi", args.extended_pixi),
-            ("libyuv", args.libyuv),
-        )
-        if enabled
-    ]
     try:
         args.selected_targets, args.skipped_targets = resolve_targets(args.targets, args.exclude)
     except ValueError as err:
@@ -948,7 +918,7 @@ def parse_args(
             parser.error("--build-dir must stay inside codecs/libavif-rs/build/")
         args.build_dir = build_dir
     else:
-        args.build_dir = default_build_dir(args.mode, args.profile, args.host_name, args.features)
+        args.build_dir = default_build_dir(args.mode, args.profile, args.host_name)
 
     args.summary_path = (
         args.summary.resolve() if args.summary else args.build_dir / "fuzztest-summary.json"
@@ -969,7 +939,7 @@ def plan_execution(args: argparse.Namespace) -> dict[str, object]:
     cargo_cmd = (
         None
         if (args.archive or args.run_only)
-        else build_cargo_command(args.profile, args.features, args.cargo_target_dir)
+        else build_cargo_command(args.profile, args.cargo_target_dir)
     )
     cmake_configure_cmd = build_cmake_configure_command(
         source_dir=ROOT / "upstream/libavif",
@@ -978,7 +948,6 @@ def plan_execution(args: argparse.Namespace) -> dict[str, object]:
         fuzztest_source_dir=fuzztest_export,
         mode=args.mode,
         profile=args.profile,
-        features=args.features,
         c_compiler=args.resolved_c_compiler,
         cxx_compiler=args.resolved_cxx_compiler,
         subdep_dirs=subdeps,
@@ -994,7 +963,6 @@ def plan_execution(args: argparse.Namespace) -> dict[str, object]:
         "target_triple": args.target_triple,
         "mode": args.mode,
         "profile": args.profile,
-        "features": args.features,
         "fuzztest_tag": FUZZTEST_TAG,
         "fuzztest_revision": FUZZTEST_REVISION,
         "selected_targets": args.selected_targets,
@@ -1101,7 +1069,6 @@ def main(argv: list[str] | None = None) -> int:
         target_triple=args.target_triple,
         mode=args.mode,
         profile=args.profile,
-        features=args.features,
         seed=args.seed_value,
         stack_limit_kb=args.stack_limit_kb,
         fuzz_for=args.fuzz_for,

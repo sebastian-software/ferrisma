@@ -57,52 +57,6 @@ compile_error!(
     "ferrisma-libavif supports aarch64-apple-darwin, x86_64/aarch64-unknown-linux-gnu, x86_64/aarch64-unknown-linux-musl, and x86_64-pc-windows-msvc"
 );
 
-// Match build.rs::native_linux(): on Linux only either the self-contained
-// workspace codecs (no external engines) or, on 64-bit little-endian GNU Linux
-// x86-64, the verified complete optional engine set (libgav1 + rav1e + svt +
-// libyuv, without avm) are linked.
-#[cfg(all(
-    target_os = "linux",
-    not(any(
-        all(
-            not(feature = "libgav1"),
-            not(feature = "rav1e"),
-            not(feature = "svt"),
-            not(feature = "libyuv"),
-            not(feature = "avm"),
-        ),
-        all(
-            target_arch = "x86_64",
-            target_env = "gnu",
-            target_endian = "little",
-            target_pointer_width = "64",
-            feature = "libgav1",
-            feature = "rav1e",
-            feature = "svt",
-            feature = "libyuv",
-            not(feature = "avm"),
-        ),
-    ))
-))]
-compile_error!(concat!(
-    "On Linux, optional external engine features must either all be disabled or ",
-    "(on x86_64-unknown-linux-gnu only) be enabled together as [libgav1, rav1e, svt, libyuv] without avm (see build.rs)."
-));
-
-#[cfg(all(
-    target_os = "windows",
-    any(
-        feature = "libgav1",
-        feature = "rav1e",
-        feature = "svt",
-        feature = "libyuv",
-        feature = "avm",
-    ),
-))]
-compile_error!(
-    "On Windows, optional external engine features (libgav1, rav1e, svt, libyuv, avm) are not supported; use the self-contained workspace codecs."
-);
-
 #[warn(
     unreachable_code,
     unused_labels,

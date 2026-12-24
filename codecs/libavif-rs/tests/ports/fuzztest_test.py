@@ -107,7 +107,6 @@ class CliAndPlanningTests(unittest.TestCase):
                 fuzztest_source_dir=fuzztest_src,
                 mode="unit",
                 profile="release",
-                features=["mini", "extended-pixi"],
                 root=root,
                 c_compiler="clang-16",
                 cxx_compiler="clang++-16",
@@ -127,8 +126,8 @@ class CliAndPlanningTests(unittest.TestCase):
             self.assertIn(f"-DCMAKE_PROJECT_libavif_INCLUDE={root / 'tools/local-dependencies.cmake'}", unit_cmd)
             self.assertIn(f"-DFETCHCONTENT_SOURCE_DIR_FUZZTEST={fuzztest_src}", unit_cmd)
             self.assertIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", unit_cmd)
-            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_MINI=ON", unit_cmd)
-            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON", unit_cmd)
+            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_MINI=OFF", unit_cmd)
+            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=OFF", unit_cmd)
             self.assertIn("-DAVIF_LIBYUV=OFF", unit_cmd)
             self.assertIn("-DCMAKE_C_COMPILER=clang-16", unit_cmd)
             self.assertIn("-DCMAKE_CXX_COMPILER=clang++-16", unit_cmd)
@@ -142,14 +141,13 @@ class CliAndPlanningTests(unittest.TestCase):
                 fuzztest_source_dir=fuzztest_src,
                 mode="fuzz",
                 profile="debug",
-                features=["libyuv"],
                 root=root,
                 subdep_dirs={},
                 fetch_deps=True,
             )
             self.assertIn("-DFUZZTEST_FUZZING_MODE=ON", fuzz_cmd)
             self.assertIn("-DCMAKE_BUILD_TYPE=Debug", fuzz_cmd)
-            self.assertIn("-DAVIF_LIBYUV=SYSTEM", fuzz_cmd)
+            self.assertIn("-DAVIF_LIBYUV=OFF", fuzz_cmd)
             self.assertNotIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", fuzz_cmd)
 
     def test_fuzz_list_parsing_and_run_commands(self):
@@ -398,7 +396,6 @@ class SummaryReportingTests(unittest.TestCase):
             target_triple="aarch64-apple-darwin",
             mode="unit",
             profile="release",
-            features=[],
             seed=subject.DEFAULT_SEED,
             stack_limit_kb=512,
             fuzz_for=None,
@@ -441,13 +438,13 @@ class SummaryReportingTests(unittest.TestCase):
         self.assertIsNone(summary["fuzztest"]["fuzz_for"])
 
     def test_cargo_command_builds_staticlib_with_c_abi(self):
-        cmd = subject.build_cargo_command("release", ["mini"], Path("/tmp/target"))
+        cmd = subject.build_cargo_command("release", Path("/tmp/target"))
         self.assertEqual(cmd[:4], ["cargo", "rustc", "-p", "ferrisma-libavif"])
         self.assertIn("--lib", cmd)
         self.assertIn("--crate-type", cmd)
         self.assertIn("staticlib", cmd)
         self.assertIn("--release", cmd)
-        self.assertEqual(cmd[cmd.index("--features") + 1], "c-abi,mini")
+        self.assertEqual(cmd[cmd.index("--features") + 1], "c-abi")
 
 
 if __name__ == "__main__":

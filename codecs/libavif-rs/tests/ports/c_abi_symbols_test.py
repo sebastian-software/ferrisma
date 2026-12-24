@@ -28,7 +28,7 @@ EXTERN_BLOCK = re.compile(r'\bextern(?:\s+"[^"]+")?\s*\{')
 SUBSTITUTED = {'sharp_test_malloc': 'malloc', 'sharp_test_free': 'free'}
 # Functions that exist only in builds with debug assertions.
 DEBUG_ONLY = {'aom_is_pyramid_valid', 'aom_is_corner_list_valid'}
-# Names that the C library, the operating system or an optional engine defines.
+# Names that the C library or the operating system defines.
 EXTERNAL = set("""
     AcquireSRWLockExclusive GetCurrentProcess GetSystemInfo InitializeConditionVariable InitializeSRWLock
     K32GetProcessMemoryInfo ReleaseSRWLockExclusive SleepConditionVariableSRW VirtualAlloc VirtualFree VirtualProtect
@@ -40,8 +40,7 @@ EXTERNAL = set("""
     stderr stdout strchr strcmp strlen strncmp strncpy strtol strtoll strtoul strtoull sysctlbyname tanh ungetc
     vfprintf vsnprintf
 """.split())
-EXTERNAL_PREFIX = re.compile(r'pthread_|rav1e_|svt_av1_|avm_|Libgav1')
-LIBYUV = re.compile(r'[A-Z0-9]+(?:[aA]lpha)?To\w+|ARGB(?:Attenuate|Unattenuate)|Convert16To8Plane|HalfFloatPlane|kY(?:uv|vu)\w+Constants')
+EXTERNAL_PREFIX = re.compile(r'pthread_')
 
 
 @lru_cache(maxsize=1)
@@ -78,8 +77,8 @@ def attribute_problems(source):
     return problems
 
 
-def is_external(name, libyuv=False):
-    return bool(name in EXTERNAL or EXTERNAL_PREFIX.match(name) or libyuv and LIBYUV.fullmatch(name))
+def is_external(name):
+    return bool(name in EXTERNAL or EXTERNAL_PREFIX.match(name))
 
 
 def block_end(code, start):
@@ -92,14 +91,14 @@ def block_end(code, start):
     raise ValueError('Unterminated extern block')
 
 
-def unlinked_declarations(source, libyuv=False):
+def unlinked_declarations(source):
     """Declarations in `extern` blocks without `link_name` that no external library defines."""
     code = blank(source, literals=True)
     source = blank(source)
     linked = {position for position, (_, kinds, _) in symbol_items(source).items() if 'link' in kinds}
     return [item[1] for block in EXTERN_BLOCK.finditer(source)
             for item in ITEM.finditer(code, block.end(), block_end(code, block.end()))
-            if item.start() not in linked and not is_external(item[1], libyuv)]
+            if item.start() not in linked and not is_external(item[1])]
 
 
 class CAbiSymbolsTest(unittest.TestCase):
@@ -112,13 +111,13 @@ class CAbiSymbolsTest(unittest.TestCase):
         for path in paths:
             source, name = path.read_text(), path.relative_to(ROOT).as_posix()
             self.assertEqual(attribute_problems(source), [], name)
-            self.assertEqual(unlinked_declarations(source, name.startswith('src/variants/libyuv/')), [], name)
+            self.assertEqual(unlinked_declarations(source), [], name)
             for item, kinds, _ in symbol_items(source).values():
                 linked += 'link' in kinds
                 exports |= {item} if 'export' in kinds else set()
         self.assertGreater(len(exports), 4500)
-        self.assertGreater(linked, 7000)
-        self.assertEqual([name for name in exports if is_external(name, libyuv=True)], [])
+        self.assertGreater(linked, 6500)
+        self.assertEqual([name for name in exports if is_external(name)], [])
 
     def test_other_symbol_attributes_are_found(self):
         plain = '#[cfg_attr(feature = "c-abi", no_mangle)]'

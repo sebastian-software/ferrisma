@@ -18,8 +18,9 @@ its feature gates. SharpYUV, the portable dav1d decoder, and portable libaom
 are delivered by the Rust workspace crates `crates/sharpyuv`, `crates/dav1d`,
 and `crates/aom`; the original C builds remain their independent references
 (ADRs 0010 to 0019). The optional engines (libgav1, rav1e, SVT-AV1, full external
-libyuv, and AVM) remain native dependencies as they are upstream; their adapter
-code belongs to the port. Applications and C/C++ test harnesses remain original
+libyuv, and AVM), their adapters, and the experimental Mini, Extended PIXI, and
+AV2 container branches are outside the port since 2026-12-24 (ADR 0007).
+Applications and C/C++ test harnesses remain original
 consumers of the port.
 
 ## Semantic mapping

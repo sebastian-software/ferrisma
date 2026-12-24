@@ -68,7 +68,6 @@ Useful options:
 - `--no-upstream-gtest`: build and run only the 4 core binaries (`avif_compliance_warden_test`, `avif_compliance_warden_check`, `avifenc`, `avifdec`) and CLI suite.
 - `--no-cli`: skip the CLI `avifenc` -> `avif_compliance_warden_check` -> `avifdec` suite.
 - `--profile debug`: test unoptimized Rust + Debug CMake build.
-- `--mini`, `--extended-pixi`, `--libyuv`: enable matching Cargo and CMake features.
 
 Summary and linkage audits are written to `<build-dir>/compliance-warden-summary.json`, with per-target logs under `<build-dir>/logs/`.
 

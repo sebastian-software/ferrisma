@@ -106,7 +106,6 @@ class CliAndPlanningTests(unittest.TestCase):
                 googletest_dir=gtest_dir,
                 libargparse_dir=argparse_dir,
                 profile="release",
-                features=["mini", "extended-pixi"],
                 root=root,
                 c_compiler="clang",
                 cxx_compiler="clang++",
@@ -127,8 +126,8 @@ class CliAndPlanningTests(unittest.TestCase):
             self.assertIn(f"-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST={gtest_dir}", cmd)
             self.assertIn(f"-DFETCHCONTENT_SOURCE_DIR_LIBARGPARSE={argparse_dir}", cmd)
             self.assertIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", cmd)
-            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_MINI=ON", cmd)
-            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON", cmd)
+            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_MINI=OFF", cmd)
+            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=OFF", cmd)
             self.assertIn("-DAVIF_LIBYUV=OFF", cmd)
             self.assertIn("-DCMAKE_C_COMPILER=clang", cmd)
             self.assertIn("-DCMAKE_CXX_COMPILER=clang++", cmd)
@@ -438,7 +437,6 @@ class SummaryReportingTests(unittest.TestCase):
             host_name="macos",
             target_triple="aarch64-apple-darwin",
             profile="release",
-            features=[],
             archive_info={"path": "/tmp/libavif.a", "sha256": "abc"},
             compile_info={"c_libavif_units_compiled": 0, "compliance_warden_cpp_units": 23},
             binary_audits=[
@@ -478,13 +476,13 @@ class SummaryReportingTests(unittest.TestCase):
         self.assertEqual(summary["compliance_warden"]["library_cpp_units"], 23)
 
     def test_cargo_command_builds_staticlib_with_c_abi(self):
-        cmd = subject.build_cargo_command("release", ["extended-pixi"], Path("/tmp/target"))
+        cmd = subject.build_cargo_command("release", Path("/tmp/target"))
         self.assertEqual(cmd[:4], ["cargo", "rustc", "-p", "ferrisma-libavif"])
         self.assertIn("--lib", cmd)
         self.assertIn("--crate-type", cmd)
         self.assertIn("staticlib", cmd)
         self.assertIn("--release", cmd)
-        self.assertEqual(cmd[cmd.index("--features") + 1], "c-abi,extended-pixi")
+        self.assertEqual(cmd[cmd.index("--features") + 1], "c-abi")
 
 
 if __name__ == "__main__":

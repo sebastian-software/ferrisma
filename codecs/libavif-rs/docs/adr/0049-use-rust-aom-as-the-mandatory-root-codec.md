@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: superseded in part.** The separately scoped optional engines named below are removed, see [ADR 0007](0007-optional-codec-boundaries.md). Native libvmaf left with [ADR 0057](0057-translate-libaom-without-vmaf-tuning.md).
+
 Use the portable `libavif-aom` workspace crate in every normal libavif Rust
 build. Complete original native Linux x86-64 and macOS ARM64 Release suites,
 focused Debug checks, and the finite subject/oracle correspondence review

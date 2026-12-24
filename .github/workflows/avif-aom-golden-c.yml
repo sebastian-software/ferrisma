@@ -65,7 +65,7 @@ jobs:
         echo "$GITHUB_WORKSPACE/codecs/libavif-rs/build/root-tools/bin" >> "$GITHUB_PATH"
     - name: Build the original C references of root parity validation
       run: |
-        python3 tools/root_pipeline.py --phase references --profile release --variant default \
+        python3 tools/root_pipeline.py --phase references --profile release \
           --tier smoke --jobs 4
     - name: Compare C reference output with the golden record
       run: |

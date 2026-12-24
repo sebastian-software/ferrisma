@@ -66,3 +66,9 @@ or other sanitizer coverage.
   `mini-extended-pixi-libgav1-rav1e-svt-libyuv` in the weekly `deep` tier (and
   manual `all` dispatches). Debug, production-package, AVM/AV2, and other
   sanitizer coverage remain separate.
+- 2026-12-24 — The container variants and optional engines are removed
+  ([ADR 0007](0007-optional-codec-boundaries.md)). Sanitizer parity covers the
+  one remaining configuration: daily on GNU Linux x86-64
+  (`linux-asan-nightly`) and weekly on macOS ARM64 (`macos-asan-deep`).
+  `linux-asan-deep` is gone; `check_configuration()` requires the exact options
+  of that configuration.
