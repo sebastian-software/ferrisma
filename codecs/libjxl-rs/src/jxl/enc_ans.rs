@@ -6,6 +6,11 @@
 //! bitfields use a packed integer. Upstream's compile-time debug-only ANS
 //! fuzzer setter (`JXL_FUZZER`) is a C++-fuzzing-only stub and is
 //! intentionally omitted; ordinary release behavior is retained.
+//!
+//! Deviations for speed: [`ANSCoder::put_symbol`] selects where the source
+//! branches on whether the state moves bits out, and [`write_tokens`] adds the
+//! bits of a token at once, also if there are none. The written bits are the
+//! source's.
 
 use super::ans_params::{ANS_LOG_TAB_SIZE, ANS_SIGNATURE};
 use super::base::bits::ceil_log2_nonzero;
@@ -14,6 +19,7 @@ use super::dec_ans::{HybridUintConfig, LZ77Params};
 use super::enc_aux_out::{AuxOut, LayerType};
 use super::enc_bit_writer::BitWriter;
 use super::memory_manager_internal::MemoryManagerPtr;
+use std::hint::select_unpredictable;
 
 pub use super::enc_entropy::{
     build_and_encode_histograms, build_and_encode_histograms_in, encode_histograms,
@@ -68,13 +74,11 @@ impl Default for ANSCoder {
 
 impl ANSCoder {
     pub fn put_symbol(&mut self, t: &ANSEncSymbolInfo, nbits: &mut u8) -> u32 {
-        let mut bits = 0;
-        *nbits = 0;
-        if self.state >> (32 - ANS_LOG_TAB_SIZE) >= u32::from(t.freq) {
-            bits = self.state & 0xffff;
-            self.state >>= 16;
-            *nbits = 16;
-        }
+        // The source branches here, which can be difficult to predict.
+        let renormalize = self.state >> (32 - ANS_LOG_TAB_SIZE) >= u32::from(t.freq);
+        let bits = select_unpredictable(renormalize, self.state & 0xffff, 0);
+        self.state = select_unpredictable(renormalize, self.state >> 16, self.state);
+        *nbits = select_unpredictable(renormalize, 16, 0);
         let v = (u64::from(self.state).wrapping_mul(t.ifreq) >> RECIPROCAL_PRECISION) as u32;
         let offset =
             t.reverse_map[self.state.wrapping_sub(v.wrapping_mul(u32::from(t.freq))) as usize];
@@ -301,19 +305,21 @@ pub fn write_tokens(
     let mut out_nbits = Vec::with_capacity(tokens.len());
     let mut allbits = 0u64;
     let mut numallbits = 0;
-    let mut addbits = |bits: usize, nbits: usize| {
-        if nbits != 0 {
-            debug_assert_eq!(bits >> nbits, 0);
-            if numallbits + nbits > BitWriter::MAX_BITS_PER_CALL {
-                out.push(allbits);
-                out_nbits.push(numallbits as u8);
-                numallbits = 0;
-                allbits = 0;
-            }
-            allbits <<= nbits;
-            allbits |= bits as u64;
-            numallbits += nbits;
+    // The source adds the extra bits and the state's bits of a token one after
+    // the other and skips each if there are none. The port adds them together:
+    // they are at most 31 and 16 bits, and the output does not depend on where
+    // one group ends and the next begins.
+    let mut addbits = |bits: u64, nbits: usize| {
+        debug_assert_eq!(bits >> nbits, 0);
+        if numallbits + nbits > BitWriter::MAX_BITS_PER_CALL {
+            out.push(allbits);
+            out_nbits.push(numallbits as u8);
+            numallbits = 0;
+            allbits = 0;
         }
+        allbits <<= nbits;
+        allbits |= bits;
+        numallbits += nbits;
     };
     let mut ans = ANSCoder::default();
     if codes.lz77.enabled || codes.context_map.len() > 1 {
@@ -332,21 +338,25 @@ pub fn write_tokens(
             });
             let info = &codes.encoding_info[histo][tok as usize];
             debug_assert!(info.freq > 0);
-            addbits(bits as usize, nbits as usize);
             num_extra_bits += nbits as usize;
             let mut ans_nbits = 0;
             let ans_bits = ans.put_symbol(info, &mut ans_nbits);
-            addbits(ans_bits as usize, usize::from(ans_nbits));
+            addbits(
+                u64::from(bits) << ans_nbits | u64::from(ans_bits),
+                nbits as usize + usize::from(ans_nbits),
+            );
         }
     } else {
         for token in tokens.iter().rev() {
             let (tok, nbits, bits) = codes.uint_config[0].encode(token.value);
             let info = &codes.encoding_info[0][tok as usize];
-            addbits(bits as usize, nbits as usize);
             num_extra_bits += nbits as usize;
             let mut ans_nbits = 0;
             let ans_bits = ans.put_symbol(info, &mut ans_nbits);
-            addbits(ans_bits as usize, usize::from(ans_nbits));
+            addbits(
+                u64::from(bits) << ans_nbits | u64::from(ans_bits),
+                nbits as usize + usize::from(ans_nbits),
+            );
         }
     }
     writer.write(32, u64::from(ans.get_state()));

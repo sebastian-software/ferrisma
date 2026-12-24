@@ -19,6 +19,7 @@ use super::field_encodings::{Fields, U32Enc, bits_offset, val};
 use super::fields::{Visitor, bundle};
 use super::huffman_table::HuffmanCode;
 use super::memory_manager_internal::{AlignedMemory, MemoryManagerPtr};
+use std::hint::select_unpredictable;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HybridUintConfig {
@@ -971,11 +972,11 @@ impl<'a> ANSSymbolReader<'a> {
         self.state =
             (symbol.freq * (self.state >> ANS_LOG_TAB_SIZE) as usize + symbol.offset) as u32;
         let new_state = (self.state << 16) | br.peek_fixed_bits::<16>() as u32;
+        // The source selects here, too: whether the state needs a refill can be
+        // difficult to predict.
         let normalize = self.state < 1 << 16;
-        if normalize {
-            self.state = new_state;
-        }
-        br.consume(if normalize { 16 } else { 0 });
+        self.state = select_unpredictable(normalize, new_state, self.state);
+        br.consume(select_unpredictable(normalize, 16, 0));
         let next_res = self.state & (ANS_TAB_SIZE - 1);
         AliasTable::prefetch(table, next_res as usize, self.log_entry_size as usize);
         symbol.value
