@@ -241,9 +241,9 @@ class SanitizerReferenceGuards(unittest.TestCase):
         runtime.parent.mkdir(parents=True)
         runtime.touch()
         clean_graph = {
-            str(exe.resolve()): ['librav1e.so', 'libSvtAv1Enc.so', 'libc.so.6'],
-            str((self.root / 'deps/librav1e.so').resolve()): ['libc.so.6'],
-            str((self.root / 'deps/libSvtAv1Enc.so').resolve()): ['libc.so.6'],
+            str(exe.resolve()): ['libshared.so', 'libother.so', 'libc.so.6'],
+            str((self.root / 'deps/libshared.so').resolve()): ['libc.so.6'],
+            str((self.root / 'deps/libother.so').resolve()): ['libc.so.6'],
             '/lib/x86_64-linux-gnu/libc.so.6': [],
         }
         with patch.object(validator, 'symbols', return_value='0000000000401000 T __asan_init\n'), \
@@ -266,12 +266,12 @@ class SanitizerReferenceGuards(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         clean_graph = {
-            str(exe.resolve()): ['librav1e.so', 'libSvtAv1Enc.so', 'libc.so.6'],
-            str((self.root / 'deps/librav1e.so').resolve()): ['libc.so.6'],
-            str((self.root / 'deps/libSvtAv1Enc.so').resolve()): ['libc.so.6'],
+            str(exe.resolve()): ['libshared.so', 'libother.so', 'libc.so.6'],
+            str((self.root / 'deps/libshared.so').resolve()): ['libc.so.6'],
+            str((self.root / 'deps/libother.so').resolve()): ['libc.so.6'],
         }
         transitive_asan_graph = dict(clean_graph)
-        transitive_asan_graph[str((self.root / 'deps/librav1e.so').resolve())] = ['libasan.so.8', 'libc.so.6']
+        transitive_asan_graph[str((self.root / 'deps/libshared.so').resolve())] = ['libasan.so.8', 'libc.so.6']
         transitive_asan_graph['/lib/x86_64-linux-gnu/libasan.so.8'] = ['libc.so.6']
         link_map = Path(str(exe) + '.map')
         valid_map = (
@@ -288,7 +288,7 @@ class SanitizerReferenceGuards(unittest.TestCase):
             # Matching static runtime archive + clean dynamic graph passes.
             with patch.object(validator, 'elf_dynamic_graph', return_value=clean_graph):
                 self.assertTrue(validator.runtime_linked(exe, runtime))
-            # Transitive dynamic ASan runtime mixed in via optional shared engine is rejected.
+            # Transitive dynamic ASan runtime mixed in through a shared library is rejected.
             with patch.object(validator, 'elf_dynamic_graph', return_value=transitive_asan_graph):
                 self.assertFalse(validator.runtime_linked(exe, runtime))
             # Wrong static ASan runtime defining __asan_init in link map is rejected.
@@ -383,20 +383,20 @@ class SanitizerReferenceGuards(unittest.TestCase):
         exe.touch()
         imported = '                 U __asan_init\n'
         exact_graph = {
-            str(exe.resolve()): ['librustc-nightly_rt.asan.so', 'librav1e.so', 'libc.so.6'],
+            str(exe.resolve()): ['librustc-nightly_rt.asan.so', 'libshared.so', 'libc.so.6'],
             str(runtime.resolve()): ['libc.so.6'],
-            str((self.root / 'deps/librav1e.so').resolve()): ['libc.so.6'],
+            str((self.root / 'deps/libshared.so').resolve()): ['libc.so.6'],
         }
         mixed_graph = dict(exact_graph)
-        mixed_graph[str((self.root / 'deps/librav1e.so').resolve())] = ['libasan.so.8', 'libc.so.6']
+        mixed_graph[str((self.root / 'deps/libshared.so').resolve())] = ['libasan.so.8', 'libc.so.6']
         mixed_graph[str(other.resolve())] = ['libc.so.6']
         wrong_graph = {
             str(exe.resolve()): ['libasan.so.8', 'libc.so.6'],
             str(other.resolve()): ['libc.so.6'],
         }
         indirect_only_graph = {
-            str(exe.resolve()): ['librav1e.so', 'libc.so.6'],
-            str((self.root / 'deps/librav1e.so').resolve()): ['librustc-nightly_rt.asan.so'],
+            str(exe.resolve()): ['libshared.so', 'libc.so.6'],
+            str((self.root / 'deps/libshared.so').resolve()): ['librustc-nightly_rt.asan.so'],
             str(runtime.resolve()): ['libc.so.6'],
         }
         with patch.object(validator, 'symbols', return_value=imported):
