@@ -21,6 +21,7 @@ pub(crate) struct Table {
     pub vertical_rgba_add: fn(&[&[f32]], &[f32], &mut [f32]),
     pub srgb_to_linear: fn(&[f32], &mut [f64]),
     pub linear_to_srgb_u16: fn(&[f32], u16, &mut [u16]),
+    pub linear_rgba_to_srgb8_opaque: fn(&[f32], &mut [u8]),
     pub pq_eotf_unit: fn(&[f32], &mut [f64]),
     pub pq_eotf_unit_f64: fn(&[f64], &mut [f64]),
     pub pq_oetf_unit_f64: fn(&[f64], &mut [f64]),
@@ -94,6 +95,7 @@ pub(crate) fn scalar_table() -> Table {
         vertical_rgba_add: body::vertical_rgba_add::<Scalar>,
         srgb_to_linear: body::srgb_to_linear::<Scalar>,
         linear_to_srgb_u16: body::linear_to_srgb_u16::<Scalar>,
+        linear_rgba_to_srgb8_opaque: body::linear_rgba_to_srgb8_opaque_scalar,
         pq_eotf_unit: body::pq_eotf_unit::<Scalar>,
         pq_eotf_unit_f64: body::pq_eotf_unit_f64::<Scalar>,
         pq_oetf_unit_f64: body::pq_oetf_unit_f64::<Scalar>,
@@ -127,6 +129,7 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             vertical_rgba_add: neon::vertical_rgba_add,
             srgb_to_linear: neon::srgb_to_linear,
             linear_to_srgb_u16: neon::linear_to_srgb_u16,
+            linear_rgba_to_srgb8_opaque: neon::linear_rgba_to_srgb8_opaque,
             pq_eotf_unit: neon::pq_eotf_unit,
             pq_eotf_unit_f64: neon::pq_eotf_unit_f64,
             pq_oetf_unit_f64: neon::pq_oetf_unit_f64,
@@ -150,6 +153,7 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             vertical_rgba_add: avx2::vertical_rgba_add,
             srgb_to_linear: avx2::srgb_to_linear,
             linear_to_srgb_u16: avx2::linear_to_srgb_u16,
+            linear_rgba_to_srgb8_opaque: avx2::linear_rgba_to_srgb8_opaque,
             pq_eotf_unit: avx2::pq_eotf_unit,
             pq_eotf_unit_f64: avx2::pq_eotf_unit_f64,
             pq_oetf_unit_f64: avx2::pq_oetf_unit_f64,
@@ -173,6 +177,7 @@ pub(crate) fn table(level: IsaLevel) -> Option<Table> {
             vertical_rgba_add: avx512::vertical_rgba_add,
             srgb_to_linear: avx512::srgb_to_linear,
             linear_to_srgb_u16: avx512::linear_to_srgb_u16,
+            linear_rgba_to_srgb8_opaque: avx512::linear_rgba_to_srgb8_opaque,
             pq_eotf_unit: avx512::pq_eotf_unit,
             pq_eotf_unit_f64: avx512::pq_eotf_unit_f64,
             pq_oetf_unit_f64: avx512::pq_oetf_unit_f64,
@@ -228,6 +233,11 @@ mod neon {
     #[target_feature(enable = "neon")]
     fn linear_to_srgb_u16_entry(linear: &[f32], max: u16, out: &mut [u16]) {
         body::linear_to_srgb_u16::<Neon>(linear, max, out);
+    }
+
+    #[target_feature(enable = "neon")]
+    fn linear_rgba_to_srgb8_opaque_entry(linear: &[f32], out: &mut [u8]) {
+        body::linear_rgba_to_srgb8_opaque::<Neon>(linear, out);
     }
 
     #[target_feature(enable = "neon")]
@@ -352,6 +362,11 @@ mod neon {
     pub(super) fn linear_to_srgb_u16(linear: &[f32], max: u16, out: &mut [u16]) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_srgb_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn linear_rgba_to_srgb8_opaque(linear: &[f32], out: &mut [u8]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_rgba_to_srgb8_opaque_entry(linear, out) }
     }
 
     pub(super) fn pq_eotf_unit(src: &[f32], dst: &mut [f64]) {
@@ -493,6 +508,11 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2,fma")]
+    fn linear_rgba_to_srgb8_opaque_entry(linear: &[f32], out: &mut [u8]) {
+        body::linear_rgba_to_srgb8_opaque::<Avx2>(linear, out);
+    }
+
+    #[target_feature(enable = "avx2,fma")]
     fn pq_eotf_unit_entry(src: &[f32], dst: &mut [f64]) {
         body::pq_eotf_unit::<Avx2>(src, dst);
     }
@@ -614,6 +634,11 @@ mod avx2 {
     pub(super) fn linear_to_srgb_u16(linear: &[f32], max: u16, out: &mut [u16]) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_srgb_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn linear_rgba_to_srgb8_opaque(linear: &[f32], out: &mut [u8]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_rgba_to_srgb8_opaque_entry(linear, out) }
     }
 
     pub(super) fn pq_eotf_unit(src: &[f32], dst: &mut [f64]) {
@@ -755,6 +780,11 @@ mod avx512 {
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
+    fn linear_rgba_to_srgb8_opaque_entry(linear: &[f32], out: &mut [u8]) {
+        body::linear_rgba_to_srgb8_opaque::<Avx2>(linear, out);
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512cd,avx512dq,avx512vl,fma")]
     fn pq_eotf_unit_entry(src: &[f32], dst: &mut [f64]) {
         body::pq_eotf_unit::<Avx512>(src, dst);
     }
@@ -883,6 +913,11 @@ mod avx512 {
     pub(super) fn linear_to_srgb_u16(linear: &[f32], max: u16, out: &mut [u16]) {
         // SAFETY: as for `horizontal_rgba`.
         unsafe { linear_to_srgb_u16_entry(linear, max, out) }
+    }
+
+    pub(super) fn linear_rgba_to_srgb8_opaque(linear: &[f32], out: &mut [u8]) {
+        // SAFETY: as for `horizontal_rgba`.
+        unsafe { linear_rgba_to_srgb8_opaque_entry(linear, out) }
     }
 
     pub(super) fn pq_eotf_unit(src: &[f32], dst: &mut [f64]) {

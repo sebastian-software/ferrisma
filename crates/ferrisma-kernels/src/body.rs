@@ -2,6 +2,8 @@
 //! bounds-checked, and the `Lanes` methods take fixed-size arrays.
 
 use crate::Taps;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+use crate::lanes::LanesF32;
 use crate::lanes::{Lanes, LanesF64, Scalar};
 
 #[inline(always)]
@@ -926,6 +928,22 @@ fn linear_to_srgb_unit<L: LanesF64>(x: L::V) -> (L::V, L::V) {
     (encoded, limit)
 }
 
+/// The `f64` reference: clamp to `[0, 1]`, sRGB OETF, scale, round half away
+/// from zero.
+fn exact_linear_to_srgb(linear: f32, max: u16) -> u16 {
+    #[allow(clippy::manual_clamp)]
+    let clamped = f64::from(linear).max(0.0).min(1.0);
+    let encoded = if clamped <= 0.003_130_8 {
+        12.92 * clamped
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (encoded * f64::from(max)).round() as u16
+    }
+}
+
 /// Exact `f64` sRGB OETF fallback for only the curved-segment lanes whose
 /// polynomial output landed inside the half-code guard band around `k + 0.5`
 /// (indicated by set bits in `mask`). Keeping this out-of-line avoids spilling
@@ -933,21 +951,10 @@ fn linear_to_srgb_unit<L: LanesF64>(x: L::V) -> (L::V, L::V) {
 #[cold]
 #[inline(never)]
 fn refine_linear_to_srgb_u16_masked(src: &[f32], max: u16, dst: &mut [u16], mut mask: u8) {
-    let scale = f64::from(max);
     while mask != 0 {
         let lane = mask.trailing_zeros() as usize;
         mask &= mask - 1;
-        #[allow(clippy::manual_clamp)]
-        let clamped = f64::from(src[lane]).max(0.0).min(1.0);
-        let encoded = if clamped <= 0.003_130_8 {
-            12.92 * clamped
-        } else {
-            1.055 * clamped.powf(1.0 / 2.4) - 0.055
-        };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            dst[lane] = (encoded * scale).round() as u16;
-        }
+        dst[lane] = exact_linear_to_srgb(src[lane], max);
     }
 }
 
@@ -1015,6 +1022,124 @@ pub(crate) fn linear_to_srgb_u16<L: LanesF64>(linear: &[f32], max: u16, out: &mu
                 );
             }
         }
+    }
+}
+
+/// `255 * srgb_oetf(x) + 0.5` as a polynomial in `x^(1/4)`, lowest power
+/// first, for `x` in `[0.0031308, 1]`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+const SRGB8_POLY: [f32; 7] = [
+    -14.733_448,
+    36.199_36,
+    345.416_03,
+    -210.446_4,
+    158.355_58,
+    -75.033_15,
+    15.742_248,
+];
+
+/// Half-width, in codes, of the band around a code boundary in which the
+/// polynomial does not decide. Its error, rounding included, is far smaller:
+/// `linear_rgba_to_srgb8_opaque_matches_the_reference_for_every_unit_f32`
+/// checks every `f32` in `[0, 1]`.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+const SRGB8_GUARD: f32 = 1.0e-3;
+
+/// Encode the lanes that are too close to a code boundary with the reference.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cold]
+#[inline(never)]
+fn refine_srgb8(linear: &[f32], low: &[u8], out: &mut [u8]) {
+    for ((&linear, &low), out) in linear.iter().zip(low).zip(out) {
+        if *out != low {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *out = exact_linear_to_srgb(linear, 255) as u8;
+            }
+        }
+    }
+}
+
+/// `255 * srgb_oetf(x) + 0.5`. This is a function and not a closure because a
+/// closure has no `#[inline(always)]`: left out of line, it would run without
+/// the target features of the caller and call every intrinsic.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+fn srgb8_scaled<L: LanesF32>(linear: L::V) -> L::V {
+    let [c0, c1, c2, c3, c4, c5, c6] = SRGB8_POLY;
+    let linear = L::min(linear, L::splat(1.0));
+    let root = L::sqrt(L::sqrt(linear));
+    let root2 = L::mul(root, root);
+    let root4 = L::mul(root2, root2);
+    let c01 = L::mul_add(L::splat(c0), L::splat(c1), root);
+    let c23 = L::mul_add(L::splat(c2), L::splat(c3), root);
+    let c45 = L::mul_add(L::splat(c4), L::splat(c5), root);
+    let low = L::mul_add(c01, c23, root2);
+    let high = L::mul_add(c45, L::splat(c6), root2);
+    let curve = L::mul_add(low, high, root4);
+    let line = L::mul_add(L::splat(0.5), linear, L::splat(12.92 * 255.0));
+    L::select_ge(linear, L::splat(0.003_130_8), curve, line)
+}
+
+/// `2 * WIDTH` samples. The code is `floor(y)`; where `y - guard` and
+/// `y + guard` have different floors, the reference decides.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+fn linear_to_srgb8_x2<L: LanesF32>(linear: &[f32], out: &mut [u8]) {
+    let first = srgb8_scaled::<L>(L::load(linear));
+    let second = srgb8_scaled::<L>(L::load(&linear[L::WIDTH..]));
+    let guard = L::splat(SRGB8_GUARD);
+    let max = L::splat(255.0);
+    let mut low = [0_u8; 16];
+    let low = &mut low[..2 * L::WIDTH];
+    L::floor_clamp_u8_x2(low, L::sub(first, guard), L::sub(second, guard), max);
+    L::floor_clamp_u8_x2(out, L::add(first, guard), L::add(second, guard), max);
+    if *low != *out {
+        refine_srgb8(linear, low, out);
+    }
+}
+
+/// See `Kernels::linear_rgba_to_srgb8_opaque`. The caller has validated the
+/// lengths and finiteness.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) fn linear_rgba_to_srgb8_opaque<L: LanesF32>(linear: &[f32], out: &mut [u8]) {
+    let step = 2 * L::WIDTH;
+    let mut sources = linear.chunks_exact(step);
+    let mut targets = out.chunks_exact_mut(step);
+    for (linear, out) in sources.by_ref().zip(targets.by_ref()) {
+        linear_to_srgb8_x2::<L>(linear, out);
+        for pixel in out.as_chunks_mut::<4>().0 {
+            pixel[3] = u8::MAX;
+        }
+    }
+    let (linear, out) = (sources.remainder(), targets.into_remainder());
+    if !linear.is_empty() {
+        let (mut padded, mut codes) = ([0.0_f32; 16], [0_u8; 16]);
+        padded[..linear.len()].copy_from_slice(linear);
+        linear_to_srgb8_x2::<L>(&padded[..step], &mut codes[..step]);
+        out.copy_from_slice(&codes[..out.len()]);
+        for pixel in out.as_chunks_mut::<4>().0 {
+            pixel[3] = u8::MAX;
+        }
+    }
+}
+
+/// The reference body of [`linear_rgba_to_srgb8_opaque`].
+pub(crate) fn linear_rgba_to_srgb8_opaque_scalar(linear: &[f32], out: &mut [u8]) {
+    for (linear, out) in linear
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<4>().0)
+    {
+        for (out, &linear) in out.iter_mut().zip(&linear[..3]) {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *out = exact_linear_to_srgb(linear, 255) as u8;
+            }
+        }
+        out[3] = u8::MAX;
     }
 }
 

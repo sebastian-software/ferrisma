@@ -345,6 +345,21 @@ pub(crate) struct WebpSink {
     metadata: Option<std::sync::Arc<crate::metadata::SanitizedMetadata>>,
 }
 
+/// Append the color channels of `pixels`. They are packed into an array first:
+/// LLVM vectorizes that loop, but not one that grows a buffer pixel by pixel.
+fn extend_rgb(buf: &mut ManagedBuffer<[u8; 3]>, pixels: &[[u8; 4]]) -> Result<(), Error> {
+    const CHUNK_PIXELS: usize = 64;
+    let mut packed = [[0_u8; 3]; CHUNK_PIXELS];
+    for pixels in pixels.chunks(CHUNK_PIXELS) {
+        let packed = &mut packed[..pixels.len()];
+        for (rgb, rgba) in packed.iter_mut().zip(pixels) {
+            *rgb = [rgba[0], rgba[1], rgba[2]];
+        }
+        buf.extend_from_slice(packed)?;
+    }
+    Ok(())
+}
+
 impl WebpSink {
     /// The most threads libwebp runs at once: its `thread_level` is a
     /// switch, not a count, and adds one thread to the calling one. With it
@@ -450,13 +465,7 @@ impl WebpSink {
                     bytes.as_chunks::<4>().0.iter().all(|rgba| rgba[3] == 255),
                     "opaque WebP sink received non-opaque pixel"
                 );
-                buf.extend_exact(
-                    bytes
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|rgba| [rgba[0], rgba[1], rgba[2]]),
-                )?;
+                extend_rgb(buf, bytes.as_chunks::<4>().0)?;
             }
             WebpFrame::Rgba(buf) => {
                 row_has_alpha = bytes.as_chunks::<4>().0.iter().any(|rgba| rgba[3] != 255);

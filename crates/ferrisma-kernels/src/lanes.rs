@@ -150,6 +150,11 @@ pub(crate) trait LanesF64 {
 /// (`AVIF_REFORMAT_MODE_YUV_COEFFICIENTS`) bit for bit at every ISA level (separate `mul`/`add`, exact IEEE-754 `div`,
 /// exact `floor(x + 0.5)`).
 #[allow(clippy::type_complexity)]
+// Only SIMD levels use some of the operations, and not every target has one.
+#[cfg_attr(
+    not(any(target_arch = "aarch64", target_arch = "x86_64")),
+    allow(dead_code)
+)]
 pub(crate) trait LanesF32 {
     /// `f32` elements per vector (`1` Scalar, `4` Neon, `8` Avx2).
     const WIDTH: usize;
@@ -201,6 +206,14 @@ pub(crate) trait LanesF32 {
     fn floor_clamp_u8_x2(out: &mut [u8], lo: Self::V, hi: Self::V, max_f: Self::V);
     /// [`LanesF32::store_floor_clamped_u16_x2`] into initialized samples.
     fn floor_clamp_u16_x2(out: &mut [u16], lo: Self::V, hi: Self::V, max_f: Self::V);
+    /// Load `WIDTH` values from the front of `src`.
+    fn load(src: &[f32]) -> Self::V;
+    /// Lane-wise square root; negative lanes become `NaN`.
+    fn sqrt(v: Self::V) -> Self::V;
+    /// `a * b + acc`, per lane. `Scalar` rounds twice, the SIMD levels once.
+    fn mul_add(acc: Self::V, a: Self::V, b: Self::V) -> Self::V;
+    /// Per lane: `if a >= b { if_ge } else { if_lt }` (`NaN` selects `if_lt`).
+    fn select_ge(a: Self::V, b: Self::V, if_ge: Self::V, if_lt: Self::V) -> Self::V;
 }
 
 /// Portable reference: one pixel per "vector".
@@ -482,6 +495,22 @@ impl LanesF32 for Scalar {
         out[0] = lo.floor().clamp(0.0, max_f) as u16;
         out[1] = hi.floor().clamp(0.0, max_f) as u16;
     }
+    #[inline(always)]
+    fn load(src: &[f32]) -> f32 {
+        src[0]
+    }
+    #[inline(always)]
+    fn sqrt(v: f32) -> f32 {
+        v.sqrt()
+    }
+    #[inline(always)]
+    fn mul_add(acc: f32, a: f32, b: f32) -> f32 {
+        a * b + acc
+    }
+    #[inline(always)]
+    fn select_ge(a: f32, b: f32, if_ge: f32, if_lt: f32) -> f32 {
+        if a >= b { if_ge } else { if_lt }
+    }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -502,8 +531,9 @@ mod neon {
         vmaxnmq_f64, vminnmq_f32, vminnmq_f64, vminvq_u32, vmovl_u8, vmovl_u16, vmovn_u16,
         vmovn_u32, vmovn_u64, vmulq_f32, vmulq_f64, vorrq_u64, vreinterpret_u8_u16,
         vreinterpret_u32_u8, vreinterpret_u64_u32, vreinterpretq_f64_u64, vreinterpretq_u32_u64,
-        vreinterpretq_u64_f64, vrndaq_f64, vsetq_lane_f32, vshlq_n_u64, vshrq_n_u64, vsqrtq_f64,
-        vsubq_f32, vsubq_f64, vsubq_u64, vuzp1q_f32, vuzp2q_f32, vzip1q_f32, vzip2q_f32,
+        vreinterpretq_u64_f64, vrndaq_f64, vsetq_lane_f32, vshlq_n_u64, vshrq_n_u64, vsqrtq_f32,
+        vsqrtq_f64, vsubq_f32, vsubq_f64, vsubq_u64, vuzp1q_f32, vuzp2q_f32, vzip1q_f32,
+        vzip2q_f32,
     };
     use std::mem::MaybeUninit;
 
@@ -1070,6 +1100,28 @@ mod neon {
         ) {
             out[..8].copy_from_slice(&neon_floor_clamp_u16x8(lo, hi, max_f));
         }
+        #[inline(always)]
+        fn load(src: &[f32]) -> float32x4_t {
+            <Self as Lanes>::load(src)
+        }
+        #[inline(always)]
+        fn sqrt(v: float32x4_t) -> float32x4_t {
+            // SAFETY: NEON is available (module invariant).
+            unsafe { vsqrtq_f32(v) }
+        }
+        #[inline(always)]
+        fn mul_add(acc: float32x4_t, a: float32x4_t, b: float32x4_t) -> float32x4_t {
+            <Self as Lanes>::fma(acc, a, b)
+        }
+        #[inline(always)]
+        fn select_ge(
+            a: float32x4_t,
+            b: float32x4_t,
+            if_ge: float32x4_t,
+            if_lt: float32x4_t,
+        ) -> float32x4_t {
+            <Self as Lanes>::select_ge(a, b, if_ge, if_lt)
+        }
     }
 }
 
@@ -1097,8 +1149,8 @@ mod avx2 {
         _mm256_packus_epi32, _mm256_permute2f128_ps, _mm256_permute4x64_epi64, _mm256_set_m128,
         _mm256_set_m128i, _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_set1_pd, _mm256_set1_ps,
         _mm256_setzero_pd, _mm256_setzero_ps, _mm256_shuffle_ps, _mm256_slli_epi64, _mm256_sqrt_pd,
-        _mm256_srli_epi32, _mm256_srli_epi64, _mm256_sub_epi64, _mm256_sub_pd, _mm256_sub_ps,
-        _mm256_unpackhi_ps, _mm256_unpacklo_ps,
+        _mm256_sqrt_ps, _mm256_srli_epi32, _mm256_srli_epi64, _mm256_sub_epi64, _mm256_sub_pd,
+        _mm256_sub_ps, _mm256_unpackhi_ps, _mm256_unpacklo_ps,
     };
     use std::mem::MaybeUninit;
 
@@ -1758,6 +1810,23 @@ mod avx2 {
         fn floor_clamp_u16_x2(out: &mut [u16], lo: __m256, hi: __m256, max_f: __m256) {
             out[..8].copy_from_slice(&avx2_floor_clamp_u16_array(lo, max_f));
             out[8..16].copy_from_slice(&avx2_floor_clamp_u16_array(hi, max_f));
+        }
+        #[inline(always)]
+        fn load(src: &[f32]) -> __m256 {
+            <Self as Lanes>::load(src)
+        }
+        #[inline(always)]
+        fn sqrt(v: __m256) -> __m256 {
+            // SAFETY: AVX2 is available (module invariant).
+            unsafe { _mm256_sqrt_ps(v) }
+        }
+        #[inline(always)]
+        fn mul_add(acc: __m256, a: __m256, b: __m256) -> __m256 {
+            <Self as Lanes>::fma(acc, a, b)
+        }
+        #[inline(always)]
+        fn select_ge(a: __m256, b: __m256, if_ge: __m256, if_lt: __m256) -> __m256 {
+            <Self as Lanes>::select_ge(a, b, if_ge, if_lt)
         }
     }
 }

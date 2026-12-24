@@ -1304,6 +1304,154 @@ fn linear_to_srgb_u16_is_bit_identical_at_every_level_and_matches_f64_oracle() {
     }
 }
 
+/// The smallest `f32` in `[0, 1]` that the oracle encodes to each 8-bit code.
+fn srgb8_thresholds() -> Vec<f32> {
+    (1..=255_u16)
+        .map(|code| {
+            // Non-negative `f32` values are ordered like their bit patterns.
+            let (mut low, mut high) = (0_u32, 1.0_f32.to_bits());
+            while low < high {
+                let middle = low + (high - low) / 2;
+                if oracle_linear_to_srgb_u16(f32::from_bits(middle), 255) >= code {
+                    high = middle;
+                } else {
+                    low = middle + 1;
+                }
+            }
+            f32::from_bits(low)
+        })
+        .collect()
+}
+
+/// Encode `samples` as the color channels of opaque pixels and compare each
+/// code with `expected`.
+fn check_srgb8_opaque(kernels: &Kernels, samples: &[f32], expected: impl Fn(f32) -> u8) {
+    let pixels: Vec<f32> = samples
+        .chunks(3)
+        .flat_map(|rgb| {
+            let at = |channel: usize| rgb.get(channel).copied().unwrap_or(0.0);
+            [at(0), at(1), at(2), 0.25]
+        })
+        .collect();
+    let mut out = vec![0_u8; pixels.len()];
+    kernels
+        .linear_rgba_to_srgb8_opaque(&pixels, &mut out)
+        .unwrap();
+    for (pixel, codes) in pixels.as_chunks::<4>().0.iter().zip(out.as_chunks::<4>().0) {
+        for channel in 0..3 {
+            assert_eq!(
+                codes[channel],
+                expected(pixel[channel]),
+                "{} at {:e} (0x{:08x})",
+                kernels.level(),
+                pixel[channel],
+                pixel[channel].to_bits()
+            );
+        }
+        assert_eq!(codes[3], u8::MAX);
+    }
+}
+
+#[test]
+fn linear_rgba_to_srgb8_opaque_matches_the_f64_oracle_at_every_level() {
+    #[allow(clippy::cast_possible_truncation)]
+    let oracle = |x: f32| oracle_linear_to_srgb_u16(x, 255) as u8;
+    let available = levels();
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    for kernels in &available {
+        // Every row width, with values outside `[0, 1]`.
+        for pixels in (0..=33).chain([1200, 1201]) {
+            let samples: Vec<f32> = (0..pixels * 3)
+                .map(|_| rng.unit().mul_add(1.4, -0.2))
+                .collect();
+            check_srgb8_opaque(kernels, &samples, oracle);
+        }
+        let extremes = [
+            f32::MAX,
+            f32::MIN,
+            -0.0,
+            0.0,
+            1.0e-45,
+            -1.0e-45,
+            f32::MIN_POSITIVE,
+            1.0,
+            1.0_f32.next_up(),
+            1.0_f32.next_down(),
+            0.003_130_8,
+            0.003_130_8_f32.next_up(),
+            0.003_130_8_f32.next_down(),
+            1.0e20,
+            -1.0e20,
+        ];
+        check_srgb8_opaque(kernels, &extremes, oracle);
+        // Around every code boundary, across and beyond the guard band.
+        for threshold in srgb8_thresholds() {
+            let bits = threshold.to_bits();
+            let near: Vec<f32> = (0..3 * 128)
+                .map(|step| f32::from_bits(bits - 192 + step))
+                .chain((0..3 * 256).map(|step| f32::from_bits(bits - 384 * 97 + step * 97)))
+                .map(|x| x.min(1.0))
+                .collect();
+            check_srgb8_opaque(kernels, &near, oracle);
+        }
+    }
+}
+
+/// The proof that the guard band covers the error of the polynomial. Run it
+/// after a change to the kernel (seconds in release mode):
+/// `cargo test --release -p ferrisma-kernels --test differential -- --ignored every_unit_f32`
+#[test]
+#[ignore = "visits every f32 in [0, 1]; run in release mode"]
+fn linear_rgba_to_srgb8_opaque_matches_the_reference_for_every_unit_f32() {
+    const BLOCK: u32 = 3 * 1024;
+    let thresholds = &srgb8_thresholds();
+    let last = 1.0_f32.to_bits();
+    for kernels in &levels() {
+        if kernels.level() == IsaLevel::Scalar {
+            continue;
+        }
+        let threads = 8;
+        let blocks = last / BLOCK + 1;
+        std::thread::scope(|scope| {
+            for thread in 0..threads {
+                scope.spawn(move || {
+                    for block in (thread..blocks).step_by(threads as usize) {
+                        let start = block * BLOCK;
+                        let samples: Vec<f32> = (0..BLOCK)
+                            .map(|step| f32::from_bits((start + step).min(last)))
+                            .collect();
+                        check_srgb8_opaque(kernels, &samples, |x| {
+                            u8::try_from(thresholds.partition_point(|&t| t <= x)).unwrap()
+                        });
+                    }
+                });
+            }
+        });
+    }
+}
+
+#[test]
+fn linear_rgba_to_srgb8_opaque_rejects_bad_input() {
+    for kernels in &levels() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for lane in 0..12 {
+                let mut linear = [0.5_f32; 12];
+                linear[lane] = bad;
+                assert_eq!(
+                    kernels.linear_rgba_to_srgb8_opaque(&linear, &mut [0; 12]),
+                    Err(KernelError::NonFiniteSample)
+                );
+            }
+        }
+        for (linear, out) in [(4, 8), (3, 3)] {
+            assert_eq!(
+                kernels.linear_rgba_to_srgb8_opaque(&vec![0.0; linear], &mut vec![0; out]),
+                Err(KernelError::LengthMismatch)
+            );
+        }
+    }
+}
+
 /// Exhaustive half-code threshold neighborhood check: for every code boundary
 /// `(k + 0.5) / max` at 8, 10, 12 and 16 bits, test the five neighboring `f32`
 /// bit patterns around the inverse OETF across every available ISA level, plus

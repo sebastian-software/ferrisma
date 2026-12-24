@@ -843,7 +843,9 @@ fn webp_sink_direct_yuva_and_iccp_framing_match_argb_and_mux_bit_for_bit() {
 
     const SRGB_ICC: &[u8] = include_bytes!("../assets/icc/sRGB2014.icc");
 
-    for (width, height) in [(37_u32, 29_u32), (64, 48)] {
+    // The sink packs opaque rows in chunks of 64 pixels: below, at and above one
+    // and two chunks.
+    for (width, height) in [(37_u32, 29_u32), (64, 48), (65, 5), (128, 4), (129, 5)] {
         for (alpha, lossy) in [(false, true), (true, true), (false, false), (true, false)] {
             let rgba = patterned_rgba(width, height, alpha);
             let mut argb: Vec<u32> = rgba
