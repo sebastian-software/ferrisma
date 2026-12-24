@@ -88,7 +88,7 @@ BRACKET = re.compile(r'[\[\](){}]')
 FUNCTION = re.compile(r'(?P<public>\bpub\b[^;{}]*)?\bfn\s*$')
 FUNCTION_END = re.compile(r'(?:\[[^\]]*\]|[^;{\[])*([;{])')
 FLAG_VALUE = re.compile(r'(?:[&!={]|\|=)\s*$')
-MODULE_FILE = re.compile(r'\b(?:include\s*!\s*(?:[\[({]\s*"([^"]*)")?|path\s*=\s*"([^"]*)")')
+MODULE_FILE = re.compile(r'\binclude\s*!\s*(?:[\[({]\s*r?#*"([^"]*)")?|#\s*\[[^\]]*\bpath\s*=\s*r?#*"([^"]*)"')
 
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
@@ -269,36 +269,41 @@ def setup_problems(source, header, label, types):
 
 @lru_cache(maxsize=None)
 def kernel_names(source):
-    """How a module mentions kernels: `(definitions, aliases)`.
+    """How a module mentions kernels: `(definitions, functions, aliases)`.
 
     A plain import, a call, `Some(kernel)` and a private declaration without a
     body only refer to a kernel that is defined elsewhere. Every other mention
     counts as a definition: a function, any other item, a renaming import, and an
-    argument of a macro, which may write a function of that name. The aliases are
+    argument of a macro, which may write a function of that name. The functions
+    are the definitions of these two kinds, other than by renaming. The aliases are
     the mentions, definitions included, by which another module could reach the
     kernel through this one.
     """
-    definitions, aliases = Counter(), set()
+    definitions, functions, aliases = Counter(), set(), set()
     items, macros = spans(source)
     for match in KERNEL.finditer(source):
         name, start, end = match[0], match.start(), match.end()
         before, after = source[max(0, start - 80):start].rstrip(), source[end:end + 80].lstrip()
         item = enclosing(items, start)
-        if enclosing(macros, start):
+        written = False
+        if macro := enclosing(macros, start):
             defined = alias = True
+            written = not re.search(r'\bas$', before) and not source.startswith('macro_rules!', macro[0])
         elif item:
             defined = bool(re.search(r'\bas$', before)) or item[2]['root'] not in ('crate', 'self', 'super')
             alias = defined or bool(item[2]['public']) or bool(re.match(r'as\b', after))
         elif function := FUNCTION.search(source, max(0, start - 80), start):
-            defined = bool(function['public']) or FUNCTION_END.match(source, end)[1] == '{'
-            alias = defined
+            written = FUNCTION_END.match(source, end)[1] == '{'
+            defined = alias = written or bool(function['public'])
         else:
             defined = not (after[:1] == '(' or re.search(r'\bSome\($', before) and after[:1] == ')')
             alias = after[:1] != '('
         definitions[name] += defined
+        if written:
+            functions.add(name)
         if alias:
             aliases.add(name)
-    return definitions, aliases
+    return definitions, functions, aliases
 
 
 def kernel_problems(sources, kernels):
@@ -306,15 +311,17 @@ def kernel_problems(sources, kernels):
 
     An import of such a name then means that function, whatever path it takes.
     """
-    definitions = Counter()
+    definitions, functions = Counter(), set()
     for source in sources.values():
-        definitions.update(kernel_names(source)[0])
-    return sorted(kernel for kernel in kernels if definitions[kernel] != 1)
+        defined, written, _ = kernel_names(source)
+        definitions.update(defined)
+        functions |= written
+    return sorted(kernel for kernel in kernels if definitions[kernel] != 1 or kernel not in functions)
 
 
 def scalar_aliases(source):
     """Functions whose scalar version a module gives another name, exports again, or stores."""
-    return {name[:-2] for name in kernel_names(source)[1] if name.endswith('_c')}
+    return {name[:-2] for name in kernel_names(source)[2] if name.endswith('_c')}
 
 
 @lru_cache(maxsize=None)

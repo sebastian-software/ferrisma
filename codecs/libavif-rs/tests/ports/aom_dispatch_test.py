@@ -177,12 +177,22 @@ class AomDispatchTest(unittest.TestCase):
                 ):
                     self.assertEqual(dispatch.kernel_problems({**crate, 'other.rs': dispatch.code(other + '\n')}, kernels), [name], other)
         self.assertEqual(dispatch.kernel_problems({'scalar.rs': crate['scalar.rs']}, kernels), ['foo_neon'])
+        # Another item is no replacement when the function itself is gone.
+        for other in ('pub use self::bar_neon as foo_neon;', 'use crate::neon::{a, bar_neon as foo_neon};', 'pub const foo_neon: F = bar_neon;',
+                      'kernels![bar_neon as foo_neon];', 'pub use other::foo_neon;', 'extern "C-unwind" {\n    pub fn foo_neon();\n}',
+                      'macro_rules! alias { () => { pub use self::bar_neon as foo_neon; } }'):
+            sources = {'scalar.rs': crate['scalar.rs'], 'neon.rs': dispatch.code(other + '\n')}
+            self.assertEqual(dispatch.kernel_problems(sources, kernels), ['foo_neon'], other)
 
     def test_kernels_and_scalar_versions_cannot_pass_through_other_modules(self):
         simd, problem = 'crates/aom/src/simd/mod.rs', r"not exactly one function of the crate: \[.*'aom_hadamard_8x8_neon'\]"
         for alias in ('pub use self::aom_dsp__arm__hadamard_neon::aom_hadamard_4x4_neon as r#aom_hadamard_8x8_neon;\n',
                       'alias![aom_hadamard_8x8_neon, self::aom_dsp__arm__hadamard_neon::aom_hadamard_4x4_neon];\n'):
             self.assertRegex(self.check_with({simd: lambda text: text + alias}), problem)
+        # Also when the alias replaces the function itself.
+        function = 'fn aom_hadamard_8x8_neon('
+        self.assertRegex(self.check_with({'crates/aom/src/simd/aom_dsp/arm/hadamard_neon.rs': lambda text: text.replace(
+            function, 'fn removed(') + 'pub use self::aom_hadamard_4x4_neon as aom_hadamard_8x8_neon;\n'}), problem)
         holder = 'pub const H: Option<unsafe fn()> = Some(crate::aom_dsp::avg::aom_hadamard_8x8_c);\n'
         modules = [f'crates/aom/src/{name}.rs' for name in
                    ('libaom/types', 'libaom/av1/encoder/types', 'libaom/av1/decoder/types', 'fast_paths', 'simd/mod')]
@@ -200,10 +210,12 @@ class AomDispatchTest(unittest.TestCase):
 
     def test_files_outside_the_scan_are_reported(self):
         modules = {Path('/crate/src/api.rs'), Path('/crate/src/libaom/av1/a.rs')}
-        for source in ('include!("api.rs");', '#[path = "libaom/av1"]\npub mod av1 {}', '#[path = "libaom/av1/a.rs"]\nmod a;'):
+        for source in ('include!("api.rs");', '#[path = "libaom/av1"]\npub mod av1 {}', '#[path = "libaom/av1/a.rs"]\nmod a;',
+                       'fn f() { let path = "sample.ivf"; }'):
             self.assertEqual(dispatch.unseen_files(source, Path('/crate/src'), modules), [], source)
         for source in ('include!("alias.txt");', 'include![concat!("a", "pi.rs")];', '#[path = "alias.txt"]\nmod a;',
-                       '#[path = "../alias.rs"]\nmod a;', '#[cfg_attr(unix, path = "alias.txt")]\nmod a;'):
+                       '#[path = "../alias.rs"]\nmod a;', '#[cfg_attr(unix, path = "alias.txt")]\nmod a;',
+                       '#[path = r#"alias.txt"#]\nmod a;', 'include!(r"alias.txt");'):
             self.assertEqual(len(dispatch.unseen_files(source, Path('/crate/src'), modules)), 1, source)
 
     def test_flag_definitions_are_read_completely(self):
