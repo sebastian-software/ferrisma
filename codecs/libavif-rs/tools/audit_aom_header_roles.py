@@ -301,6 +301,14 @@ def scan_production_macros(aom_root: Path) -> dict:
     return {name: sorted(locs) for name, locs in sorted(macros.items())}
 
 
+def exports_function(rust_source: str, name: str) -> bool:
+    """Whether handwritten Rust code, not a comment, exports the C function `name`."""
+    return re.search(
+        rf'(?m)^#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\n(?:#\[[^\n]*\n)*pub extern "C-unwind" fn {name}\(',
+        strip_c_comments(rust_source),
+    ) is not None
+
+
 def local_function_definitions(stripped_cpp: str) -> set:
     """Identify function names defined directly inside a C++ test file."""
     defined = set()
@@ -535,7 +543,7 @@ def audit_macro_subjects(root: Path, defined_rust_fns: set) -> dict:
     for name, meta in classified.items():
         if meta['category'] != 'rust_macro_subject':
             continue
-        if not re.search(rf'\bfn {meta["rust_target"]}\b', subject_source):
+        if not exports_function(subject_source, meta['rust_target']):
             raise SystemExit(f'Macro subject missing in Rust: {name} -> {meta["rust_target"]}')
         if sha256_file(aom_root / meta['header']) != originals[meta['header']]:
             raise SystemExit(f'Original macro header digest mismatch: {meta["header"]}')

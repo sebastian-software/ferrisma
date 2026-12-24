@@ -177,6 +177,15 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
                 audit_aom_header_roles.audit_macro_subjects(PORT_ROOT, defined)
         self.assertIn('OD_DIVU_SMALL', str(ctx.exception))
 
+    def test_macro_subject_must_be_exported_code(self):
+        name = 'port_aom_macro_OD_DIVU_SMALL'
+        source = (PORT_ROOT / 'crates/aom/src/test_macros.rs').read_text()
+        self.assertTrue(audit_aom_header_roles.exports_function(source, name))
+        commented = ''.join(f'// {line}\n' for line in source.splitlines())
+        for broken in (commented, f'/*\n{source}*/\n', source.replace(', no_mangle)', ', inline)'),
+                       source.replace(f'fn {name}(', 'fn other(')):
+            self.assertFalse(audit_aom_header_roles.exports_function(broken, name))
+
     def test_audit_detects_missing_rust_rtcd_target(self):
         defined = audit_aom_header_roles.collect_defined_rust_fns(PORT_ROOT / 'crates/aom/src/libaom')
         defined.remove('av1_apply_selfguided_restoration_c')

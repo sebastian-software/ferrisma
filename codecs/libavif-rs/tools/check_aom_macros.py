@@ -9,6 +9,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+import aom_manifest
 from build_aom import library_entries, test_names
 from check_abi import compiler_flags
 from check_aom_linkage import consumer_owners, definitions
@@ -16,7 +17,8 @@ from check_aom_linkage import consumer_owners, definitions
 ROOT = Path(__file__).resolve().parents[1]
 EXPORT = 'port_aom_macro_OD_DIVU_SMALL'
 SOURCE = 'test/divu_small_test.cc'
-HEADER = 'aom_dsp/odintrin.h'
+# The header of the macro and the original headers it includes.
+HEADERS = ['aom_dsp/odintrin.h', 'aom_dsp/aom_dsp_common.h', 'aom_ports/bitops.h', 'aom/aom_integer.h']
 SUBJECT = 'crates/aom/src/test_macros.rs'
 
 
@@ -34,14 +36,18 @@ def main():
     provenance = json.loads((ROOT / 'provenance/aom-source.json').read_text())['files']
     if json.loads((build / 'reference-profile.json').read_text())['profile'] != profile:
         raise SystemExit('The native reference was built with the other profile')
+    for name, expected in aom_manifest.view(platform, profile)['generated_reference_headers'].items():
+        if hashlib.sha256((build / name).read_bytes()).hexdigest() != expected:
+            raise SystemExit(f'The native reference configuration differs: {name}')
     entries = json.loads((build / 'compile_commands.json').read_text())
     entry = next(value for value in entries if Path(value['file']).name == 'divu_small_test.cc')
     source = Path(entry['file'])
     source_root = source.parents[1]
     if hashlib.sha256(source.read_bytes()).hexdigest() != provenance[SOURCE]:
         raise SystemExit('Modified original division test source')
-    if hashlib.sha256((source_root / HEADER).read_bytes()).hexdigest() != provenance[HEADER]:
-        raise SystemExit(f'Modified original macro header: {HEADER}')
+    for name in HEADERS:
+        if hashlib.sha256((source_root / name).read_bytes()).hexdigest() != provenance[name]:
+            raise SystemExit(f'Modified original macro header: {name}')
     command = ['cargo', 'rustc', '-p', 'ferrisma-libaom', '--lib', '--crate-type', 'staticlib',
                '--features', 'c-abi,port-macro-tests',
                '--locked', '--target-dir', work / 'target']

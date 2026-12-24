@@ -37,7 +37,9 @@ separate complete instrumented C AOM reference closure.
 ## Change source
 
 The Rust sources are maintained by hand. They started as a C2Rust translation;
-the translator and its helper tools are gone, and nothing regenerates a file.
+the translator and its helper tools are gone. The one exception are the x86-64
+AOM kernels that `tools/x86_c2r` prints from the C intrinsics: change the
+printer, not its output, because CI compares the two (ADR 0058).
 Prefer ordinary, safe Rust when you touch a unit, and keep its results
 identical to the C original (ADR 0059). `TRANSLATION.json` and `translations/`
 record where each unit came from.
@@ -331,7 +333,7 @@ python3 tools/build.py baseline --fetch-deps --jobs 2 \
   --build-dir build/root-c-linux-release-default
 python3 tools/build.py port --jobs 2 \
   --root-references build/root-references-x86_64-unknown-linux-gnu-release \
-  --build-dir build/root-rust-linux-release-default
+  --owned-production --build-dir build/root-rust-linux-release-default
 python3 tools/validate_root_profile.py --baseline build/root-c-linux-release-default \
   --port build/root-rust-linux-release-default \
   --profile release --variant default --tier full --jobs 2
