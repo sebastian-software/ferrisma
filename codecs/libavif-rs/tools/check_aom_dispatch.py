@@ -12,7 +12,8 @@ requires that
 2. each `setup_rtcd_internal` holds exactly the assignments of its header, in
    order and with the same CPU guard, and nothing else; the unit declares each
    kernel once and exports exactly the dispatched functions as empty pointers
-   with the type of the scalar definition;
+   with the type of the scalar definition; every `HAS_*` flag has the value of
+   the original header;
 3. no other unit uses the scalar `<function>_c` of a dispatched function,
    except where the original C unit uses that scalar function itself.
 
@@ -27,9 +28,10 @@ import json
 import re
 import subprocess
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
-from aom_platform_projection import project
+import aom_platform_projection
 from source_text import blank
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +40,7 @@ REFERENCE = ROOT / 'crates/aom/reference/one-source'
 TARGETS = {'macos': 'aarch64', 'linux': 'x86_64'}
 GENERATOR = 'upstream/aom/cmake/rtcd.pl'
 # The owner's instruction-set choice: every extension without ported kernels is disabled.
+FLAG_HEADERS = {'macos': 'upstream/aom/aom_ports/arm.h', 'linux': 'upstream/aom/aom_ports/x86.h'}
 DISPATCH = {
     'macos': dict(generator=GENERATOR, arch='arm64', overlay='crates/aom/rtcd/arm64.pl',
                   options=['--require-c', '--disable-arm_crc32', '--disable-neon_dotprod', '--disable-neon_i8mm',
@@ -66,12 +69,20 @@ DECLARATION = re.compile(r'(?m)^    fn (\w+)\(')
 POINTER = re.compile(r'(?m)^(?:pub )?static mut (\w+)\s*:')
 EMPTY_POINTER = re.compile(r'(?m)^pub static mut (\w+): Option<\s*(unsafe extern "C-unwind" fn\([^;={}]*)> = None;$')
 DEFINITION = re.compile(r'(?m)^pub unsafe extern "C-unwind" fn (\w+)_c\(([^{;]*?)\)\s*(->[^{;]*?)?\s*\{')
+C_FLAG = re.compile(r'(?m)^#define (HAS_\w+) (.+)$')
+RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): core::ffi::c_int = ([^;]+);')
 PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
 # Two spellings of one type on every supported target.
 C_TYPES = {'core::ffi::c_uint': 'uint32_t', 'core::ffi::c_int': 'int32_t'}
 
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
+
+
+@lru_cache(maxsize=None)
+def project(source, arch):
+    """The unit as one target compiles it; most units have no target-dependent item."""
+    return aom_platform_projection.project(source, arch) if 'target_arch' in source else source
 
 
 def normalized(code):
@@ -93,6 +104,15 @@ def scalar_types(source):
         parameters = PARAMETER_NAME.sub('', normalized(parameters))
         types[name] = function_type(f'unsafe extern "C-unwind" fn({parameters}) {result or "-> ()"}')
     return types
+
+
+def cpu_flags(definitions):
+    """{name: value} of `HAS_*` definitions such as `0x80` or `(1 << 2)`, with or without Rust casts."""
+    flags = {}
+    for name, value in definitions:
+        base, _, shift = re.sub(r'as core::ffi::c_int|[()\s]', '', value).partition('<<')
+        flags[name] = int(base, 0) << int(shift or '0', 0)
+    return flags
 
 
 def generated_header(name, platform):
@@ -203,19 +223,26 @@ def check():
     record = json.loads(MANIFEST.read_text())
     units = record['units']
     tree = 'crates/aom/src/libaom'
-    problems, counts, types = [], {}, {}
-    for unit in units:
-        types.update(scalar_types((ROOT / unit['rust']).read_text()))
+    problems, counts = [], {}
+    texts = {unit['rust']: (ROOT / unit['rust']).read_text() for unit in units}
     for platform, arch in TARGETS.items():
         reference = REFERENCE / platform
-        dispatched, assignments, digests = set(), 0, {}
+        dispatched, assignments, digests, types = set(), 0, {}, {}
+        for text in texts.values():
+            if DEFINITION.search(text):
+                types.update(scalar_types(blank(project(text, arch))))
+        flags = cpu_flags(C_FLAG.findall((ROOT / FLAG_HEADERS[platform]).read_text()))
         for name, (unit, _) in RTCD_UNITS.items():
             content = (reference / f'dispatch/config/{name}.h').read_bytes()
             if content != generated_header(name, platform):
                 problems.append(f'{platform} {name}.h: differs from the output of {GENERATOR}')
             digests[f'config/{name}.h'] = hashlib.sha256(content).hexdigest()
             header = content.decode()
-            source = project((ROOT / tree / unit).read_text(), arch)
+            source = project(texts[f'{tree}/{unit}'], arch)
+            actual = cpu_flags(RUST_FLAG.findall(blank(source)))
+            guards = {guard for guard, _, _ in header_setup(header)[1] if guard}
+            if not guards <= actual.keys() or any(flags.get(name) != value for name, value in actual.items()):
+                problems.append(f'{unit} ({arch}): the CPU flags differ from {FLAG_HEADERS[platform]}')
             problems += setup_problems(source, header, f'{unit} ({arch})', types)
             entries = header_setup(header)[1]
             dispatched |= {function for _, function, _ in entries}
@@ -230,7 +257,7 @@ def check():
             rust = unit['rust']
             if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
                 continue
-            text = (ROOT / rust).read_text()
+            text = texts[rust]
             if not dispatched & {match[1] for match in SCALAR_USE.finditer(text)}:
                 continue
             for function in bypassed(project(text, arch), (ROOT / unit['source']).read_text(), dispatched):

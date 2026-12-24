@@ -102,6 +102,13 @@ class AomDispatchTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'kernel of foo'):
                 dispatch.header_setup(changed)
 
+    def test_cpu_flags_are_read_from_both_languages(self):
+        original = dispatch.cpu_flags(dispatch.C_FLAG.findall('#define HAS_NEON (1 << 0)\n#define HAS_AVX2 0x80\n'))
+        rust = 'pub const HAS_NEON: core::ffi::c_int = (1 as core::ffi::c_int) << 0 as core::ffi::c_int;\n' \
+               'pub const HAS_AVX2: core::ffi::c_int = 0x80 as core::ffi::c_int;\n'
+        self.assertEqual(original, {'HAS_NEON': 1, 'HAS_AVX2': 0x80})
+        self.assertEqual(dispatch.cpu_flags(dispatch.RUST_FLAG.findall(rust)), original)
+
     def test_direct_scalar_use_needs_a_counterpart_in_the_original(self):
         declaration = 'extern "C-unwind" {\n    fn foo_c(n: i32) -> i32;\n}\n'
         dispatched = {'foo', 'foo8x16'}
@@ -121,6 +128,7 @@ class AomDispatchTest(unittest.TestCase):
             *((f'fn g() {{ q = {kind}#"a " b"#; foo_c(0); q = {kind}#"a " b"#; }}', original, ['foo'])
               for kind in ('r', 'br', 'cr')),
             ('fn g() { /* /* /* */ */ foo_c(0) */ }', original, []),
+            ('fn g() { foo_c(0) }', '/* foo: /*/ int g(void) { return foo_c(0); }', []),
             ('fn g() { foo_c(0) }', '/* /* */ int g(void) { return foo_c(0); }', []),
             ("fn g() { q = b'\"'; foo_c(0); q = b'\"'; }", original, ['foo']),
         ):

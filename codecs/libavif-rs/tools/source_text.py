@@ -15,9 +15,11 @@ DELIMITER = re.compile(r'/\*|\*/')
 
 def comment_end(source, start, nested):
     """The end of the block comment at `start`; Rust nests them, C does not."""
+    if not nested:
+        return source.index('*/', start + 2) + 2
     depth = 1
     for match in DELIMITER.finditer(source, start + 2):
-        depth += -1 if match[0] == '*/' else 1 if nested else 0
+        depth += -1 if match[0] == '*/' else 1
         if depth == 0:
             return match.end()
     raise ValueError('Unterminated block comment')
