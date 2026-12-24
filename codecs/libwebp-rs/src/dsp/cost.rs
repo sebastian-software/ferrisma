@@ -315,6 +315,8 @@ mod table_positions {
             .try_into()
             .expect("the costs of one coefficient type have a fixed size");
         debug_assert_eq!(*res.costs.remapped, COST_ARRAY_MAP);
+        // The flat table would accept a larger context and read another band.
+        assert!((0..NUM_CTX).contains(&ctx0));
         let first = res.first as usize;
         let last = (res.last as usize).max(first);
         positions[first] =

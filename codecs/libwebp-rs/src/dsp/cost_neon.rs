@@ -28,8 +28,8 @@
 //! # Deviations from upstream
 //!
 //! 1. **Loads and stores** follow the deviations 1 and 2 of
-//!    `src/dsp/neon.rs`; `levels`, `ctxs` and `abs_levels` are arrays that
-//!    the stores fill.
+//!    `src/dsp/neon.rs`; `positions` and `abs_levels` are arrays that the
+//!    stores fill.
 //! 2. **`VP8Residual`** is the borrow form of `src/enc/cost_enc.rs`:
 //!    `res->coeffs` is the slice of the 16 levels.
 //! 3. **Table positions instead of a row pointer.** `GetResidualCost_NEON`
