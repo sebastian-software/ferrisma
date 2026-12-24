@@ -2659,6 +2659,48 @@ fn rows_off_the_unorm16_grid_match_the_reference() {
     }
 }
 
+/// Every 8-bit code as the JPEG XL modular decoder scales it, in both layouts
+/// and at every ISA level. `code / 255`, which differs by one ULP for some
+/// codes, and rows that change grid midway leave the table and still match.
+#[test]
+fn scaled8_rows_match_the_reference_for_every_code() {
+    let scaled = |code: usize| f32::from(u8::try_from(code % 256).unwrap()) * (1.0 / 255.0);
+    let divided = |code: usize| f32::from(u8::try_from(code % 256).unwrap()) / 255.0;
+    let sixteen = |code: usize| f32::from(u16::try_from(code * 7919 % 65_536).unwrap()) / 65_535.0;
+    assert!((0..256).any(|code| scaled(code).to_bits() != divided(code).to_bits()));
+    let samples = 200 * 3;
+    let rows: [Vec<f32>; 4] = [
+        (0..samples).map(scaled).collect(),
+        (0..samples).map(divided).collect(),
+        // The second chunk leaves the 8-bit grid.
+        (0..samples)
+            .map(|i| if i < 192 { scaled(i) } else { sixteen(i) })
+            .collect(),
+        // One sample off by one ULP in the last, partial chunk.
+        (0..samples)
+            .map(|i| match i {
+                590 => f32::from_bits(scaled(i).to_bits() + 1),
+                _ => scaled(i),
+            })
+            .collect(),
+    ];
+    for kernels in Kernels::available() {
+        for rgb in &rows {
+            assert_linearize_srgb_bit_exact::<3>(rgb, &kernels);
+            for alpha in [1.0, 0.5] {
+                let mut rgba: Vec<f32> = rgb
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 1.0])
+                    .collect();
+                rgba[100 * 4 + 3] = alpha;
+                assert_linearize_srgb_bit_exact::<4>(&rgba, &kernels);
+            }
+        }
+    }
+}
+
 /// Opaque linear rows are widened unchanged, and a non-finite sample is refused
 /// wherever it is.
 #[test]
