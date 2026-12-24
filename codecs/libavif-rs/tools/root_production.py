@@ -8,11 +8,10 @@ import platform
 ROOT = Path(__file__).resolve().parents[1]
 LINUX = 'x86_64-unknown-linux-gnu'
 MACOS = 'aarch64-apple-darwin'
-# Code without an original C unit. `src/modules.rs` joins it with read.rs in
-# one module, because it calls the file-local `avifDecoderPrepareSample`.
-OWNED = ['src/read_sample_access.rs']
-# Modules without an original C unit that `src/lib.rs` declares.
-ROOT_MODULES = ['src/platform.rs', 'src/safe.rs']
+# The shared C-ABI types of avif.h and internal.h, which `tools/check_abi.py` probes.
+TYPES = 'src/types.rs'
+# Modules without an original C unit.
+OWNED = ['src/libyuv/mod.rs', 'src/platform.rs', 'src/read_sample_access.rs', 'src/safe.rs', TYPES]
 # The one libavif configuration that the package contains, as `tools/build.py` sets it for the original C build.
 CMAKE_OPTIONS = {'AVIF_CODEC_AOM': 'SYSTEM', 'AVIF_CODEC_AOM_DECODE': 'ON', 'AVIF_CODEC_AOM_ENCODE': 'ON',
                  'AVIF_CODEC_DAV1D': 'SYSTEM', 'AVIF_CODEC_LIBGAV1': 'OFF', 'AVIF_CODEC_RAV1E': 'OFF',
@@ -74,7 +73,7 @@ def translation_units():
 def match_owned_sources(compiled, target):
     """Verify that the owned production package compiled exactly the translated units and the owned modules."""
     compiled = dict(compiled)
-    for required in ['src/lib.rs', 'src/modules.rs', *OWNED, *ROOT_MODULES]:
+    for required in ['src/lib.rs', *OWNED]:
         if compiled.pop(required, None) is None:
             raise SystemExit(f'The production package did not compile its required source: {required}')
     for name in compiled:
@@ -89,8 +88,8 @@ def match_owned_sources(compiled, target):
             'The owned production package compiled mismatched units: '
             f'missing={missing}, extra={extra}'
         )
-    return dict(units=len(compiled), selector='src/modules.rs',
-                exact_profile_paths=True, owned_sources=[*OWNED, *ROOT_MODULES], target=target)
+    return dict(units=len(compiled), selector='src/lib.rs',
+                exact_profile_paths=True, owned_sources=OWNED, target=target)
 
 
 def record_owned_build(target_dir, rust_profile, command, target):

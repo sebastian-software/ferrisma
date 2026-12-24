@@ -1,11 +1,11 @@
-//! Mechanical libavif translation with an idiomatic safe Rust wrapper in
-//! [`safe`]. The C-ABI modules follow the original C headers and caller
+//! Rust port of libavif with an idiomatic safe wrapper in [`safe`]. The C-ABI
+//! modules share the types in [`types`]; they follow the original C headers and caller
 //! obligations: pointers, allocation ownership, and callbacks retain the
 //! source contract, and their exported functions are `unsafe`. Use [`safe`]
 //! for RAII ownership, lifetime-checked I/O, and typed errors.
 //!
-//! All supported targets compile the same owned Rust tree (`modules.rs`;
-//! issue #627). The translated libavif C units use Release (`-DNDEBUG`) C
+//! All supported targets compile the same owned Rust tree
+//! (issue #627). The translated libavif C units use Release (`-DNDEBUG`) C
 //! preprocessing across both Debug and Release builds (no C `assert()` calls
 //! inside the libavif container units); Rust `debug_assertions` remain active
 //! in [`safe`] and in the companion codec crates (`ferrisma-dav1d`,
@@ -73,11 +73,38 @@ compile_error!(
 mod platform;
 
 // Retain source-corresponding workspace dependency symbols in all artifacts.
-extern crate sharpyuv as _;
-extern crate dav1d as _;
 extern crate aom as _;
+extern crate dav1d as _;
+extern crate sharpyuv as _;
 
-include!("modules.rs");
+pub mod alpha;
+pub mod avif;
+pub mod colr;
+pub mod colrconvert;
+pub mod diag;
+pub mod exif;
+pub mod gainmap;
+pub mod io;
+pub mod mem;
+pub mod obu;
+pub mod properties;
+pub mod rawdata;
+pub mod read;
+pub mod read_sample_access;
+pub mod reformat;
+pub mod reformat_libsharpyuv;
+pub mod reformat_libyuv;
+pub mod sampletransform;
+pub mod scale;
+pub mod stream;
+pub mod types;
+pub mod utils;
+pub mod write;
+
+pub mod codec_aom;
+pub mod codec_dav1d;
+
+pub mod libyuv;
 
 #[warn(
     unreachable_code,

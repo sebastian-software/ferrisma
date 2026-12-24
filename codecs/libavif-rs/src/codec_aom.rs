@@ -1,56 +1,38 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Mechanically translated from upstream/libavif/src/codec_aom.c.
+// Ported from upstream/libavif/src/codec_aom.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+#[cfg(feature = "codec-aom-decode")]
+use crate::avif::avifImageFreePlanes;
+#[cfg(feature = "codec-aom-encode")]
+use crate::avif::{
+    avifGetPixelFormatInfo, avifImagePlaneHeight, avifImagePlaneWidth, avifResultToString,
+};
+use crate::diag::avifDiagnosticsPrintf;
+use crate::mem::{avifCalloc, avifFree};
+use crate::types::*;
+use crate::utils::avifFractionSimplify;
+#[cfg(feature = "codec-aom-encode")]
+use crate::write::avifCodecEncodeOutputAddSample;
+#[cfg(feature = "codec-aom-encode")]
+use libc::memcpy;
+use libc::{memset, strcmp, strncmp, strtol};
+
 extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
-    fn avifFree(p: *mut core::ffi::c_void);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifResultToString")]
-    fn avifResultToString(result: avifResult) -> *const core::ffi::c_char;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifGetPixelFormatInfo")]
-    fn avifGetPixelFormatInfo(format: avifPixelFormat, info: *mut avifPixelFormatInfo);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageFreePlanes")]
-    fn avifImageFreePlanes(image: *mut avifImage, planes: avifPlanesFlags);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneWidth")]
-    fn avifImagePlaneWidth(
-        image: *const avifImage,
-        channel: core::ffi::c_int,
-    ) -> uint32_t;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImagePlaneHeight")]
-    fn avifImagePlaneHeight(
-        image: *const avifImage,
-        channel: core::ffi::c_int,
-    ) -> uint32_t;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalloc")]
-    fn avifCalloc(count: size_t, size: size_t) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFractionSimplify")]
-    fn avifFractionSimplify(f: *mut avifFraction);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecEncodeOutputAddSample")]
-    fn avifCodecEncodeOutputAddSample(
-        encodeOutput: *mut avifCodecEncodeOutput,
-        data: *const uint8_t,
-        len: size_t,
-        sync: avifBool,
-    ) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
-    fn avifDiagnosticsPrintf(
-        diag: *mut avifDiagnostics,
-        format: *const core::ffi::c_char,
-        ...
-    );
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_alloc")]
     fn aom_img_alloc(
         img: *mut aom_image_t,
         fmt: aom_img_fmt_t,
-        d_w: core::ffi::c_uint,
-        d_h: core::ffi::c_uint,
-        align: core::ffi::c_uint,
+        d_w: u32,
+        d_h: u32,
+        align: u32,
     ) -> *mut aom_image_t;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_img_free")]
     fn aom_img_free(img: *mut aom_image_t);
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_version")]
-    fn aom_codec_version() -> core::ffi::c_int;
+    fn aom_codec_version() -> i32;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_version_str")]
     fn aom_codec_version_str() -> *const core::ffi::c_char;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_err_to_string")]
@@ -62,11 +44,7 @@ extern "C" {
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_destroy")]
     fn aom_codec_destroy(ctx: *mut aom_codec_ctx_t) -> aom_codec_err_t;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_control")]
-    fn aom_codec_control(
-        ctx: *mut aom_codec_ctx_t,
-        ctrl_id: core::ffi::c_int,
-        ...
-    ) -> aom_codec_err_t;
+    fn aom_codec_control(ctx: *mut aom_codec_ctx_t, ctrl_id: i32, ...) -> aom_codec_err_t;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_set_option")]
     fn aom_codec_set_option(
         ctx: *mut aom_codec_ctx_t,
@@ -79,15 +57,21 @@ extern "C" {
         iface: *const aom_codec_iface_t,
         cfg: *const aom_codec_enc_cfg_t,
         flags: aom_codec_flags_t,
-        ver: core::ffi::c_int,
+        ver: i32,
     ) -> aom_codec_err_t;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_enc_config_default")]
+    #[cfg_attr(
+        not(feature = "c-abi"),
+        link_name = "ferrisma_aom_codec_enc_config_default"
+    )]
     fn aom_codec_enc_config_default(
         iface: *const aom_codec_iface_t,
         cfg: *mut aom_codec_enc_cfg_t,
-        usage: core::ffi::c_uint,
+        usage: u32,
     ) -> aom_codec_err_t;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_enc_config_set")]
+    #[cfg_attr(
+        not(feature = "c-abi"),
+        link_name = "ferrisma_aom_codec_enc_config_set"
+    )]
     fn aom_codec_enc_config_set(
         ctx: *mut aom_codec_ctx_t,
         cfg: *const aom_codec_enc_cfg_t,
@@ -113,13 +97,13 @@ extern "C" {
         iface: *const aom_codec_iface_t,
         cfg: *const aom_codec_dec_cfg_t,
         flags: aom_codec_flags_t,
-        ver: core::ffi::c_int,
+        ver: i32,
     ) -> aom_codec_err_t;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_decode")]
     fn aom_codec_decode(
         ctx: *mut aom_codec_ctx_t,
-        data: *const uint8_t,
-        data_sz: size_t,
+        data: *const u8,
+        data_sz: usize,
         user_priv: *mut core::ffi::c_void,
     ) -> aom_codec_err_t;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_get_frame")]
@@ -129,455 +113,22 @@ extern "C" {
     ) -> *mut aom_image_t;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_codec_av1_dx")]
     fn aom_codec_av1_dx() -> *const aom_codec_iface_t;
-    fn strtol(
-        __str: *const core::ffi::c_char,
-        __endptr: *mut *mut core::ffi::c_char,
-        __base: core::ffi::c_int,
-    ) -> core::ffi::c_long;
-    fn memcpy(
-        __dst: *mut core::ffi::c_void,
-        __src: *const core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: core::ffi::c_int,
-        __len: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn strcmp(
-        __s1: *const core::ffi::c_char,
-        __s2: *const core::ffi::c_char,
-    ) -> core::ffi::c_int;
-    fn strncmp(
-        __s1: *const core::ffi::c_char,
-        __s2: *const core::ffi::c_char,
-        __n: size_t,
-    ) -> core::ffi::c_int;
 }
 #[repr(C)]
-pub struct avifEncoderData([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
+pub struct aom_codec_priv(
+    [u8; 0],
+    core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
+);
 #[repr(C)]
-pub struct aom_codec_priv([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
+pub struct aom_codec_iface(
+    [u8; 0],
+    core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
+);
 #[repr(C)]
-pub struct aom_codec_iface([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
-#[repr(C)]
-pub struct aom_metadata_array([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
-pub type size_t = usize;
-pub type int32_t = i32;
-pub type int64_t = i64;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type uint64_t = u64;
-pub type avifBool = core::ffi::c_int;
-pub type avifPlanesFlag = core::ffi::c_uint;
-pub const AVIF_PLANES_ALL: avifPlanesFlag = 255;
-pub const AVIF_PLANES_A: avifPlanesFlag = 2;
-pub const AVIF_PLANES_YUV: avifPlanesFlag = 1;
-pub type avifPlanesFlags = uint32_t;
-pub type avifResult = core::ffi::c_uint;
-pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
-pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
-pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
-pub const AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE: avifResult = 32;
-pub const AVIF_RESULT_DECODE_GAIN_MAP_FAILED: avifResult = 31;
-pub const AVIF_RESULT_ENCODE_GAIN_MAP_FAILED: avifResult = 30;
-pub const AVIF_RESULT_INTERNAL_ERROR: avifResult = 29;
-pub const AVIF_RESULT_INCOMPATIBLE_IMAGE: avifResult = 28;
-pub const AVIF_RESULT_CANNOT_CHANGE_SETTING: avifResult = 27;
-pub const AVIF_RESULT_OUT_OF_MEMORY: avifResult = 26;
-pub const AVIF_RESULT_NOT_IMPLEMENTED: avifResult = 25;
-pub const AVIF_RESULT_INVALID_ARGUMENT: avifResult = 24;
-pub const AVIF_RESULT_WAITING_ON_IO: avifResult = 23;
-pub const AVIF_RESULT_IO_ERROR: avifResult = 22;
-pub const AVIF_RESULT_IO_NOT_SET: avifResult = 21;
-pub const AVIF_RESULT_TRUNCATED_DATA: avifResult = 20;
-pub const AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION: avifResult = 19;
-pub const AVIF_RESULT_INVALID_IMAGE_GRID: avifResult = 18;
-pub const AVIF_RESULT_INVALID_EXIF_PAYLOAD: avifResult = 17;
-pub const AVIF_RESULT_NO_IMAGES_REMAINING: avifResult = 16;
-pub const AVIF_RESULT_NO_CODEC_AVAILABLE: avifResult = 15;
-pub const AVIF_RESULT_ISPE_SIZE_MISMATCH: avifResult = 14;
-pub const AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH: avifResult = 13;
-pub const AVIF_RESULT_DECODE_ALPHA_FAILED: avifResult = 12;
-pub const AVIF_RESULT_DECODE_COLOR_FAILED: avifResult = 11;
-pub const AVIF_RESULT_MISSING_IMAGE_ITEM: avifResult = 10;
-pub const AVIF_RESULT_BMFF_PARSE_FAILED: avifResult = 9;
-pub const AVIF_RESULT_ENCODE_ALPHA_FAILED: avifResult = 8;
-pub const AVIF_RESULT_ENCODE_COLOR_FAILED: avifResult = 7;
-pub const AVIF_RESULT_UNSUPPORTED_DEPTH: avifResult = 6;
-pub const AVIF_RESULT_REFORMAT_FAILED: avifResult = 5;
-pub const AVIF_RESULT_NO_YUV_FORMAT_SELECTED: avifResult = 4;
-pub const AVIF_RESULT_NO_CONTENT: avifResult = 3;
-pub const AVIF_RESULT_INVALID_FTYP: avifResult = 2;
-pub const AVIF_RESULT_UNKNOWN_ERROR: avifResult = 1;
-pub const AVIF_RESULT_OK: avifResult = 0;
-pub type avifHeaderFormatFlags = core::ffi::c_int;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifROData {
-    pub data: *const uint8_t,
-    pub size: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRWData {
-    pub data: *mut uint8_t,
-    pub size: size_t,
-}
-pub type avifPixelFormat = core::ffi::c_uint;
-pub const AVIF_PIXEL_FORMAT_COUNT: avifPixelFormat = 5;
-pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
-pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
-pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
-pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
-pub const AVIF_PIXEL_FORMAT_NONE: avifPixelFormat = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifPixelFormatInfo {
-    pub monochrome: avifBool,
-    pub chromaShiftX: core::ffi::c_int,
-    pub chromaShiftY: core::ffi::c_int,
-}
-pub type avifChromaSamplePosition = core::ffi::c_uint;
-pub const AVIF_CHROMA_SAMPLE_POSITION_RESERVED: avifChromaSamplePosition = 3;
-pub const AVIF_CHROMA_SAMPLE_POSITION_COLOCATED: avifChromaSamplePosition = 2;
-pub const AVIF_CHROMA_SAMPLE_POSITION_VERTICAL: avifChromaSamplePosition = 1;
-pub const AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN: avifChromaSamplePosition = 0;
-pub type avifRange = core::ffi::c_uint;
-pub const AVIF_RANGE_FULL: avifRange = 1;
-pub const AVIF_RANGE_LIMITED: avifRange = 0;
-pub type C2RustUnnamed = core::ffi::c_uint;
-pub const AVIF_COLOR_PRIMARIES_EBU3213: C2RustUnnamed = 22;
-pub const AVIF_COLOR_PRIMARIES_DCI_P3: C2RustUnnamed = 12;
-pub const AVIF_COLOR_PRIMARIES_SMPTE432: C2RustUnnamed = 12;
-pub const AVIF_COLOR_PRIMARIES_SMPTE431: C2RustUnnamed = 11;
-pub const AVIF_COLOR_PRIMARIES_XYZ: C2RustUnnamed = 10;
-pub const AVIF_COLOR_PRIMARIES_BT2100: C2RustUnnamed = 9;
-pub const AVIF_COLOR_PRIMARIES_BT2020: C2RustUnnamed = 9;
-pub const AVIF_COLOR_PRIMARIES_GENERIC_FILM: C2RustUnnamed = 8;
-pub const AVIF_COLOR_PRIMARIES_SMPTE240: C2RustUnnamed = 7;
-pub const AVIF_COLOR_PRIMARIES_BT601: C2RustUnnamed = 6;
-pub const AVIF_COLOR_PRIMARIES_BT470BG: C2RustUnnamed = 5;
-pub const AVIF_COLOR_PRIMARIES_BT470M: C2RustUnnamed = 4;
-pub const AVIF_COLOR_PRIMARIES_UNSPECIFIED: C2RustUnnamed = 2;
-pub const AVIF_COLOR_PRIMARIES_IEC61966_2_4: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_SRGB: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_BT709: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_UNKNOWN: C2RustUnnamed = 0;
-pub type avifColorPrimaries = uint16_t;
-pub type C2RustUnnamed_0 = core::ffi::c_uint;
-pub const AVIF_TRANSFER_CHARACTERISTICS_HLG: C2RustUnnamed_0 = 18;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE428: C2RustUnnamed_0 = 17;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084: C2RustUnnamed_0 = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_PQ: C2RustUnnamed_0 = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT: C2RustUnnamed_0 = 15;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT: C2RustUnnamed_0 = 14;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SRGB: C2RustUnnamed_0 = 13;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT1361: C2RustUnnamed_0 = 12;
-pub const AVIF_TRANSFER_CHARACTERISTICS_IEC61966: C2RustUnnamed_0 = 11;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10: C2RustUnnamed_0 = 10;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100: C2RustUnnamed_0 = 9;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LINEAR: C2RustUnnamed_0 = 8;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE240: C2RustUnnamed_0 = 7;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT601: C2RustUnnamed_0 = 6;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470BG: C2RustUnnamed_0 = 5;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470M: C2RustUnnamed_0 = 4;
-pub const AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED: C2RustUnnamed_0 = 2;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT709: C2RustUnnamed_0 = 1;
-pub const AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN: C2RustUnnamed_0 = 0;
-pub type avifTransferCharacteristics = uint16_t;
-pub type C2RustUnnamed_1 = core::ffi::c_uint;
-pub const AVIF_MATRIX_COEFFICIENTS_LAST: C2RustUnnamed_1 = 18;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RO: C2RustUnnamed_1 = 17;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RE: C2RustUnnamed_1 = 16;
-pub const AVIF_MATRIX_COEFFICIENTS_ICTCP: C2RustUnnamed_1 = 14;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL: C2RustUnnamed_1 = 13;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL: C2RustUnnamed_1 = 12;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE2085: C2RustUnnamed_1 = 11;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_CL: C2RustUnnamed_1 = 10;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_NCL: C2RustUnnamed_1 = 9;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO: C2RustUnnamed_1 = 8;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE240: C2RustUnnamed_1 = 7;
-pub const AVIF_MATRIX_COEFFICIENTS_BT601: C2RustUnnamed_1 = 6;
-pub const AVIF_MATRIX_COEFFICIENTS_BT470BG: C2RustUnnamed_1 = 5;
-pub const AVIF_MATRIX_COEFFICIENTS_FCC: C2RustUnnamed_1 = 4;
-pub const AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED: C2RustUnnamed_1 = 2;
-pub const AVIF_MATRIX_COEFFICIENTS_BT709: C2RustUnnamed_1 = 1;
-pub const AVIF_MATRIX_COEFFICIENTS_IDENTITY: C2RustUnnamed_1 = 0;
-pub type avifMatrixCoefficients = uint16_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifDiagnostics {
-    pub error: [core::ffi::c_char; 256],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifFraction {
-    pub n: int32_t,
-    pub d: int32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifSignedFraction {
-    pub n: int32_t,
-    pub d: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifUnsignedFraction {
-    pub n: uint32_t,
-    pub d: uint32_t,
-}
-pub type avifTransformFlags = uint32_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifPixelAspectRatioBox {
-    pub hSpacing: uint32_t,
-    pub vSpacing: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCleanApertureBox {
-    pub widthN: uint32_t,
-    pub widthD: uint32_t,
-    pub heightN: uint32_t,
-    pub heightD: uint32_t,
-    pub horizOffN: uint32_t,
-    pub horizOffD: uint32_t,
-    pub vertOffN: uint32_t,
-    pub vertOffD: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageRotation {
-    pub angle: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageMirror {
-    pub axis: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifContentLightLevelInformationBox {
-    pub maxCLL: uint16_t,
-    pub maxPALL: uint16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
-    pub yuvFormat: avifPixelFormat,
-    pub yuvRange: avifRange,
-    pub yuvChromaSamplePosition: avifChromaSamplePosition,
-    pub yuvPlanes: [*mut uint8_t; 3],
-    pub yuvRowBytes: [uint32_t; 3],
-    pub imageOwnsYUVPlanes: avifBool,
-    pub alphaPlane: *mut uint8_t,
-    pub alphaRowBytes: uint32_t,
-    pub imageOwnsAlphaPlane: avifBool,
-    pub alphaPremultiplied: avifBool,
-    pub icc: avifRWData,
-    pub colorPrimaries: avifColorPrimaries,
-    pub transferCharacteristics: avifTransferCharacteristics,
-    pub matrixCoefficients: avifMatrixCoefficients,
-    pub clli: avifContentLightLevelInformationBox,
-    pub transformFlags: avifTransformFlags,
-    pub pasp: avifPixelAspectRatioBox,
-    pub clap: avifCleanApertureBox,
-    pub irot: avifImageRotation,
-    pub imir: avifImageMirror,
-    pub exif: avifRWData,
-    pub xmp: avifRWData,
-    pub properties: *mut avifImageItemProperty,
-    pub numProperties: size_t,
-    pub gainMap: *mut avifGainMap,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifGainMap {
-    pub image: *mut avifImage,
-    pub gainMapMin: [avifSignedFraction; 3],
-    pub gainMapMax: [avifSignedFraction; 3],
-    pub gainMapGamma: [avifUnsignedFraction; 3],
-    pub baseOffset: [avifSignedFraction; 3],
-    pub alternateOffset: [avifSignedFraction; 3],
-    pub baseHdrHeadroom: avifUnsignedFraction,
-    pub alternateHdrHeadroom: avifUnsignedFraction,
-    pub useBaseColorSpace: avifBool,
-    pub altICC: avifRWData,
-    pub altColorPrimaries: avifColorPrimaries,
-    pub altTransferCharacteristics: avifTransferCharacteristics,
-    pub altMatrixCoefficients: avifMatrixCoefficients,
-    pub altYUVRange: avifRange,
-    pub altDepth: uint32_t,
-    pub altPlaneCount: uint32_t,
-    pub altCLLI: avifContentLightLevelInformationBox,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageItemProperty {
-    pub boxtype: [uint8_t; 4],
-    pub usertype: [uint8_t; 16],
-    pub boxPayload: avifRWData,
-}
-pub type avifSampleTransformRecipe = core::ffi::c_uint;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B: avifSampleTransformRecipe = 3;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B: avifSampleTransformRecipe = 2;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B: avifSampleTransformRecipe = 1;
-pub const AVIF_SAMPLE_TRANSFORM_NONE: avifSampleTransformRecipe = 0;
-pub type avifCodecChoice = core::ffi::c_uint;
-pub const AVIF_CODEC_CHOICE_AVM: avifCodecChoice = 6;
-pub const AVIF_CODEC_CHOICE_SVT: avifCodecChoice = 5;
-pub const AVIF_CODEC_CHOICE_RAV1E: avifCodecChoice = 4;
-pub const AVIF_CODEC_CHOICE_LIBGAV1: avifCodecChoice = 3;
-pub const AVIF_CODEC_CHOICE_DAV1D: avifCodecChoice = 2;
-pub const AVIF_CODEC_CHOICE_AOM: avifCodecChoice = 1;
-pub const AVIF_CODEC_CHOICE_AUTO: avifCodecChoice = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifIOStats {
-    pub colorOBUSize: size_t,
-    pub alphaOBUSize: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecSpecificOptions {
-    pub entries: *mut avifCodecSpecificOption,
-    pub elementSize: uint32_t,
-    pub count: uint32_t,
-    pub capacity: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecSpecificOption {
-    pub key: *mut core::ffi::c_char,
-    pub value: *mut core::ffi::c_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifScalingMode {
-    pub horizontal: avifFraction,
-    pub vertical: avifFraction,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncoder {
-    pub codecChoice: avifCodecChoice,
-    pub maxThreads: core::ffi::c_int,
-    pub speed: core::ffi::c_int,
-    pub keyframeInterval: core::ffi::c_int,
-    pub timescale: uint64_t,
-    pub repetitionCount: core::ffi::c_int,
-    pub extraLayerCount: uint32_t,
-    pub quality: core::ffi::c_int,
-    pub qualityAlpha: core::ffi::c_int,
-    pub minQuantizer: core::ffi::c_int,
-    pub maxQuantizer: core::ffi::c_int,
-    pub minQuantizerAlpha: core::ffi::c_int,
-    pub maxQuantizerAlpha: core::ffi::c_int,
-    pub tileRowsLog2: core::ffi::c_int,
-    pub tileColsLog2: core::ffi::c_int,
-    pub autoTiling: avifBool,
-    pub scalingMode: avifScalingMode,
-    pub ioStats: avifIOStats,
-    pub diag: avifDiagnostics,
-    pub data: *mut avifEncoderData,
-    pub csOptions: *mut avifCodecSpecificOptions,
-    pub headerFormat: avifHeaderFormatFlags,
-    pub qualityGainMap: core::ffi::c_int,
-    pub creationTime: uint64_t,
-    pub modificationTime: uint64_t,
-    pub sampleTransformRecipe: avifSampleTransformRecipe,
-    pub width: uint32_t,
-    pub height: uint32_t,
-}
-pub type avifAddImageFlag = core::ffi::c_uint;
-pub const AVIF_ADD_IMAGE_FLAG_SINGLE: avifAddImageFlag = 2;
-pub const AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME: avifAddImageFlag = 1;
-pub const AVIF_ADD_IMAGE_FLAG_NONE: avifAddImageFlag = 0;
-pub type avifAddImageFlags = uint32_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifDecodeSample {
-    pub data: avifROData,
-    pub ownsData: avifBool,
-    pub partialData: avifBool,
-    pub itemID: uint32_t,
-    pub offset: uint64_t,
-    pub size: size_t,
-    pub spatialID: uint8_t,
-    pub sync: avifBool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncodeSample {
-    pub data: avifRWData,
-    pub sync: avifBool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncodeSampleArray {
-    pub sample: *mut avifEncodeSample,
-    pub elementSize: uint32_t,
-    pub count: uint32_t,
-    pub capacity: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecEncodeOutput {
-    pub samples: avifEncodeSampleArray,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodec {
-    pub csOptions: *const avifCodecSpecificOptions,
-    pub internal: *mut avifCodecInternal,
-    pub diag: *mut avifDiagnostics,
-    pub maxThreads: core::ffi::c_int,
-    pub imageSizeLimit: uint32_t,
-    pub imageDimensionLimit: uint32_t,
-    pub operatingPoint: uint8_t,
-    pub allLayers: avifBool,
-    pub getNextImage: avifCodecGetNextImageFunc,
-    pub encodeImage: avifCodecEncodeImageFunc,
-    pub encodeFinish: avifCodecEncodeFinishFunc,
-    pub destroyInternal: avifCodecDestroyInternalFunc,
-}
-pub type avifCodecDestroyInternalFunc = Option<
-    unsafe extern "C" fn(*mut avifCodec) -> (),
->;
-pub type avifCodecEncodeFinishFunc = Option<
-    unsafe extern "C" fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool,
->;
-pub type avifCodecEncodeImageFunc = Option<
-    unsafe extern "C" fn(
-        *mut avifCodec,
-        *mut avifEncoder,
-        *const avifImage,
-        avifBool,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        avifEncoderChanges,
-        avifBool,
-        avifAddImageFlags,
-        *mut avifCodecEncodeOutput,
-    ) -> avifResult,
->;
-pub type avifEncoderChanges = core::ffi::c_int;
-pub type avifCodecGetNextImageFunc = Option<
-    unsafe extern "C" fn(
-        *mut avifCodec,
-        *const avifDecodeSample,
-        avifBool,
-        *mut avifBool,
-        *mut avifImage,
-    ) -> avifBool,
->;
+pub struct aom_metadata_array(
+    [u8; 0],
+    core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>,
+);
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifCodecInternal {
@@ -590,12 +141,12 @@ pub struct avifCodecInternal {
     pub cfg: aom_codec_enc_cfg,
     pub formatInfo: avifPixelFormatInfo,
     pub aomFormat: aom_img_fmt_t,
-    pub currentLayer: uint32_t,
-    pub qualityFirstLayer: core::ffi::c_int,
+    pub currentLayer: u32,
+    pub qualityFirstLayer: i32,
     pub previousFrameUsedTuneIq: avifBool,
 }
 pub type aom_img_fmt_t = aom_img_fmt;
-pub type aom_img_fmt = core::ffi::c_uint;
+pub type aom_img_fmt = u32;
 pub const AOM_IMG_FMT_I44416: aom_img_fmt = 2310;
 pub const AOM_IMG_FMT_I42216: aom_img_fmt = 2309;
 pub const AOM_IMG_FMT_YV1216: aom_img_fmt = 2817;
@@ -611,102 +162,101 @@ pub const AOM_IMG_FMT_NONE: aom_img_fmt = 0;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct aom_codec_enc_cfg {
-    pub g_usage: core::ffi::c_uint,
-    pub g_threads: core::ffi::c_uint,
-    pub g_profile: core::ffi::c_uint,
-    pub g_w: core::ffi::c_uint,
-    pub g_h: core::ffi::c_uint,
-    pub g_limit: core::ffi::c_uint,
-    pub g_forced_max_frame_width: core::ffi::c_uint,
-    pub g_forced_max_frame_height: core::ffi::c_uint,
+    pub g_usage: u32,
+    pub g_threads: u32,
+    pub g_profile: u32,
+    pub g_w: u32,
+    pub g_h: u32,
+    pub g_limit: u32,
+    pub g_forced_max_frame_width: u32,
+    pub g_forced_max_frame_height: u32,
     pub g_bit_depth: aom_bit_depth_t,
-    pub g_input_bit_depth: core::ffi::c_uint,
+    pub g_input_bit_depth: u32,
     pub g_timebase: aom_rational,
     pub g_error_resilient: aom_codec_er_flags_t,
     pub g_pass: aom_enc_pass,
-    pub g_lag_in_frames: core::ffi::c_uint,
-    pub rc_dropframe_thresh: core::ffi::c_uint,
-    pub rc_resize_mode: core::ffi::c_uint,
-    pub rc_resize_denominator: core::ffi::c_uint,
-    pub rc_resize_kf_denominator: core::ffi::c_uint,
+    pub g_lag_in_frames: u32,
+    pub rc_dropframe_thresh: u32,
+    pub rc_resize_mode: u32,
+    pub rc_resize_denominator: u32,
+    pub rc_resize_kf_denominator: u32,
     pub rc_superres_mode: aom_superres_mode,
-    pub rc_superres_denominator: core::ffi::c_uint,
-    pub rc_superres_kf_denominator: core::ffi::c_uint,
-    pub rc_superres_qthresh: core::ffi::c_uint,
-    pub rc_superres_kf_qthresh: core::ffi::c_uint,
+    pub rc_superres_denominator: u32,
+    pub rc_superres_kf_denominator: u32,
+    pub rc_superres_qthresh: u32,
+    pub rc_superres_kf_qthresh: u32,
     pub rc_end_usage: aom_rc_mode,
     pub rc_twopass_stats_in: aom_fixed_buf_t,
     pub rc_firstpass_mb_stats_in: aom_fixed_buf_t,
-    pub rc_target_bitrate: core::ffi::c_uint,
-    pub rc_min_quantizer: core::ffi::c_uint,
-    pub rc_max_quantizer: core::ffi::c_uint,
-    pub rc_undershoot_pct: core::ffi::c_uint,
-    pub rc_overshoot_pct: core::ffi::c_uint,
-    pub rc_buf_sz: core::ffi::c_uint,
-    pub rc_buf_initial_sz: core::ffi::c_uint,
-    pub rc_buf_optimal_sz: core::ffi::c_uint,
-    pub rc_2pass_vbr_bias_pct: core::ffi::c_uint,
-    pub rc_2pass_vbr_minsection_pct: core::ffi::c_uint,
-    pub rc_2pass_vbr_maxsection_pct: core::ffi::c_uint,
-    pub fwd_kf_enabled: core::ffi::c_int,
+    pub rc_target_bitrate: u32,
+    pub rc_min_quantizer: u32,
+    pub rc_max_quantizer: u32,
+    pub rc_undershoot_pct: u32,
+    pub rc_overshoot_pct: u32,
+    pub rc_buf_sz: u32,
+    pub rc_buf_initial_sz: u32,
+    pub rc_buf_optimal_sz: u32,
+    pub rc_2pass_vbr_bias_pct: u32,
+    pub rc_2pass_vbr_minsection_pct: u32,
+    pub rc_2pass_vbr_maxsection_pct: u32,
+    pub fwd_kf_enabled: i32,
     pub kf_mode: aom_kf_mode,
-    pub kf_min_dist: core::ffi::c_uint,
-    pub kf_max_dist: core::ffi::c_uint,
-    pub sframe_dist: core::ffi::c_uint,
-    pub sframe_mode: core::ffi::c_uint,
-    pub large_scale_tile: core::ffi::c_uint,
-    pub monochrome: core::ffi::c_uint,
-    pub full_still_picture_hdr: core::ffi::c_uint,
-    pub save_as_annexb: core::ffi::c_uint,
-    pub tile_width_count: core::ffi::c_int,
-    pub tile_height_count: core::ffi::c_int,
-    pub tile_widths: [core::ffi::c_int; 64],
-    pub tile_heights: [core::ffi::c_int; 64],
-    pub use_fixed_qp_offsets: core::ffi::c_uint,
-    pub fixed_qp_offsets: [core::ffi::c_int; 5],
-    pub encoder_cfg: cfg_options_t,
+    pub kf_min_dist: u32,
+    pub kf_max_dist: u32,
+    pub sframe_dist: u32,
+    pub sframe_mode: u32,
+    pub large_scale_tile: u32,
+    pub monochrome: u32,
+    pub full_still_picture_hdr: u32,
+    pub save_as_annexb: u32,
+    pub tile_width_count: i32,
+    pub tile_height_count: i32,
+    pub tile_widths: [i32; 64],
+    pub tile_heights: [i32; 64],
+    pub use_fixed_qp_offsets: u32,
+    pub fixed_qp_offsets: [i32; 5],
+    pub encoder_cfg: cfg_options,
 }
-pub type cfg_options_t = cfg_options;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct cfg_options {
-    pub init_by_cfg_file: core::ffi::c_uint,
-    pub super_block_size: core::ffi::c_uint,
-    pub max_partition_size: core::ffi::c_uint,
-    pub min_partition_size: core::ffi::c_uint,
-    pub disable_ab_partition_type: core::ffi::c_uint,
-    pub disable_rect_partition_type: core::ffi::c_uint,
-    pub disable_1to4_partition_type: core::ffi::c_uint,
-    pub disable_flip_idtx: core::ffi::c_uint,
-    pub disable_cdef: core::ffi::c_uint,
-    pub disable_lr: core::ffi::c_uint,
-    pub disable_obmc: core::ffi::c_uint,
-    pub disable_warp_motion: core::ffi::c_uint,
-    pub disable_global_motion: core::ffi::c_uint,
-    pub disable_dist_wtd_comp: core::ffi::c_uint,
-    pub disable_diff_wtd_comp: core::ffi::c_uint,
-    pub disable_inter_intra_comp: core::ffi::c_uint,
-    pub disable_masked_comp: core::ffi::c_uint,
-    pub disable_one_sided_comp: core::ffi::c_uint,
-    pub disable_palette: core::ffi::c_uint,
-    pub disable_intrabc: core::ffi::c_uint,
-    pub disable_cfl: core::ffi::c_uint,
-    pub disable_smooth_intra: core::ffi::c_uint,
-    pub disable_filter_intra: core::ffi::c_uint,
-    pub disable_dual_filter: core::ffi::c_uint,
-    pub disable_intra_angle_delta: core::ffi::c_uint,
-    pub disable_intra_edge_filter: core::ffi::c_uint,
-    pub disable_tx_64x64: core::ffi::c_uint,
-    pub disable_smooth_inter_intra: core::ffi::c_uint,
-    pub disable_inter_inter_wedge: core::ffi::c_uint,
-    pub disable_inter_intra_wedge: core::ffi::c_uint,
-    pub disable_paeth_intra: core::ffi::c_uint,
-    pub disable_trellis_quant: core::ffi::c_uint,
-    pub disable_ref_frame_mv: core::ffi::c_uint,
-    pub reduced_reference_set: core::ffi::c_uint,
-    pub reduced_tx_type_set: core::ffi::c_uint,
+    pub init_by_cfg_file: u32,
+    pub super_block_size: u32,
+    pub max_partition_size: u32,
+    pub min_partition_size: u32,
+    pub disable_ab_partition_type: u32,
+    pub disable_rect_partition_type: u32,
+    pub disable_1to4_partition_type: u32,
+    pub disable_flip_idtx: u32,
+    pub disable_cdef: u32,
+    pub disable_lr: u32,
+    pub disable_obmc: u32,
+    pub disable_warp_motion: u32,
+    pub disable_global_motion: u32,
+    pub disable_dist_wtd_comp: u32,
+    pub disable_diff_wtd_comp: u32,
+    pub disable_inter_intra_comp: u32,
+    pub disable_masked_comp: u32,
+    pub disable_one_sided_comp: u32,
+    pub disable_palette: u32,
+    pub disable_intrabc: u32,
+    pub disable_cfl: u32,
+    pub disable_smooth_intra: u32,
+    pub disable_filter_intra: u32,
+    pub disable_dual_filter: u32,
+    pub disable_intra_angle_delta: u32,
+    pub disable_intra_edge_filter: u32,
+    pub disable_tx_64x64: u32,
+    pub disable_smooth_inter_intra: u32,
+    pub disable_inter_inter_wedge: u32,
+    pub disable_inter_intra_wedge: u32,
+    pub disable_paeth_intra: u32,
+    pub disable_trellis_quant: u32,
+    pub disable_ref_frame_mv: u32,
+    pub reduced_reference_set: u32,
+    pub reduced_tx_type_set: u32,
 }
-pub type aom_kf_mode = core::ffi::c_uint;
+pub type aom_kf_mode = u32;
 pub const AOM_KF_DISABLED: aom_kf_mode = 0;
 pub const AOM_KF_AUTO: aom_kf_mode = 1;
 pub const AOM_KF_FIXED: aom_kf_mode = 0;
@@ -715,34 +265,34 @@ pub type aom_fixed_buf_t = aom_fixed_buf;
 #[repr(C)]
 pub struct aom_fixed_buf {
     pub buf: *mut core::ffi::c_void,
-    pub sz: size_t,
+    pub sz: usize,
 }
-pub type aom_rc_mode = core::ffi::c_uint;
+pub type aom_rc_mode = u32;
 pub const AOM_Q: aom_rc_mode = 3;
 pub const AOM_CQ: aom_rc_mode = 2;
 pub const AOM_CBR: aom_rc_mode = 1;
 pub const AOM_VBR: aom_rc_mode = 0;
-pub type aom_superres_mode = core::ffi::c_uint;
+pub type aom_superres_mode = u32;
 pub const AOM_SUPERRES_AUTO: aom_superres_mode = 4;
 pub const AOM_SUPERRES_QTHRESH: aom_superres_mode = 3;
 pub const AOM_SUPERRES_RANDOM: aom_superres_mode = 2;
 pub const AOM_SUPERRES_FIXED: aom_superres_mode = 1;
 pub const AOM_SUPERRES_NONE: aom_superres_mode = 0;
-pub type aom_enc_pass = core::ffi::c_uint;
+pub type aom_enc_pass = u32;
 pub const AOM_RC_LAST_PASS: aom_enc_pass = 2;
 pub const AOM_RC_THIRD_PASS: aom_enc_pass = 3;
 pub const AOM_RC_SECOND_PASS: aom_enc_pass = 2;
 pub const AOM_RC_FIRST_PASS: aom_enc_pass = 1;
 pub const AOM_RC_ONE_PASS: aom_enc_pass = 0;
-pub type aom_codec_er_flags_t = uint32_t;
+pub type aom_codec_er_flags_t = u32;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct aom_rational {
-    pub num: core::ffi::c_int,
-    pub den: core::ffi::c_int,
+    pub num: i32,
+    pub den: i32,
 }
 pub type aom_bit_depth_t = aom_bit_depth;
-pub type aom_bit_depth = core::ffi::c_uint;
+pub type aom_bit_depth = u32;
 pub const AOM_BITS_12: aom_bit_depth = 12;
 pub const AOM_BITS_10: aom_bit_depth = 10;
 pub const AOM_BITS_8: aom_bit_depth = 8;
@@ -755,13 +305,13 @@ pub struct aom_codec_ctx {
     pub err: aom_codec_err_t,
     pub err_detail: *const core::ffi::c_char,
     pub init_flags: aom_codec_flags_t,
-    pub config: C2RustUnnamed_2,
+    pub config: aomCodecConfig,
     pub priv_0: *mut aom_codec_priv_t,
 }
 pub type aom_codec_priv_t = aom_codec_priv;
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub union C2RustUnnamed_2 {
+pub union aomCodecConfig {
     pub dec: *const aom_codec_dec_cfg,
     pub enc: *const aom_codec_enc_cfg,
     pub raw: *const core::ffi::c_void,
@@ -769,13 +319,13 @@ pub union C2RustUnnamed_2 {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct aom_codec_dec_cfg {
-    pub threads: core::ffi::c_uint,
-    pub w: core::ffi::c_uint,
-    pub h: core::ffi::c_uint,
-    pub allow_lowbitdepth: core::ffi::c_uint,
+    pub threads: u32,
+    pub w: u32,
+    pub h: u32,
+    pub allow_lowbitdepth: u32,
 }
 pub type aom_codec_flags_t = core::ffi::c_long;
-pub type aom_codec_err_t = core::ffi::c_uint;
+pub type aom_codec_err_t = u32;
 pub const AOM_CODEC_LIST_END: aom_codec_err_t = 9;
 pub const AOM_CODEC_INVALID_PARAM: aom_codec_err_t = 8;
 pub const AOM_CODEC_CORRUPT_FRAME: aom_codec_err_t = 7;
@@ -795,44 +345,44 @@ pub struct aom_image {
     pub cp: aom_color_primaries_t,
     pub tc: aom_transfer_characteristics_t,
     pub mc: aom_matrix_coefficients_t,
-    pub monochrome: core::ffi::c_int,
+    pub monochrome: i32,
     pub csp: aom_chroma_sample_position_t,
     pub range: aom_color_range_t,
-    pub w: core::ffi::c_uint,
-    pub h: core::ffi::c_uint,
-    pub bit_depth: core::ffi::c_uint,
-    pub d_w: core::ffi::c_uint,
-    pub d_h: core::ffi::c_uint,
-    pub r_w: core::ffi::c_uint,
-    pub r_h: core::ffi::c_uint,
-    pub x_chroma_shift: core::ffi::c_uint,
-    pub y_chroma_shift: core::ffi::c_uint,
-    pub planes: [*mut core::ffi::c_uchar; 3],
-    pub stride: [core::ffi::c_int; 3],
-    pub sz: size_t,
-    pub bps: core::ffi::c_int,
-    pub temporal_id: core::ffi::c_int,
-    pub spatial_id: core::ffi::c_int,
+    pub w: u32,
+    pub h: u32,
+    pub bit_depth: u32,
+    pub d_w: u32,
+    pub d_h: u32,
+    pub r_w: u32,
+    pub r_h: u32,
+    pub x_chroma_shift: u32,
+    pub y_chroma_shift: u32,
+    pub planes: [*mut u8; 3],
+    pub stride: [i32; 3],
+    pub sz: usize,
+    pub bps: i32,
+    pub temporal_id: i32,
+    pub spatial_id: i32,
     pub user_priv: *mut core::ffi::c_void,
-    pub img_data: *mut core::ffi::c_uchar,
-    pub img_data_owner: core::ffi::c_int,
-    pub self_allocd: core::ffi::c_int,
+    pub img_data: *mut u8,
+    pub img_data_owner: i32,
+    pub self_allocd: i32,
     pub metadata: *mut aom_metadata_array_t,
     pub fb_priv: *mut core::ffi::c_void,
 }
 pub type aom_metadata_array_t = aom_metadata_array;
 pub type aom_color_range_t = aom_color_range;
-pub type aom_color_range = core::ffi::c_uint;
+pub type aom_color_range = u32;
 pub const AOM_CR_FULL_RANGE: aom_color_range = 1;
 pub const AOM_CR_STUDIO_RANGE: aom_color_range = 0;
 pub type aom_chroma_sample_position_t = aom_chroma_sample_position;
-pub type aom_chroma_sample_position = core::ffi::c_uint;
+pub type aom_chroma_sample_position = u32;
 pub const AOM_CSP_RESERVED: aom_chroma_sample_position = 3;
 pub const AOM_CSP_COLOCATED: aom_chroma_sample_position = 2;
 pub const AOM_CSP_VERTICAL: aom_chroma_sample_position = 1;
 pub const AOM_CSP_UNKNOWN: aom_chroma_sample_position = 0;
 pub type aom_matrix_coefficients_t = aom_matrix_coefficients;
-pub type aom_matrix_coefficients = core::ffi::c_uint;
+pub type aom_matrix_coefficients = u32;
 pub const AOM_CICP_MC_YCGCO_RO: aom_matrix_coefficients = 17;
 pub const AOM_CICP_MC_YCGCO_RE: aom_matrix_coefficients = 16;
 pub const AOM_CICP_MC_IPT_C2: aom_matrix_coefficients = 15;
@@ -853,7 +403,7 @@ pub const AOM_CICP_MC_UNSPECIFIED: aom_matrix_coefficients = 2;
 pub const AOM_CICP_MC_BT_709: aom_matrix_coefficients = 1;
 pub const AOM_CICP_MC_IDENTITY: aom_matrix_coefficients = 0;
 pub type aom_transfer_characteristics_t = aom_transfer_characteristics;
-pub type aom_transfer_characteristics = core::ffi::c_uint;
+pub type aom_transfer_characteristics = u32;
 pub const AOM_CICP_TC_RESERVED_19: aom_transfer_characteristics = 19;
 pub const AOM_CICP_TC_HLG: aom_transfer_characteristics = 18;
 pub const AOM_CICP_TC_SMPTE_428: aom_transfer_characteristics = 17;
@@ -875,7 +425,7 @@ pub const AOM_CICP_TC_UNSPECIFIED: aom_transfer_characteristics = 2;
 pub const AOM_CICP_TC_BT_709: aom_transfer_characteristics = 1;
 pub const AOM_CICP_TC_RESERVED_0: aom_transfer_characteristics = 0;
 pub type aom_color_primaries_t = aom_color_primaries;
-pub type aom_color_primaries = core::ffi::c_uint;
+pub type aom_color_primaries = u32;
 pub const AOM_CICP_CP_RESERVED_23: aom_color_primaries = 23;
 pub const AOM_CICP_CP_EBU_3213: aom_color_primaries = 22;
 pub const AOM_CICP_CP_RESERVED_13: aom_color_primaries = 13;
@@ -893,34 +443,23 @@ pub const AOM_CICP_CP_UNSPECIFIED: aom_color_primaries = 2;
 pub const AOM_CICP_CP_BT_709: aom_color_primaries = 1;
 pub const AOM_CICP_CP_RESERVED_0: aom_color_primaries = 0;
 pub type aom_codec_iter_t = *const core::ffi::c_void;
-pub type avifEncoderChange = core::ffi::c_uint;
-pub const AVIF_ENCODER_CHANGE_CODEC_SPECIFIC: avifEncoderChange = 1073741824;
-pub const AVIF_ENCODER_CHANGE_SCALING_MODE: avifEncoderChange = 256;
-pub const AVIF_ENCODER_CHANGE_QUALITY_ALPHA: avifEncoderChange = 128;
-pub const AVIF_ENCODER_CHANGE_QUALITY: avifEncoderChange = 64;
-pub const AVIF_ENCODER_CHANGE_TILE_COLS_LOG2: avifEncoderChange = 32;
-pub const AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2: avifEncoderChange = 16;
-pub const AVIF_ENCODER_CHANGE_MAX_QUANTIZER_ALPHA: avifEncoderChange = 8;
-pub const AVIF_ENCODER_CHANGE_MIN_QUANTIZER_ALPHA: avifEncoderChange = 4;
-pub const AVIF_ENCODER_CHANGE_MAX_QUANTIZER: avifEncoderChange = 2;
-pub const AVIF_ENCODER_CHANGE_MIN_QUANTIZER: avifEncoderChange = 1;
-pub type aom_codec_frame_flags_t = uint32_t;
+pub type aom_codec_frame_flags_t = u32;
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct C2RustUnnamed_3 {
+pub struct aomCodecFramePacket {
     pub buf: *mut core::ffi::c_void,
-    pub sz: size_t,
+    pub sz: usize,
     pub pts: aom_codec_pts_t,
     pub duration: core::ffi::c_ulong,
     pub flags: aom_codec_frame_flags_t,
-    pub partition_id: core::ffi::c_int,
-    pub vis_frame_size: size_t,
+    pub partition_id: i32,
+    pub vis_frame_size: usize,
 }
-pub type aom_codec_pts_t = int64_t;
+pub type aom_codec_pts_t = i64;
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub union C2RustUnnamed_4 {
-    pub frame: C2RustUnnamed_3,
+pub union aomCodecPacketData {
+    pub frame: aomCodecFramePacket,
     pub twopass_stats: aom_fixed_buf_t,
     pub firstpass_mb_stats: aom_fixed_buf_t,
     pub psnr: aom_psnr_pkt,
@@ -929,21 +468,21 @@ pub union C2RustUnnamed_4 {
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct aom_psnr_pkt {
-    pub samples: [core::ffi::c_uint; 4],
-    pub sse: [uint64_t; 4],
-    pub psnr: [core::ffi::c_double; 4],
-    pub samples_hbd: [core::ffi::c_uint; 4],
-    pub sse_hbd: [uint64_t; 4],
-    pub psnr_hbd: [core::ffi::c_double; 4],
+    pub samples: [u32; 4],
+    pub sse: [u64; 4],
+    pub psnr: [f64; 4],
+    pub samples_hbd: [u32; 4],
+    pub sse_hbd: [u64; 4],
+    pub psnr_hbd: [f64; 4],
 }
 pub type aom_codec_cx_pkt_t = aom_codec_cx_pkt;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct aom_codec_cx_pkt {
     pub kind: aom_codec_cx_pkt_kind,
-    pub data: C2RustUnnamed_4,
+    pub data: aomCodecPacketData,
 }
-pub type aom_codec_cx_pkt_kind = core::ffi::c_uint;
+pub type aom_codec_cx_pkt_kind = u32;
 pub const AOM_CODEC_CUSTOM_PKT: aom_codec_cx_pkt_kind = 256;
 pub const AOM_CODEC_PSNR_PKT: aom_codec_cx_pkt_kind = 3;
 pub const AOM_CODEC_FPMB_STATS_PKT: aom_codec_cx_pkt_kind = 2;
@@ -959,7 +498,7 @@ pub struct aom_scaling_mode {
     pub v_scaling_mode: AOM_SCALING_MODE,
 }
 pub type AOM_SCALING_MODE = aom_scaling_mode_1d;
-pub type aom_scaling_mode_1d = core::ffi::c_uint;
+pub type aom_scaling_mode_1d = u32;
 pub const AOME_ONETHREE: aom_scaling_mode_1d = 8;
 pub const AOME_TWOTHREE: aom_scaling_mode_1d = 7;
 pub const AOME_ONETWO: aom_scaling_mode_1d = 6;
@@ -982,7 +521,7 @@ pub const AOME_SET_CQ_LEVEL: aome_enc_control_id = 25;
 pub const AV1E_SET_TILE_COLUMNS: aome_enc_control_id = 33;
 pub const AV1E_SET_TILE_ROWS: aome_enc_control_id = 34;
 pub type aom_codec_enc_cfg_t = aom_codec_enc_cfg;
-pub type aom_tune_metric = core::ffi::c_uint;
+pub type aom_tune_metric = u32;
 pub const AOM_TUNE_SSIMULACRA2: aom_tune_metric = 11;
 pub const AOM_TUNE_IQ: aom_tune_metric = 10;
 pub const AOM_TUNE_VMAF_SALIENCY_MAP: aom_tune_metric = 9;
@@ -1006,13 +545,13 @@ pub const AOME_SET_NUMBER_SPATIAL_LAYERS: aome_enc_control_id = 27;
 #[repr(C)]
 pub struct aomOptionEnumList {
     pub name: *const core::ffi::c_char,
-    pub val: core::ffi::c_int,
+    pub val: i32,
 }
 pub const AV1D_SET_OPERATING_POINT: aom_dec_control_id = 279;
 pub const AV1D_SET_OUTPUT_ALL_LAYERS: aom_dec_control_id = 280;
 pub const AOMD_SET_FRAME_SIZE_LIMIT: aom_dec_control_id = 296;
 pub type aom_codec_dec_cfg_t = aom_codec_dec_cfg;
-pub type aome_enc_control_id = core::ffi::c_uint;
+pub type aome_enc_control_id = u32;
 pub const AV1E_SET_MODE_REF_DELTA_ENABLED: aome_enc_control_id = 176;
 pub const AOME_SET_VALIDATE_HBD_INPUT: aome_enc_control_id = 175;
 pub const AV1E_GET_GOP_INFO: aome_enc_control_id = 174;
@@ -1160,7 +699,7 @@ pub const AOME_SET_ENABLEAUTOALTREF: aome_enc_control_id = 14;
 pub const AOME_SET_ACTIVEMAP: aome_enc_control_id = 9;
 pub const AOME_SET_ROI_MAP: aome_enc_control_id = 8;
 pub const AOME_USE_REFERENCE: aome_enc_control_id = 7;
-pub type aom_dec_control_id = core::ffi::c_uint;
+pub type aom_dec_control_id = u32;
 pub const AV1D_GET_MI_INFO: aom_dec_control_id = 295;
 pub const AOMD_GET_ORDER_HINT: aom_dec_control_id = 294;
 pub const AOMD_GET_BASE_Q_IDX: aom_dec_control_id = 293;
@@ -1199,50 +738,41 @@ pub const AV1D_GET_FRAME_SIZE: aom_dec_control_id = 259;
 pub const AOMD_GET_LAST_REF_USED: aom_dec_control_id = 258;
 pub const AOMD_GET_FRAME_CORRUPTED: aom_dec_control_id = 257;
 pub const AOMD_GET_LAST_REF_UPDATES: aom_dec_control_id = 256;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
-pub const AVIF_QUALITY_LOSSLESS: core::ffi::c_int = 100 as core::ffi::c_int;
-pub const AVIF_QUANTIZER_LOSSLESS: core::ffi::c_int = 0 as core::ffi::c_int;
-pub const AVIF_SPEED_DEFAULT: core::ffi::c_int = -(1 as core::ffi::c_int);
-pub const AVIF_SPATIAL_ID_UNSET: core::ffi::c_int = 0xff as core::ffi::c_int;
-pub const AOM_IMAGE_ABI_VERSION: core::ffi::c_int = 9 as core::ffi::c_int;
-pub const AOM_IMG_FMT_HIGHBITDEPTH: core::ffi::c_int = 0x800 as core::ffi::c_int;
-pub const AOM_CODEC_ABI_VERSION: core::ffi::c_int = 7 as core::ffi::c_int
-    + AOM_IMAGE_ABI_VERSION;
-pub const AOM_FRAME_IS_KEY: core::ffi::c_uint = 0x1 as core::ffi::c_uint;
-pub const AOM_ENCODER_ABI_VERSION: core::ffi::c_int = 10 as core::ffi::c_int
-    + AOM_CODEC_ABI_VERSION + 3 as core::ffi::c_int;
-pub const AOM_CODEC_USE_HIGHBITDEPTH: core::ffi::c_int = 0x40000 as core::ffi::c_int;
-pub const AOM_EFLAG_FORCE_KF: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 0 as core::ffi::c_int;
-pub const AOM_USAGE_GOOD_QUALITY: core::ffi::c_uint = 0 as core::ffi::c_uint;
-pub const AOM_USAGE_REALTIME: core::ffi::c_uint = 1;
-pub const AOM_USAGE_ALL_INTRA: core::ffi::c_uint = 2 as core::ffi::c_uint;
-pub const AOM_EFLAG_NO_REF_GF: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 19 as core::ffi::c_int;
-pub const AOM_EFLAG_NO_REF_ARF: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 20 as core::ffi::c_int;
-pub const AOM_EFLAG_NO_REF_BWD: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 21 as core::ffi::c_int;
-pub const AOM_EFLAG_NO_REF_ARF2: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 22 as core::ffi::c_int;
-pub const AOM_EFLAG_NO_UPD_GF: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 24 as core::ffi::c_int;
-pub const AOM_EFLAG_NO_UPD_ARF: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 25 as core::ffi::c_int;
-pub const AOM_DECODER_ABI_VERSION: core::ffi::c_int = 6 as core::ffi::c_int
-    + AOM_CODEC_ABI_VERSION;
-pub const TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD: core::ffi::c_int = 10
-    as core::ffi::c_int;
+pub const AOM_IMAGE_ABI_VERSION: i32 = 9 as i32;
+pub const AOM_IMG_FMT_HIGHBITDEPTH: i32 = 0x800 as i32;
+pub const AOM_CODEC_ABI_VERSION: i32 = 7 as i32 + AOM_IMAGE_ABI_VERSION;
+pub const AOM_FRAME_IS_KEY: u32 = 0x1 as u32;
+pub const AOM_ENCODER_ABI_VERSION: i32 = 10 as i32 + AOM_CODEC_ABI_VERSION + 3 as i32;
+pub const AOM_CODEC_USE_HIGHBITDEPTH: i32 = 0x40000 as i32;
+pub const AOM_EFLAG_FORCE_KF: i32 = (1 as i32) << 0 as i32;
+pub const AOM_USAGE_GOOD_QUALITY: u32 = 0 as u32;
+pub const AOM_USAGE_REALTIME: u32 = 1;
+pub const AOM_USAGE_ALL_INTRA: u32 = 2 as u32;
+pub const AOM_EFLAG_NO_REF_GF: i32 = (1 as i32) << 19 as i32;
+pub const AOM_EFLAG_NO_REF_ARF: i32 = (1 as i32) << 20 as i32;
+pub const AOM_EFLAG_NO_REF_BWD: i32 = (1 as i32) << 21 as i32;
+pub const AOM_EFLAG_NO_REF_ARF2: i32 = (1 as i32) << 22 as i32;
+pub const AOM_EFLAG_NO_UPD_GF: i32 = (1 as i32) << 24 as i32;
+pub const AOM_EFLAG_NO_UPD_ARF: i32 = (1 as i32) << 25 as i32;
+pub const AOM_DECODER_ABI_VERSION: i32 = 6 as i32 + AOM_CODEC_ABI_VERSION;
+pub const TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD: i32 = 10 as i32;
+/// Return this codec's private state, which `avifCodec` holds behind an opaque pointer.
+///
+/// # Safety
+///
+/// `codec` must come from [`avifCodecCreateAOM`].
+#[inline(always)]
+unsafe fn codecInternal(codec: *mut avifCodec) -> *mut avifCodecInternal {
+    (*codec).internal.cast()
+}
 unsafe extern "C" fn aomCodecDestroyInternal(mut codec: *mut avifCodec) {
     #[cfg(feature = "codec-aom-decode")]
-    if (*(*codec).internal).decoderInitialized != 0 {
-        aom_codec_destroy(&mut (*(*codec).internal).decoder);
+    if (*codecInternal(codec)).decoderInitialized != 0 {
+        aom_codec_destroy(&mut (*codecInternal(codec)).decoder);
     }
     #[cfg(feature = "codec-aom-encode")]
-    if (*(*codec).internal).encoderInitialized != 0 {
-        aom_codec_destroy(&mut (*(*codec).internal).encoder);
+    if (*codecInternal(codec)).encoderInitialized != 0 {
+        aom_codec_destroy(&mut (*codecInternal(codec)).encoder);
     }
     avifFree((*codec).internal as *mut core::ffi::c_void);
 }
@@ -1273,9 +803,8 @@ unsafe extern "C" fn aomCodecGetNextImage(
     mut isLimitedRangeAlpha: *mut avifBool,
     mut image: *mut avifImage,
 ) -> avifBool {
-    let decoderInterface: *const aom_codec_iface_t = aom_codec_av1_dx()
-        as *const aom_codec_iface_t;
-    if (*(*codec).internal).decoderInitialized == 0 {
+    let decoderInterface: *const aom_codec_iface_t = aom_codec_av1_dx() as *const aom_codec_iface_t;
+    if (*codecInternal(codec)).decoderInitialized == 0 {
         let mut cfg: aom_codec_dec_cfg_t = aom_codec_dec_cfg {
             threads: 0,
             w: 0,
@@ -1284,102 +813,107 @@ unsafe extern "C" fn aomCodecGetNextImage(
         };
         memset(
             &mut cfg as *mut aom_codec_dec_cfg_t as *mut core::ffi::c_void,
-            0 as core::ffi::c_int,
-            ::core::mem::size_of::<aom_codec_dec_cfg_t>() as size_t,
+            0 as i32,
+            ::core::mem::size_of::<aom_codec_dec_cfg_t>() as usize,
         );
-        cfg.threads = (*codec).maxThreads as core::ffi::c_uint;
-        cfg.allow_lowbitdepth = 1 as core::ffi::c_uint;
+        cfg.threads = (*codec).maxThreads as u32;
+        cfg.allow_lowbitdepth = 1 as u32;
         if aom_codec_dec_init_ver(
-            &mut (*(*codec).internal).decoder,
+            &mut (*codecInternal(codec)).decoder,
             decoderInterface,
             &mut cfg,
             0 as aom_codec_flags_t,
             AOM_DECODER_ABI_VERSION,
-        ) as u64 != 0
+        ) as u64
+            != 0
         {
             aomDiagPrintf(
                 (*codec).diag,
                 b"aom_codec_dec_init()\0" as *const u8 as *const core::ffi::c_char,
-                &mut (*(*codec).internal).decoder,
+                &mut (*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
         }
-        (*(*codec).internal).decoderInitialized = AVIF_TRUE as avifBool;
-        if (*codec).imageSizeLimit != 0 as uint32_t
+        (*codecInternal(codec)).decoderInitialized = AVIF_TRUE;
+        if (*codec).imageSizeLimit != 0 as u32
             && aom_codec_control(
-                &mut (*(*codec).internal).decoder as *mut aom_codec_ctx_t,
-                AOMD_SET_FRAME_SIZE_LIMIT as core::ffi::c_int,
+                &mut (*codecInternal(codec)).decoder as *mut aom_codec_ctx_t,
+                AOMD_SET_FRAME_SIZE_LIMIT as i32,
                 (*codec).imageSizeLimit,
-            ) as core::ffi::c_uint != 0
+            ) as u32
+                != 0
         {
             aomDiagPrintf(
                 (*codec).diag,
                 b"aom_codec_control(AOMD_SET_FRAME_SIZE_LIMIT)\0" as *const u8
                     as *const core::ffi::c_char,
-                &mut (*(*codec).internal).decoder,
+                &mut (*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
         }
         if aom_codec_control(
-            &mut (*(*codec).internal).decoder as *mut aom_codec_ctx_t,
-            AV1D_SET_OUTPUT_ALL_LAYERS as core::ffi::c_int,
+            &mut (*codecInternal(codec)).decoder as *mut aom_codec_ctx_t,
+            AV1D_SET_OUTPUT_ALL_LAYERS as i32,
             (*codec).allLayers,
-        ) as u64 != 0
+        ) as u64
+            != 0
         {
             aomDiagPrintf(
                 (*codec).diag,
                 b"aom_codec_control(AV1D_SET_OUTPUT_ALL_LAYERS)\0" as *const u8
                     as *const core::ffi::c_char,
-                &mut (*(*codec).internal).decoder,
+                &mut (*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
         }
         if aom_codec_control(
-            &mut (*(*codec).internal).decoder as *mut aom_codec_ctx_t,
-            AV1D_SET_OPERATING_POINT as core::ffi::c_int,
-            (*codec).operatingPoint as core::ffi::c_int,
-        ) as u64 != 0
+            &mut (*codecInternal(codec)).decoder as *mut aom_codec_ctx_t,
+            AV1D_SET_OPERATING_POINT as i32,
+            (*codec).operatingPoint as i32,
+        ) as u64
+            != 0
         {
             aomDiagPrintf(
                 (*codec).diag,
                 b"aom_codec_control(AV1D_SET_OPERATING_POINT)\0" as *const u8
                     as *const core::ffi::c_char,
-                &mut (*(*codec).internal).decoder,
+                &mut (*codecInternal(codec)).decoder,
             );
             return AVIF_FALSE;
         }
-        (*(*codec).internal).iter = 0 as aom_codec_iter_t;
+        (*codecInternal(codec)).iter = 0 as aom_codec_iter_t;
     }
     let mut nextFrame: *mut aom_image_t = 0 as *mut aom_image_t;
-    let mut spatialID: uint8_t = AVIF_SPATIAL_ID_UNSET as uint8_t;
+    let mut spatialID: u8 = AVIF_SPATIAL_ID_UNSET as u8;
     loop {
         nextFrame = aom_codec_get_frame(
-            &mut (*(*codec).internal).decoder,
-            &mut (*(*codec).internal).iter,
+            &mut (*codecInternal(codec)).decoder,
+            &mut (*codecInternal(codec)).iter,
         );
         if !nextFrame.is_null() {
-            if !(spatialID as core::ffi::c_int != AVIF_SPATIAL_ID_UNSET) {
+            if !(spatialID as i32 != AVIF_SPATIAL_ID_UNSET) {
                 break;
             }
-            if spatialID as core::ffi::c_int == (*nextFrame).spatial_id {
+            if spatialID as i32 == (*nextFrame).spatial_id {
                 break;
             }
         } else {
             if sample.is_null() {
                 break;
             }
-            (*(*codec).internal).iter = 0 as aom_codec_iter_t;
+            (*codecInternal(codec)).iter = 0 as aom_codec_iter_t;
             if aom_codec_decode(
-                &mut (*(*codec).internal).decoder,
+                &mut (*codecInternal(codec)).decoder,
                 (*sample).data.data,
                 (*sample).data.size,
-                NULL,
-            ) as u64 != 0
+                core::ptr::null_mut(),
+            ) as u64
+                != 0
             {
                 aomDiagPrintf(
                     (*codec).diag,
                     b"aom_codec_decode()\0" as *const u8 as *const core::ffi::c_char,
-                    &mut (*(*codec).internal).decoder,
+                    &mut (*codecInternal(codec)).decoder,
                 );
                 return AVIF_FALSE;
             }
@@ -1388,14 +922,15 @@ unsafe extern "C" fn aomCodecGetNextImage(
         }
     }
     if !nextFrame.is_null() {
-        (*(*codec).internal).image = nextFrame;
-    } else if alpha != 0 && !((*(*codec).internal).image).is_null() {} else {
-        return AVIF_FALSE
+        (*codecInternal(codec)).image = nextFrame;
+    } else if alpha != 0 && !((*codecInternal(codec)).image).is_null() {
+    } else {
+        return AVIF_FALSE;
     }
-    let mut isColor: avifBool = (alpha == 0) as core::ffi::c_int;
+    let mut isColor: avifBool = (alpha == 0) as i32;
     if isColor != 0 {
         let mut yuvFormat: avifPixelFormat = AVIF_PIXEL_FORMAT_NONE;
-        match (*(*(*codec).internal).image).fmt as core::ffi::c_uint {
+        match (*(*codecInternal(codec)).image).fmt as u32 {
             258 | 2306 => {
                 yuvFormat = AVIF_PIXEL_FORMAT_YUV420;
             }
@@ -1407,60 +942,51 @@ unsafe extern "C" fn aomCodecGetNextImage(
             }
             0 | 263 | 769 | 2817 | _ => return AVIF_FALSE,
         }
-        if (*(*(*codec).internal).image).monochrome != 0 {
+        if (*(*codecInternal(codec)).image).monochrome != 0 {
             yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
         }
-        (*image).width = (*(*(*codec).internal).image).d_w as uint32_t;
-        (*image).height = (*(*(*codec).internal).image).d_h as uint32_t;
-        (*image).depth = (*(*(*codec).internal).image).bit_depth as uint32_t;
+        (*image).width = (*(*codecInternal(codec)).image).d_w as u32;
+        (*image).height = (*(*codecInternal(codec)).image).d_h as u32;
+        (*image).depth = (*(*codecInternal(codec)).image).bit_depth as u32;
         (*image).yuvFormat = yuvFormat;
-        (*image).yuvRange = (if (*(*(*codec).internal).image).range as core::ffi::c_uint
-            == AOM_CR_STUDIO_RANGE as core::ffi::c_int as core::ffi::c_uint
+        (*image).yuvRange = (if (*(*codecInternal(codec)).image).range as u32
+            == AOM_CR_STUDIO_RANGE as i32 as u32
         {
-            AVIF_RANGE_LIMITED as core::ffi::c_int
+            AVIF_RANGE_LIMITED as i32
         } else {
-            AVIF_RANGE_FULL as core::ffi::c_int
+            AVIF_RANGE_FULL as i32
         }) as avifRange;
-        (*image).yuvChromaSamplePosition = (*(*(*codec).internal).image).csp
-            as avifChromaSamplePosition;
-        (*image).colorPrimaries = (*(*(*codec).internal).image).cp as avifColorPrimaries;
-        (*image).transferCharacteristics = (*(*(*codec).internal).image).tc
-            as avifTransferCharacteristics;
-        (*image).matrixCoefficients = (*(*(*codec).internal).image).mc
-            as avifMatrixCoefficients;
-        avifImageFreePlanes(
-            image,
-            AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags,
-        );
-        let mut yuvPlaneCount: core::ffi::c_int = if yuvFormat as core::ffi::c_uint
-            == AVIF_PIXEL_FORMAT_YUV400 as core::ffi::c_int as core::ffi::c_uint
-        {
-            1 as core::ffi::c_int
+        (*image).yuvChromaSamplePosition =
+            (*(*codecInternal(codec)).image).csp as avifChromaSamplePosition;
+        (*image).colorPrimaries = (*(*codecInternal(codec)).image).cp as avifColorPrimaries;
+        (*image).transferCharacteristics =
+            (*(*codecInternal(codec)).image).tc as avifTransferCharacteristics;
+        (*image).matrixCoefficients = (*(*codecInternal(codec)).image).mc as avifMatrixCoefficients;
+        avifImageFreePlanes(image, AVIF_PLANES_YUV as i32 as avifPlanesFlags);
+        let mut yuvPlaneCount: i32 = if yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV400 as i32 as u32 {
+            1 as i32
         } else {
-            3 as core::ffi::c_int
+            3 as i32
         };
-        let mut yuvPlane: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut yuvPlane: i32 = 0 as i32;
         while yuvPlane < yuvPlaneCount {
-            (*image).yuvPlanes[yuvPlane as usize] = (*(*(*codec).internal).image)
-                .planes[yuvPlane as usize] as *mut uint8_t;
-            (*image).yuvRowBytes[yuvPlane as usize] = (*(*(*codec).internal).image)
-                .stride[yuvPlane as usize] as uint32_t;
+            (*image).yuvPlanes[yuvPlane as usize] =
+                (*(*codecInternal(codec)).image).planes[yuvPlane as usize] as *mut u8;
+            (*image).yuvRowBytes[yuvPlane as usize] =
+                (*(*codecInternal(codec)).image).stride[yuvPlane as usize] as u32;
             yuvPlane += 1;
         }
-        (*image).imageOwnsYUVPlanes = AVIF_FALSE as avifBool;
+        (*image).imageOwnsYUVPlanes = AVIF_FALSE;
     } else {
-        (*image).width = (*(*(*codec).internal).image).d_w as uint32_t;
-        (*image).height = (*(*(*codec).internal).image).d_h as uint32_t;
-        (*image).depth = (*(*(*codec).internal).image).bit_depth as uint32_t;
-        avifImageFreePlanes(image, AVIF_PLANES_A as core::ffi::c_int as avifPlanesFlags);
-        (*image).alphaPlane = (*(*(*codec).internal).image)
-            .planes[0 as core::ffi::c_int as usize] as *mut uint8_t;
-        (*image).alphaRowBytes = (*(*(*codec).internal).image)
-            .stride[0 as core::ffi::c_int as usize] as uint32_t;
-        *isLimitedRangeAlpha = ((*(*(*codec).internal).image).range as core::ffi::c_uint
-            == AOM_CR_STUDIO_RANGE as core::ffi::c_int as core::ffi::c_uint)
-            as core::ffi::c_int as avifBool;
-        (*image).imageOwnsAlphaPlane = AVIF_FALSE as avifBool;
+        (*image).width = (*(*codecInternal(codec)).image).d_w as u32;
+        (*image).height = (*(*codecInternal(codec)).image).d_h as u32;
+        (*image).depth = (*(*codecInternal(codec)).image).bit_depth as u32;
+        avifImageFreePlanes(image, AVIF_PLANES_A as i32 as avifPlanesFlags);
+        (*image).alphaPlane = (*(*codecInternal(codec)).image).planes[0 as i32 as usize] as *mut u8;
+        (*image).alphaRowBytes = (*(*codecInternal(codec)).image).stride[0 as i32 as usize] as u32;
+        *isLimitedRangeAlpha = ((*(*codecInternal(codec)).image).range as u32
+            == AOM_CR_STUDIO_RANGE as i32 as u32) as i32 as avifBool;
+        (*image).imageOwnsAlphaPlane = AVIF_FALSE;
     }
     return AVIF_TRUE;
 }
@@ -1472,7 +998,7 @@ unsafe extern "C" fn avifImageCalcAOMFmt(
     if alpha != 0 {
         fmt = AOM_IMG_FMT_I420;
     } else {
-        match (*image).yuvFormat as core::ffi::c_uint {
+        match (*image).yuvFormat as u32 {
             1 => {
                 fmt = AOM_IMG_FMT_I444;
             }
@@ -1485,31 +1011,29 @@ unsafe extern "C" fn avifImageCalcAOMFmt(
             0 | 5 | _ => return AOM_IMG_FMT_NONE,
         }
     }
-    if (*image).depth > 8 as uint32_t {
-        fmt = ::core::mem::transmute::<
-            core::ffi::c_uint,
-            aom_img_fmt_t,
-        >(fmt as core::ffi::c_uint | AOM_IMG_FMT_HIGHBITDEPTH as core::ffi::c_uint);
+    if (*image).depth > 8 as u32 {
+        fmt = ::core::mem::transmute::<u32, aom_img_fmt_t>(
+            fmt as u32 | AOM_IMG_FMT_HIGHBITDEPTH as u32,
+        );
     }
     return fmt;
 }
 unsafe extern "C" fn aomOptionParseEnum(
     mut str: *const core::ffi::c_char,
     mut enums: *const aomOptionEnumList,
-    mut val: *mut core::ffi::c_int,
+    mut val: *mut i32,
 ) -> avifBool {
     let mut listptr: *const aomOptionEnumList = 0 as *const aomOptionEnumList;
     let mut rawval: core::ffi::c_long = 0;
     let mut endptr: *mut core::ffi::c_char = 0 as *mut core::ffi::c_char;
-    rawval = strtol(str, &mut endptr, 10 as core::ffi::c_int);
-    if *str.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int != '\0' as i32
-        && *endptr.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-            == '\0' as i32
+    rawval = strtol(str, &mut endptr, 10 as i32);
+    if *str.offset(0 as i32 as isize) as i32 != '\0' as i32
+        && *endptr.offset(0 as i32 as isize) as i32 == '\0' as i32
     {
         listptr = enums;
         while !((*listptr).name).is_null() {
             if (*listptr).val as core::ffi::c_long == rawval {
-                *val = rawval as core::ffi::c_int;
+                *val = rawval as i32;
                 return AVIF_TRUE;
             }
             listptr = listptr.offset(1);
@@ -1529,35 +1053,35 @@ static mut endUsageEnum: [aomOptionEnumList; 5] = [
     {
         let mut init = aomOptionEnumList {
             name: b"vbr\0" as *const u8 as *const core::ffi::c_char,
-            val: AOM_VBR as core::ffi::c_int,
+            val: AOM_VBR as i32,
         };
         init
     },
     {
         let mut init = aomOptionEnumList {
             name: b"cbr\0" as *const u8 as *const core::ffi::c_char,
-            val: AOM_CBR as core::ffi::c_int,
+            val: AOM_CBR as i32,
         };
         init
     },
     {
         let mut init = aomOptionEnumList {
             name: b"cq\0" as *const u8 as *const core::ffi::c_char,
-            val: AOM_CQ as core::ffi::c_int,
+            val: AOM_CQ as i32,
         };
         init
     },
     {
         let mut init = aomOptionEnumList {
             name: b"q\0" as *const u8 as *const core::ffi::c_char,
-            val: AOM_Q as core::ffi::c_int,
+            val: AOM_Q as i32,
         };
         init
     },
     {
         let mut init = aomOptionEnumList {
             name: 0 as *const core::ffi::c_char,
-            val: 0 as core::ffi::c_int,
+            val: 0 as i32,
         };
         init
     },
@@ -1572,32 +1096,31 @@ unsafe extern "C" fn avifKeyEqualsName(
     } else {
         b"color:\0" as *const u8 as *const core::ffi::c_char
     };
-    let mut prefixLen: size_t = 6 as size_t;
+    let mut prefixLen: usize = 6 as usize;
     let mut shortPrefix: *const core::ffi::c_char = if alpha != 0 {
         b"a:\0" as *const u8 as *const core::ffi::c_char
     } else {
         b"c:\0" as *const u8 as *const core::ffi::c_char
     };
-    let mut shortPrefixLen: size_t = 2 as size_t;
+    let mut shortPrefixLen: usize = 2 as usize;
     return (strcmp(key, name) == 0
         || strncmp(key, prefix, prefixLen) == 0
             && strcmp(key.offset(prefixLen as isize), name) == 0
         || strncmp(key, shortPrefix, shortPrefixLen) == 0
-            && strcmp(key.offset(shortPrefixLen as isize), name) == 0)
-        as core::ffi::c_int;
+            && strcmp(key.offset(shortPrefixLen as isize), name) == 0) as i32;
 }
 static mut tuneIqEnum: [aomOptionEnumList; 2] = [
     {
         let mut init = aomOptionEnumList {
             name: b"iq\0" as *const u8 as *const core::ffi::c_char,
-            val: AOM_TUNE_IQ as core::ffi::c_int,
+            val: AOM_TUNE_IQ as i32,
         };
         init
     },
     {
         let mut init = aomOptionEnumList {
             name: 0 as *const core::ffi::c_char,
-            val: 0 as core::ffi::c_int,
+            val: 0 as i32,
         };
         init
     },
@@ -1607,25 +1130,30 @@ unsafe extern "C" fn avifAOMOptionsContainExplicitTuning(
     mut alpha: avifBool,
     mut useTuneIq: *mut avifBool,
 ) -> avifBool {
-    *useTuneIq = AVIF_FALSE as avifBool;
+    *useTuneIq = AVIF_FALSE;
     let mut isAnyTuneDefined: avifBool = AVIF_FALSE;
-    let mut i: uint32_t = 0 as uint32_t;
+    let mut i: u32 = 0 as u32;
     while i < (*(*codec).csOptions).count {
-        let mut entry: *const avifCodecSpecificOption = &mut *((*(*codec).csOptions)
-            .entries)
-            .offset(i as isize) as *mut avifCodecSpecificOption;
+        let mut entry: *const avifCodecSpecificOption = &mut *((*(*codec).csOptions).entries)
+            .offset(i as isize)
+            as *mut avifCodecSpecificOption;
         if avifKeyEqualsName(
             (*entry).key,
             b"tune\0" as *const u8 as *const core::ffi::c_char,
             alpha,
         ) != 0
         {
-            isAnyTuneDefined = AVIF_TRUE as avifBool;
-            let mut val: core::ffi::c_int = 0;
-            if aomOptionParseEnum((*entry).value, core::ptr::addr_of!(tuneIqEnum).cast::<aomOptionEnumList>(), &mut val) != 0 {
-                *useTuneIq = AVIF_TRUE as avifBool;
+            isAnyTuneDefined = AVIF_TRUE;
+            let mut val: i32 = 0;
+            if aomOptionParseEnum(
+                (*entry).value,
+                core::ptr::addr_of!(tuneIqEnum).cast::<aomOptionEnumList>(),
+                &mut val,
+            ) != 0
+            {
+                *useTuneIq = AVIF_TRUE;
             } else {
-                *useTuneIq = AVIF_FALSE as avifBool;
+                *useTuneIq = AVIF_FALSE;
             }
         }
         i = i.wrapping_add(1);
@@ -1637,23 +1165,27 @@ unsafe extern "C" fn avifProcessAOMOptionsPreInit(
     mut alpha: avifBool,
     mut cfg: *mut aom_codec_enc_cfg,
 ) -> avifBool {
-    let mut i: uint32_t = 0 as uint32_t;
+    let mut i: u32 = 0 as u32;
     while i < (*(*codec).csOptions).count {
-        let mut entry: *const avifCodecSpecificOption = &mut *((*(*codec).csOptions)
-            .entries)
-            .offset(i as isize) as *mut avifCodecSpecificOption;
-        let mut val: core::ffi::c_int = 0;
+        let mut entry: *const avifCodecSpecificOption = &mut *((*(*codec).csOptions).entries)
+            .offset(i as isize)
+            as *mut avifCodecSpecificOption;
+        let mut val: i32 = 0;
         if avifKeyEqualsName(
             (*entry).key,
             b"end-usage\0" as *const u8 as *const core::ffi::c_char,
             alpha,
         ) != 0
         {
-            if aomOptionParseEnum((*entry).value, core::ptr::addr_of!(endUsageEnum).cast::<aomOptionEnumList>(), &mut val) == 0 {
+            if aomOptionParseEnum(
+                (*entry).value,
+                core::ptr::addr_of!(endUsageEnum).cast::<aomOptionEnumList>(),
+                &mut val,
+            ) == 0
+            {
                 avifDiagnosticsPrintf(
                     (*codec).diag,
-                    b"Invalid value for end-usage: %s\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Invalid value for end-usage: %s\0" as *const u8 as *const core::ffi::c_char,
                     (*entry).value,
                 );
                 return AVIF_FALSE;
@@ -1668,23 +1200,23 @@ unsafe extern "C" fn avifProcessAOMOptionsPostInit(
     mut codec: *mut avifCodec,
     mut alpha: avifBool,
 ) -> avifBool {
-    let mut i: uint32_t = 0 as uint32_t;
+    let mut i: u32 = 0 as u32;
     while i < (*(*codec).csOptions).count {
-        let mut entry: *const avifCodecSpecificOption = &mut *((*(*codec).csOptions)
-            .entries)
-            .offset(i as isize) as *mut avifCodecSpecificOption;
+        let mut entry: *const avifCodecSpecificOption = &mut *((*(*codec).csOptions).entries)
+            .offset(i as isize)
+            as *mut avifCodecSpecificOption;
         let mut otherPrefix: *const core::ffi::c_char = if alpha != 0 {
             b"color:\0" as *const u8 as *const core::ffi::c_char
         } else {
             b"alpha:\0" as *const u8 as *const core::ffi::c_char
         };
-        let mut otherPrefixLen: size_t = 6 as size_t;
+        let mut otherPrefixLen: usize = 6 as usize;
         let mut otherShortPrefix: *const core::ffi::c_char = if alpha != 0 {
             b"c:\0" as *const u8 as *const core::ffi::c_char
         } else {
             b"a:\0" as *const u8 as *const core::ffi::c_char
         };
-        let mut otherShortPrefixLen: size_t = 2 as size_t;
+        let mut otherShortPrefixLen: usize = 2 as usize;
         if !(strncmp((*entry).key, otherPrefix, otherPrefixLen) == 0
             || strncmp((*entry).key, otherShortPrefix, otherShortPrefixLen) == 0)
         {
@@ -1699,36 +1231,32 @@ unsafe extern "C" fn avifProcessAOMOptionsPostInit(
                 } else {
                     b"color:\0" as *const u8 as *const core::ffi::c_char
                 };
-                let mut prefixLen: size_t = 6 as size_t;
+                let mut prefixLen: usize = 6 as usize;
                 let mut shortPrefix: *const core::ffi::c_char = if alpha != 0 {
                     b"a:\0" as *const u8 as *const core::ffi::c_char
                 } else {
                     b"c:\0" as *const u8 as *const core::ffi::c_char
                 };
-                let mut shortPrefixLen: size_t = 2 as size_t;
+                let mut shortPrefixLen: usize = 2 as usize;
                 let mut key: *const core::ffi::c_char = (*entry).key;
                 if strncmp(key, prefix, prefixLen) == 0 {
                     key = key.offset(prefixLen as isize);
                 } else if strncmp(key, shortPrefix, shortPrefixLen) == 0 {
                     key = key.offset(shortPrefixLen as isize);
                 }
-                if aom_codec_set_option(
-                    &mut (*(*codec).internal).encoder,
-                    key,
-                    (*entry).value,
-                ) as core::ffi::c_uint
-                    != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
+                if aom_codec_set_option(&mut (*codecInternal(codec)).encoder, key, (*entry).value)
+                    as u32
+                    != AOM_CODEC_OK as i32 as u32
                 {
-                    let mut error_detail: *const core::ffi::c_char = aom_codec_error_detail(
-                        &mut (*(*codec).internal).encoder,
-                    );
+                    let mut error_detail: *const core::ffi::c_char =
+                        aom_codec_error_detail(&mut (*codecInternal(codec)).encoder);
                     avifDiagnosticsPrintf(
                         (*codec).diag,
-                        b"aom_codec_set_option(\"%s\", \"%s\") failed: %s: %s\0"
-                            as *const u8 as *const core::ffi::c_char,
+                        b"aom_codec_set_option(\"%s\", \"%s\") failed: %s: %s\0" as *const u8
+                            as *const core::ffi::c_char,
                         key,
                         (*entry).value,
-                        aom_codec_error(&mut (*(*codec).internal).encoder),
+                        aom_codec_error(&mut (*codecInternal(codec)).encoder),
                         if !error_detail.is_null() {
                             error_detail
                         } else {
@@ -1748,8 +1276,8 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         let mut init = aomScalingModeMapList {
             avifMode: {
                 let mut init = avifFraction {
-                    n: 1 as int32_t,
-                    d: 1 as int32_t,
+                    n: 1 as i32,
+                    d: 1 as i32,
                 };
                 init
             },
@@ -1761,8 +1289,8 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         let mut init = aomScalingModeMapList {
             avifMode: {
                 let mut init = avifFraction {
-                    n: 1 as int32_t,
-                    d: 2 as int32_t,
+                    n: 1 as i32,
+                    d: 2 as i32,
                 };
                 init
             },
@@ -1774,8 +1302,8 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         let mut init = aomScalingModeMapList {
             avifMode: {
                 let mut init = avifFraction {
-                    n: 1 as int32_t,
-                    d: 4 as int32_t,
+                    n: 1 as i32,
+                    d: 4 as i32,
                 };
                 init
             },
@@ -1787,8 +1315,8 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         let mut init = aomScalingModeMapList {
             avifMode: {
                 let mut init = avifFraction {
-                    n: 1 as int32_t,
-                    d: 8 as int32_t,
+                    n: 1 as i32,
+                    d: 8 as i32,
                 };
                 init
             },
@@ -1800,8 +1328,8 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         let mut init = aomScalingModeMapList {
             avifMode: {
                 let mut init = avifFraction {
-                    n: 3 as int32_t,
-                    d: 4 as int32_t,
+                    n: 3 as i32,
+                    d: 4 as i32,
                 };
                 init
             },
@@ -1813,8 +1341,8 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         let mut init = aomScalingModeMapList {
             avifMode: {
                 let mut init = avifFraction {
-                    n: 3 as int32_t,
-                    d: 5 as int32_t,
+                    n: 3 as i32,
+                    d: 5 as i32,
                 };
                 init
             },
@@ -1826,8 +1354,8 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         let mut init = aomScalingModeMapList {
             avifMode: {
                 let mut init = avifFraction {
-                    n: 4 as int32_t,
-                    d: 5 as int32_t,
+                    n: 4 as i32,
+                    d: 5 as i32,
                 };
                 init
             },
@@ -1836,14 +1364,14 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         init
     },
 ];
-static mut scalingModeMapSize: core::ffi::c_int = 0;
+static mut scalingModeMapSize: i32 = 0;
 unsafe extern "C" fn avifFindAOMScalingMode(
     mut avifMode: *const avifFraction,
     mut aomMode: *mut AOM_SCALING_MODE,
 ) -> avifBool {
     let mut simplifiedFraction: avifFraction = *avifMode;
     avifFractionSimplify(&mut simplifiedFraction);
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < scalingModeMapSize {
         if scalingModeMap[i as usize].avifMode.n == simplifiedFraction.n
             && scalingModeMap[i as usize].avifMode.d == simplifiedFraction.d
@@ -1856,130 +1384,39 @@ unsafe extern "C" fn avifFindAOMScalingMode(
     return AVIF_FALSE;
 }
 unsafe extern "C" fn doesLevelMatch(
-    mut width: core::ffi::c_int,
-    mut height: core::ffi::c_int,
-    mut levelWidth: core::ffi::c_int,
-    mut levelHeight: core::ffi::c_int,
-    mut levelDimMult: core::ffi::c_int,
+    mut width: i32,
+    mut height: i32,
+    mut levelWidth: i32,
+    mut levelHeight: i32,
+    mut levelDimMult: i32,
 ) -> avifBool {
-    let levelLumaPels: int64_t = levelWidth as int64_t * levelHeight as int64_t;
-    let lumaPels: int64_t = width as int64_t * height as int64_t;
-    return (lumaPels <= levelLumaPels && width <= levelWidth * levelDimMult
-        && height <= levelHeight * levelDimMult) as core::ffi::c_int;
+    let levelLumaPels: i64 = levelWidth as i64 * levelHeight as i64;
+    let lumaPels: i64 = width as i64 * height as i64;
+    return (lumaPels <= levelLumaPels
+        && width <= levelWidth * levelDimMult
+        && height <= levelHeight * levelDimMult) as i32;
 }
-static mut tuneIqQualityToQuantizer: [core::ffi::c_int; 101] = [
-    63 as core::ffi::c_int,
-    63 as core::ffi::c_int,
-    63 as core::ffi::c_int,
-    62 as core::ffi::c_int,
-    62 as core::ffi::c_int,
-    62 as core::ffi::c_int,
-    61 as core::ffi::c_int,
-    61 as core::ffi::c_int,
-    60 as core::ffi::c_int,
-    60 as core::ffi::c_int,
-    59 as core::ffi::c_int,
-    59 as core::ffi::c_int,
-    58 as core::ffi::c_int,
-    58 as core::ffi::c_int,
-    57 as core::ffi::c_int,
-    57 as core::ffi::c_int,
-    56 as core::ffi::c_int,
-    56 as core::ffi::c_int,
-    55 as core::ffi::c_int,
-    55 as core::ffi::c_int,
-    54 as core::ffi::c_int,
-    54 as core::ffi::c_int,
-    53 as core::ffi::c_int,
-    53 as core::ffi::c_int,
-    52 as core::ffi::c_int,
-    52 as core::ffi::c_int,
-    51 as core::ffi::c_int,
-    51 as core::ffi::c_int,
-    50 as core::ffi::c_int,
-    50 as core::ffi::c_int,
-    49 as core::ffi::c_int,
-    49 as core::ffi::c_int,
-    48 as core::ffi::c_int,
-    48 as core::ffi::c_int,
-    47 as core::ffi::c_int,
-    46 as core::ffi::c_int,
-    46 as core::ffi::c_int,
-    45 as core::ffi::c_int,
-    45 as core::ffi::c_int,
-    44 as core::ffi::c_int,
-    43 as core::ffi::c_int,
-    43 as core::ffi::c_int,
-    42 as core::ffi::c_int,
-    42 as core::ffi::c_int,
-    41 as core::ffi::c_int,
-    40 as core::ffi::c_int,
-    40 as core::ffi::c_int,
-    39 as core::ffi::c_int,
-    39 as core::ffi::c_int,
-    38 as core::ffi::c_int,
-    37 as core::ffi::c_int,
-    37 as core::ffi::c_int,
-    36 as core::ffi::c_int,
-    36 as core::ffi::c_int,
-    35 as core::ffi::c_int,
-    34 as core::ffi::c_int,
-    33 as core::ffi::c_int,
-    33 as core::ffi::c_int,
-    32 as core::ffi::c_int,
-    31 as core::ffi::c_int,
-    30 as core::ffi::c_int,
-    30 as core::ffi::c_int,
-    29 as core::ffi::c_int,
-    28 as core::ffi::c_int,
-    27 as core::ffi::c_int,
-    27 as core::ffi::c_int,
-    26 as core::ffi::c_int,
-    25 as core::ffi::c_int,
-    24 as core::ffi::c_int,
-    24 as core::ffi::c_int,
-    23 as core::ffi::c_int,
-    22 as core::ffi::c_int,
-    21 as core::ffi::c_int,
-    21 as core::ffi::c_int,
-    20 as core::ffi::c_int,
-    19 as core::ffi::c_int,
-    18 as core::ffi::c_int,
-    18 as core::ffi::c_int,
-    17 as core::ffi::c_int,
-    16 as core::ffi::c_int,
-    15 as core::ffi::c_int,
-    15 as core::ffi::c_int,
-    14 as core::ffi::c_int,
-    13 as core::ffi::c_int,
-    12 as core::ffi::c_int,
-    12 as core::ffi::c_int,
-    11 as core::ffi::c_int,
-    10 as core::ffi::c_int,
-    9 as core::ffi::c_int,
-    9 as core::ffi::c_int,
-    8 as core::ffi::c_int,
-    7 as core::ffi::c_int,
-    6 as core::ffi::c_int,
-    6 as core::ffi::c_int,
-    5 as core::ffi::c_int,
-    4 as core::ffi::c_int,
-    3 as core::ffi::c_int,
-    3 as core::ffi::c_int,
-    2 as core::ffi::c_int,
-    1 as core::ffi::c_int,
-    0 as core::ffi::c_int,
+static mut tuneIqQualityToQuantizer: [i32; 101] = [
+    63 as i32, 63 as i32, 63 as i32, 62 as i32, 62 as i32, 62 as i32, 61 as i32, 61 as i32,
+    60 as i32, 60 as i32, 59 as i32, 59 as i32, 58 as i32, 58 as i32, 57 as i32, 57 as i32,
+    56 as i32, 56 as i32, 55 as i32, 55 as i32, 54 as i32, 54 as i32, 53 as i32, 53 as i32,
+    52 as i32, 52 as i32, 51 as i32, 51 as i32, 50 as i32, 50 as i32, 49 as i32, 49 as i32,
+    48 as i32, 48 as i32, 47 as i32, 46 as i32, 46 as i32, 45 as i32, 45 as i32, 44 as i32,
+    43 as i32, 43 as i32, 42 as i32, 42 as i32, 41 as i32, 40 as i32, 40 as i32, 39 as i32,
+    39 as i32, 38 as i32, 37 as i32, 37 as i32, 36 as i32, 36 as i32, 35 as i32, 34 as i32,
+    33 as i32, 33 as i32, 32 as i32, 31 as i32, 30 as i32, 30 as i32, 29 as i32, 28 as i32,
+    27 as i32, 27 as i32, 26 as i32, 25 as i32, 24 as i32, 24 as i32, 23 as i32, 22 as i32,
+    21 as i32, 21 as i32, 20 as i32, 19 as i32, 18 as i32, 18 as i32, 17 as i32, 16 as i32,
+    15 as i32, 15 as i32, 14 as i32, 13 as i32, 12 as i32, 12 as i32, 11 as i32, 10 as i32,
+    9 as i32, 9 as i32, 8 as i32, 7 as i32, 6 as i32, 6 as i32, 5 as i32, 4 as i32, 3 as i32,
+    3 as i32, 2 as i32, 1 as i32, 0 as i32,
 ];
-unsafe extern "C" fn aomQualityToQuantizer(
-    mut quality: core::ffi::c_int,
-    mut isTuneIq: avifBool,
-) -> core::ffi::c_int {
-    let mut quantizer: core::ffi::c_int = 0;
+unsafe extern "C" fn aomQualityToQuantizer(mut quality: i32, mut isTuneIq: avifBool) -> i32 {
+    let mut quantizer: i32 = 0;
     if isTuneIq != 0 {
         quantizer = tuneIqQualityToQuantizer[quality as usize];
     } else {
-        quantizer = ((100 as core::ffi::c_int - quality) * 63 as core::ffi::c_int
-            + 50 as core::ffi::c_int) / 100 as core::ffi::c_int;
+        quantizer = ((100 as i32 - quality) * 63 as i32 + 50 as i32) / 100 as i32;
     }
     return quantizer;
 }
@@ -1989,50 +1426,46 @@ unsafe extern "C" fn aomCodecEncodeImage(
     mut encoder: *mut avifEncoder,
     mut image: *const avifImage,
     mut alpha: avifBool,
-    mut tileRowsLog2: core::ffi::c_int,
-    mut tileColsLog2: core::ffi::c_int,
-    mut quality: core::ffi::c_int,
+    mut tileRowsLog2: i32,
+    mut tileColsLog2: i32,
+    mut quality: i32,
     mut encoderChanges: avifEncoderChanges,
     mut disableLaggedOutput: avifBool,
     mut addImageFlags: avifAddImageFlags,
     mut output: *mut avifCodecEncodeOutput,
 ) -> avifResult {
-    if (*encoder).extraLayerCount > 0 as uint32_t
-        && (*(*codec).internal).currentLayer == 0 as uint32_t
-    {
-        (*(*codec).internal).qualityFirstLayer = quality;
+    if (*encoder).extraLayerCount > 0 as u32 && (*codecInternal(codec)).currentLayer == 0 as u32 {
+        (*codecInternal(codec)).qualityFirstLayer = quality;
     }
-    static mut aomVersion_3_14_0: core::ffi::c_int = (3 as core::ffi::c_int)
-        << 16 as core::ffi::c_int | (14 as core::ffi::c_int) << 8 as core::ffi::c_int;
-    let aomVersion: core::ffi::c_int = aom_codec_version() as core::ffi::c_int;
+    static mut aomVersion_3_14_0: i32 = (3 as i32) << 16 as i32 | (14 as i32) << 8 as i32;
+    let aomVersion: i32 = aom_codec_version() as i32;
     let mut useAllIntraForLayered: avifBool = (aomVersion < aomVersion_3_14_0
-        && (*encoder).extraLayerCount == 1 as uint32_t
-        && (*(*codec).internal).qualityFirstLayer
-            <= TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD) as core::ffi::c_int;
-    let mut useAllIntra: avifBool = (addImageFlags
-        & AVIF_ADD_IMAGE_FLAG_SINGLE as core::ffi::c_int as avifAddImageFlags != 0
-        || useAllIntraForLayered != 0) as core::ffi::c_int;
-    let mut aomUsage: core::ffi::c_uint = AOM_USAGE_GOOD_QUALITY;
+        && (*encoder).extraLayerCount == 1 as u32
+        && (*codecInternal(codec)).qualityFirstLayer <= TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD)
+        as i32;
+    let mut useAllIntra: avifBool =
+        (addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0
+            || useAllIntraForLayered != 0) as i32;
+    let mut aomUsage: u32 = AOM_USAGE_GOOD_QUALITY;
     if useAllIntra != 0 {
         aomUsage = AOM_USAGE_ALL_INTRA;
     }
-    let mut aomCpuUsed: core::ffi::c_int = -(1 as core::ffi::c_int);
+    let mut aomCpuUsed: i32 = -(1 as i32);
     if (*encoder).speed != AVIF_SPEED_DEFAULT {
-        aomCpuUsed = if (*encoder).speed < 0 as core::ffi::c_int {
-            0 as core::ffi::c_int
-        } else if (9 as core::ffi::c_int) < (*encoder).speed {
-            9 as core::ffi::c_int
+        aomCpuUsed = if (*encoder).speed < 0 as i32 {
+            0 as i32
+        } else if (9 as i32) < (*encoder).speed {
+            9 as i32
         } else {
             (*encoder).speed
         };
-        if aomCpuUsed >= 7 as core::ffi::c_int {
+        if aomCpuUsed >= 7 as i32 {
             if useAllIntra == 0 {
                 aomUsage = AOM_USAGE_REALTIME;
             }
         }
     }
-    static mut aomVersion_2_0_0: core::ffi::c_int = (2 as core::ffi::c_int)
-        << 16 as core::ffi::c_int;
+    static mut aomVersion_2_0_0: i32 = (2 as i32) << 16 as i32;
     if aomVersion <= aomVersion_2_0_0 {
         avifDiagnosticsPrintf(
             (*codec).diag,
@@ -2045,59 +1478,51 @@ unsafe extern "C" fn aomCodecEncodeImage(
     let mut libavifDefaultTuneMetric: aom_tune_metric = AOM_TUNE_PSNR;
     let mut useTuneIq: avifBool = 0;
     if !(avifAOMOptionsContainExplicitTuning(codec, alpha, &mut useTuneIq) != 0) {
-        if (*(*codec).internal).encoderInitialized == 0 {
+        if (*codecInternal(codec)).encoderInitialized == 0 {
             if quality == AVIF_QUALITY_LOSSLESS {
-                useTuneIq = AVIF_FALSE as avifBool;
+                useTuneIq = AVIF_FALSE;
             } else {
-                useLibavifDefaultTuneMetric = AVIF_TRUE as avifBool;
+                useLibavifDefaultTuneMetric = AVIF_TRUE;
                 if alpha != 0 {
                     libavifDefaultTuneMetric = AOM_TUNE_PSNR;
                 } else {
                     libavifDefaultTuneMetric = AOM_TUNE_SSIM;
-                    static mut aomVersion_3_13_0: core::ffi::c_int = (3
-                        as core::ffi::c_int) << 16 as core::ffi::c_int
-                        | (13 as core::ffi::c_int) << 8 as core::ffi::c_int;
-                    if (*image).matrixCoefficients as core::ffi::c_int
-                        != AVIF_MATRIX_COEFFICIENTS_IDENTITY as core::ffi::c_int
-                        && (aomUsage == AOM_USAGE_ALL_INTRA
-                            && aomVersion >= aomVersion_3_13_0
-                            || (*encoder).extraLayerCount > 0 as uint32_t
+                    static mut aomVersion_3_13_0: i32 =
+                        (3 as i32) << 16 as i32 | (13 as i32) << 8 as i32;
+                    if (*image).matrixCoefficients as i32
+                        != AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
+                        && (aomUsage == AOM_USAGE_ALL_INTRA && aomVersion >= aomVersion_3_13_0
+                            || (*encoder).extraLayerCount > 0 as u32
                                 && aomVersion >= aomVersion_3_14_0)
                     {
                         libavifDefaultTuneMetric = AOM_TUNE_IQ;
                     }
                 }
-                useTuneIq = (libavifDefaultTuneMetric as core::ffi::c_uint
-                    == AOM_TUNE_IQ as core::ffi::c_int as core::ffi::c_uint)
-                    as core::ffi::c_int as avifBool;
+                useTuneIq = (libavifDefaultTuneMetric as u32 == AOM_TUNE_IQ as i32 as u32) as i32
+                    as avifBool;
             }
         } else {
-            useTuneIq = (*(*codec).internal).previousFrameUsedTuneIq;
+            useTuneIq = (*codecInternal(codec)).previousFrameUsedTuneIq;
         }
     }
-    (*(*codec).internal).previousFrameUsedTuneIq = useTuneIq;
-    let mut cfg: *mut aom_codec_enc_cfg = &mut (*(*codec).internal).cfg;
+    (*codecInternal(codec)).previousFrameUsedTuneIq = useTuneIq;
+    let mut cfg: *mut aom_codec_enc_cfg = &mut (*codecInternal(codec)).cfg;
     let mut quantizerUpdated: avifBool = AVIF_FALSE;
-    let quantizer: core::ffi::c_int = aomQualityToQuantizer(quality, useTuneIq)
-        as core::ffi::c_int;
-    encoderChanges &= !(AVIF_ENCODER_CHANGE_SCALING_MODE as core::ffi::c_int);
-    if (*(*codec).internal).encoderInitialized == 0 {
-        (*(*codec).internal).aomFormat = avifImageCalcAOMFmt(image, alpha);
-        if (*(*codec).internal).aomFormat as core::ffi::c_uint
-            == AOM_IMG_FMT_NONE as core::ffi::c_int as core::ffi::c_uint
-        {
+    let quantizer: i32 = aomQualityToQuantizer(quality, useTuneIq) as i32;
+    encoderChanges &= !(AVIF_ENCODER_CHANGE_SCALING_MODE as i32);
+    if (*codecInternal(codec)).encoderInitialized == 0 {
+        (*codecInternal(codec)).aomFormat = avifImageCalcAOMFmt(image, alpha);
+        if (*codecInternal(codec)).aomFormat as u32 == AOM_IMG_FMT_NONE as i32 as u32 {
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
-        avifGetPixelFormatInfo((*image).yuvFormat, &mut (*(*codec).internal).formatInfo);
+        avifGetPixelFormatInfo((*image).yuvFormat, &mut (*codecInternal(codec)).formatInfo);
         let mut encoderInterface: *const aom_codec_iface_t = aom_codec_av1_cx();
         let mut err: aom_codec_err_t = aom_codec_enc_config_default(
             encoderInterface,
             cfg as *mut aom_codec_enc_cfg_t,
             aomUsage,
         );
-        if err as core::ffi::c_uint
-            != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
-        {
+        if err as u32 != AOM_CODEC_OK as i32 as u32 {
             avifDiagnosticsPrintf(
                 (*codec).diag,
                 b"aom_codec_enc_config_default() failed: %s\0" as *const u8
@@ -2118,58 +1543,57 @@ unsafe extern "C" fn aomCodecEncodeImage(
             }
             _ => {}
         }
-        let mut seqProfile: uint8_t = 0 as uint8_t;
-        if (*image).depth == 12 as uint32_t {
-            seqProfile = 2 as uint8_t;
+        let mut seqProfile: u8 = 0 as u8;
+        if (*image).depth == 12 as u32 {
+            seqProfile = 2 as u8;
         } else if alpha != 0 {
-            seqProfile = 0 as uint8_t;
+            seqProfile = 0 as u8;
         } else {
-            match (*image).yuvFormat as core::ffi::c_uint {
+            match (*image).yuvFormat as u32 {
                 1 => {
-                    seqProfile = 1 as uint8_t;
+                    seqProfile = 1 as u8;
                 }
                 2 => {
-                    seqProfile = 2 as uint8_t;
+                    seqProfile = 2 as u8;
                 }
                 3 => {
-                    seqProfile = 0 as uint8_t;
+                    seqProfile = 0 as u8;
                 }
                 4 => {
-                    seqProfile = 0 as uint8_t;
+                    seqProfile = 0 as u8;
                 }
                 0 | 5 | _ => {}
             }
         }
-        (*cfg).g_profile = seqProfile as core::ffi::c_uint;
+        (*cfg).g_profile = seqProfile as u32;
         (*cfg).g_bit_depth = (*image).depth as aom_bit_depth_t;
-        (*cfg).g_input_bit_depth = (*image).depth as core::ffi::c_uint;
-        (*cfg).g_w = (*image).width as core::ffi::c_uint;
-        (*cfg).g_h = (*image).height as core::ffi::c_uint;
-        (*cfg).g_forced_max_frame_width = (*encoder).width as core::ffi::c_uint;
-        (*cfg).g_forced_max_frame_height = (*encoder).height as core::ffi::c_uint;
-        static mut aomVersion_3_6_0: core::ffi::c_int = (3 as core::ffi::c_int)
-            << 16 as core::ffi::c_int | (6 as core::ffi::c_int) << 8 as core::ffi::c_int;
+        (*cfg).g_input_bit_depth = (*image).depth as u32;
+        (*cfg).g_w = (*image).width as u32;
+        (*cfg).g_h = (*image).height as u32;
+        (*cfg).g_forced_max_frame_width = (*encoder).width as u32;
+        (*cfg).g_forced_max_frame_height = (*encoder).height as u32;
+        static mut aomVersion_3_6_0: i32 = (3 as i32) << 16 as i32 | (6 as i32) << 8 as i32;
         if aomVersion == aomVersion_3_6_0 {
             if doesLevelMatch(
-                (*image).width as core::ffi::c_int,
-                (*image).height as core::ffi::c_int,
-                8192 as core::ffi::c_int,
-                4352 as core::ffi::c_int,
-                2 as core::ffi::c_int,
+                (*image).width as i32,
+                (*image).height as i32,
+                8192 as i32,
+                4352 as i32,
+                2 as i32,
             ) == 0
                 && (doesLevelMatch(
-                    (*image).width as core::ffi::c_int,
-                    (*image).height as core::ffi::c_int,
-                    16384 as core::ffi::c_int,
-                    8704 as core::ffi::c_int,
-                    2 as core::ffi::c_int,
+                    (*image).width as i32,
+                    (*image).height as i32,
+                    16384 as i32,
+                    8704 as i32,
+                    2 as i32,
                 ) != 0
                     || doesLevelMatch(
-                        (*image).width as core::ffi::c_int,
-                        (*image).height as core::ffi::c_int,
-                        32768 as core::ffi::c_int,
-                        17408 as core::ffi::c_int,
-                        2 as core::ffi::c_int,
+                        (*image).width as i32,
+                        (*image).height as i32,
+                        32768 as i32,
+                        17408 as i32,
+                        2 as i32,
                     ) != 0)
             {
                 avifDiagnosticsPrintf(
@@ -2180,65 +1604,53 @@ unsafe extern "C" fn aomCodecEncodeImage(
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
         }
-        if addImageFlags
-            & AVIF_ADD_IMAGE_FLAG_SINGLE as core::ffi::c_int as avifAddImageFlags != 0
-        {
-            (*cfg).g_limit = 1 as core::ffi::c_uint;
+        if addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0 {
+            (*cfg).g_limit = 1 as u32;
         }
         if !(useAllIntra != 0) {
-            if (*encoder).keyframeInterval > 0 as core::ffi::c_int {
-                (*cfg).kf_max_dist = (*encoder).keyframeInterval as core::ffi::c_uint;
+            if (*encoder).keyframeInterval > 0 as i32 {
+                (*cfg).kf_max_dist = (*encoder).keyframeInterval as u32;
             }
         }
-        if (*encoder).extraLayerCount > 0 as uint32_t {
-            (*cfg).g_limit = ((*encoder).extraLayerCount).wrapping_add(1 as uint32_t)
-                as core::ffi::c_uint;
-            (*cfg).g_lag_in_frames = 0 as core::ffi::c_uint;
+        if (*encoder).extraLayerCount > 0 as u32 {
+            (*cfg).g_limit = ((*encoder).extraLayerCount).wrapping_add(1 as u32) as u32;
+            (*cfg).g_lag_in_frames = 0 as u32;
             if aomVersion >= aomVersion_3_14_0 {
-                if (*cfg).rc_end_usage as core::ffi::c_uint
-                    == AOM_Q as core::ffi::c_int as core::ffi::c_uint
-                {
-                    (*cfg).use_fixed_qp_offsets = 2 as core::ffi::c_uint;
+                if (*cfg).rc_end_usage as u32 == AOM_Q as i32 as u32 {
+                    (*cfg).use_fixed_qp_offsets = 2 as u32;
                 }
             }
         }
         if disableLaggedOutput != 0 {
-            (*cfg).g_lag_in_frames = 0 as core::ffi::c_uint;
+            (*cfg).g_lag_in_frames = 0 as u32;
         }
-        if ((*encoder).width != 0 || (*encoder).height != 0)
-            && (*cfg).g_lag_in_frames > 1 as core::ffi::c_uint
-        {
-            (*cfg).g_lag_in_frames = 1 as core::ffi::c_uint;
+        if ((*encoder).width != 0 || (*encoder).height != 0) && (*cfg).g_lag_in_frames > 1 as u32 {
+            (*cfg).g_lag_in_frames = 1 as u32;
         }
-        if (*encoder).maxThreads > 1 as core::ffi::c_int {
-            (*cfg).g_threads = (if (*encoder).maxThreads < 64 as core::ffi::c_int {
+        if (*encoder).maxThreads > 1 as i32 {
+            (*cfg).g_threads = (if (*encoder).maxThreads < 64 as i32 {
                 (*encoder).maxThreads
             } else {
-                64 as core::ffi::c_int
-            }) as core::ffi::c_uint;
-            static mut aomVersion_3_15_2: core::ffi::c_int = (3 as core::ffi::c_int)
-                << 16 as core::ffi::c_int
-                | (15 as core::ffi::c_int) << 8 as core::ffi::c_int
-                | 2 as core::ffi::c_int;
+                64 as i32
+            }) as u32;
+            static mut aomVersion_3_15_2: i32 =
+                (3 as i32) << 16 as i32 | (15 as i32) << 8 as i32 | 2 as i32;
             if aom_codec_version() < aomVersion_3_15_2 {
                 if aomUsage == AOM_USAGE_GOOD_QUALITY
                     && ((*encoder).width != 0 || (*encoder).height != 0)
                 {
-                    (*cfg).g_threads = 1 as core::ffi::c_uint;
+                    (*cfg).g_threads = 1 as u32;
                 }
             }
         }
-        if alpha != 0
-            || (*image).yuvFormat as core::ffi::c_uint
-                == AVIF_PIXEL_FORMAT_YUV400 as core::ffi::c_int as core::ffi::c_uint
-        {
-            (*cfg).monochrome = 1 as core::ffi::c_uint;
+        if alpha != 0 || (*image).yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV400 as i32 as u32 {
+            (*cfg).monochrome = 1 as u32;
         }
         if avifProcessAOMOptionsPreInit(codec, alpha, cfg) == 0 {
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
-        let mut minQuantizer: core::ffi::c_int = 0;
-        let mut maxQuantizer: core::ffi::c_int = 0;
+        let mut minQuantizer: i32 = 0;
+        let mut maxQuantizer: i32 = 0;
         if alpha != 0 {
             minQuantizer = (*encoder).minQuantizerAlpha;
             maxQuantizer = (*encoder).maxQuantizerAlpha;
@@ -2246,309 +1658,284 @@ unsafe extern "C" fn aomCodecEncodeImage(
             minQuantizer = (*encoder).minQuantizer;
             maxQuantizer = (*encoder).maxQuantizer;
         }
-        minQuantizer = if minQuantizer < 0 as core::ffi::c_int {
-            0 as core::ffi::c_int
-        } else if (63 as core::ffi::c_int) < minQuantizer {
-            63 as core::ffi::c_int
+        minQuantizer = if minQuantizer < 0 as i32 {
+            0 as i32
+        } else if (63 as i32) < minQuantizer {
+            63 as i32
         } else {
             minQuantizer
         };
-        maxQuantizer = if maxQuantizer < 0 as core::ffi::c_int {
-            0 as core::ffi::c_int
-        } else if (63 as core::ffi::c_int) < maxQuantizer {
-            63 as core::ffi::c_int
+        maxQuantizer = if maxQuantizer < 0 as i32 {
+            0 as i32
+        } else if (63 as i32) < maxQuantizer {
+            63 as i32
         } else {
             maxQuantizer
         };
-        if (*cfg).rc_end_usage as core::ffi::c_uint
-            == AOM_VBR as core::ffi::c_int as core::ffi::c_uint
-            || (*cfg).rc_end_usage as core::ffi::c_uint
-                == AOM_CBR as core::ffi::c_int as core::ffi::c_uint
+        if (*cfg).rc_end_usage as u32 == AOM_VBR as i32 as u32
+            || (*cfg).rc_end_usage as u32 == AOM_CBR as i32 as u32
         {
             if quantizer == AVIF_QUANTIZER_LOSSLESS {
                 minQuantizer = AVIF_QUANTIZER_LOSSLESS;
                 maxQuantizer = AVIF_QUANTIZER_LOSSLESS;
             } else {
-                minQuantizer = if quantizer - 4 as core::ffi::c_int > minQuantizer {
-                    quantizer - 4 as core::ffi::c_int
+                minQuantizer = if quantizer - 4 as i32 > minQuantizer {
+                    quantizer - 4 as i32
                 } else {
                     minQuantizer
                 };
-                maxQuantizer = if (quantizer + 4 as core::ffi::c_int) < maxQuantizer {
-                    quantizer + 4 as core::ffi::c_int
+                maxQuantizer = if (quantizer + 4 as i32) < maxQuantizer {
+                    quantizer + 4 as i32
                 } else {
                     maxQuantizer
                 };
             }
         }
-        (*cfg).rc_min_quantizer = minQuantizer as core::ffi::c_uint;
-        (*cfg).rc_max_quantizer = maxQuantizer as core::ffi::c_uint;
-        quantizerUpdated = AVIF_TRUE as avifBool;
+        (*cfg).rc_min_quantizer = minQuantizer as u32;
+        (*cfg).rc_max_quantizer = maxQuantizer as u32;
+        quantizerUpdated = AVIF_TRUE;
         let mut encoderFlags: aom_codec_flags_t = 0 as aom_codec_flags_t;
-        if (*image).depth > 8 as uint32_t {
+        if (*image).depth > 8 as u32 {
             encoderFlags |= AOM_CODEC_USE_HIGHBITDEPTH as aom_codec_flags_t;
         }
         if aom_codec_enc_init_ver(
-            &mut (*(*codec).internal).encoder,
+            &mut (*codecInternal(codec)).encoder,
             encoderInterface,
             cfg,
             encoderFlags,
             AOM_ENCODER_ABI_VERSION,
-        ) as core::ffi::c_uint != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
+        ) as u32
+            != AOM_CODEC_OK as i32 as u32
         {
             aomDiagPrintf(
                 (*codec).diag,
                 b"aom_codec_enc_init()\0" as *const u8 as *const core::ffi::c_char,
-                &mut (*(*codec).internal).encoder,
+                &mut (*codecInternal(codec)).encoder,
             );
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
-        (*(*codec).internal).encoderInitialized = AVIF_TRUE as avifBool;
-        if (*cfg).rc_end_usage as core::ffi::c_uint
-            == AOM_CQ as core::ffi::c_int as core::ffi::c_uint
-            || (*cfg).rc_end_usage as core::ffi::c_uint
-                == AOM_Q as core::ffi::c_int as core::ffi::c_uint
+        (*codecInternal(codec)).encoderInitialized = AVIF_TRUE;
+        if (*cfg).rc_end_usage as u32 == AOM_CQ as i32 as u32
+            || (*cfg).rc_end_usage as u32 == AOM_Q as i32 as u32
         {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AOME_SET_CQ_LEVEL as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AOME_SET_CQ_LEVEL as i32,
                 quantizer,
             );
         }
-        let mut lossless: avifBool = (quantizer == AVIF_QUANTIZER_LOSSLESS)
-            as core::ffi::c_int;
+        let mut lossless: avifBool = (quantizer == AVIF_QUANTIZER_LOSSLESS) as i32;
         if lossless != 0 {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_LOSSLESS as core::ffi::c_int,
-                1 as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_LOSSLESS as i32,
+                1 as i32,
             );
         }
-        if tileRowsLog2 != 0 as core::ffi::c_int {
+        if tileRowsLog2 != 0 as i32 {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_TILE_ROWS as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_TILE_ROWS as i32,
                 tileRowsLog2,
             );
         }
-        if tileColsLog2 != 0 as core::ffi::c_int {
+        if tileColsLog2 != 0 as i32 {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_TILE_COLUMNS as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_TILE_COLUMNS as i32,
                 tileColsLog2,
             );
         }
-        if (*encoder).extraLayerCount > 0 as uint32_t {
-            let mut layerCount: core::ffi::c_int = ((*encoder).extraLayerCount)
-                .wrapping_add(1 as uint32_t) as core::ffi::c_int;
+        if (*encoder).extraLayerCount > 0 as u32 {
+            let mut layerCount: i32 = ((*encoder).extraLayerCount).wrapping_add(1 as u32) as i32;
             if aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AOME_SET_NUMBER_SPATIAL_LAYERS as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AOME_SET_NUMBER_SPATIAL_LAYERS as i32,
                 layerCount,
-            ) as core::ffi::c_uint
-                != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
+            ) as u32
+                != AOM_CODEC_OK as i32 as u32
             {
                 aomDiagPrintf(
                     (*codec).diag,
                     b"aom_codec_control(AOME_SET_NUMBER_SPATIAL_LAYERS)\0" as *const u8
                         as *const core::ffi::c_char,
-                    &mut (*(*codec).internal).encoder,
+                    &mut (*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
         }
-        if aomCpuUsed != -(1 as core::ffi::c_int) {
+        if aomCpuUsed != -(1 as i32) {
             if aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AOME_SET_CPUUSED as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AOME_SET_CPUUSED as i32,
                 aomCpuUsed,
-            ) as core::ffi::c_uint
-                != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
+            ) as u32
+                != AOM_CODEC_OK as i32 as u32
             {
                 aomDiagPrintf(
                     (*codec).diag,
                     b"aom_codec_control(AOME_SET_CPUUSED)\0" as *const u8
                         as *const core::ffi::c_char,
-                    &mut (*(*codec).internal).encoder,
+                    &mut (*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
         }
         if alpha != 0 {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_COLOR_RANGE as core::ffi::c_int,
-                AOM_CR_FULL_RANGE as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_COLOR_RANGE as i32,
+                AOM_CR_FULL_RANGE as i32,
             );
         } else {
-            if (*image).colorPrimaries as core::ffi::c_int
-                != AVIF_COLOR_PRIMARIES_UNSPECIFIED as core::ffi::c_int
-            {
+            if (*image).colorPrimaries as i32 != AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32 {
                 aom_codec_control(
-                    &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                    AV1E_SET_COLOR_PRIMARIES as core::ffi::c_int,
-                    (*image).colorPrimaries as core::ffi::c_int,
+                    &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                    AV1E_SET_COLOR_PRIMARIES as i32,
+                    (*image).colorPrimaries as i32,
                 );
             }
-            if (*image).transferCharacteristics as core::ffi::c_int
-                != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as core::ffi::c_int
+            if (*image).transferCharacteristics as i32
+                != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32
             {
                 aom_codec_control(
-                    &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                    AV1E_SET_TRANSFER_CHARACTERISTICS as core::ffi::c_int,
-                    (*image).transferCharacteristics as core::ffi::c_int,
+                    &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                    AV1E_SET_TRANSFER_CHARACTERISTICS as i32,
+                    (*image).transferCharacteristics as i32,
                 );
             }
-            if (*image).matrixCoefficients as core::ffi::c_int
-                != AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED as core::ffi::c_int
-            {
+            if (*image).matrixCoefficients as i32 != AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED as i32 {
                 aom_codec_control(
-                    &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                    AV1E_SET_MATRIX_COEFFICIENTS as core::ffi::c_int,
-                    (*image).matrixCoefficients as core::ffi::c_int,
+                    &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                    AV1E_SET_MATRIX_COEFFICIENTS as i32,
+                    (*image).matrixCoefficients as i32,
                 );
             }
-            if (*image).yuvChromaSamplePosition as core::ffi::c_uint
-                != AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN as core::ffi::c_int
-                    as core::ffi::c_uint
+            if (*image).yuvChromaSamplePosition as u32
+                != AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN as i32 as u32
             {
                 aom_codec_control(
-                    &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                    AV1E_SET_CHROMA_SAMPLE_POSITION as core::ffi::c_int,
-                    (*image).yuvChromaSamplePosition as core::ffi::c_int,
+                    &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                    AV1E_SET_CHROMA_SAMPLE_POSITION as i32,
+                    (*image).yuvChromaSamplePosition as i32,
                 );
             }
-            if (*image).yuvRange as core::ffi::c_uint
-                != AVIF_RANGE_LIMITED as core::ffi::c_int as core::ffi::c_uint
-            {
+            if (*image).yuvRange as u32 != AVIF_RANGE_LIMITED as i32 as u32 {
                 aom_codec_control(
-                    &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                    AV1E_SET_COLOR_RANGE as core::ffi::c_int,
-                    (*image).yuvRange as core::ffi::c_int,
+                    &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                    AV1E_SET_COLOR_RANGE as i32,
+                    (*image).yuvRange as i32,
                 );
             }
         }
         if (*cfg).g_usage == AOM_USAGE_ALL_INTRA {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_SKIP_POSTPROC_FILTERING as core::ffi::c_int,
-                1 as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_SKIP_POSTPROC_FILTERING as i32,
+                1 as i32,
             );
         }
         if useLibavifDefaultTuneMetric != 0
             && aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AOME_SET_TUNING as core::ffi::c_int,
-                libavifDefaultTuneMetric as core::ffi::c_uint,
-            ) as core::ffi::c_uint
-                != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AOME_SET_TUNING as i32,
+                libavifDefaultTuneMetric as u32,
+            ) as u32
+                != AOM_CODEC_OK as i32 as u32
         {
             aomDiagPrintf(
                 (*codec).diag,
-                b"aom_codec_control(AOME_SET_TUNING)\0" as *const u8
-                    as *const core::ffi::c_char,
-                &mut (*(*codec).internal).encoder,
+                b"aom_codec_control(AOME_SET_TUNING)\0" as *const u8 as *const core::ffi::c_char,
+                &mut (*codecInternal(codec)).encoder,
             );
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
         if avifProcessAOMOptionsPostInit(codec, alpha) == 0 {
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
-        static mut aomVersion_3_15_2_0: core::ffi::c_int = (3 as core::ffi::c_int)
-            << 16 as core::ffi::c_int | (15 as core::ffi::c_int) << 8 as core::ffi::c_int
-            | 2 as core::ffi::c_int;
-        if aomVersion < aomVersion_3_15_2_0 && (*image).depth == 12 as uint32_t {
+        static mut aomVersion_3_15_2_0: i32 =
+            (3 as i32) << 16 as i32 | (15 as i32) << 8 as i32 | 2 as i32;
+        if aomVersion < aomVersion_3_15_2_0 && (*image).depth == 12 as u32 {
             if aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_ENABLE_RESTORATION as core::ffi::c_int,
-                0 as core::ffi::c_int,
-            ) as core::ffi::c_uint
-                != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_ENABLE_RESTORATION as i32,
+                0 as i32,
+            ) as u32
+                != AOM_CODEC_OK as i32 as u32
             {
                 aomDiagPrintf(
                     (*codec).diag,
                     b"aom_codec_control(AV1E_SET_ENABLE_RESTORATION)\0" as *const u8
                         as *const core::ffi::c_char,
-                    &mut (*(*codec).internal).encoder,
+                    &mut (*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
         }
     } else {
         let mut dimensionsChanged: avifBool = AVIF_FALSE;
-        if (*cfg).g_w as uint32_t != (*image).width
-            || (*cfg).g_h as uint32_t != (*image).height
-        {
-            (*cfg).g_w = (*image).width as core::ffi::c_uint;
-            (*cfg).g_h = (*image).height as core::ffi::c_uint;
-            dimensionsChanged = AVIF_TRUE as avifBool;
+        if (*cfg).g_w as u32 != (*image).width || (*cfg).g_h as u32 != (*image).height {
+            (*cfg).g_w = (*image).width as u32;
+            (*cfg).g_h = (*image).height as u32;
+            dimensionsChanged = AVIF_TRUE;
         }
         if alpha != 0 {
-            if encoderChanges as core::ffi::c_int
-                & (AVIF_ENCODER_CHANGE_MIN_QUANTIZER_ALPHA as core::ffi::c_int
-                    | AVIF_ENCODER_CHANGE_MAX_QUANTIZER_ALPHA as core::ffi::c_int) != 0
+            if encoderChanges as i32
+                & (AVIF_ENCODER_CHANGE_MIN_QUANTIZER_ALPHA as i32
+                    | AVIF_ENCODER_CHANGE_MAX_QUANTIZER_ALPHA as i32)
+                != 0
             {
-                (*cfg).rc_min_quantizer = (if (*encoder).minQuantizerAlpha
-                    < 0 as core::ffi::c_int
-                {
-                    0 as core::ffi::c_int
-                } else if (63 as core::ffi::c_int) < (*encoder).minQuantizerAlpha {
-                    63 as core::ffi::c_int
+                (*cfg).rc_min_quantizer = (if (*encoder).minQuantizerAlpha < 0 as i32 {
+                    0 as i32
+                } else if (63 as i32) < (*encoder).minQuantizerAlpha {
+                    63 as i32
                 } else {
                     (*encoder).minQuantizerAlpha
-                }) as core::ffi::c_uint;
-                (*cfg).rc_max_quantizer = (if (*encoder).maxQuantizerAlpha
-                    < 0 as core::ffi::c_int
-                {
-                    0 as core::ffi::c_int
-                } else if (63 as core::ffi::c_int) < (*encoder).maxQuantizerAlpha {
-                    63 as core::ffi::c_int
+                }) as u32;
+                (*cfg).rc_max_quantizer = (if (*encoder).maxQuantizerAlpha < 0 as i32 {
+                    0 as i32
+                } else if (63 as i32) < (*encoder).maxQuantizerAlpha {
+                    63 as i32
                 } else {
                     (*encoder).maxQuantizerAlpha
-                }) as core::ffi::c_uint;
-                quantizerUpdated = AVIF_TRUE as avifBool;
+                }) as u32;
+                quantizerUpdated = AVIF_TRUE;
             }
-        } else if encoderChanges as core::ffi::c_int
-            & (AVIF_ENCODER_CHANGE_MIN_QUANTIZER as core::ffi::c_int
-                | AVIF_ENCODER_CHANGE_MAX_QUANTIZER as core::ffi::c_int) != 0
+        } else if encoderChanges as i32
+            & (AVIF_ENCODER_CHANGE_MIN_QUANTIZER as i32 | AVIF_ENCODER_CHANGE_MAX_QUANTIZER as i32)
+            != 0
         {
-            (*cfg).rc_min_quantizer = (if (*encoder).minQuantizer < 0 as core::ffi::c_int
-            {
-                0 as core::ffi::c_int
-            } else if (63 as core::ffi::c_int) < (*encoder).minQuantizer {
-                63 as core::ffi::c_int
+            (*cfg).rc_min_quantizer = (if (*encoder).minQuantizer < 0 as i32 {
+                0 as i32
+            } else if (63 as i32) < (*encoder).minQuantizer {
+                63 as i32
             } else {
                 (*encoder).minQuantizer
-            }) as core::ffi::c_uint;
-            (*cfg).rc_max_quantizer = (if (*encoder).maxQuantizer < 0 as core::ffi::c_int
-            {
-                0 as core::ffi::c_int
-            } else if (63 as core::ffi::c_int) < (*encoder).maxQuantizer {
-                63 as core::ffi::c_int
+            }) as u32;
+            (*cfg).rc_max_quantizer = (if (*encoder).maxQuantizer < 0 as i32 {
+                0 as i32
+            } else if (63 as i32) < (*encoder).maxQuantizer {
+                63 as i32
             } else {
                 (*encoder).maxQuantizer
-            }) as core::ffi::c_uint;
-            quantizerUpdated = AVIF_TRUE as avifBool;
+            }) as u32;
+            quantizerUpdated = AVIF_TRUE;
         }
-        let qualityChangedBit: core::ffi::c_int = if alpha != 0 {
-            AVIF_ENCODER_CHANGE_QUALITY_ALPHA as core::ffi::c_int as core::ffi::c_int
+        let qualityChangedBit: i32 = if alpha != 0 {
+            AVIF_ENCODER_CHANGE_QUALITY_ALPHA as i32 as i32
         } else {
-            AVIF_ENCODER_CHANGE_QUALITY as core::ffi::c_int as core::ffi::c_int
+            AVIF_ENCODER_CHANGE_QUALITY as i32 as i32
         };
-        if encoderChanges as core::ffi::c_int & qualityChangedBit != 0 {
-            if (*cfg).rc_end_usage as core::ffi::c_uint
-                == AOM_VBR as core::ffi::c_int as core::ffi::c_uint
-                || (*cfg).rc_end_usage as core::ffi::c_uint
-                    == AOM_CBR as core::ffi::c_int as core::ffi::c_uint
+        if encoderChanges as i32 & qualityChangedBit != 0 {
+            if (*cfg).rc_end_usage as u32 == AOM_VBR as i32 as u32
+                || (*cfg).rc_end_usage as u32 == AOM_CBR as i32 as u32
             {
                 if quantizer == AVIF_QUANTIZER_LOSSLESS {
-                    (*cfg).rc_min_quantizer = AVIF_QUANTIZER_LOSSLESS
-                        as core::ffi::c_uint;
-                    (*cfg).rc_max_quantizer = AVIF_QUANTIZER_LOSSLESS
-                        as core::ffi::c_uint;
+                    (*cfg).rc_min_quantizer = AVIF_QUANTIZER_LOSSLESS as u32;
+                    (*cfg).rc_max_quantizer = AVIF_QUANTIZER_LOSSLESS as u32;
                 } else {
-                    let mut minQuantizer_0: core::ffi::c_int = 0;
-                    let mut maxQuantizer_0: core::ffi::c_int = 0;
+                    let mut minQuantizer_0: i32 = 0;
+                    let mut maxQuantizer_0: i32 = 0;
                     if alpha != 0 {
                         minQuantizer_0 = (*encoder).minQuantizerAlpha;
                         maxQuantizer_0 = (*encoder).maxQuantizerAlpha;
@@ -2556,116 +1943,98 @@ unsafe extern "C" fn aomCodecEncodeImage(
                         minQuantizer_0 = (*encoder).minQuantizer;
                         maxQuantizer_0 = (*encoder).maxQuantizer;
                     }
-                    minQuantizer_0 = if minQuantizer_0 < 0 as core::ffi::c_int {
-                        0 as core::ffi::c_int
-                    } else if (63 as core::ffi::c_int) < minQuantizer_0 {
-                        63 as core::ffi::c_int
+                    minQuantizer_0 = if minQuantizer_0 < 0 as i32 {
+                        0 as i32
+                    } else if (63 as i32) < minQuantizer_0 {
+                        63 as i32
                     } else {
                         minQuantizer_0
                     };
-                    maxQuantizer_0 = if maxQuantizer_0 < 0 as core::ffi::c_int {
-                        0 as core::ffi::c_int
-                    } else if (63 as core::ffi::c_int) < maxQuantizer_0 {
-                        63 as core::ffi::c_int
+                    maxQuantizer_0 = if maxQuantizer_0 < 0 as i32 {
+                        0 as i32
+                    } else if (63 as i32) < maxQuantizer_0 {
+                        63 as i32
                     } else {
                         maxQuantizer_0
                     };
-                    (*cfg).rc_min_quantizer = (if quantizer - 4 as core::ffi::c_int
-                        > minQuantizer_0
-                    {
-                        quantizer - 4 as core::ffi::c_int
+                    (*cfg).rc_min_quantizer = (if quantizer - 4 as i32 > minQuantizer_0 {
+                        quantizer - 4 as i32
                     } else {
                         minQuantizer_0
-                    }) as core::ffi::c_uint;
-                    (*cfg).rc_max_quantizer = (if (quantizer + 4 as core::ffi::c_int)
-                        < maxQuantizer_0
-                    {
-                        quantizer + 4 as core::ffi::c_int
+                    }) as u32;
+                    (*cfg).rc_max_quantizer = (if (quantizer + 4 as i32) < maxQuantizer_0 {
+                        quantizer + 4 as i32
                     } else {
                         maxQuantizer_0
-                    }) as core::ffi::c_uint;
+                    }) as u32;
                 }
-                quantizerUpdated = AVIF_TRUE as avifBool;
+                quantizerUpdated = AVIF_TRUE;
             }
         }
         if quantizerUpdated != 0 || dimensionsChanged != 0 {
-            let mut err_0: aom_codec_err_t = aom_codec_enc_config_set(
-                &mut (*(*codec).internal).encoder,
-                cfg,
-            );
-            if err_0 as core::ffi::c_uint
-                != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
-            {
+            let mut err_0: aom_codec_err_t =
+                aom_codec_enc_config_set(&mut (*codecInternal(codec)).encoder, cfg);
+            if err_0 as u32 != AOM_CODEC_OK as i32 as u32 {
                 aomDiagPrintf(
                     (*codec).diag,
-                    b"aom_codec_enc_config_set()\0" as *const u8
-                        as *const core::ffi::c_char,
-                    &mut (*(*codec).internal).encoder,
+                    b"aom_codec_enc_config_set()\0" as *const u8 as *const core::ffi::c_char,
+                    &mut (*codecInternal(codec)).encoder,
                 );
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
         }
-        if encoderChanges as core::ffi::c_int
-            & AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2 as core::ffi::c_int != 0
-        {
+        if encoderChanges as i32 & AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2 as i32 != 0 {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_TILE_ROWS as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_TILE_ROWS as i32,
                 tileRowsLog2,
             );
         }
-        if encoderChanges as core::ffi::c_int
-            & AVIF_ENCODER_CHANGE_TILE_COLS_LOG2 as core::ffi::c_int != 0
-        {
+        if encoderChanges as i32 & AVIF_ENCODER_CHANGE_TILE_COLS_LOG2 as i32 != 0 {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_TILE_COLUMNS as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_TILE_COLUMNS as i32,
                 tileColsLog2,
             );
         }
-        if encoderChanges as core::ffi::c_int & qualityChangedBit != 0 {
-            if (*cfg).rc_end_usage as core::ffi::c_uint
-                == AOM_CQ as core::ffi::c_int as core::ffi::c_uint
-                || (*cfg).rc_end_usage as core::ffi::c_uint
-                    == AOM_Q as core::ffi::c_int as core::ffi::c_uint
+        if encoderChanges as i32 & qualityChangedBit != 0 {
+            if (*cfg).rc_end_usage as u32 == AOM_CQ as i32 as u32
+                || (*cfg).rc_end_usage as u32 == AOM_Q as i32 as u32
             {
                 aom_codec_control(
-                    &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                    AOME_SET_CQ_LEVEL as core::ffi::c_int,
+                    &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                    AOME_SET_CQ_LEVEL as i32,
                     quantizer,
                 );
             }
-            let mut lossless_0: avifBool = (quantizer == AVIF_QUANTIZER_LOSSLESS)
-                as core::ffi::c_int;
+            let mut lossless_0: avifBool = (quantizer == AVIF_QUANTIZER_LOSSLESS) as i32;
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_LOSSLESS as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_LOSSLESS as i32,
                 lossless_0,
             );
         }
-        if encoderChanges as core::ffi::c_int
-            & AVIF_ENCODER_CHANGE_CODEC_SPECIFIC as core::ffi::c_int != 0
-        {
+        if encoderChanges as i32 & AVIF_ENCODER_CHANGE_CODEC_SPECIFIC as i32 != 0 {
             if avifProcessAOMOptionsPostInit(codec, alpha) == 0 {
                 return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
             }
         }
     }
-    if (*(*codec).internal).currentLayer > (*encoder).extraLayerCount {
+    if (*codecInternal(codec)).currentLayer > (*encoder).extraLayerCount {
         avifDiagnosticsPrintf(
             (*codec).diag,
-            b"Too many layers sent. Expected %u layers, but got %u layers.\0"
-                as *const u8 as *const core::ffi::c_char,
-            ((*encoder).extraLayerCount).wrapping_add(1 as uint32_t),
-            ((*(*codec).internal).currentLayer).wrapping_add(1 as uint32_t),
+            b"Too many layers sent. Expected %u layers, but got %u layers.\0" as *const u8
+                as *const core::ffi::c_char,
+            ((*encoder).extraLayerCount).wrapping_add(1 as u32),
+            ((*codecInternal(codec)).currentLayer).wrapping_add(1 as u32),
         );
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    if (*encoder).extraLayerCount > 0 as uint32_t {
+    if (*encoder).extraLayerCount > 0 as u32 {
         aom_codec_control(
-            &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-            AOME_SET_SPATIAL_LAYER_ID as core::ffi::c_int,
-            (*(*codec).internal).currentLayer,
+            &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+            AOME_SET_SPATIAL_LAYER_ID as i32,
+            (*codecInternal(codec)).currentLayer,
         );
     }
     let mut aomScalingMode: aom_scaling_mode_t = aom_scaling_mode {
@@ -2686,28 +2055,25 @@ unsafe extern "C" fn aomCodecEncodeImage(
     {
         return AVIF_RESULT_NOT_IMPLEMENTED;
     }
-    if aomScalingMode.h_scaling_mode as core::ffi::c_uint
-        != AOME_NORMAL as core::ffi::c_int as core::ffi::c_uint
-        || aomScalingMode.v_scaling_mode as core::ffi::c_uint
-            != AOME_NORMAL as core::ffi::c_int as core::ffi::c_uint
+    if aomScalingMode.h_scaling_mode as u32 != AOME_NORMAL as i32 as u32
+        || aomScalingMode.v_scaling_mode as u32 != AOME_NORMAL as i32 as u32
     {
         aom_codec_control(
-            &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-            AOME_SET_SCALEMODE as core::ffi::c_int,
+            &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+            AOME_SET_SCALEMODE as i32,
             &mut aomScalingMode as *mut aom_scaling_mode_t,
         );
-        static mut aomVersion_3_13_3: core::ffi::c_int = (3 as core::ffi::c_int)
-            << 16 as core::ffi::c_int | (13 as core::ffi::c_int) << 8 as core::ffi::c_int
-            | 3 as core::ffi::c_int;
+        static mut aomVersion_3_13_3: i32 =
+            (3 as i32) << 16 as i32 | (13 as i32) << 8 as i32 | 3 as i32;
         if aomVersion < aomVersion_3_13_3
-            && (*encoder).maxThreads > 1 as core::ffi::c_int
-            && (*encoder).extraLayerCount > 0 as uint32_t
-            && (*(*codec).internal).currentLayer == 0 as uint32_t
+            && (*encoder).maxThreads > 1 as i32
+            && (*encoder).extraLayerCount > 0 as u32
+            && (*codecInternal(codec)).currentLayer == 0 as u32
         {
             aom_codec_control(
-                &mut (*(*codec).internal).encoder as *mut aom_codec_ctx_t,
-                AV1E_SET_ENABLE_RESTORATION as core::ffi::c_int,
-                0 as core::ffi::c_int,
+                &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
+                AV1E_SET_ENABLE_RESTORATION as i32,
+                0 as i32,
             );
         }
     }
@@ -2728,203 +2094,169 @@ unsafe extern "C" fn aomCodecEncodeImage(
         r_h: 0,
         x_chroma_shift: 0,
         y_chroma_shift: 0,
-        planes: [0 as *mut core::ffi::c_uchar; 3],
+        planes: [0 as *mut u8; 3],
         stride: [0; 3],
         sz: 0,
         bps: 0,
         temporal_id: 0,
         spatial_id: 0,
         user_priv: 0 as *mut core::ffi::c_void,
-        img_data: 0 as *mut core::ffi::c_uchar,
+        img_data: 0 as *mut u8,
         img_data_owner: 0,
         self_allocd: 0,
         metadata: 0 as *mut aom_metadata_array_t,
         fb_priv: 0 as *mut core::ffi::c_void,
     };
-    let mut aomImageAllocated: avifBool = ((*image).width == 1 as uint32_t
-        || (*image).height == 1 as uint32_t) as core::ffi::c_int;
+    let mut aomImageAllocated: avifBool =
+        ((*image).width == 1 as u32 || (*image).height == 1 as u32) as i32;
     if aomImageAllocated != 0 {
         aom_img_alloc(
             &mut aomImage,
-            (*(*codec).internal).aomFormat,
-            (*image).width as core::ffi::c_uint,
-            (*image).height as core::ffi::c_uint,
-            16 as core::ffi::c_uint,
+            (*codecInternal(codec)).aomFormat,
+            (*image).width as u32,
+            (*image).height as u32,
+            16 as u32,
         );
     } else {
         memset(
             &mut aomImage as *mut aom_image_t as *mut core::ffi::c_void,
-            0 as core::ffi::c_int,
-            ::core::mem::size_of::<aom_image_t>() as size_t,
+            0 as i32,
+            ::core::mem::size_of::<aom_image_t>() as usize,
         );
-        aomImage.fmt = (*(*codec).internal).aomFormat;
-        aomImage.bit_depth = (if (*image).depth > 8 as uint32_t {
-            16 as core::ffi::c_int
+        aomImage.fmt = (*codecInternal(codec)).aomFormat;
+        aomImage.bit_depth = (if (*image).depth > 8 as u32 {
+            16 as i32
         } else {
-            8 as core::ffi::c_int
-        }) as core::ffi::c_uint;
-        aomImage.w = (*image).width as core::ffi::c_uint;
-        aomImage.h = (*image).height as core::ffi::c_uint;
-        aomImage.d_w = (*image).width as core::ffi::c_uint;
-        aomImage.d_h = (*image).height as core::ffi::c_uint;
-        let mut bps: core::ffi::c_uint = 0;
-        if (*(*codec).internal).aomFormat as core::ffi::c_uint
-            == AOM_IMG_FMT_I420 as core::ffi::c_int as core::ffi::c_uint
-        {
-            bps = 12 as core::ffi::c_uint;
-        } else if (*(*codec).internal).aomFormat as core::ffi::c_uint
-            == AOM_IMG_FMT_I422 as core::ffi::c_int as core::ffi::c_uint
-        {
-            bps = 16 as core::ffi::c_uint;
-        } else if (*(*codec).internal).aomFormat as core::ffi::c_uint
-            == AOM_IMG_FMT_I444 as core::ffi::c_int as core::ffi::c_uint
-        {
-            bps = 24 as core::ffi::c_uint;
-        } else if (*(*codec).internal).aomFormat as core::ffi::c_uint
-            == AOM_IMG_FMT_I42016 as core::ffi::c_int as core::ffi::c_uint
-        {
-            bps = 24 as core::ffi::c_uint;
-        } else if (*(*codec).internal).aomFormat as core::ffi::c_uint
-            == AOM_IMG_FMT_I42216 as core::ffi::c_int as core::ffi::c_uint
-        {
-            bps = 32 as core::ffi::c_uint;
-        } else if (*(*codec).internal).aomFormat as core::ffi::c_uint
-            == AOM_IMG_FMT_I44416 as core::ffi::c_int as core::ffi::c_uint
-        {
-            bps = 48 as core::ffi::c_uint;
+            8 as i32
+        }) as u32;
+        aomImage.w = (*image).width as u32;
+        aomImage.h = (*image).height as u32;
+        aomImage.d_w = (*image).width as u32;
+        aomImage.d_h = (*image).height as u32;
+        let mut bps: u32 = 0;
+        if (*codecInternal(codec)).aomFormat as u32 == AOM_IMG_FMT_I420 as i32 as u32 {
+            bps = 12 as u32;
+        } else if (*codecInternal(codec)).aomFormat as u32 == AOM_IMG_FMT_I422 as i32 as u32 {
+            bps = 16 as u32;
+        } else if (*codecInternal(codec)).aomFormat as u32 == AOM_IMG_FMT_I444 as i32 as u32 {
+            bps = 24 as u32;
+        } else if (*codecInternal(codec)).aomFormat as u32 == AOM_IMG_FMT_I42016 as i32 as u32 {
+            bps = 24 as u32;
+        } else if (*codecInternal(codec)).aomFormat as u32 == AOM_IMG_FMT_I42216 as i32 as u32 {
+            bps = 32 as u32;
+        } else if (*codecInternal(codec)).aomFormat as u32 == AOM_IMG_FMT_I44416 as i32 as u32 {
+            bps = 48 as u32;
         } else {
-            bps = 16 as core::ffi::c_uint;
+            bps = 16 as u32;
         }
-        aomImage.bps = bps as core::ffi::c_int;
-        aomImage.x_chroma_shift = (if alpha != 0
-            || (*(*codec).internal).formatInfo.monochrome != 0
-        {
-            1 as core::ffi::c_int
-        } else {
-            (*(*codec).internal).formatInfo.chromaShiftX
-        }) as core::ffi::c_uint;
-        aomImage.y_chroma_shift = (if alpha != 0
-            || (*(*codec).internal).formatInfo.monochrome != 0
-        {
-            1 as core::ffi::c_int
-        } else {
-            (*(*codec).internal).formatInfo.chromaShiftY
-        }) as core::ffi::c_uint;
+        aomImage.bps = bps as i32;
+        aomImage.x_chroma_shift =
+            (if alpha != 0 || (*codecInternal(codec)).formatInfo.monochrome != 0 {
+                1 as i32
+            } else {
+                (*codecInternal(codec)).formatInfo.chromaShiftX
+            }) as u32;
+        aomImage.y_chroma_shift =
+            (if alpha != 0 || (*codecInternal(codec)).formatInfo.monochrome != 0 {
+                1 as i32
+            } else {
+                (*codecInternal(codec)).formatInfo.chromaShiftY
+            }) as u32;
     }
     if alpha != 0 {
         if aomImageAllocated != 0 {
-            let bytesPerRow: uint32_t = ((if (*image).depth > 8 as uint32_t {
-                2 as core::ffi::c_int
+            let bytesPerRow: u32 = ((if (*image).depth > 8 as u32 {
+                2 as i32
             } else {
-                1 as core::ffi::c_int
-            }) as uint32_t)
+                1 as i32
+            }) as u32)
                 .wrapping_mul((*image).width);
-            let mut j: uint32_t = 0 as uint32_t;
+            let mut j: u32 = 0 as u32;
             while j < (*image).height {
-                let mut srcAlphaRow: *const uint8_t = &mut *((*image).alphaPlane)
-                    .offset(
-                        (j as size_t).wrapping_mul((*image).alphaRowBytes as size_t)
-                            as isize,
-                    ) as *mut uint8_t;
-                let mut dstAlphaRow: *mut uint8_t = &mut *(*(aomImage.planes)
-                    .as_mut_ptr()
-                    .offset(0 as core::ffi::c_int as isize))
-                    .offset(
-                        (j as size_t)
-                            .wrapping_mul(
-                                *(aomImage.stride)
-                                    .as_mut_ptr()
-                                    .offset(0 as core::ffi::c_int as isize) as size_t,
-                            ) as isize,
-                    ) as *mut uint8_t;
+                let mut srcAlphaRow: *const u8 = &mut *((*image).alphaPlane)
+                    .offset((j as usize).wrapping_mul((*image).alphaRowBytes as usize) as isize)
+                    as *mut u8;
+                let mut dstAlphaRow: *mut u8 =
+                    &mut *(*(aomImage.planes).as_mut_ptr().offset(0 as i32 as isize)).offset(
+                        (j as usize).wrapping_mul(
+                            *(aomImage.stride).as_mut_ptr().offset(0 as i32 as isize) as usize,
+                        ) as isize,
+                    ) as *mut u8;
                 memcpy(
                     dstAlphaRow as *mut core::ffi::c_void,
                     srcAlphaRow as *const core::ffi::c_void,
-                    bytesPerRow as size_t,
+                    bytesPerRow as usize,
                 );
                 j = j.wrapping_add(1);
             }
         } else {
-            aomImage.planes[0 as core::ffi::c_int as usize] = (*image).alphaPlane
-                as *mut core::ffi::c_uchar;
-            aomImage.stride[0 as core::ffi::c_int as usize] = (*image).alphaRowBytes
-                as core::ffi::c_int;
+            aomImage.planes[0 as i32 as usize] = (*image).alphaPlane as *mut u8;
+            aomImage.stride[0 as i32 as usize] = (*image).alphaRowBytes as i32;
         }
     } else {
-        let mut yuvPlaneCount: core::ffi::c_int = 3 as core::ffi::c_int;
-        if (*image).yuvFormat as core::ffi::c_uint
-            == AVIF_PIXEL_FORMAT_YUV400 as core::ffi::c_int as core::ffi::c_uint
-        {
-            yuvPlaneCount = 1 as core::ffi::c_int;
+        let mut yuvPlaneCount: i32 = 3 as i32;
+        if (*image).yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV400 as i32 as u32 {
+            yuvPlaneCount = 1 as i32;
         }
         if aomImageAllocated != 0 {
-            let mut bytesPerPixel: uint32_t = (if (*image).depth > 8 as uint32_t {
-                2 as core::ffi::c_int
+            let mut bytesPerPixel: u32 = (if (*image).depth > 8 as u32 {
+                2 as i32
             } else {
-                1 as core::ffi::c_int
-            }) as uint32_t;
-            let mut yuvPlane: core::ffi::c_int = 0 as core::ffi::c_int;
+                1 as i32
+            }) as u32;
+            let mut yuvPlane: i32 = 0 as i32;
             while yuvPlane < yuvPlaneCount {
-                let mut planeWidth: uint32_t = avifImagePlaneWidth(image, yuvPlane);
-                let mut planeHeight: uint32_t = avifImagePlaneHeight(image, yuvPlane);
-                let mut bytesPerRow_0: uint32_t = bytesPerPixel.wrapping_mul(planeWidth);
-                let mut j_0: uint32_t = 0 as uint32_t;
+                let mut planeWidth: u32 = avifImagePlaneWidth(image, yuvPlane);
+                let mut planeHeight: u32 = avifImagePlaneHeight(image, yuvPlane);
+                let mut bytesPerRow_0: u32 = bytesPerPixel.wrapping_mul(planeWidth);
+                let mut j_0: u32 = 0 as u32;
                 while j_0 < planeHeight {
-                    let mut srcRow: *const uint8_t = &mut *(*((*image).yuvPlanes)
+                    let mut srcRow: *const u8 = &mut *(*((*image).yuvPlanes)
                         .as_ptr()
                         .offset(yuvPlane as isize))
-                        .offset(
-                            (j_0 as size_t)
-                                .wrapping_mul(
-                                    *((*image).yuvRowBytes).as_ptr().offset(yuvPlane as isize)
-                                        as size_t,
-                                ) as isize,
-                        ) as *mut uint8_t;
-                    let mut dstRow: *mut uint8_t = &mut *(*(aomImage.planes)
+                    .offset((j_0 as usize).wrapping_mul(
+                        *((*image).yuvRowBytes).as_ptr().offset(yuvPlane as isize) as usize,
+                    ) as isize) as *mut u8;
+                    let mut dstRow: *mut u8 = &mut *(*(aomImage.planes)
                         .as_mut_ptr()
                         .offset(yuvPlane as isize))
-                        .offset(
-                            (j_0 as size_t)
-                                .wrapping_mul(
-                                    *(aomImage.stride).as_mut_ptr().offset(yuvPlane as isize)
-                                        as size_t,
-                                ) as isize,
-                        ) as *mut uint8_t;
+                    .offset((j_0 as usize).wrapping_mul(
+                        *(aomImage.stride).as_mut_ptr().offset(yuvPlane as isize) as usize,
+                    ) as isize) as *mut u8;
                     memcpy(
                         dstRow as *mut core::ffi::c_void,
                         srcRow as *const core::ffi::c_void,
-                        bytesPerRow_0 as size_t,
+                        bytesPerRow_0 as usize,
                     );
                     j_0 = j_0.wrapping_add(1);
                 }
                 yuvPlane += 1;
             }
         } else {
-            let mut yuvPlane_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut yuvPlane_0: i32 = 0 as i32;
             while yuvPlane_0 < yuvPlaneCount {
-                aomImage.planes[yuvPlane_0 as usize] = (*image)
-                    .yuvPlanes[yuvPlane_0 as usize] as *mut core::ffi::c_uchar;
-                aomImage.stride[yuvPlane_0 as usize] = (*image)
-                    .yuvRowBytes[yuvPlane_0 as usize] as core::ffi::c_int;
+                aomImage.planes[yuvPlane_0 as usize] =
+                    (*image).yuvPlanes[yuvPlane_0 as usize] as *mut u8;
+                aomImage.stride[yuvPlane_0 as usize] =
+                    (*image).yuvRowBytes[yuvPlane_0 as usize] as i32;
                 yuvPlane_0 += 1;
             }
         }
     }
     let mut encodeFlags: aom_enc_frame_flags_t = 0 as aom_enc_frame_flags_t;
-    if addImageFlags
-        & AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME as core::ffi::c_int as avifAddImageFlags
-        != 0
-    {
+    if addImageFlags & AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME as i32 as avifAddImageFlags != 0 {
         encodeFlags |= AOM_EFLAG_FORCE_KF as aom_enc_frame_flags_t;
     }
-    if (*(*codec).internal).currentLayer > 0 as uint32_t {
-        encodeFlags
-            |= (AOM_EFLAG_NO_REF_GF | AOM_EFLAG_NO_REF_ARF | AOM_EFLAG_NO_REF_BWD
-                | AOM_EFLAG_NO_REF_ARF2 | AOM_EFLAG_NO_UPD_GF | AOM_EFLAG_NO_UPD_ARF)
-                as aom_enc_frame_flags_t;
+    if (*codecInternal(codec)).currentLayer > 0 as u32 {
+        encodeFlags |= (AOM_EFLAG_NO_REF_GF
+            | AOM_EFLAG_NO_REF_ARF
+            | AOM_EFLAG_NO_REF_BWD
+            | AOM_EFLAG_NO_REF_ARF2
+            | AOM_EFLAG_NO_UPD_GF
+            | AOM_EFLAG_NO_UPD_ARF) as aom_enc_frame_flags_t;
     }
     let mut encodeErr: aom_codec_err_t = aom_codec_encode(
-        &mut (*(*codec).internal).encoder,
+        &mut (*codecInternal(codec)).encoder,
         &mut aomImage,
         0 as aom_codec_pts_t,
         1 as core::ffi::c_ulong,
@@ -2933,55 +2265,46 @@ unsafe extern "C" fn aomCodecEncodeImage(
     if aomImageAllocated != 0 {
         aom_img_free(&mut aomImage);
     }
-    if encodeErr as core::ffi::c_uint
-        != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
-    {
+    if encodeErr as u32 != AOM_CODEC_OK as i32 as u32 {
         aomDiagPrintf(
             (*codec).diag,
             b"aom_codec_encode()\0" as *const u8 as *const core::ffi::c_char,
-            &mut (*(*codec).internal).encoder,
+            &mut (*codecInternal(codec)).encoder,
         );
         return AVIF_RESULT_UNKNOWN_ERROR;
     }
     let mut iter: aom_codec_iter_t = 0 as aom_codec_iter_t;
     loop {
-        let mut pkt: *const aom_codec_cx_pkt_t = aom_codec_get_cx_data(
-            &mut (*(*codec).internal).encoder,
-            &mut iter,
-        );
+        let mut pkt: *const aom_codec_cx_pkt_t =
+            aom_codec_get_cx_data(&mut (*codecInternal(codec)).encoder, &mut iter);
         if pkt.is_null() {
             break;
         }
-        if (*pkt).kind as core::ffi::c_uint
-            == AOM_CODEC_CX_FRAME_PKT as core::ffi::c_int as core::ffi::c_uint
-        {
+        if (*pkt).kind as u32 == AOM_CODEC_CX_FRAME_PKT as i32 as u32 {
             let result__: avifResult = avifCodecEncodeOutputAddSample(
                 output,
-                (*pkt).data.frame.buf as *const uint8_t,
+                (*pkt).data.frame.buf as *const u8,
                 (*pkt).data.frame.sz,
                 ((*pkt).data.frame.flags & 0x1 as aom_codec_frame_flags_t) as avifBool,
             ) as avifResult;
-            if result__ as core::ffi::c_uint
-                != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-            {
+            if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result__;
             }
         }
     }
-    if addImageFlags
-        & AVIF_ADD_IMAGE_FLAG_SINGLE as core::ffi::c_int as avifAddImageFlags != 0
-        || (*encoder).extraLayerCount > 0 as uint32_t
-            && (*encoder).extraLayerCount == (*(*codec).internal).currentLayer
+    if addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE as i32 as avifAddImageFlags != 0
+        || (*encoder).extraLayerCount > 0 as u32
+            && (*encoder).extraLayerCount == (*codecInternal(codec)).currentLayer
     {
         if aomCodecEncodeFinish(codec, output) == 0 {
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
-        aom_codec_destroy(&mut (*(*codec).internal).encoder);
-        (*(*codec).internal).encoderInitialized = AVIF_FALSE as avifBool;
+        aom_codec_destroy(&mut (*codecInternal(codec)).encoder);
+        (*codecInternal(codec)).encoderInitialized = AVIF_FALSE;
     }
-    if (*encoder).extraLayerCount > 0 as uint32_t {
-        (*(*codec).internal).currentLayer = ((*(*codec).internal).currentLayer)
-            .wrapping_add(1);
+    if (*encoder).extraLayerCount > 0 as u32 {
+        (*codecInternal(codec)).currentLayer =
+            ((*codecInternal(codec)).currentLayer).wrapping_add(1);
     }
     return AVIF_RESULT_OK;
 }
@@ -2990,50 +2313,44 @@ unsafe extern "C" fn aomCodecEncodeFinish(
     mut codec: *mut avifCodec,
     mut output: *mut avifCodecEncodeOutput,
 ) -> avifBool {
-    if (*(*codec).internal).encoderInitialized == 0 {
+    if (*codecInternal(codec)).encoderInitialized == 0 {
         return AVIF_TRUE;
     }
     loop {
         if aom_codec_encode(
-            &mut (*(*codec).internal).encoder,
+            &mut (*codecInternal(codec)).encoder,
             0 as *const aom_image_t,
             0 as aom_codec_pts_t,
             1 as core::ffi::c_ulong,
             0 as aom_enc_frame_flags_t,
-        ) as core::ffi::c_uint != AOM_CODEC_OK as core::ffi::c_int as core::ffi::c_uint
+        ) as u32
+            != AOM_CODEC_OK as i32 as u32
         {
             aomDiagPrintf(
                 (*codec).diag,
-                b"aom_codec_encode() with img=NULL\0" as *const u8
-                    as *const core::ffi::c_char,
-                &mut (*(*codec).internal).encoder,
+                b"aom_codec_encode() with img=NULL\0" as *const u8 as *const core::ffi::c_char,
+                &mut (*codecInternal(codec)).encoder,
             );
             return AVIF_FALSE;
         }
         let mut gotPacket: avifBool = AVIF_FALSE;
         let mut iter: aom_codec_iter_t = 0 as aom_codec_iter_t;
         loop {
-            let mut pkt: *const aom_codec_cx_pkt_t = aom_codec_get_cx_data(
-                &mut (*(*codec).internal).encoder,
-                &mut iter,
-            );
+            let mut pkt: *const aom_codec_cx_pkt_t =
+                aom_codec_get_cx_data(&mut (*codecInternal(codec)).encoder, &mut iter);
             if pkt.is_null() {
                 break;
             }
-            if (*pkt).kind as core::ffi::c_uint
-                == AOM_CODEC_CX_FRAME_PKT as core::ffi::c_int as core::ffi::c_uint
-            {
-                gotPacket = AVIF_TRUE as avifBool;
+            if (*pkt).kind as u32 == AOM_CODEC_CX_FRAME_PKT as i32 as u32 {
+                gotPacket = AVIF_TRUE;
                 let result: avifResult = avifCodecEncodeOutputAddSample(
                     output,
-                    (*pkt).data.frame.buf as *const uint8_t,
+                    (*pkt).data.frame.buf as *const u8,
                     (*pkt).data.frame.sz,
-                    ((*pkt).data.frame.flags
-                        & AOM_FRAME_IS_KEY as aom_codec_frame_flags_t) as avifBool,
+                    ((*pkt).data.frame.flags & AOM_FRAME_IS_KEY as aom_codec_frame_flags_t)
+                        as avifBool,
                 ) as avifResult;
-                if result as core::ffi::c_uint
-                    != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-                {
+                if result as u32 != AVIF_RESULT_OK as i32 as u32 {
                     avifDiagnosticsPrintf(
                         (*codec).diag,
                         b"avifCodecEncodeOutputAddSample() failed: %s\0" as *const u8
@@ -3058,10 +2375,8 @@ pub unsafe extern "C" fn avifCodecVersionAOM() -> *const core::ffi::c_char {
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreateAOM")]
 pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
-    let mut codec: *mut avifCodec = avifCalloc(
-        1 as size_t,
-        ::core::mem::size_of::<avifCodec>() as size_t,
-    ) as *mut avifCodec;
+    let mut codec: *mut avifCodec =
+        avifCalloc(1 as usize, ::core::mem::size_of::<avifCodec>() as usize) as *mut avifCodec;
     if codec.is_null() {
         return 0 as *mut avifCodec;
     }
@@ -3087,9 +2402,9 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
                     *mut avifEncoder,
                     *const avifImage,
                     avifBool,
-                    core::ffi::c_int,
-                    core::ffi::c_int,
-                    core::ffi::c_int,
+                    i32,
+                    i32,
+                    i32,
                     avifEncoderChanges,
                     avifBool,
                     avifAddImageFlags,
@@ -3098,19 +2413,16 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
         ) as avifCodecEncodeImageFunc;
         (*codec).encodeFinish = Some(
             aomCodecEncodeFinish
-                as unsafe extern "C" fn(
-                    *mut avifCodec,
-                    *mut avifCodecEncodeOutput,
-                ) -> avifBool,
+                as unsafe extern "C" fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool,
         ) as avifCodecEncodeFinishFunc;
     }
-    (*codec).destroyInternal = Some(
-        aomCodecDestroyInternal as unsafe extern "C" fn(*mut avifCodec) -> (),
-    ) as avifCodecDestroyInternalFunc;
+    (*codec).destroyInternal =
+        Some(aomCodecDestroyInternal as unsafe extern "C" fn(*mut avifCodec) -> ())
+            as avifCodecDestroyInternalFunc;
     (*codec).internal = avifCalloc(
-        1 as size_t,
-        ::core::mem::size_of::<avifCodecInternal>() as size_t,
-    ) as *mut avifCodecInternal;
+        1 as usize,
+        ::core::mem::size_of::<avifCodecInternal>() as usize,
+    ) as *mut crate::types::avifCodecInternal;
     if ((*codec).internal).is_null() {
         avifFree(codec as *mut core::ffi::c_void);
         return 0 as *mut avifCodec;
@@ -3120,7 +2432,7 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
 unsafe extern "C" fn run_static_initializers() {
     scalingModeMapSize = (::core::mem::size_of::<[aomScalingModeMapList; 7]>() as usize)
         .wrapping_div(::core::mem::size_of::<aomScalingModeMapList>() as usize)
-        as core::ffi::c_int;
+        as i32;
 }
 #[used]
 #[cfg_attr(target_os = "linux", link_section = ".init_array")]

@@ -1068,6 +1068,20 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-24 — libavif shares its C-ABI types. C2Rust gave every unit its own
+  copy of the structs, constants, and prototypes it used, so modules called each
+  other through `extern "C"` declarations as if they were separate C files.
+  `src/types.rs` now holds the definitions of `avif.h` and `internal.h` once,
+  modules import each other's functions, and C typedefs such as `uint8_t` are
+  Rust primitive types. Records that are unnamed in C have names. `lib.rs`
+  declares every module; `modules.rs` and its `include!` are gone, and
+  rustfmt covers the package (not yet the libaom, dav1d, and SharpYUV crates).
+  A mismatch between two modules is now a compile error. Before, only a layout
+  test could find it. `tools/check_abi.py` probes the shared records in every C
+  unit that defines them and fails when no unit does. The exported C symbols did
+  not change; the Rust paths of the raw types did (`avif::types`). On macOS ARM64 one still
+  encode and one dav1d decode execute the same number of instructions as before
+  (within 0.05 %) and return the same bytes.
 - 2026-12-18 — Retired the C2Rust tool-only replay lock (`#627` step 1): removed `tools/check_owned_sources_replay.py`, `tests/ports/check_owned_sources_replay_test.py`, `--force-replay`, and the translation-digest/per-tool rewrite `--check` gates from `xtask`, CI workflows, `aom_sanitizer.py`, and `x86_c2r/assemble.py`, retaining upstream provenance, license verification, C-confirmed goldens, Argon/C oracles, sanitizers, `c-abi` symbol isolation, x86 kernel printer verification, and the `aom-unsafe` safety ratchet as the binding gate. Consolidation of `dav1d` and `libavif` onto single portable `std`-shim trees follows in `#627`.
 - 2026-12-11 — Issue #497: dropped `staticlib` and `cdylib` from all four
   published AVIF crate manifests (`ferrisma-libavif`, `ferrisma-libaom`,

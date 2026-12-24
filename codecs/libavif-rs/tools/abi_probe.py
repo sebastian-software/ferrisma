@@ -536,7 +536,11 @@ def _matches_record_signature(c_node, rust_record, anon_by_loc, loc_by_id=None):
 
 
 def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=False):
-    """Resolve every Rust record (named and C2RustUnnamed*) to its C RecordDecl and C type."""
+    """Resolve every Rust record (named and C2RustUnnamed*) to its C RecordDecl and C type.
+
+    A Rust record whose name C does not know must be the type of an unnamed
+    record member of a resolved parent; otherwise this exits.
+    """
     tags = ast_index["tags"]
     aliases = ast_index["aliases"]
     by_id = ast_index["by_id"]
@@ -547,6 +551,8 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
 
     by_name = {rec.name: rec for rec in rust_records}
     resolved = {}
+    # Records that are unnamed in C and have a name of their own in Rust.
+    named_in_rust = set()
 
     # Pass 1: Named records.
     for rec in rust_records:
@@ -575,7 +581,8 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
             c_type = "__typeof__(((__builtin_va_list){0})[0])"
             node = {"inner": [{"kind": "FieldDecl", "name": f.name} for f in rec.regular_fields()]}
         if node is None:
-            raise SystemExit(f"Cannot resolve original C record: {rec.name}")
+            named_in_rust.add(rec.name)
+            continue
         c_expr = f"(*(({c_type} *)0))"
         resolved[rec.name] = ResolvedRecord(
             rust=rec,
@@ -598,7 +605,7 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
                     continue
                 for (c_field, inline_rec), r_field in zip(c_reg, r_reg):
                     target, ops = unwrap_rust_type(r_field.ty)
-                    if not target or not target.startswith("C2RustUnnamed") or target not in by_name:
+                    if target not in by_name or not (target.startswith("C2RustUnnamed") or target in named_in_rust):
                         continue
                     if inline_rec is None:
                         continue
@@ -656,6 +663,10 @@ def resolve_records(rust_records, ast_index, rust_statics=None, allow_renamed_0=
 
     # Propagate again in case a file-scope anonymous record contains nested anonymous records.
     propagate_children()
+
+    unresolved = sorted(name for name in named_in_rust if name not in resolved)
+    if unresolved:
+        raise SystemExit(f"Cannot resolve original C record: {', '.join(unresolved)}")
 
     # Pass 4: Remaining anonymous records (e.g., function-local anonymous structs/unions).
     for rec in rust_records:

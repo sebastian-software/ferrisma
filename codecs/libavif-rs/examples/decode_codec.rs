@@ -13,7 +13,7 @@
 //! decode and YUV to RGB; reading the input and writing the PPM are outside.
 use std::time::Instant;
 
-use avif::{avif as image_api, read, reformat};
+use avif::{avif as image_api, read, reformat, types};
 
 const AVIF_RESULT_OK: u32 = 0;
 const AVIF_CODEC_CHOICE_AOM: u32 = 1;
@@ -62,14 +62,14 @@ fn main() {
         if read::avifDecoderNthImage(decoder, 0) != AVIF_RESULT_OK {
             fail("decode");
         }
-        let mut rgb: reformat::avifRGBImage = std::mem::zeroed();
-        image_api::avifRGBImageSetDefaults((&raw mut rgb).cast(), (*decoder).image.cast());
+        let mut rgb: types::avifRGBImage = std::mem::zeroed();
+        image_api::avifRGBImageSetDefaults(&raw mut rgb, (*decoder).image);
         rgb.depth = 8;
         rgb.format = AVIF_RGB_FORMAT_RGB;
         rgb.alphaPremultiplied = 0;
         rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_NEAREST;
-        if image_api::avifRGBImageAllocatePixels((&raw mut rgb).cast()) != AVIF_RESULT_OK
-            || reformat::avifImageYUVToRGB((*decoder).image.cast(), &raw mut rgb) != AVIF_RESULT_OK
+        if image_api::avifRGBImageAllocatePixels(&raw mut rgb) != AVIF_RESULT_OK
+            || reformat::avifImageYUVToRGB((*decoder).image, &raw mut rgb) != AVIF_RESULT_OK
         {
             fail("YUV to RGB");
         }
@@ -77,8 +77,10 @@ fn main() {
 
         let mut ppm = format!("P6\n{} {}\n255\n", rgb.width, rgb.height).into_bytes();
         for y in 0..rgb.height as usize {
-            let row =
-                std::slice::from_raw_parts(rgb.pixels.add(y * rgb.rowBytes as usize), rgb.width as usize * 3);
+            let row = std::slice::from_raw_parts(
+                rgb.pixels.add(y * rgb.rowBytes as usize),
+                rgb.width as usize * 3,
+            );
             ppm.extend_from_slice(row);
         }
         std::fs::write(output, ppm).unwrap_or_else(|_| fail("write output"));
@@ -88,7 +90,7 @@ fn main() {
             rgb.width,
             rgb.height
         );
-        image_api::avifRGBImageFreePixels((&raw mut rgb).cast());
+        image_api::avifRGBImageFreePixels(&raw mut rgb);
         read::avifDecoderDestroy(decoder);
     }
 }

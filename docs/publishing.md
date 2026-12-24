@@ -400,9 +400,11 @@ block lists it as optional.
 `libc = "=0.2.191"`; `libavif-aom` and `libavif-dav1d` also
 `c2rust-bitfields = "=0.3.0"` (dependency removed on 2026-12-24). Cargo allows one semver-compatible `libc`
 0.2 per graph, so any dependent needing a newer `libc` could not resolve.
-No document recorded a reason for the pins. The translations use `libc`
+No document recorded a reason for the pins. The translations used `libc`
 only for opaque storage types passed back to `libc` functions
-(`pthread_mutex_t`, `pthread_cond_t`, `pthread_t`, `FILE`, …). Since
+(`pthread_mutex_t`, `pthread_cond_t`, `pthread_t`, `FILE`, …); since
+2026-12-24 the libavif modules also take the declarations of C library
+functions such as `memcpy`, `snprintf`, `strtol`, and `fread` from it. Since
 2026-11-14 they are caret requirements with the same minimum (`0.2.191`,
 `0.3.0`); `Cargo.lock` is unchanged, so every recorded result still used
 0.2.191. The codec ABI checks have not been run against a newer `libc`.

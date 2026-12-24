@@ -1,108 +1,21 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Mechanically translated from upstream/libavif/src/avif.c.
+// Ported from upstream/libavif/src/avif.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
-    fn avifAlloc(size: size_t) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
-    fn avifFree(p: *mut core::ffi::c_void);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataSet")]
-    fn avifRWDataSet(
-        raw: *mut avifRWData,
-        data: *const uint8_t,
-        len: size_t,
-    ) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataFree")]
-    fn avifRWDataFree(raw: *mut avifRWData);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsClearError")]
-    fn avifDiagnosticsClearError(diag: *mut avifDiagnostics);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalloc")]
-    fn avifCalloc(count: size_t, size: size_t) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayCreate")]
-    fn avifArrayCreate(
-        arrayStruct: *mut core::ffi::c_void,
-        elementSize: uint32_t,
-        initialCapacity: uint32_t,
-    ) -> avifBool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayPush")]
-    fn avifArrayPush(arrayStruct: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifArrayDestroy")]
-    fn avifArrayDestroy(arrayStruct: *mut core::ffi::c_void);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFractionAdd")]
-    fn avifFractionAdd(
-        a: avifFraction,
-        b: avifFraction,
-        result: *mut avifFraction,
-    ) -> avifBool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFractionSub")]
-    fn avifFractionSub(
-        a: avifFraction,
-        b: avifFraction,
-        result: *mut avifFraction,
-    ) -> avifBool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifIsKnownPropertyType")]
-    fn avifIsKnownPropertyType(boxtype: *const uint8_t) -> avifBool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifIsValidUUID")]
-    fn avifIsValidUUID(uuid: *const uint8_t) -> avifBool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecCreateAOM")]
-    fn avifCodecCreateAOM() -> *mut avifCodec;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecVersionAOM")]
-    fn avifCodecVersionAOM() -> *const core::ffi::c_char;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecCreateDav1d")]
-    fn avifCodecCreateDav1d() -> *mut avifCodec;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCodecVersionDav1d")]
-    fn avifCodecVersionDav1d() -> *const core::ffi::c_char;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
-    fn avifDiagnosticsPrintf(
-        diag: *mut avifDiagnostics,
-        format: *const core::ffi::c_char,
-        ...
-    );
-    fn memcpy(
-        __dst: *mut core::ffi::c_void,
-        __src: *const core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn memmove(
-        __dst: *mut core::ffi::c_void,
-        __src: *const core::ffi::c_void,
-        __len: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: core::ffi::c_int,
-        __len: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn strcmp(
-        __s1: *const core::ffi::c_char,
-        __s2: *const core::ffi::c_char,
-    ) -> core::ffi::c_int;
-    fn strlen(__s: *const core::ffi::c_char) -> size_t;
-}
-#[repr(C)]
-pub struct avifEncoderData([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
-#[repr(C)]
-pub struct avifCodecInternal([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
-pub type size_t = usize;
-pub type int32_t = i32;
-pub type int64_t = i64;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type uint64_t = u64;
-pub type avifBool = core::ffi::c_int;
-pub type avifPlanesFlag = core::ffi::c_uint;
-pub const AVIF_PLANES_ALL: avifPlanesFlag = 255;
-pub const AVIF_PLANES_A: avifPlanesFlag = 2;
-pub const AVIF_PLANES_YUV: avifPlanesFlag = 1;
-pub type avifPlanesFlags = uint32_t;
-pub type avifChannelIndex = core::ffi::c_uint;
-pub const AVIF_CHAN_A: avifChannelIndex = 3;
-pub const AVIF_CHAN_V: avifChannelIndex = 2;
-pub const AVIF_CHAN_U: avifChannelIndex = 1;
-pub const AVIF_CHAN_Y: avifChannelIndex = 0;
+
+use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
+use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
+use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::mem::{avifAlloc, avifCalloc, avifFree};
+use crate::properties::{avifIsKnownPropertyType, avifIsValidUUID};
+use crate::rawdata::{avifRWDataFree, avifRWDataSet};
+use crate::types::*;
+use crate::utils::{
+    avifArrayCreate, avifArrayDestroy, avifArrayPush, avifFractionAdd, avifFractionSub,
+};
+use libc::{memcpy, memmove, memset, strcmp, strlen};
+
 pub type versionFunc = Option<unsafe extern "C" fn() -> *const core::ffi::c_char>;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -112,500 +25,25 @@ pub struct AvailableCodec {
     pub name: *const core::ffi::c_char,
     pub version: versionFunc,
     pub create: avifCodecCreateFunc,
-    pub flags: uint32_t,
+    pub flags: u32,
 }
 pub type avifCodecCreateFunc = Option<unsafe extern "C" fn() -> *mut avifCodec>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodec {
-    pub csOptions: *const avifCodecSpecificOptions,
-    pub internal: *mut avifCodecInternal,
-    pub diag: *mut avifDiagnostics,
-    pub maxThreads: core::ffi::c_int,
-    pub imageSizeLimit: uint32_t,
-    pub imageDimensionLimit: uint32_t,
-    pub operatingPoint: uint8_t,
-    pub allLayers: avifBool,
-    pub getNextImage: avifCodecGetNextImageFunc,
-    pub encodeImage: avifCodecEncodeImageFunc,
-    pub encodeFinish: avifCodecEncodeFinishFunc,
-    pub destroyInternal: avifCodecDestroyInternalFunc,
-}
-pub type avifCodecDestroyInternalFunc = Option<
-    unsafe extern "C" fn(*mut avifCodec) -> (),
->;
-pub type avifCodecEncodeFinishFunc = Option<
-    unsafe extern "C" fn(*mut avifCodec, *mut avifCodecEncodeOutput) -> avifBool,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecEncodeOutput {
-    pub samples: avifEncodeSampleArray,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncodeSampleArray {
-    pub sample: *mut avifEncodeSample,
-    pub elementSize: uint32_t,
-    pub count: uint32_t,
-    pub capacity: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncodeSample {
-    pub data: avifRWData,
-    pub sync: avifBool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRWData {
-    pub data: *mut uint8_t,
-    pub size: size_t,
-}
-pub type avifCodecEncodeImageFunc = Option<
-    unsafe extern "C" fn(
-        *mut avifCodec,
-        *mut avifEncoder,
-        *const avifImage,
-        avifBool,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        avifEncoderChanges,
-        avifBool,
-        avifAddImageFlags,
-        *mut avifCodecEncodeOutput,
-    ) -> avifResult,
->;
-pub type avifAddImageFlags = uint32_t;
-pub type avifEncoderChanges = core::ffi::c_int;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
-    pub yuvFormat: avifPixelFormat,
-    pub yuvRange: avifRange,
-    pub yuvChromaSamplePosition: avifChromaSamplePosition,
-    pub yuvPlanes: [*mut uint8_t; 3],
-    pub yuvRowBytes: [uint32_t; 3],
-    pub imageOwnsYUVPlanes: avifBool,
-    pub alphaPlane: *mut uint8_t,
-    pub alphaRowBytes: uint32_t,
-    pub imageOwnsAlphaPlane: avifBool,
-    pub alphaPremultiplied: avifBool,
-    pub icc: avifRWData,
-    pub colorPrimaries: avifColorPrimaries,
-    pub transferCharacteristics: avifTransferCharacteristics,
-    pub matrixCoefficients: avifMatrixCoefficients,
-    pub clli: avifContentLightLevelInformationBox,
-    pub transformFlags: avifTransformFlags,
-    pub pasp: avifPixelAspectRatioBox,
-    pub clap: avifCleanApertureBox,
-    pub irot: avifImageRotation,
-    pub imir: avifImageMirror,
-    pub exif: avifRWData,
-    pub xmp: avifRWData,
-    pub properties: *mut avifImageItemProperty,
-    pub numProperties: size_t,
-    pub gainMap: *mut avifGainMap,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifGainMap {
-    pub image: *mut avifImage,
-    pub gainMapMin: [avifSignedFraction; 3],
-    pub gainMapMax: [avifSignedFraction; 3],
-    pub gainMapGamma: [avifUnsignedFraction; 3],
-    pub baseOffset: [avifSignedFraction; 3],
-    pub alternateOffset: [avifSignedFraction; 3],
-    pub baseHdrHeadroom: avifUnsignedFraction,
-    pub alternateHdrHeadroom: avifUnsignedFraction,
-    pub useBaseColorSpace: avifBool,
-    pub altICC: avifRWData,
-    pub altColorPrimaries: avifColorPrimaries,
-    pub altTransferCharacteristics: avifTransferCharacteristics,
-    pub altMatrixCoefficients: avifMatrixCoefficients,
-    pub altYUVRange: avifRange,
-    pub altDepth: uint32_t,
-    pub altPlaneCount: uint32_t,
-    pub altCLLI: avifContentLightLevelInformationBox,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifContentLightLevelInformationBox {
-    pub maxCLL: uint16_t,
-    pub maxPALL: uint16_t,
-}
-pub type avifRange = core::ffi::c_uint;
-pub const AVIF_RANGE_FULL: avifRange = 1;
-pub const AVIF_RANGE_LIMITED: avifRange = 0;
-pub type avifMatrixCoefficients = uint16_t;
-pub type avifTransferCharacteristics = uint16_t;
-pub type avifColorPrimaries = uint16_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifUnsignedFraction {
-    pub n: uint32_t,
-    pub d: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifSignedFraction {
-    pub n: int32_t,
-    pub d: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageItemProperty {
-    pub boxtype: [uint8_t; 4],
-    pub usertype: [uint8_t; 16],
-    pub boxPayload: avifRWData,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageMirror {
-    pub axis: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageRotation {
-    pub angle: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCleanApertureBox {
-    pub widthN: uint32_t,
-    pub widthD: uint32_t,
-    pub heightN: uint32_t,
-    pub heightD: uint32_t,
-    pub horizOffN: uint32_t,
-    pub horizOffD: uint32_t,
-    pub vertOffN: uint32_t,
-    pub vertOffD: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifPixelAspectRatioBox {
-    pub hSpacing: uint32_t,
-    pub vSpacing: uint32_t,
-}
-pub type avifTransformFlags = uint32_t;
-pub type avifChromaSamplePosition = core::ffi::c_uint;
-pub const AVIF_CHROMA_SAMPLE_POSITION_RESERVED: avifChromaSamplePosition = 3;
-pub const AVIF_CHROMA_SAMPLE_POSITION_COLOCATED: avifChromaSamplePosition = 2;
-pub const AVIF_CHROMA_SAMPLE_POSITION_VERTICAL: avifChromaSamplePosition = 1;
-pub const AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN: avifChromaSamplePosition = 0;
-pub type avifPixelFormat = core::ffi::c_uint;
-pub const AVIF_PIXEL_FORMAT_COUNT: avifPixelFormat = 5;
-pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
-pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
-pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
-pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
-pub const AVIF_PIXEL_FORMAT_NONE: avifPixelFormat = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEncoder {
-    pub codecChoice: avifCodecChoice,
-    pub maxThreads: core::ffi::c_int,
-    pub speed: core::ffi::c_int,
-    pub keyframeInterval: core::ffi::c_int,
-    pub timescale: uint64_t,
-    pub repetitionCount: core::ffi::c_int,
-    pub extraLayerCount: uint32_t,
-    pub quality: core::ffi::c_int,
-    pub qualityAlpha: core::ffi::c_int,
-    pub minQuantizer: core::ffi::c_int,
-    pub maxQuantizer: core::ffi::c_int,
-    pub minQuantizerAlpha: core::ffi::c_int,
-    pub maxQuantizerAlpha: core::ffi::c_int,
-    pub tileRowsLog2: core::ffi::c_int,
-    pub tileColsLog2: core::ffi::c_int,
-    pub autoTiling: avifBool,
-    pub scalingMode: avifScalingMode,
-    pub ioStats: avifIOStats,
-    pub diag: avifDiagnostics,
-    pub data: *mut avifEncoderData,
-    pub csOptions: *mut avifCodecSpecificOptions,
-    pub headerFormat: avifHeaderFormatFlags,
-    pub qualityGainMap: core::ffi::c_int,
-    pub creationTime: uint64_t,
-    pub modificationTime: uint64_t,
-    pub sampleTransformRecipe: avifSampleTransformRecipe,
-    pub width: uint32_t,
-    pub height: uint32_t,
-}
-pub type avifSampleTransformRecipe = core::ffi::c_uint;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B: avifSampleTransformRecipe = 3;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B: avifSampleTransformRecipe = 2;
-pub const AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B: avifSampleTransformRecipe = 1;
-pub const AVIF_SAMPLE_TRANSFORM_NONE: avifSampleTransformRecipe = 0;
-pub type avifHeaderFormatFlags = core::ffi::c_int;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecSpecificOptions {
-    pub entries: *mut avifCodecSpecificOption,
-    pub elementSize: uint32_t,
-    pub count: uint32_t,
-    pub capacity: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecSpecificOption {
-    pub key: *mut core::ffi::c_char,
-    pub value: *mut core::ffi::c_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifDiagnostics {
-    pub error: [core::ffi::c_char; 256],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifIOStats {
-    pub colorOBUSize: size_t,
-    pub alphaOBUSize: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifScalingMode {
-    pub horizontal: avifFraction,
-    pub vertical: avifFraction,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifFraction {
-    pub n: int32_t,
-    pub d: int32_t,
-}
-pub type avifCodecChoice = core::ffi::c_uint;
-pub const AVIF_CODEC_CHOICE_AVM: avifCodecChoice = 6;
-pub const AVIF_CODEC_CHOICE_SVT: avifCodecChoice = 5;
-pub const AVIF_CODEC_CHOICE_RAV1E: avifCodecChoice = 4;
-pub const AVIF_CODEC_CHOICE_LIBGAV1: avifCodecChoice = 3;
-pub const AVIF_CODEC_CHOICE_DAV1D: avifCodecChoice = 2;
-pub const AVIF_CODEC_CHOICE_AOM: avifCodecChoice = 1;
-pub const AVIF_CODEC_CHOICE_AUTO: avifCodecChoice = 0;
-pub type avifResult = core::ffi::c_uint;
-pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
-pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
-pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
-pub const AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE: avifResult = 32;
-pub const AVIF_RESULT_DECODE_GAIN_MAP_FAILED: avifResult = 31;
-pub const AVIF_RESULT_ENCODE_GAIN_MAP_FAILED: avifResult = 30;
-pub const AVIF_RESULT_INTERNAL_ERROR: avifResult = 29;
-pub const AVIF_RESULT_INCOMPATIBLE_IMAGE: avifResult = 28;
-pub const AVIF_RESULT_CANNOT_CHANGE_SETTING: avifResult = 27;
-pub const AVIF_RESULT_OUT_OF_MEMORY: avifResult = 26;
-pub const AVIF_RESULT_NOT_IMPLEMENTED: avifResult = 25;
-pub const AVIF_RESULT_INVALID_ARGUMENT: avifResult = 24;
-pub const AVIF_RESULT_WAITING_ON_IO: avifResult = 23;
-pub const AVIF_RESULT_IO_ERROR: avifResult = 22;
-pub const AVIF_RESULT_IO_NOT_SET: avifResult = 21;
-pub const AVIF_RESULT_TRUNCATED_DATA: avifResult = 20;
-pub const AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION: avifResult = 19;
-pub const AVIF_RESULT_INVALID_IMAGE_GRID: avifResult = 18;
-pub const AVIF_RESULT_INVALID_EXIF_PAYLOAD: avifResult = 17;
-pub const AVIF_RESULT_NO_IMAGES_REMAINING: avifResult = 16;
-pub const AVIF_RESULT_NO_CODEC_AVAILABLE: avifResult = 15;
-pub const AVIF_RESULT_ISPE_SIZE_MISMATCH: avifResult = 14;
-pub const AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH: avifResult = 13;
-pub const AVIF_RESULT_DECODE_ALPHA_FAILED: avifResult = 12;
-pub const AVIF_RESULT_DECODE_COLOR_FAILED: avifResult = 11;
-pub const AVIF_RESULT_MISSING_IMAGE_ITEM: avifResult = 10;
-pub const AVIF_RESULT_BMFF_PARSE_FAILED: avifResult = 9;
-pub const AVIF_RESULT_ENCODE_ALPHA_FAILED: avifResult = 8;
-pub const AVIF_RESULT_ENCODE_COLOR_FAILED: avifResult = 7;
-pub const AVIF_RESULT_UNSUPPORTED_DEPTH: avifResult = 6;
-pub const AVIF_RESULT_REFORMAT_FAILED: avifResult = 5;
-pub const AVIF_RESULT_NO_YUV_FORMAT_SELECTED: avifResult = 4;
-pub const AVIF_RESULT_NO_CONTENT: avifResult = 3;
-pub const AVIF_RESULT_INVALID_FTYP: avifResult = 2;
-pub const AVIF_RESULT_UNKNOWN_ERROR: avifResult = 1;
-pub const AVIF_RESULT_OK: avifResult = 0;
-pub type avifCodecGetNextImageFunc = Option<
-    unsafe extern "C" fn(
-        *mut avifCodec,
-        *const avifDecodeSample,
-        avifBool,
-        *mut avifBool,
-        *mut avifImage,
-    ) -> avifBool,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifDecodeSample {
-    pub data: avifROData,
-    pub ownsData: avifBool,
-    pub partialData: avifBool,
-    pub itemID: uint32_t,
-    pub offset: uint64_t,
-    pub size: size_t,
-    pub spatialID: uint8_t,
-    pub sync: avifBool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifROData {
-    pub data: *const uint8_t,
-    pub size: size_t,
-}
-pub type avifCodecType = core::ffi::c_uint;
-pub const AVIF_CODEC_TYPE_AV1: avifCodecType = 1;
-pub const AVIF_CODEC_TYPE_UNKNOWN: avifCodecType = 0;
-pub const AVIF_CODEC_FLAG_CAN_ENCODE: avifCodecFlag = 2;
-pub const AVIF_CODEC_FLAG_CAN_DECODE: avifCodecFlag = 1;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifPixelFormatInfo {
-    pub monochrome: avifBool,
-    pub chromaShiftX: core::ffi::c_int,
-    pub chromaShiftY: core::ffi::c_int,
-}
-pub type C2RustUnnamed = core::ffi::c_uint;
-pub const AVIF_COLOR_PRIMARIES_EBU3213: C2RustUnnamed = 22;
-pub const AVIF_COLOR_PRIMARIES_DCI_P3: C2RustUnnamed = 12;
-pub const AVIF_COLOR_PRIMARIES_SMPTE432: C2RustUnnamed = 12;
-pub const AVIF_COLOR_PRIMARIES_SMPTE431: C2RustUnnamed = 11;
-pub const AVIF_COLOR_PRIMARIES_XYZ: C2RustUnnamed = 10;
-pub const AVIF_COLOR_PRIMARIES_BT2100: C2RustUnnamed = 9;
-pub const AVIF_COLOR_PRIMARIES_BT2020: C2RustUnnamed = 9;
-pub const AVIF_COLOR_PRIMARIES_GENERIC_FILM: C2RustUnnamed = 8;
-pub const AVIF_COLOR_PRIMARIES_SMPTE240: C2RustUnnamed = 7;
-pub const AVIF_COLOR_PRIMARIES_BT601: C2RustUnnamed = 6;
-pub const AVIF_COLOR_PRIMARIES_BT470BG: C2RustUnnamed = 5;
-pub const AVIF_COLOR_PRIMARIES_BT470M: C2RustUnnamed = 4;
-pub const AVIF_COLOR_PRIMARIES_UNSPECIFIED: C2RustUnnamed = 2;
-pub const AVIF_COLOR_PRIMARIES_IEC61966_2_4: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_SRGB: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_BT709: C2RustUnnamed = 1;
-pub const AVIF_COLOR_PRIMARIES_UNKNOWN: C2RustUnnamed = 0;
-pub type C2RustUnnamed_0 = core::ffi::c_uint;
-pub const AVIF_TRANSFER_CHARACTERISTICS_HLG: C2RustUnnamed_0 = 18;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE428: C2RustUnnamed_0 = 17;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084: C2RustUnnamed_0 = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_PQ: C2RustUnnamed_0 = 16;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT: C2RustUnnamed_0 = 15;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT: C2RustUnnamed_0 = 14;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SRGB: C2RustUnnamed_0 = 13;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT1361: C2RustUnnamed_0 = 12;
-pub const AVIF_TRANSFER_CHARACTERISTICS_IEC61966: C2RustUnnamed_0 = 11;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10: C2RustUnnamed_0 = 10;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LOG100: C2RustUnnamed_0 = 9;
-pub const AVIF_TRANSFER_CHARACTERISTICS_LINEAR: C2RustUnnamed_0 = 8;
-pub const AVIF_TRANSFER_CHARACTERISTICS_SMPTE240: C2RustUnnamed_0 = 7;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT601: C2RustUnnamed_0 = 6;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470BG: C2RustUnnamed_0 = 5;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT470M: C2RustUnnamed_0 = 4;
-pub const AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED: C2RustUnnamed_0 = 2;
-pub const AVIF_TRANSFER_CHARACTERISTICS_BT709: C2RustUnnamed_0 = 1;
-pub const AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN: C2RustUnnamed_0 = 0;
-pub type C2RustUnnamed_1 = core::ffi::c_uint;
-pub const AVIF_MATRIX_COEFFICIENTS_LAST: C2RustUnnamed_1 = 18;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RO: C2RustUnnamed_1 = 17;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RE: C2RustUnnamed_1 = 16;
-pub const AVIF_MATRIX_COEFFICIENTS_ICTCP: C2RustUnnamed_1 = 14;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL: C2RustUnnamed_1 = 13;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL: C2RustUnnamed_1 = 12;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE2085: C2RustUnnamed_1 = 11;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_CL: C2RustUnnamed_1 = 10;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_NCL: C2RustUnnamed_1 = 9;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO: C2RustUnnamed_1 = 8;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE240: C2RustUnnamed_1 = 7;
-pub const AVIF_MATRIX_COEFFICIENTS_BT601: C2RustUnnamed_1 = 6;
-pub const AVIF_MATRIX_COEFFICIENTS_BT470BG: C2RustUnnamed_1 = 5;
-pub const AVIF_MATRIX_COEFFICIENTS_FCC: C2RustUnnamed_1 = 4;
-pub const AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED: C2RustUnnamed_1 = 2;
-pub const AVIF_MATRIX_COEFFICIENTS_BT709: C2RustUnnamed_1 = 1;
-pub const AVIF_MATRIX_COEFFICIENTS_IDENTITY: C2RustUnnamed_1 = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCropRect {
-    pub x: uint32_t,
-    pub y: uint32_t,
-    pub width: uint32_t,
-    pub height: uint32_t,
-}
-pub type avifRGBFormat = core::ffi::c_uint;
-pub const AVIF_RGB_FORMAT_COUNT: avifRGBFormat = 10;
-pub const AVIF_RGB_FORMAT_AGRAY: avifRGBFormat = 9;
-pub const AVIF_RGB_FORMAT_GRAYA: avifRGBFormat = 8;
-pub const AVIF_RGB_FORMAT_GRAY: avifRGBFormat = 7;
-pub const AVIF_RGB_FORMAT_RGB_565: avifRGBFormat = 6;
-pub const AVIF_RGB_FORMAT_ABGR: avifRGBFormat = 5;
-pub const AVIF_RGB_FORMAT_BGRA: avifRGBFormat = 4;
-pub const AVIF_RGB_FORMAT_BGR: avifRGBFormat = 3;
-pub const AVIF_RGB_FORMAT_ARGB: avifRGBFormat = 2;
-pub const AVIF_RGB_FORMAT_RGBA: avifRGBFormat = 1;
-pub const AVIF_RGB_FORMAT_RGB: avifRGBFormat = 0;
-pub type avifChromaUpsampling = core::ffi::c_uint;
-pub const AVIF_CHROMA_UPSAMPLING_BILINEAR: avifChromaUpsampling = 4;
-pub const AVIF_CHROMA_UPSAMPLING_NEAREST: avifChromaUpsampling = 3;
-pub const AVIF_CHROMA_UPSAMPLING_BEST_QUALITY: avifChromaUpsampling = 2;
-pub const AVIF_CHROMA_UPSAMPLING_FASTEST: avifChromaUpsampling = 1;
-pub const AVIF_CHROMA_UPSAMPLING_AUTOMATIC: avifChromaUpsampling = 0;
-pub type avifChromaDownsampling = core::ffi::c_uint;
-pub const AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV: avifChromaDownsampling = 4;
-pub const AVIF_CHROMA_DOWNSAMPLING_AVERAGE: avifChromaDownsampling = 3;
-pub const AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY: avifChromaDownsampling = 2;
-pub const AVIF_CHROMA_DOWNSAMPLING_FASTEST: avifChromaDownsampling = 1;
-pub const AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC: avifChromaDownsampling = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRGBImage {
-    pub width: uint32_t,
-    pub height: uint32_t,
-    pub depth: uint32_t,
-    pub format: avifRGBFormat,
-    pub chromaUpsampling: avifChromaUpsampling,
-    pub chromaDownsampling: avifChromaDownsampling,
-    pub avoidLibYUV: avifBool,
-    pub ignoreAlpha: avifBool,
-    pub alphaPremultiplied: avifBool,
-    pub isFloat: avifBool,
-    pub maxThreads: core::ffi::c_int,
-    pub pixels: *mut uint8_t,
-    pub rowBytes: uint32_t,
-}
-pub type avifCodecFlag = core::ffi::c_uint;
-pub type avifCodecFlags = uint32_t;
-pub type avifProgressiveState = core::ffi::c_uint;
-pub const AVIF_PROGRESSIVE_STATE_ACTIVE: avifProgressiveState = 2;
-pub const AVIF_PROGRESSIVE_STATE_AVAILABLE: avifProgressiveState = 1;
-pub const AVIF_PROGRESSIVE_STATE_UNAVAILABLE: avifProgressiveState = 0;
-pub type avifItemCategory = core::ffi::c_uint;
-pub const AVIF_ITEM_CATEGORY_COUNT: avifItemCategory = 8;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_ALPHA: avifItemCategory = 7;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA: avifItemCategory = 6;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_COLOR: avifItemCategory = 5;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR: avifItemCategory = 4;
-pub const AVIF_ITEM_SAMPLE_TRANSFORM: avifItemCategory = 3;
-pub const AVIF_ITEM_GAIN_MAP: avifItemCategory = 2;
-pub const AVIF_ITEM_ALPHA: avifItemCategory = 1;
-pub const AVIF_ITEM_COLOR: avifItemCategory = 0;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const INT32_MAX: core::ffi::c_int = 2147483647 as core::ffi::c_int;
-pub const INT32_MIN: core::ffi::c_int = -INT32_MAX - 1 as core::ffi::c_int;
-pub const UINT32_MAX: core::ffi::c_uint = 4294967295 as core::ffi::c_uint;
-pub const INTMAX_MAX: i64 = i64::MAX;
-pub const PTRDIFF_MAX: isize = isize::MAX;
-pub const AVIF_TRUE: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const AVIF_FALSE: core::ffi::c_int = 0 as core::ffi::c_int;
-pub const AVIF_VERSION_STRING: [core::ffi::c_char; 6] = unsafe {
-    ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"1.4.2\0")
-};
+pub const AVIF_VERSION_STRING: [core::ffi::c_char; 6] =
+    unsafe { ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"1.4.2\0") };
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifVersion")]
 pub unsafe extern "C" fn avifVersion() -> *const core::ffi::c_char {
     return AVIF_VERSION_STRING.as_ptr();
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifPixelFormatToString")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifPixelFormatToString"
+)]
 pub unsafe extern "C" fn avifPixelFormatToString(
     mut format: avifPixelFormat,
 ) -> *const core::ffi::c_char {
-    match format as core::ffi::c_uint {
+    match format as u32 {
         1 => return b"YUV444\0" as *const u8 as *const core::ffi::c_char,
         3 => return b"YUV420\0" as *const u8 as *const core::ffi::c_char,
         2 => return b"YUV422\0" as *const u8 as *const core::ffi::c_char,
@@ -615,43 +53,44 @@ pub unsafe extern "C" fn avifPixelFormatToString(
     return b"Unknown\0" as *const u8 as *const core::ffi::c_char;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGetPixelFormatInfo")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifGetPixelFormatInfo"
+)]
 pub unsafe extern "C" fn avifGetPixelFormatInfo(
     mut format: avifPixelFormat,
     mut info: *mut avifPixelFormatInfo,
 ) {
     memset(
         info as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<avifPixelFormatInfo>() as size_t,
+        0 as i32,
+        ::core::mem::size_of::<avifPixelFormatInfo>() as usize,
     );
-    match format as core::ffi::c_uint {
+    match format as u32 {
         1 => {
-            (*info).chromaShiftX = 0 as core::ffi::c_int;
-            (*info).chromaShiftY = 0 as core::ffi::c_int;
+            (*info).chromaShiftX = 0 as i32;
+            (*info).chromaShiftY = 0 as i32;
         }
         2 => {
-            (*info).chromaShiftX = 1 as core::ffi::c_int;
-            (*info).chromaShiftY = 0 as core::ffi::c_int;
+            (*info).chromaShiftX = 1 as i32;
+            (*info).chromaShiftY = 0 as i32;
         }
         3 => {
-            (*info).chromaShiftX = 1 as core::ffi::c_int;
-            (*info).chromaShiftY = 1 as core::ffi::c_int;
+            (*info).chromaShiftX = 1 as i32;
+            (*info).chromaShiftY = 1 as i32;
         }
         4 => {
-            (*info).monochrome = AVIF_TRUE as avifBool;
-            (*info).chromaShiftX = 1 as core::ffi::c_int;
-            (*info).chromaShiftY = 1 as core::ffi::c_int;
+            (*info).monochrome = AVIF_TRUE;
+            (*info).chromaShiftX = 1 as i32;
+            (*info).chromaShiftY = 1 as i32;
         }
         0 | 5 | _ => {}
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifResultToString")]
-pub unsafe extern "C" fn avifResultToString(
-    mut result: avifResult,
-) -> *const core::ffi::c_char {
-    match result as core::ffi::c_uint {
+pub unsafe extern "C" fn avifResultToString(mut result: avifResult) -> *const core::ffi::c_char {
+    match result as u32 {
         0 => return b"OK\0" as *const u8 as *const core::ffi::c_char,
         2 => return b"Invalid ftyp\0" as *const u8 as *const core::ffi::c_char,
         3 => return b"No content\0" as *const u8 as *const core::ffi::c_char,
@@ -659,25 +98,20 @@ pub unsafe extern "C" fn avifResultToString(
         5 => return b"Reformat failed\0" as *const u8 as *const core::ffi::c_char,
         6 => return b"Unsupported depth\0" as *const u8 as *const core::ffi::c_char,
         7 => {
-            return b"Encoding of color planes failed\0" as *const u8
-                as *const core::ffi::c_char;
+            return b"Encoding of color planes failed\0" as *const u8 as *const core::ffi::c_char;
         }
         8 => {
-            return b"Encoding of alpha plane failed\0" as *const u8
-                as *const core::ffi::c_char;
+            return b"Encoding of alpha plane failed\0" as *const u8 as *const core::ffi::c_char;
         }
         9 => return b"BMFF parsing failed\0" as *const u8 as *const core::ffi::c_char,
         10 => {
-            return b"Missing or empty image item\0" as *const u8
-                as *const core::ffi::c_char;
+            return b"Missing or empty image item\0" as *const u8 as *const core::ffi::c_char;
         }
         11 => {
-            return b"Decoding of color planes failed\0" as *const u8
-                as *const core::ffi::c_char;
+            return b"Decoding of color planes failed\0" as *const u8 as *const core::ffi::c_char;
         }
         12 => {
-            return b"Decoding of alpha plane failed\0" as *const u8
-                as *const core::ffi::c_char;
+            return b"Decoding of alpha plane failed\0" as *const u8 as *const core::ffi::c_char;
         }
         13 => {
             return b"Color and alpha planes size mismatch\0" as *const u8
@@ -692,8 +126,7 @@ pub unsafe extern "C" fn avifResultToString(
         17 => return b"Invalid Exif payload\0" as *const u8 as *const core::ffi::c_char,
         18 => return b"Invalid image grid\0" as *const u8 as *const core::ffi::c_char,
         19 => {
-            return b"Invalid codec-specific option\0" as *const u8
-                as *const core::ffi::c_char;
+            return b"Invalid codec-specific option\0" as *const u8 as *const core::ffi::c_char;
         }
         20 => return b"Truncated data\0" as *const u8 as *const core::ffi::c_char,
         21 => return b"IO not set\0" as *const u8 as *const core::ffi::c_char,
@@ -707,8 +140,8 @@ pub unsafe extern "C" fn avifResultToString(
                 as *const core::ffi::c_char;
         }
         28 => {
-            return b"The image is incompatible with already encoded images\0"
-                as *const u8 as *const core::ffi::c_char;
+            return b"The image is incompatible with already encoded images\0" as *const u8
+                as *const core::ffi::c_char;
         }
         29 => return b"Internal error\0" as *const u8 as *const core::ffi::c_char,
         30 => {
@@ -720,8 +153,7 @@ pub unsafe extern "C" fn avifResultToString(
                 as *const core::ffi::c_char;
         }
         32 => {
-            return b"Invalid tone mapped image item\0" as *const u8
-                as *const core::ffi::c_char;
+            return b"Invalid tone mapped image item\0" as *const u8 as *const core::ffi::c_char;
         }
         33 => {
             return b"Encoding of sample transformed image failed\0" as *const u8
@@ -736,11 +168,14 @@ pub unsafe extern "C" fn avifResultToString(
     return b"Unknown Error\0" as *const u8 as *const core::ffi::c_char;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifProgressiveStateToString")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifProgressiveStateToString"
+)]
 pub unsafe extern "C" fn avifProgressiveStateToString(
     mut progressiveState: avifProgressiveState,
 ) -> *const core::ffi::c_char {
-    match progressiveState as core::ffi::c_uint {
+    match progressiveState as u32 {
         0 => return b"Unavailable\0" as *const u8 as *const core::ffi::c_char,
         1 => return b"Available\0" as *const u8 as *const core::ffi::c_char,
         2 => return b"Active\0" as *const u8 as *const core::ffi::c_char,
@@ -753,37 +188,34 @@ pub unsafe extern "C" fn avifProgressiveStateToString(
 pub unsafe extern "C" fn avifImageSetDefaults(mut image: *mut avifImage) {
     memset(
         image as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<avifImage>() as size_t,
+        0 as i32,
+        ::core::mem::size_of::<avifImage>() as usize,
     );
     (*image).yuvRange = AVIF_RANGE_FULL;
-    (*image).colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED as core::ffi::c_int
-        as avifColorPrimaries;
-    (*image).transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED
-        as core::ffi::c_int as avifTransferCharacteristics;
-    (*image).matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED
-        as core::ffi::c_int as avifMatrixCoefficients;
+    (*image).colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32 as avifColorPrimaries;
+    (*image).transferCharacteristics =
+        AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32 as avifTransferCharacteristics;
+    (*image).matrixCoefficients =
+        AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED as i32 as avifMatrixCoefficients;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageCreate")]
 pub unsafe extern "C" fn avifImageCreate(
-    mut width: uint32_t,
-    mut height: uint32_t,
-    mut depth: uint32_t,
+    mut width: u32,
+    mut height: u32,
+    mut depth: u32,
     mut yuvFormat: avifPixelFormat,
 ) -> *mut avifImage {
-    if !(depth <= 16 as uint32_t) {
+    if !(depth <= 16 as u32) {
         return 0 as *mut avifImage;
     }
-    if !(yuvFormat as core::ffi::c_int >= AVIF_PIXEL_FORMAT_NONE as core::ffi::c_int
-        && (yuvFormat as core::ffi::c_uint)
-            < AVIF_PIXEL_FORMAT_COUNT as core::ffi::c_int as core::ffi::c_uint)
+    if !(yuvFormat as i32 >= AVIF_PIXEL_FORMAT_NONE as i32
+        && (yuvFormat as u32) < AVIF_PIXEL_FORMAT_COUNT as i32 as u32)
     {
         return 0 as *mut avifImage;
     }
-    let mut image: *mut avifImage = avifAlloc(
-        ::core::mem::size_of::<avifImage>() as size_t,
-    ) as *mut avifImage;
+    let mut image: *mut avifImage =
+        avifAlloc(::core::mem::size_of::<avifImage>() as usize) as *mut avifImage;
     if image.is_null() {
         return 0 as *mut avifImage;
     }
@@ -797,12 +229,7 @@ pub unsafe extern "C" fn avifImageCreate(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageCreateEmpty")]
 pub unsafe extern "C" fn avifImageCreateEmpty() -> *mut avifImage {
-    return avifImageCreate(
-        0 as uint32_t,
-        0 as uint32_t,
-        0 as uint32_t,
-        AVIF_PIXEL_FORMAT_NONE,
-    );
+    return avifImageCreate(0 as u32, 0 as u32, 0 as u32, AVIF_PIXEL_FORMAT_NONE);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageCopyNoAlloc")]
@@ -834,31 +261,27 @@ pub unsafe extern "C" fn avifImageCopySamples(
     mut srcImage: *const avifImage,
     mut planes: avifPlanesFlags,
 ) {
-    planes & AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags != 0;
-    let bytesPerPixel: size_t = (if avifImageUsesU16(srcImage) != 0 {
-        2 as core::ffi::c_int
+    planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags != 0;
+    let bytesPerPixel: usize = (if avifImageUsesU16(srcImage) != 0 {
+        2 as i32
     } else {
-        1 as core::ffi::c_int
-    }) as size_t;
-    let skipColor: avifBool = (planes
-        & AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags == 0)
-        as core::ffi::c_int;
-    let skipAlpha: avifBool = (planes
-        & AVIF_PLANES_A as core::ffi::c_int as avifPlanesFlags == 0) as core::ffi::c_int;
-    let mut c: core::ffi::c_int = AVIF_CHAN_Y as core::ffi::c_int;
-    while c <= AVIF_CHAN_A as core::ffi::c_int {
-        let alpha: avifBool = (c == AVIF_CHAN_A as core::ffi::c_int) as core::ffi::c_int;
+        1 as i32
+    }) as usize;
+    let skipColor: avifBool = (planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags == 0) as i32;
+    let skipAlpha: avifBool = (planes & AVIF_PLANES_A as i32 as avifPlanesFlags == 0) as i32;
+    let mut c: i32 = AVIF_CHAN_Y as i32;
+    while c <= AVIF_CHAN_A as i32 {
+        let alpha: avifBool = (c == AVIF_CHAN_A as i32) as i32;
         if !(skipColor != 0 && alpha == 0 || skipAlpha != 0 && alpha != 0) {
-            let planeWidth: uint32_t = avifImagePlaneWidth(srcImage, c) as uint32_t;
-            let planeHeight: uint32_t = avifImagePlaneHeight(srcImage, c) as uint32_t;
-            let mut srcRow: *const uint8_t = avifImagePlane(srcImage, c);
-            let mut dstRow: *mut uint8_t = avifImagePlane(dstImage, c);
-            let srcRowBytes: uint32_t = avifImagePlaneRowBytes(srcImage, c) as uint32_t;
-            let dstRowBytes: uint32_t = avifImagePlaneRowBytes(dstImage, c) as uint32_t;
+            let planeWidth: u32 = avifImagePlaneWidth(srcImage, c) as u32;
+            let planeHeight: u32 = avifImagePlaneHeight(srcImage, c) as u32;
+            let mut srcRow: *const u8 = avifImagePlane(srcImage, c);
+            let mut dstRow: *mut u8 = avifImagePlane(dstImage, c);
+            let srcRowBytes: u32 = avifImagePlaneRowBytes(srcImage, c) as u32;
+            let dstRowBytes: u32 = avifImagePlaneRowBytes(dstImage, c) as u32;
             if !srcRow.is_null() {
-                let planeWidthBytes: size_t = (planeWidth as size_t)
-                    .wrapping_mul(bytesPerPixel);
-                let mut y: uint32_t = 0 as uint32_t;
+                let planeWidthBytes: usize = (planeWidth as usize).wrapping_mul(bytesPerPixel);
+                let mut y: u32 = 0 as u32;
                 while y < planeHeight {
                     memcpy(
                         dstRow as *mut core::ffi::c_void,
@@ -878,47 +301,49 @@ unsafe extern "C" fn avifImageCopyProperties(
     mut dstImage: *mut avifImage,
     mut srcImage: *const avifImage,
 ) -> avifResult {
-    let mut i: size_t = 0 as size_t;
+    let mut i: usize = 0 as usize;
     while i < (*dstImage).numProperties {
         avifRWDataFree(&mut (*((*dstImage).properties).offset(i as isize)).boxPayload);
         i = i.wrapping_add(1);
     }
     avifFree((*dstImage).properties as *mut core::ffi::c_void);
     (*dstImage).properties = 0 as *mut avifImageItemProperty;
-    (*dstImage).numProperties = 0 as size_t;
-    if (*srcImage).numProperties != 0 as size_t {
+    (*dstImage).numProperties = 0 as usize;
+    if (*srcImage).numProperties != 0 as usize {
         (*dstImage).properties = avifCalloc(
             (*srcImage).numProperties,
-            ::core::mem::size_of::<avifImageItemProperty>() as size_t,
+            ::core::mem::size_of::<avifImageItemProperty>() as usize,
         ) as *mut avifImageItemProperty;
         if ((*dstImage).properties).is_null() {
             return AVIF_RESULT_OUT_OF_MEMORY;
         }
         (*dstImage).numProperties = (*srcImage).numProperties;
-        let mut i_0: size_t = 0 as size_t;
+        let mut i_0: usize = 0 as usize;
         while i_0 < (*srcImage).numProperties {
             memcpy(
                 ((*((*dstImage).properties).offset(i_0 as isize)).boxtype).as_mut_ptr()
                     as *mut core::ffi::c_void,
                 ((*((*srcImage).properties).offset(i_0 as isize)).boxtype).as_mut_ptr()
                     as *const core::ffi::c_void,
-                ::core::mem::size_of::<[uint8_t; 4]>() as size_t,
+                ::core::mem::size_of::<[u8; 4]>() as usize,
             );
             memcpy(
                 ((*((*dstImage).properties).offset(i_0 as isize)).usertype).as_mut_ptr()
                     as *mut core::ffi::c_void,
                 ((*((*srcImage).properties).offset(i_0 as isize)).usertype).as_mut_ptr()
                     as *const core::ffi::c_void,
-                ::core::mem::size_of::<[uint8_t; 16]>() as size_t,
+                ::core::mem::size_of::<[u8; 16]>() as usize,
             );
             let result__: avifResult = avifRWDataSet(
                 &mut (*((*dstImage).properties).offset(i_0 as isize)).boxPayload,
-                (*((*srcImage).properties).offset(i_0 as isize)).boxPayload.data,
-                (*((*srcImage).properties).offset(i_0 as isize)).boxPayload.size,
+                (*((*srcImage).properties).offset(i_0 as isize))
+                    .boxPayload
+                    .data,
+                (*((*srcImage).properties).offset(i_0 as isize))
+                    .boxPayload
+                    .size,
             ) as avifResult;
-            if result__ as core::ffi::c_uint
-                != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-            {
+            if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result__;
             }
             i_0 = i_0.wrapping_add(1);
@@ -936,19 +361,11 @@ pub unsafe extern "C" fn avifImageCopy(
     if !(dstImage != srcImage as *mut avifImage) {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    avifImageFreePlanes(
-        dstImage,
-        AVIF_PLANES_ALL as core::ffi::c_int as avifPlanesFlags,
-    );
+    avifImageFreePlanes(dstImage, AVIF_PLANES_ALL as i32 as avifPlanesFlags);
     avifImageCopyNoAlloc(dstImage, srcImage);
-    let result__: avifResult = avifImageSetProfileICC(
-        dstImage,
-        (*srcImage).icc.data,
-        (*srcImage).icc.size,
-    ) as avifResult;
-    if result__ as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-    {
+    let result__: avifResult =
+        avifImageSetProfileICC(dstImage, (*srcImage).icc.data, (*srcImage).icc.size) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     let result___0: avifResult = avifRWDataSet(
@@ -956,60 +373,40 @@ pub unsafe extern "C" fn avifImageCopy(
         (*srcImage).exif.data,
         (*srcImage).exif.size,
     ) as avifResult;
-    if result___0 as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-    {
+    if result___0 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___0;
     }
-    let result___1: avifResult = avifImageSetMetadataXMP(
-        dstImage,
-        (*srcImage).xmp.data,
-        (*srcImage).xmp.size,
-    ) as avifResult;
-    if result___1 as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-    {
+    let result___1: avifResult =
+        avifImageSetMetadataXMP(dstImage, (*srcImage).xmp.data, (*srcImage).xmp.size) as avifResult;
+    if result___1 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___1;
     }
-    let result___2: avifResult = avifImageCopyProperties(dstImage, srcImage)
-        as avifResult;
-    if result___2 as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-    {
+    let result___2: avifResult = avifImageCopyProperties(dstImage, srcImage) as avifResult;
+    if result___2 as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result___2;
     }
-    if planes & AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags != 0
-        && !((*srcImage).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize]).is_null()
+    if planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags != 0
+        && !((*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null()
     {
-        if (*srcImage).yuvFormat as core::ffi::c_uint
-            != AVIF_PIXEL_FORMAT_YUV400 as core::ffi::c_int as core::ffi::c_uint
-            && (((*srcImage).yuvPlanes[AVIF_CHAN_U as core::ffi::c_int as usize])
-                .is_null()
-                || ((*srcImage).yuvPlanes[AVIF_CHAN_V as core::ffi::c_int as usize])
-                    .is_null())
+        if (*srcImage).yuvFormat as u32 != AVIF_PIXEL_FORMAT_YUV400 as i32 as u32
+            && (((*srcImage).yuvPlanes[AVIF_CHAN_U as i32 as usize]).is_null()
+                || ((*srcImage).yuvPlanes[AVIF_CHAN_V as i32 as usize]).is_null())
         {
             return AVIF_RESULT_INVALID_ARGUMENT;
         }
-        let allocationResult: avifResult = avifImageAllocatePlanes(
-            dstImage,
-            AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags,
-        ) as avifResult;
-        if allocationResult as core::ffi::c_uint
-            != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-        {
+        let allocationResult: avifResult =
+            avifImageAllocatePlanes(dstImage, AVIF_PLANES_YUV as i32 as avifPlanesFlags)
+                as avifResult;
+        if allocationResult as u32 != AVIF_RESULT_OK as i32 as u32 {
             return allocationResult;
         }
     }
-    if planes & AVIF_PLANES_A as core::ffi::c_int as avifPlanesFlags != 0
-        && !((*srcImage).alphaPlane).is_null()
+    if planes & AVIF_PLANES_A as i32 as avifPlanesFlags != 0 && !((*srcImage).alphaPlane).is_null()
     {
-        let allocationResult_0: avifResult = avifImageAllocatePlanes(
-            dstImage,
-            AVIF_PLANES_A as core::ffi::c_int as avifPlanesFlags,
-        ) as avifResult;
-        if allocationResult_0 as core::ffi::c_uint
-            != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-        {
+        let allocationResult_0: avifResult =
+            avifImageAllocatePlanes(dstImage, AVIF_PLANES_A as i32 as avifPlanesFlags)
+                as avifResult;
+        if allocationResult_0 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return allocationResult_0;
         }
     }
@@ -1021,41 +418,35 @@ pub unsafe extern "C" fn avifImageCopy(
                 return AVIF_RESULT_OUT_OF_MEMORY;
             }
         }
-        let mut c: core::ffi::c_int = 0 as core::ffi::c_int;
-        while c < 3 as core::ffi::c_int {
-            (*(*dstImage).gainMap).gainMapMin[c as usize] = (*(*srcImage).gainMap)
-                .gainMapMin[c as usize];
-            (*(*dstImage).gainMap).gainMapMax[c as usize] = (*(*srcImage).gainMap)
-                .gainMapMax[c as usize];
-            (*(*dstImage).gainMap).gainMapGamma[c as usize] = (*(*srcImage).gainMap)
-                .gainMapGamma[c as usize];
-            (*(*dstImage).gainMap).baseOffset[c as usize] = (*(*srcImage).gainMap)
-                .baseOffset[c as usize];
-            (*(*dstImage).gainMap).alternateOffset[c as usize] = (*(*srcImage).gainMap)
-                .alternateOffset[c as usize];
+        let mut c: i32 = 0 as i32;
+        while c < 3 as i32 {
+            (*(*dstImage).gainMap).gainMapMin[c as usize] =
+                (*(*srcImage).gainMap).gainMapMin[c as usize];
+            (*(*dstImage).gainMap).gainMapMax[c as usize] =
+                (*(*srcImage).gainMap).gainMapMax[c as usize];
+            (*(*dstImage).gainMap).gainMapGamma[c as usize] =
+                (*(*srcImage).gainMap).gainMapGamma[c as usize];
+            (*(*dstImage).gainMap).baseOffset[c as usize] =
+                (*(*srcImage).gainMap).baseOffset[c as usize];
+            (*(*dstImage).gainMap).alternateOffset[c as usize] =
+                (*(*srcImage).gainMap).alternateOffset[c as usize];
             c += 1;
         }
         (*(*dstImage).gainMap).baseHdrHeadroom = (*(*srcImage).gainMap).baseHdrHeadroom;
-        (*(*dstImage).gainMap).alternateHdrHeadroom = (*(*srcImage).gainMap)
-            .alternateHdrHeadroom;
-        (*(*dstImage).gainMap).useBaseColorSpace = (*(*srcImage).gainMap)
-            .useBaseColorSpace;
+        (*(*dstImage).gainMap).alternateHdrHeadroom = (*(*srcImage).gainMap).alternateHdrHeadroom;
+        (*(*dstImage).gainMap).useBaseColorSpace = (*(*srcImage).gainMap).useBaseColorSpace;
         let result___3: avifResult = avifRWDataSet(
             &mut (*(*dstImage).gainMap).altICC,
             (*(*srcImage).gainMap).altICC.data,
             (*(*srcImage).gainMap).altICC.size,
         ) as avifResult;
-        if result___3 as core::ffi::c_uint
-            != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-        {
+        if result___3 as u32 != AVIF_RESULT_OK as i32 as u32 {
             return result___3;
         }
-        (*(*dstImage).gainMap).altColorPrimaries = (*(*srcImage).gainMap)
-            .altColorPrimaries;
-        (*(*dstImage).gainMap).altTransferCharacteristics = (*(*srcImage).gainMap)
-            .altTransferCharacteristics;
-        (*(*dstImage).gainMap).altMatrixCoefficients = (*(*srcImage).gainMap)
-            .altMatrixCoefficients;
+        (*(*dstImage).gainMap).altColorPrimaries = (*(*srcImage).gainMap).altColorPrimaries;
+        (*(*dstImage).gainMap).altTransferCharacteristics =
+            (*(*srcImage).gainMap).altTransferCharacteristics;
+        (*(*dstImage).gainMap).altMatrixCoefficients = (*(*srcImage).gainMap).altMatrixCoefficients;
         (*(*dstImage).gainMap).altDepth = (*(*srcImage).gainMap).altDepth;
         (*(*dstImage).gainMap).altPlaneCount = (*(*srcImage).gainMap).altPlaneCount;
         (*(*dstImage).gainMap).altCLLI = (*(*srcImage).gainMap).altCLLI;
@@ -1071,9 +462,7 @@ pub unsafe extern "C" fn avifImageCopy(
                 (*(*srcImage).gainMap).image,
                 planes,
             ) as avifResult;
-            if result___4 as core::ffi::c_uint
-                != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-            {
+            if result___4 as u32 != AVIF_RESULT_OK as i32 as u32 {
                 return result___4;
             }
         } else if !((*(*dstImage).gainMap).image).is_null() {
@@ -1102,66 +491,59 @@ pub unsafe extern "C" fn avifImageSetViewRect(
         chromaShiftY: 0,
     };
     avifGetPixelFormatInfo((*srcImage).yuvFormat, &mut formatInfo);
-    if (*rect).width > (*srcImage).width || (*rect).height > (*srcImage).height
+    if (*rect).width > (*srcImage).width
+        || (*rect).height > (*srcImage).height
         || (*rect).x > ((*srcImage).width).wrapping_sub((*rect).width)
         || (*rect).y > ((*srcImage).height).wrapping_sub((*rect).height)
     {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     if formatInfo.monochrome == 0
-        && ((*rect).x & formatInfo.chromaShiftX as uint32_t != 0
-            || (*rect).y & formatInfo.chromaShiftY as uint32_t != 0)
+        && ((*rect).x & formatInfo.chromaShiftX as u32 != 0
+            || (*rect).y & formatInfo.chromaShiftY as u32 != 0)
     {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    avifImageFreePlanes(
-        dstImage,
-        AVIF_PLANES_ALL as core::ffi::c_int as avifPlanesFlags,
-    );
+    avifImageFreePlanes(dstImage, AVIF_PLANES_ALL as i32 as avifPlanesFlags);
     avifImageCopyNoAlloc(dstImage, srcImage);
     (*dstImage).width = (*rect).width;
     (*dstImage).height = (*rect).height;
-    let pixelBytes: uint32_t = (if (*srcImage).depth > 8 as uint32_t {
-        2 as core::ffi::c_int
+    let pixelBytes: u32 = (if (*srcImage).depth > 8 as u32 {
+        2 as i32
     } else {
-        1 as core::ffi::c_int
-    }) as uint32_t;
-    if !((*srcImage).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize]).is_null() {
-        let mut yuvPlane: core::ffi::c_int = AVIF_CHAN_Y as core::ffi::c_int;
-        while yuvPlane <= AVIF_CHAN_V as core::ffi::c_int {
+        1 as i32
+    }) as u32;
+    if !((*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null() {
+        let mut yuvPlane: i32 = AVIF_CHAN_Y as i32;
+        while yuvPlane <= AVIF_CHAN_V as i32 {
             if (*srcImage).yuvRowBytes[yuvPlane as usize] != 0 {
-                let planeX: size_t = (if yuvPlane == AVIF_CHAN_Y as core::ffi::c_int {
+                let planeX: usize = (if yuvPlane == AVIF_CHAN_Y as i32 {
                     (*rect).x
                 } else {
                     (*rect).x >> formatInfo.chromaShiftX
-                }) as size_t;
-                let planeY: size_t = (if yuvPlane == AVIF_CHAN_Y as core::ffi::c_int {
+                }) as usize;
+                let planeY: usize = (if yuvPlane == AVIF_CHAN_Y as i32 {
                     (*rect).y
                 } else {
                     (*rect).y >> formatInfo.chromaShiftY
-                }) as size_t;
-                (*dstImage).yuvPlanes[yuvPlane as usize] = ((*srcImage)
-                    .yuvPlanes[yuvPlane as usize])
+                }) as usize;
+                (*dstImage).yuvPlanes[yuvPlane as usize] = ((*srcImage).yuvPlanes
+                    [yuvPlane as usize])
                     .offset(
-                        planeY
-                            .wrapping_mul(
-                                (*srcImage).yuvRowBytes[yuvPlane as usize] as size_t,
-                            ) as isize,
+                        planeY.wrapping_mul((*srcImage).yuvRowBytes[yuvPlane as usize] as usize)
+                            as isize,
                     )
-                    .offset(planeX.wrapping_mul(pixelBytes as size_t) as isize);
-                (*dstImage).yuvRowBytes[yuvPlane as usize] = (*srcImage)
-                    .yuvRowBytes[yuvPlane as usize];
+                    .offset(planeX.wrapping_mul(pixelBytes as usize) as isize);
+                (*dstImage).yuvRowBytes[yuvPlane as usize] =
+                    (*srcImage).yuvRowBytes[yuvPlane as usize];
             }
             yuvPlane += 1;
         }
     }
     if !((*srcImage).alphaPlane).is_null() {
         (*dstImage).alphaPlane = ((*srcImage).alphaPlane)
-            .offset(
-                ((*rect).y as size_t).wrapping_mul((*srcImage).alphaRowBytes as size_t)
-                    as isize,
-            )
-            .offset(((*rect).x as size_t).wrapping_mul(pixelBytes as size_t) as isize);
+            .offset(((*rect).y as usize).wrapping_mul((*srcImage).alphaRowBytes as usize) as isize)
+            .offset(((*rect).x as usize).wrapping_mul(pixelBytes as usize) as isize);
         (*dstImage).alphaRowBytes = (*srcImage).alphaRowBytes;
     }
     return AVIF_RESULT_OK;
@@ -1172,35 +554,41 @@ pub unsafe extern "C" fn avifImageDestroy(mut image: *mut avifImage) {
     if !((*image).gainMap).is_null() {
         avifGainMapDestroy((*image).gainMap);
     }
-    avifImageFreePlanes(image, AVIF_PLANES_ALL as core::ffi::c_int as avifPlanesFlags);
+    avifImageFreePlanes(image, AVIF_PLANES_ALL as i32 as avifPlanesFlags);
     avifRWDataFree(&mut (*image).icc);
     avifRWDataFree(&mut (*image).exif);
     avifRWDataFree(&mut (*image).xmp);
-    let mut i: size_t = 0 as size_t;
+    let mut i: usize = 0 as usize;
     while i < (*image).numProperties {
         avifRWDataFree(&mut (*((*image).properties).offset(i as isize)).boxPayload);
         i = i.wrapping_add(1);
     }
     avifFree((*image).properties as *mut core::ffi::c_void);
     (*image).properties = 0 as *mut avifImageItemProperty;
-    (*image).numProperties = 0 as size_t;
+    (*image).numProperties = 0 as usize;
     avifFree(image as *mut core::ffi::c_void);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageSetProfileICC")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageSetProfileICC"
+)]
 pub unsafe extern "C" fn avifImageSetProfileICC(
     mut image: *mut avifImage,
-    mut icc: *const uint8_t,
-    mut iccSize: size_t,
+    mut icc: *const u8,
+    mut iccSize: usize,
 ) -> avifResult {
     return avifRWDataSet(&mut (*image).icc, icc, iccSize);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageSetMetadataXMP")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageSetMetadataXMP"
+)]
 pub unsafe extern "C" fn avifImageSetMetadataXMP(
     mut image: *mut avifImage,
-    mut xmp: *const uint8_t,
-    mut xmpSize: size_t,
+    mut xmp: *const u8,
+    mut xmpSize: usize,
 ) -> avifResult {
     return avifRWDataSet(&mut (*image).xmp, xmp, xmpSize);
 }
@@ -1208,10 +596,10 @@ pub unsafe extern "C" fn avifImageSetMetadataXMP(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImagePushProperty")]
 pub unsafe extern "C" fn avifImagePushProperty(
     mut image: *mut avifImage,
-    mut boxtype: *const uint8_t,
-    mut usertype: *const uint8_t,
-    mut boxPayload: *const uint8_t,
-    mut boxPayloadSize: size_t,
+    mut boxtype: *const u8,
+    mut usertype: *const u8,
+    mut boxPayload: *const u8,
+    mut boxPayloadSize: usize,
 ) -> avifResult {
     if !((*image).numProperties
         < (18446744073709551615 as usize)
@@ -1219,99 +607,82 @@ pub unsafe extern "C" fn avifImagePushProperty(
     {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let numProperties: size_t = ((*image).numProperties).wrapping_add(1 as size_t);
+    let numProperties: usize = ((*image).numProperties).wrapping_add(1 as usize);
     let properties: *mut avifImageItemProperty = avifAlloc(
-        numProperties
-            .wrapping_mul(::core::mem::size_of::<avifImageItemProperty>() as size_t),
+        numProperties.wrapping_mul(::core::mem::size_of::<avifImageItemProperty>() as usize),
     ) as *mut avifImageItemProperty;
     if properties.is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
-    if (*image).numProperties != 0 as size_t {
+    if (*image).numProperties != 0 as usize {
         memcpy(
             properties as *mut core::ffi::c_void,
             (*image).properties as *const core::ffi::c_void,
             ((*image).numProperties)
-                .wrapping_mul(::core::mem::size_of::<avifImageItemProperty>() as size_t),
+                .wrapping_mul(::core::mem::size_of::<avifImageItemProperty>() as usize),
         );
     }
     avifFree((*image).properties as *mut core::ffi::c_void);
     (*image).properties = properties;
     (*image).numProperties = numProperties;
     let property: *mut avifImageItemProperty = &mut *((*image).properties)
-        .offset(((*image).numProperties).wrapping_sub(1 as size_t) as isize)
+        .offset(((*image).numProperties).wrapping_sub(1 as usize) as isize)
         as *mut avifImageItemProperty;
     memset(
         property as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<avifImageItemProperty>() as size_t,
+        0 as i32,
+        ::core::mem::size_of::<avifImageItemProperty>() as usize,
     );
     memcpy(
         ((*property).boxtype).as_mut_ptr() as *mut core::ffi::c_void,
         boxtype as *const core::ffi::c_void,
-        ::core::mem::size_of::<[uint8_t; 4]>() as size_t,
+        ::core::mem::size_of::<[u8; 4]>() as usize,
     );
     memcpy(
         ((*property).usertype).as_mut_ptr() as *mut core::ffi::c_void,
         usertype as *const core::ffi::c_void,
-        ::core::mem::size_of::<[uint8_t; 16]>() as size_t,
+        ::core::mem::size_of::<[u8; 16]>() as usize,
     );
-    let result__: avifResult = avifRWDataSet(
-        &mut (*property).boxPayload,
-        boxPayload,
-        boxPayloadSize,
-    ) as avifResult;
-    if result__ as core::ffi::c_uint
-        != AVIF_RESULT_OK as core::ffi::c_int as core::ffi::c_uint
-    {
+    let result__: avifResult =
+        avifRWDataSet(&mut (*property).boxPayload, boxPayload, boxPayloadSize) as avifResult;
+    if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
         return result__;
     }
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageAddOpaqueProperty")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageAddOpaqueProperty"
+)]
 pub unsafe extern "C" fn avifImageAddOpaqueProperty(
     mut image: *mut avifImage,
-    mut boxtype: *const uint8_t,
-    mut data: *const uint8_t,
-    mut dataSize: size_t,
+    mut boxtype: *const u8,
+    mut data: *const u8,
+    mut dataSize: usize,
 ) -> avifResult {
-    let uuid: [uint8_t; 16] = [
-        0 as core::ffi::c_int as uint8_t,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
+    let uuid: [u8; 16] = [0 as i32 as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     if avifIsKnownPropertyType(boxtype) != 0 {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     return avifImagePushProperty(image, boxtype, uuid.as_ptr(), data, dataSize);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageAddUUIDProperty")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageAddUUIDProperty"
+)]
 pub unsafe extern "C" fn avifImageAddUUIDProperty(
     mut image: *mut avifImage,
-    mut uuid: *const uint8_t,
-    mut data: *const uint8_t,
-    mut dataSize: size_t,
+    mut uuid: *const u8,
+    mut data: *const u8,
+    mut dataSize: usize,
 ) -> avifResult {
-    let boxtype: [uint8_t; 4] = [
-        'u' as i32 as uint8_t,
-        'u' as i32 as uint8_t,
-        'i' as i32 as uint8_t,
-        'd' as i32 as uint8_t,
+    let boxtype: [u8; 4] = [
+        'u' as i32 as u8,
+        'u' as i32 as u8,
+        'i' as i32 as u8,
+        'd' as i32 as u8,
     ];
     if avifIsValidUUID(uuid) == 0 {
         return AVIF_RESULT_INVALID_ARGUMENT;
@@ -1319,35 +690,36 @@ pub unsafe extern "C" fn avifImageAddUUIDProperty(
     return avifImagePushProperty(image, boxtype.as_ptr(), uuid, data, dataSize);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageAllocatePlanes")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageAllocatePlanes"
+)]
 pub unsafe extern "C" fn avifImageAllocatePlanes(
     mut image: *mut avifImage,
     mut planes: avifPlanesFlags,
 ) -> avifResult {
-    if (*image).width == 0 as uint32_t || (*image).height == 0 as uint32_t
-        || (*image).depth == 0 as uint32_t || (*image).depth > 16 as uint32_t
+    if (*image).width == 0 as u32
+        || (*image).height == 0 as u32
+        || (*image).depth == 0 as u32
+        || (*image).depth > 16 as u32
     {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let channelSize: uint32_t = (if avifImageUsesU16(image) != 0 {
-        2 as core::ffi::c_int
+    let channelSize: u32 = (if avifImageUsesU16(image) != 0 {
+        2 as i32
     } else {
-        1 as core::ffi::c_int
-    }) as uint32_t;
-    if (*image).width > (UINT32_MAX as uint32_t).wrapping_div(channelSize) {
+        1 as i32
+    }) as u32;
+    if (*image).width > u32::MAX.wrapping_div(channelSize) {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let fullRowBytes: uint32_t = channelSize.wrapping_mul((*image).width);
-    if (*image).height as isize
-        > PTRDIFF_MAX / fullRowBytes as isize
-    {
+    let fullRowBytes: u32 = channelSize.wrapping_mul((*image).width);
+    if (*image).height as isize > isize::MAX / fullRowBytes as isize {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let fullSize: size_t = (fullRowBytes as size_t)
-        .wrapping_mul((*image).height as size_t);
-    if planes & AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags != 0
-        && (*image).yuvFormat as core::ffi::c_uint
-            != AVIF_PIXEL_FORMAT_NONE as core::ffi::c_int as core::ffi::c_uint
+    let fullSize: usize = (fullRowBytes as usize).wrapping_mul((*image).height as usize);
+    if planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags != 0
+        && (*image).yuvFormat as u32 != AVIF_PIXEL_FORMAT_NONE as i32 as u32
     {
         let mut info: avifPixelFormatInfo = avifPixelFormatInfo {
             monochrome: 0,
@@ -1355,30 +727,25 @@ pub unsafe extern "C" fn avifImageAllocatePlanes(
             chromaShiftY: 0,
         };
         avifGetPixelFormatInfo((*image).yuvFormat, &mut info);
-        (*image).imageOwnsYUVPlanes = AVIF_TRUE as avifBool;
-        if ((*image).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize]).is_null() {
-            (*image).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize] = avifAlloc(
-                fullSize,
-            ) as *mut uint8_t;
-            if ((*image).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize]).is_null() {
+        (*image).imageOwnsYUVPlanes = AVIF_TRUE;
+        if ((*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null() {
+            (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = avifAlloc(fullSize) as *mut u8;
+            if ((*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize]).is_null() {
                 return AVIF_RESULT_OUT_OF_MEMORY;
             }
-            (*image).yuvRowBytes[AVIF_CHAN_Y as core::ffi::c_int as usize] = fullRowBytes;
+            (*image).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] = fullRowBytes;
         }
         if info.monochrome == 0 {
-            let shiftedW: uint32_t = (((*image).width as uint64_t)
-                .wrapping_add(info.chromaShiftX as uint64_t) >> info.chromaShiftX)
-                as uint32_t;
-            let shiftedH: uint32_t = (((*image).height as uint64_t)
-                .wrapping_add(info.chromaShiftY as uint64_t) >> info.chromaShiftY)
-                as uint32_t;
-            let uvRowBytes: uint32_t = channelSize.wrapping_mul(shiftedW);
-            let uvSize: size_t = (uvRowBytes as size_t).wrapping_mul(shiftedH as size_t);
-            let mut uvPlane: core::ffi::c_int = AVIF_CHAN_U as core::ffi::c_int;
-            while uvPlane <= AVIF_CHAN_V as core::ffi::c_int {
+            let shiftedW: u32 = (((*image).width as u64).wrapping_add(info.chromaShiftX as u64)
+                >> info.chromaShiftX) as u32;
+            let shiftedH: u32 = (((*image).height as u64).wrapping_add(info.chromaShiftY as u64)
+                >> info.chromaShiftY) as u32;
+            let uvRowBytes: u32 = channelSize.wrapping_mul(shiftedW);
+            let uvSize: usize = (uvRowBytes as usize).wrapping_mul(shiftedH as usize);
+            let mut uvPlane: i32 = AVIF_CHAN_U as i32;
+            while uvPlane <= AVIF_CHAN_V as i32 {
                 if ((*image).yuvPlanes[uvPlane as usize]).is_null() {
-                    (*image).yuvPlanes[uvPlane as usize] = avifAlloc(uvSize)
-                        as *mut uint8_t;
+                    (*image).yuvPlanes[uvPlane as usize] = avifAlloc(uvSize) as *mut u8;
                     if ((*image).yuvPlanes[uvPlane as usize]).is_null() {
                         return AVIF_RESULT_OUT_OF_MEMORY;
                     }
@@ -1388,10 +755,10 @@ pub unsafe extern "C" fn avifImageAllocatePlanes(
             }
         }
     }
-    if planes & AVIF_PLANES_A as core::ffi::c_int as avifPlanesFlags != 0 {
-        (*image).imageOwnsAlphaPlane = AVIF_TRUE as avifBool;
+    if planes & AVIF_PLANES_A as i32 as avifPlanesFlags != 0 {
+        (*image).imageOwnsAlphaPlane = AVIF_TRUE;
         if ((*image).alphaPlane).is_null() {
-            (*image).alphaPlane = avifAlloc(fullSize) as *mut uint8_t;
+            (*image).alphaPlane = avifAlloc(fullSize) as *mut u8;
             if ((*image).alphaPlane).is_null() {
                 return AVIF_RESULT_OUT_OF_MEMORY;
             }
@@ -1406,39 +773,29 @@ pub unsafe extern "C" fn avifImageFreePlanes(
     mut image: *mut avifImage,
     mut planes: avifPlanesFlags,
 ) {
-    if planes & AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags != 0
-        && (*image).yuvFormat as core::ffi::c_uint
-            != AVIF_PIXEL_FORMAT_NONE as core::ffi::c_int as core::ffi::c_uint
+    if planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags != 0
+        && (*image).yuvFormat as u32 != AVIF_PIXEL_FORMAT_NONE as i32 as u32
     {
         if (*image).imageOwnsYUVPlanes != 0 {
-            avifFree(
-                (*image).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize]
-                    as *mut core::ffi::c_void,
-            );
-            avifFree(
-                (*image).yuvPlanes[AVIF_CHAN_U as core::ffi::c_int as usize]
-                    as *mut core::ffi::c_void,
-            );
-            avifFree(
-                (*image).yuvPlanes[AVIF_CHAN_V as core::ffi::c_int as usize]
-                    as *mut core::ffi::c_void,
-            );
+            avifFree((*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] as *mut core::ffi::c_void);
+            avifFree((*image).yuvPlanes[AVIF_CHAN_U as i32 as usize] as *mut core::ffi::c_void);
+            avifFree((*image).yuvPlanes[AVIF_CHAN_V as i32 as usize] as *mut core::ffi::c_void);
         }
-        (*image).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize] = 0 as *mut uint8_t;
-        (*image).yuvRowBytes[AVIF_CHAN_Y as core::ffi::c_int as usize] = 0 as uint32_t;
-        (*image).yuvPlanes[AVIF_CHAN_U as core::ffi::c_int as usize] = 0 as *mut uint8_t;
-        (*image).yuvRowBytes[AVIF_CHAN_U as core::ffi::c_int as usize] = 0 as uint32_t;
-        (*image).yuvPlanes[AVIF_CHAN_V as core::ffi::c_int as usize] = 0 as *mut uint8_t;
-        (*image).yuvRowBytes[AVIF_CHAN_V as core::ffi::c_int as usize] = 0 as uint32_t;
-        (*image).imageOwnsYUVPlanes = AVIF_FALSE as avifBool;
+        (*image).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = 0 as *mut u8;
+        (*image).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] = 0 as u32;
+        (*image).yuvPlanes[AVIF_CHAN_U as i32 as usize] = 0 as *mut u8;
+        (*image).yuvRowBytes[AVIF_CHAN_U as i32 as usize] = 0 as u32;
+        (*image).yuvPlanes[AVIF_CHAN_V as i32 as usize] = 0 as *mut u8;
+        (*image).yuvRowBytes[AVIF_CHAN_V as i32 as usize] = 0 as u32;
+        (*image).imageOwnsYUVPlanes = AVIF_FALSE;
     }
-    if planes & AVIF_PLANES_A as core::ffi::c_int as avifPlanesFlags != 0 {
+    if planes & AVIF_PLANES_A as i32 as avifPlanesFlags != 0 {
         if (*image).imageOwnsAlphaPlane != 0 {
             avifFree((*image).alphaPlane as *mut core::ffi::c_void);
         }
-        (*image).alphaPlane = 0 as *mut uint8_t;
-        (*image).alphaRowBytes = 0 as uint32_t;
-        (*image).imageOwnsAlphaPlane = AVIF_FALSE as avifBool;
+        (*image).alphaPlane = 0 as *mut u8;
+        (*image).alphaRowBytes = 0 as u32;
+        (*image).imageOwnsAlphaPlane = AVIF_FALSE;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1449,48 +806,42 @@ pub unsafe extern "C" fn avifImageStealPlanes(
     mut planes: avifPlanesFlags,
 ) {
     avifImageFreePlanes(dstImage, planes);
-    if planes & AVIF_PLANES_YUV as core::ffi::c_int as avifPlanesFlags != 0 {
-        (*dstImage).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize] = (*srcImage)
-            .yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize];
-        (*dstImage).yuvRowBytes[AVIF_CHAN_Y as core::ffi::c_int as usize] = (*srcImage)
-            .yuvRowBytes[AVIF_CHAN_Y as core::ffi::c_int as usize];
-        (*dstImage).yuvPlanes[AVIF_CHAN_U as core::ffi::c_int as usize] = (*srcImage)
-            .yuvPlanes[AVIF_CHAN_U as core::ffi::c_int as usize];
-        (*dstImage).yuvRowBytes[AVIF_CHAN_U as core::ffi::c_int as usize] = (*srcImage)
-            .yuvRowBytes[AVIF_CHAN_U as core::ffi::c_int as usize];
-        (*dstImage).yuvPlanes[AVIF_CHAN_V as core::ffi::c_int as usize] = (*srcImage)
-            .yuvPlanes[AVIF_CHAN_V as core::ffi::c_int as usize];
-        (*dstImage).yuvRowBytes[AVIF_CHAN_V as core::ffi::c_int as usize] = (*srcImage)
-            .yuvRowBytes[AVIF_CHAN_V as core::ffi::c_int as usize];
-        (*srcImage).yuvPlanes[AVIF_CHAN_Y as core::ffi::c_int as usize] = 0
-            as *mut uint8_t;
-        (*srcImage).yuvRowBytes[AVIF_CHAN_Y as core::ffi::c_int as usize] = 0
-            as uint32_t;
-        (*srcImage).yuvPlanes[AVIF_CHAN_U as core::ffi::c_int as usize] = 0
-            as *mut uint8_t;
-        (*srcImage).yuvRowBytes[AVIF_CHAN_U as core::ffi::c_int as usize] = 0
-            as uint32_t;
-        (*srcImage).yuvPlanes[AVIF_CHAN_V as core::ffi::c_int as usize] = 0
-            as *mut uint8_t;
-        (*srcImage).yuvRowBytes[AVIF_CHAN_V as core::ffi::c_int as usize] = 0
-            as uint32_t;
+    if planes & AVIF_PLANES_YUV as i32 as avifPlanesFlags != 0 {
+        (*dstImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize] =
+            (*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize];
+        (*dstImage).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] =
+            (*srcImage).yuvRowBytes[AVIF_CHAN_Y as i32 as usize];
+        (*dstImage).yuvPlanes[AVIF_CHAN_U as i32 as usize] =
+            (*srcImage).yuvPlanes[AVIF_CHAN_U as i32 as usize];
+        (*dstImage).yuvRowBytes[AVIF_CHAN_U as i32 as usize] =
+            (*srcImage).yuvRowBytes[AVIF_CHAN_U as i32 as usize];
+        (*dstImage).yuvPlanes[AVIF_CHAN_V as i32 as usize] =
+            (*srcImage).yuvPlanes[AVIF_CHAN_V as i32 as usize];
+        (*dstImage).yuvRowBytes[AVIF_CHAN_V as i32 as usize] =
+            (*srcImage).yuvRowBytes[AVIF_CHAN_V as i32 as usize];
+        (*srcImage).yuvPlanes[AVIF_CHAN_Y as i32 as usize] = 0 as *mut u8;
+        (*srcImage).yuvRowBytes[AVIF_CHAN_Y as i32 as usize] = 0 as u32;
+        (*srcImage).yuvPlanes[AVIF_CHAN_U as i32 as usize] = 0 as *mut u8;
+        (*srcImage).yuvRowBytes[AVIF_CHAN_U as i32 as usize] = 0 as u32;
+        (*srcImage).yuvPlanes[AVIF_CHAN_V as i32 as usize] = 0 as *mut u8;
+        (*srcImage).yuvRowBytes[AVIF_CHAN_V as i32 as usize] = 0 as u32;
         (*dstImage).yuvFormat = (*srcImage).yuvFormat;
         (*dstImage).imageOwnsYUVPlanes = (*srcImage).imageOwnsYUVPlanes;
-        (*srcImage).imageOwnsYUVPlanes = AVIF_FALSE as avifBool;
+        (*srcImage).imageOwnsYUVPlanes = AVIF_FALSE;
     }
-    if planes & AVIF_PLANES_A as core::ffi::c_int as avifPlanesFlags != 0 {
+    if planes & AVIF_PLANES_A as i32 as avifPlanesFlags != 0 {
         (*dstImage).alphaPlane = (*srcImage).alphaPlane;
         (*dstImage).alphaRowBytes = (*srcImage).alphaRowBytes;
-        (*srcImage).alphaPlane = 0 as *mut uint8_t;
-        (*srcImage).alphaRowBytes = 0 as uint32_t;
+        (*srcImage).alphaPlane = 0 as *mut u8;
+        (*srcImage).alphaRowBytes = 0 as u32;
         (*dstImage).imageOwnsAlphaPlane = (*srcImage).imageOwnsAlphaPlane;
-        (*srcImage).imageOwnsAlphaPlane = AVIF_FALSE as avifBool;
+        (*srcImage).imageOwnsAlphaPlane = AVIF_FALSE;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageUsesU16")]
 pub unsafe extern "C" fn avifImageUsesU16(mut image: *const avifImage) -> avifBool {
-    return ((*image).depth > 8 as uint32_t) as core::ffi::c_int;
+    return ((*image).depth > 8 as u32) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImageIsOpaque")]
@@ -1498,24 +849,23 @@ pub unsafe extern "C" fn avifImageIsOpaque(mut image: *const avifImage) -> avifB
     if ((*image).alphaPlane).is_null() {
         return AVIF_TRUE;
     }
-    let opaqueValue: uint32_t = ((1 as uint32_t) << (*image).depth)
-        .wrapping_sub(1 as uint32_t);
-    let mut row: *const uint8_t = (*image).alphaPlane;
-    let mut y: uint32_t = 0 as uint32_t;
+    let opaqueValue: u32 = ((1 as u32) << (*image).depth).wrapping_sub(1 as u32);
+    let mut row: *const u8 = (*image).alphaPlane;
+    let mut y: u32 = 0 as u32;
     while y < (*image).height {
         if avifImageUsesU16(image) != 0 {
-            let mut row16: *const uint16_t = row as *const uint16_t;
-            let mut x: uint32_t = 0 as uint32_t;
+            let mut row16: *const u16 = row as *const u16;
+            let mut x: u32 = 0 as u32;
             while x < (*image).width {
-                if *row16.offset(x as isize) as uint32_t != opaqueValue {
+                if *row16.offset(x as isize) as u32 != opaqueValue {
                     return AVIF_FALSE;
                 }
                 x = x.wrapping_add(1);
             }
         } else {
-            let mut x_0: uint32_t = 0 as uint32_t;
+            let mut x_0: u32 = 0 as u32;
             while x_0 < (*image).width {
-                if *row.offset(x_0 as isize) as uint32_t != opaqueValue {
+                if *row.offset(x_0 as isize) as u32 != opaqueValue {
                     return AVIF_FALSE;
                 }
                 x_0 = x_0.wrapping_add(1);
@@ -1528,50 +878,45 @@ pub unsafe extern "C" fn avifImageIsOpaque(mut image: *const avifImage) -> avifB
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImagePlane")]
-pub unsafe extern "C" fn avifImagePlane(
-    mut image: *const avifImage,
-    mut channel: core::ffi::c_int,
-) -> *mut uint8_t {
-    if channel == AVIF_CHAN_Y as core::ffi::c_int
-        || channel == AVIF_CHAN_U as core::ffi::c_int
-        || channel == AVIF_CHAN_V as core::ffi::c_int
+pub unsafe extern "C" fn avifImagePlane(mut image: *const avifImage, mut channel: i32) -> *mut u8 {
+    if channel == AVIF_CHAN_Y as i32
+        || channel == AVIF_CHAN_U as i32
+        || channel == AVIF_CHAN_V as i32
     {
         return (*image).yuvPlanes[channel as usize];
     }
-    if channel == AVIF_CHAN_A as core::ffi::c_int {
+    if channel == AVIF_CHAN_A as i32 {
         return (*image).alphaPlane;
     }
-    return 0 as *mut uint8_t;
+    return 0 as *mut u8;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImagePlaneRowBytes")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImagePlaneRowBytes"
+)]
 pub unsafe extern "C" fn avifImagePlaneRowBytes(
     mut image: *const avifImage,
-    mut channel: core::ffi::c_int,
-) -> uint32_t {
-    if channel == AVIF_CHAN_Y as core::ffi::c_int
-        || channel == AVIF_CHAN_U as core::ffi::c_int
-        || channel == AVIF_CHAN_V as core::ffi::c_int
+    mut channel: i32,
+) -> u32 {
+    if channel == AVIF_CHAN_Y as i32
+        || channel == AVIF_CHAN_U as i32
+        || channel == AVIF_CHAN_V as i32
     {
         return (*image).yuvRowBytes[channel as usize];
     }
-    if channel == AVIF_CHAN_A as core::ffi::c_int {
+    if channel == AVIF_CHAN_A as i32 {
         return (*image).alphaRowBytes;
     }
-    return 0 as uint32_t;
+    return 0 as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImagePlaneWidth")]
-pub unsafe extern "C" fn avifImagePlaneWidth(
-    mut image: *const avifImage,
-    mut channel: core::ffi::c_int,
-) -> uint32_t {
-    if channel == AVIF_CHAN_Y as core::ffi::c_int {
+pub unsafe extern "C" fn avifImagePlaneWidth(mut image: *const avifImage, mut channel: i32) -> u32 {
+    if channel == AVIF_CHAN_Y as i32 {
         return (*image).width;
     }
-    if channel == AVIF_CHAN_U as core::ffi::c_int
-        || channel == AVIF_CHAN_V as core::ffi::c_int
-    {
+    if channel == AVIF_CHAN_U as i32 || channel == AVIF_CHAN_V as i32 {
         let mut formatInfo: avifPixelFormatInfo = avifPixelFormatInfo {
             monochrome: 0,
             chromaShiftX: 0,
@@ -1579,28 +924,26 @@ pub unsafe extern "C" fn avifImagePlaneWidth(
         };
         avifGetPixelFormatInfo((*image).yuvFormat, &mut formatInfo);
         if formatInfo.monochrome != 0 {
-            return 0 as uint32_t;
+            return 0 as u32;
         }
-        return ((*image).width).wrapping_add(formatInfo.chromaShiftX as uint32_t)
+        return ((*image).width).wrapping_add(formatInfo.chromaShiftX as u32)
             >> formatInfo.chromaShiftX;
     }
-    if channel == AVIF_CHAN_A as core::ffi::c_int && !((*image).alphaPlane).is_null() {
+    if channel == AVIF_CHAN_A as i32 && !((*image).alphaPlane).is_null() {
         return (*image).width;
     }
-    return 0 as uint32_t;
+    return 0 as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifImagePlaneHeight")]
 pub unsafe extern "C" fn avifImagePlaneHeight(
     mut image: *const avifImage,
-    mut channel: core::ffi::c_int,
-) -> uint32_t {
-    if channel == AVIF_CHAN_Y as core::ffi::c_int {
+    mut channel: i32,
+) -> u32 {
+    if channel == AVIF_CHAN_Y as i32 {
         return (*image).height;
     }
-    if channel == AVIF_CHAN_U as core::ffi::c_int
-        || channel == AVIF_CHAN_V as core::ffi::c_int
-    {
+    if channel == AVIF_CHAN_U as i32 || channel == AVIF_CHAN_V as i32 {
         let mut formatInfo: avifPixelFormatInfo = avifPixelFormatInfo {
             monochrome: 0,
             chromaShiftX: 0,
@@ -1608,28 +951,31 @@ pub unsafe extern "C" fn avifImagePlaneHeight(
         };
         avifGetPixelFormatInfo((*image).yuvFormat, &mut formatInfo);
         if formatInfo.monochrome != 0 {
-            return 0 as uint32_t;
+            return 0 as u32;
         }
-        return ((*image).height).wrapping_add(formatInfo.chromaShiftY as uint32_t)
+        return ((*image).height).wrapping_add(formatInfo.chromaShiftY as u32)
             >> formatInfo.chromaShiftY;
     }
-    if channel == AVIF_CHAN_A as core::ffi::c_int && !((*image).alphaPlane).is_null() {
+    if channel == AVIF_CHAN_A as i32 && !((*image).alphaPlane).is_null() {
         return (*image).height;
     }
-    return 0 as uint32_t;
+    return 0 as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDimensionsTooLarge")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifDimensionsTooLarge"
+)]
 pub unsafe extern "C" fn avifDimensionsTooLarge(
-    mut width: uint32_t,
-    mut height: uint32_t,
-    mut imageSizeLimit: uint32_t,
-    mut imageDimensionLimit: uint32_t,
+    mut width: u32,
+    mut height: u32,
+    mut imageSizeLimit: u32,
+    mut imageDimensionLimit: u32,
 ) -> avifBool {
-    if imageSizeLimit != 0 as uint32_t && width > imageSizeLimit.wrapping_div(height) {
+    if imageSizeLimit != 0 as u32 && width > imageSizeLimit.wrapping_div(height) {
         return AVIF_TRUE;
     }
-    if imageDimensionLimit != 0 as uint32_t
+    if imageDimensionLimit != 0 as u32
         && (width > imageDimensionLimit || height > imageDimensionLimit)
     {
         return AVIF_TRUE;
@@ -1640,79 +986,64 @@ pub unsafe extern "C" fn avifDimensionsTooLarge(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecDestroy")]
 pub unsafe extern "C" fn avifCodecDestroy(mut codec: *mut avifCodec) {
     if !codec.is_null() && ((*codec).destroyInternal).is_some() {
-        ((*codec).destroyInternal)
-            .expect("non-null function pointer")(codec as *mut avifCodec);
+        ((*codec).destroyInternal).expect("non-null function pointer")(codec as *mut avifCodec);
     }
     avifFree(codec as *mut core::ffi::c_void);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBFormatIsGray")]
 pub unsafe extern "C" fn avifRGBFormatIsGray(mut format: avifRGBFormat) -> avifBool {
-    return (format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_GRAY as core::ffi::c_int as core::ffi::c_uint
-        || format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_GRAYA as core::ffi::c_int as core::ffi::c_uint
-        || format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_AGRAY as core::ffi::c_int as core::ffi::c_uint)
-        as core::ffi::c_int;
+    return (format as u32 == AVIF_RGB_FORMAT_GRAY as i32 as u32
+        || format as u32 == AVIF_RGB_FORMAT_GRAYA as i32 as u32
+        || format as u32 == AVIF_RGB_FORMAT_AGRAY as i32 as u32) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBFormatHasAlpha")]
 pub unsafe extern "C" fn avifRGBFormatHasAlpha(mut format: avifRGBFormat) -> avifBool {
-    return (format as core::ffi::c_uint
-        != AVIF_RGB_FORMAT_RGB as core::ffi::c_int as core::ffi::c_uint
-        && format as core::ffi::c_uint
-            != AVIF_RGB_FORMAT_BGR as core::ffi::c_int as core::ffi::c_uint
-        && format as core::ffi::c_uint
-            != AVIF_RGB_FORMAT_RGB_565 as core::ffi::c_int as core::ffi::c_uint
-        && format as core::ffi::c_uint
-            != AVIF_RGB_FORMAT_GRAY as core::ffi::c_int as core::ffi::c_uint)
-        as core::ffi::c_int;
+    return (format as u32 != AVIF_RGB_FORMAT_RGB as i32 as u32
+        && format as u32 != AVIF_RGB_FORMAT_BGR as i32 as u32
+        && format as u32 != AVIF_RGB_FORMAT_RGB_565 as i32 as u32
+        && format as u32 != AVIF_RGB_FORMAT_GRAY as i32 as u32) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBFormatChannelCount")]
-pub unsafe extern "C" fn avifRGBFormatChannelCount(
-    mut format: avifRGBFormat,
-) -> uint32_t {
-    if format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_GRAY as core::ffi::c_int as core::ffi::c_uint
-    {
-        return 1 as uint32_t;
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRGBFormatChannelCount"
+)]
+pub unsafe extern "C" fn avifRGBFormatChannelCount(mut format: avifRGBFormat) -> u32 {
+    if format as u32 == AVIF_RGB_FORMAT_GRAY as i32 as u32 {
+        return 1 as u32;
     }
-    if format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_GRAYA as core::ffi::c_int as core::ffi::c_uint
-        || format as core::ffi::c_uint
-            == AVIF_RGB_FORMAT_AGRAY as core::ffi::c_int as core::ffi::c_uint
+    if format as u32 == AVIF_RGB_FORMAT_GRAYA as i32 as u32
+        || format as u32 == AVIF_RGB_FORMAT_AGRAY as i32 as u32
     {
-        return 2 as uint32_t;
+        return 2 as u32;
     }
     return (if avifRGBFormatHasAlpha(format) != 0 {
-        4 as core::ffi::c_int
+        4 as i32
     } else {
-        3 as core::ffi::c_int
-    }) as uint32_t;
+        3 as i32
+    }) as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImagePixelSize")]
-pub unsafe extern "C" fn avifRGBImagePixelSize(
-    mut rgb: *const avifRGBImage,
-) -> uint32_t {
-    if (*rgb).format as core::ffi::c_uint
-        == AVIF_RGB_FORMAT_RGB_565 as core::ffi::c_int as core::ffi::c_uint
-    {
-        return 2 as uint32_t;
+pub unsafe extern "C" fn avifRGBImagePixelSize(mut rgb: *const avifRGBImage) -> u32 {
+    if (*rgb).format as u32 == AVIF_RGB_FORMAT_RGB_565 as i32 as u32 {
+        return 2 as u32;
     }
-    return (avifRGBFormatChannelCount((*rgb).format))
-        .wrapping_mul(
-            (if (*rgb).depth > 8 as uint32_t {
-                2 as core::ffi::c_int
-            } else {
-                1 as core::ffi::c_int
-            }) as uint32_t,
-        );
+    return (avifRGBFormatChannelCount((*rgb).format)).wrapping_mul(
+        (if (*rgb).depth > 8 as u32 {
+            2 as i32
+        } else {
+            1 as i32
+        }) as u32,
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImageSetDefaults")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRGBImageSetDefaults"
+)]
 pub unsafe extern "C" fn avifRGBImageSetDefaults(
     mut rgb: *mut avifRGBImage,
     mut image: *const avifImage,
@@ -1723,33 +1054,33 @@ pub unsafe extern "C" fn avifRGBImageSetDefaults(
     (*rgb).format = AVIF_RGB_FORMAT_RGBA;
     (*rgb).chromaUpsampling = AVIF_CHROMA_UPSAMPLING_AUTOMATIC;
     (*rgb).chromaDownsampling = AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC;
-    (*rgb).avoidLibYUV = AVIF_FALSE as avifBool;
-    (*rgb).ignoreAlpha = AVIF_FALSE as avifBool;
-    (*rgb).pixels = 0 as *mut uint8_t;
-    (*rgb).rowBytes = 0 as uint32_t;
-    (*rgb).alphaPremultiplied = AVIF_FALSE as avifBool;
-    (*rgb).isFloat = AVIF_FALSE as avifBool;
-    (*rgb).maxThreads = 1 as core::ffi::c_int;
+    (*rgb).avoidLibYUV = AVIF_FALSE;
+    (*rgb).ignoreAlpha = AVIF_FALSE;
+    (*rgb).pixels = 0 as *mut u8;
+    (*rgb).rowBytes = 0 as u32;
+    (*rgb).alphaPremultiplied = AVIF_FALSE;
+    (*rgb).isFloat = AVIF_FALSE;
+    (*rgb).maxThreads = 1 as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImageAllocatePixels")]
-pub unsafe extern "C" fn avifRGBImageAllocatePixels(
-    mut rgb: *mut avifRGBImage,
-) -> avifResult {
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRGBImageAllocatePixels"
+)]
+pub unsafe extern "C" fn avifRGBImageAllocatePixels(mut rgb: *mut avifRGBImage) -> avifResult {
     avifRGBImageFreePixels(rgb);
-    if (*rgb).width == 0 as uint32_t || (*rgb).height == 0 as uint32_t {
+    if (*rgb).width == 0 as u32 || (*rgb).height == 0 as u32 {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let pixelSize: uint32_t = avifRGBImagePixelSize(rgb) as uint32_t;
-    if (*rgb).width > (UINT32_MAX as uint32_t).wrapping_div(pixelSize) {
+    let pixelSize: u32 = avifRGBImagePixelSize(rgb) as u32;
+    if (*rgb).width > u32::MAX.wrapping_div(pixelSize) {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let rowBytes: uint32_t = ((*rgb).width).wrapping_mul(pixelSize);
-    if (*rgb).height as isize > PTRDIFF_MAX / rowBytes as isize {
+    let rowBytes: u32 = ((*rgb).width).wrapping_mul(pixelSize);
+    if (*rgb).height as isize > isize::MAX / rowBytes as isize {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    (*rgb).pixels = avifAlloc((rowBytes as size_t).wrapping_mul((*rgb).height as size_t))
-        as *mut uint8_t;
+    (*rgb).pixels = avifAlloc((rowBytes as usize).wrapping_mul((*rgb).height as usize)) as *mut u8;
     if ((*rgb).pixels).is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
@@ -1757,34 +1088,37 @@ pub unsafe extern "C" fn avifRGBImageAllocatePixels(
     return AVIF_RESULT_OK;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImageFreePixels")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRGBImageFreePixels"
+)]
 pub unsafe extern "C" fn avifRGBImageFreePixels(mut rgb: *mut avifRGBImage) {
     if !((*rgb).pixels).is_null() {
         avifFree((*rgb).pixels as *mut core::ffi::c_void);
     }
-    (*rgb).pixels = 0 as *mut uint8_t;
-    (*rgb).rowBytes = 0 as uint32_t;
+    (*rgb).pixels = 0 as *mut u8;
+    (*rgb).rowBytes = 0 as u32;
 }
-unsafe extern "C" fn calcCenter(mut dim: int32_t) -> avifFraction {
+unsafe extern "C" fn calcCenter(mut dim: i32) -> avifFraction {
     let mut f: avifFraction = avifFraction { n: 0, d: 0 };
-    f.n = dim >> 1 as core::ffi::c_int;
-    f.d = 1 as core::ffi::c_int as int32_t;
-    if dim % 2 as int32_t != 0 as int32_t {
+    f.n = dim >> 1 as i32;
+    f.d = 1 as i32 as i32;
+    if dim % 2 as i32 != 0 as i32 {
         f.n = dim;
-        f.d = 2 as core::ffi::c_int as int32_t;
+        f.d = 2 as i32 as i32;
     }
     return f;
 }
-unsafe extern "C" fn overflowsInt32(mut x: int64_t) -> avifBool {
-    return (x < INT32_MIN as int64_t || x > INT32_MAX as int64_t) as core::ffi::c_int;
+unsafe extern "C" fn overflowsInt32(mut x: i64) -> avifBool {
+    return (x < i32::MIN as i64 || x > i32::MAX as i64) as i32;
 }
 unsafe extern "C" fn avifCropRectIsValid(
     mut cropRect: *const avifCropRect,
-    mut imageW: uint32_t,
-    mut imageH: uint32_t,
+    mut imageW: u32,
+    mut imageH: u32,
     mut diag: *mut avifDiagnostics,
 ) -> avifBool {
-    if (*cropRect).width == 0 as uint32_t || (*cropRect).height == 0 as uint32_t {
+    if (*cropRect).width == 0 as u32 || (*cropRect).height == 0 as u32 {
         avifDiagnosticsPrintf(
             diag,
             b"[Strict] crop rect width and height must be nonzero\0" as *const u8
@@ -1792,9 +1126,9 @@ unsafe extern "C" fn avifCropRectIsValid(
         );
         return AVIF_FALSE;
     }
-    if (*cropRect).x > (UINT32_MAX as uint32_t).wrapping_sub((*cropRect).width)
+    if (*cropRect).x > u32::MAX.wrapping_sub((*cropRect).width)
         || ((*cropRect).x).wrapping_add((*cropRect).width) > imageW
-        || (*cropRect).y > (UINT32_MAX as uint32_t).wrapping_sub((*cropRect).height)
+        || (*cropRect).y > u32::MAX.wrapping_sub((*cropRect).height)
         || ((*cropRect).y).wrapping_add((*cropRect).height) > imageH
     {
         avifDiagnosticsPrintf(
@@ -1807,42 +1141,42 @@ unsafe extern "C" fn avifCropRectIsValid(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCropRectFromCleanApertureBox")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCropRectFromCleanApertureBox"
+)]
 pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
     mut cropRect: *mut avifCropRect,
     mut clap: *const avifCleanApertureBox,
-    mut imageW: uint32_t,
-    mut imageH: uint32_t,
+    mut imageW: u32,
+    mut imageH: u32,
     mut diag: *mut avifDiagnostics,
 ) -> avifBool {
     avifDiagnosticsClearError(diag);
-    let widthN: int32_t = (*clap).widthN as int32_t;
-    let widthD: int32_t = (*clap).widthD as int32_t;
-    let heightN: int32_t = (*clap).heightN as int32_t;
-    let heightD: int32_t = (*clap).heightD as int32_t;
-    let horizOffN: int32_t = (*clap).horizOffN as int32_t;
-    let horizOffD: int32_t = (*clap).horizOffD as int32_t;
-    let vertOffN: int32_t = (*clap).vertOffN as int32_t;
-    let vertOffD: int32_t = (*clap).vertOffD as int32_t;
-    if widthD <= 0 as int32_t || heightD <= 0 as int32_t || horizOffD <= 0 as int32_t
-        || vertOffD <= 0 as int32_t
-    {
+    let widthN: i32 = (*clap).widthN as i32;
+    let widthD: i32 = (*clap).widthD as i32;
+    let heightN: i32 = (*clap).heightN as i32;
+    let heightD: i32 = (*clap).heightD as i32;
+    let horizOffN: i32 = (*clap).horizOffN as i32;
+    let horizOffD: i32 = (*clap).horizOffD as i32;
+    let vertOffN: i32 = (*clap).vertOffN as i32;
+    let vertOffD: i32 = (*clap).vertOffD as i32;
+    if widthD <= 0 as i32 || heightD <= 0 as i32 || horizOffD <= 0 as i32 || vertOffD <= 0 as i32 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] clap contains a denominator that is not strictly positive\0"
-                as *const u8 as *const core::ffi::c_char,
-        );
-        return AVIF_FALSE;
-    }
-    if widthN < 0 as int32_t || heightN < 0 as int32_t {
-        avifDiagnosticsPrintf(
-            diag,
-            b"[Strict] clap width or height is negative\0" as *const u8
+            b"[Strict] clap contains a denominator that is not strictly positive\0" as *const u8
                 as *const core::ffi::c_char,
         );
         return AVIF_FALSE;
     }
-    if widthN % widthD != 0 as int32_t {
+    if widthN < 0 as i32 || heightN < 0 as i32 {
+        avifDiagnosticsPrintf(
+            diag,
+            b"[Strict] clap width or height is negative\0" as *const u8 as *const core::ffi::c_char,
+        );
+        return AVIF_FALSE;
+    }
+    if widthN % widthD != 0 as i32 {
         avifDiagnosticsPrintf(
             diag,
             b"[Strict] clap width %d/%d is not an integer\0" as *const u8
@@ -1852,7 +1186,7 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
         );
         return AVIF_FALSE;
     }
-    if heightN % heightD != 0 as int32_t {
+    if heightN % heightD != 0 as i32 {
         avifDiagnosticsPrintf(
             diag,
             b"[Strict] clap height %d/%d is not an integer\0" as *const u8
@@ -1862,20 +1196,20 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
         );
         return AVIF_FALSE;
     }
-    let clapW: int32_t = widthN / widthD;
-    let clapH: int32_t = heightN / heightD;
-    if imageW > INT32_MAX as uint32_t || imageH > INT32_MAX as uint32_t {
+    let clapW: i32 = widthN / widthD;
+    let clapH: i32 = heightN / heightD;
+    if imageW > i32::MAX as u32 || imageH > i32::MAX as u32 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] image width %u or height %u is greater than INT32_MAX\0"
-                as *const u8 as *const core::ffi::c_char,
+            b"[Strict] image width %u or height %u is greater than INT32_MAX\0" as *const u8
+                as *const core::ffi::c_char,
             imageW,
             imageH,
         );
         return AVIF_FALSE;
     }
-    let mut uncroppedCenterX: avifFraction = calcCenter(imageW as int32_t);
-    let mut uncroppedCenterY: avifFraction = calcCenter(imageH as int32_t);
+    let mut uncroppedCenterX: avifFraction = calcCenter(imageW as i32);
+    let mut uncroppedCenterY: avifFraction = calcCenter(imageH as i32);
     let mut horizOff: avifFraction = avifFraction { n: 0, d: 0 };
     horizOff.n = horizOffN;
     horizOff.d = horizOffD;
@@ -1883,8 +1217,7 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
     if avifFractionAdd(uncroppedCenterX, horizOff, &mut croppedCenterX) == 0 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] croppedCenterX overflowed\0" as *const u8
-                as *const core::ffi::c_char,
+            b"[Strict] croppedCenterX overflowed\0" as *const u8 as *const core::ffi::c_char,
         );
         return AVIF_FALSE;
     }
@@ -1895,14 +1228,13 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
     if avifFractionAdd(uncroppedCenterY, vertOff, &mut croppedCenterY) == 0 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] croppedCenterY overflowed\0" as *const u8
-                as *const core::ffi::c_char,
+            b"[Strict] croppedCenterY overflowed\0" as *const u8 as *const core::ffi::c_char,
         );
         return AVIF_FALSE;
     }
     let mut halfW: avifFraction = avifFraction { n: 0, d: 0 };
     halfW.n = clapW;
-    halfW.d = 2 as core::ffi::c_int as int32_t;
+    halfW.d = 2 as i32 as i32;
     let mut cropX: avifFraction = avifFraction { n: 0, d: 0 };
     if avifFractionSub(croppedCenterX, halfW, &mut cropX) == 0 {
         avifDiagnosticsPrintf(
@@ -1911,7 +1243,7 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
         );
         return AVIF_FALSE;
     }
-    if cropX.n % cropX.d != 0 as int32_t {
+    if cropX.n % cropX.d != 0 as i32 {
         avifDiagnosticsPrintf(
             diag,
             b"[Strict] calculated crop X offset %d/%d is not an integer\0" as *const u8
@@ -1923,7 +1255,7 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
     }
     let mut halfH: avifFraction = avifFraction { n: 0, d: 0 };
     halfH.n = clapH;
-    halfH.d = 2 as core::ffi::c_int as int32_t;
+    halfH.d = 2 as i32 as i32;
     let mut cropY: avifFraction = avifFraction { n: 0, d: 0 };
     if avifFractionSub(croppedCenterY, halfH, &mut cropY) == 0 {
         avifDiagnosticsPrintf(
@@ -1932,7 +1264,7 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
         );
         return AVIF_FALSE;
     }
-    if cropY.n % cropY.d != 0 as int32_t {
+    if cropY.n % cropY.d != 0 as i32 {
         avifDiagnosticsPrintf(
             diag,
             b"[Strict] calculated crop Y offset %d/%d is not an integer\0" as *const u8
@@ -1942,7 +1274,7 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
         );
         return AVIF_FALSE;
     }
-    if cropX.n < 0 as int32_t || cropY.n < 0 as int32_t {
+    if cropX.n < 0 as i32 || cropY.n < 0 as i32 {
         avifDiagnosticsPrintf(
             diag,
             b"[Strict] at least one crop offset is not positive\0" as *const u8
@@ -1950,73 +1282,72 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
         );
         return AVIF_FALSE;
     }
-    (*cropRect).x = (cropX.n / cropX.d) as uint32_t;
-    (*cropRect).y = (cropY.n / cropY.d) as uint32_t;
-    (*cropRect).width = clapW as uint32_t;
-    (*cropRect).height = clapH as uint32_t;
+    (*cropRect).x = (cropX.n / cropX.d) as u32;
+    (*cropRect).y = (cropY.n / cropY.d) as u32;
+    (*cropRect).width = clapW as u32;
+    (*cropRect).height = clapH as u32;
     return avifCropRectIsValid(cropRect, imageW, imageH, diag);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCleanApertureBoxFromCropRect")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCleanApertureBoxFromCropRect"
+)]
 pub unsafe extern "C" fn avifCleanApertureBoxFromCropRect(
     mut clap: *mut avifCleanApertureBox,
     mut cropRect: *const avifCropRect,
-    mut imageW: uint32_t,
-    mut imageH: uint32_t,
+    mut imageW: u32,
+    mut imageH: u32,
     mut diag: *mut avifDiagnostics,
 ) -> avifBool {
     avifDiagnosticsClearError(diag);
     if avifCropRectIsValid(cropRect, imageW, imageH, diag) == 0 {
         return AVIF_FALSE;
     }
-    if imageW > INT32_MAX as uint32_t || imageH > INT32_MAX as uint32_t {
+    if imageW > i32::MAX as u32 || imageH > i32::MAX as u32 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] image width %u or height %u is greater than INT32_MAX\0"
-                as *const u8 as *const core::ffi::c_char,
+            b"[Strict] image width %u or height %u is greater than INT32_MAX\0" as *const u8
+                as *const core::ffi::c_char,
             imageW,
             imageH,
         );
         return AVIF_FALSE;
     }
-    let mut uncroppedCenterX: avifFraction = calcCenter(imageW as int32_t);
-    let mut uncroppedCenterY: avifFraction = calcCenter(imageH as int32_t);
-    if (*cropRect).width > INT32_MAX as uint32_t
-        || (*cropRect).height > INT32_MAX as uint32_t
-    {
+    let mut uncroppedCenterX: avifFraction = calcCenter(imageW as i32);
+    let mut uncroppedCenterY: avifFraction = calcCenter(imageH as i32);
+    if (*cropRect).width > i32::MAX as u32 || (*cropRect).height > i32::MAX as u32 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] crop rect width %u or height %u is greater than INT32_MAX\0"
-                as *const u8 as *const core::ffi::c_char,
+            b"[Strict] crop rect width %u or height %u is greater than INT32_MAX\0" as *const u8
+                as *const core::ffi::c_char,
             (*cropRect).width,
             (*cropRect).height,
         );
         return AVIF_FALSE;
     }
-    let mut croppedCenterX: avifFraction = calcCenter((*cropRect).width as int32_t);
-    let croppedCenterXN: int64_t = croppedCenterX.n as int64_t
-        + (*cropRect).x as int64_t * croppedCenterX.d as int64_t;
+    let mut croppedCenterX: avifFraction = calcCenter((*cropRect).width as i32);
+    let croppedCenterXN: i64 =
+        croppedCenterX.n as i64 + (*cropRect).x as i64 * croppedCenterX.d as i64;
     if overflowsInt32(croppedCenterXN) != 0 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] croppedCenterX overflowed\0" as *const u8
-                as *const core::ffi::c_char,
+            b"[Strict] croppedCenterX overflowed\0" as *const u8 as *const core::ffi::c_char,
         );
         return AVIF_FALSE;
     }
-    croppedCenterX.n = croppedCenterXN as int32_t;
-    let mut croppedCenterY: avifFraction = calcCenter((*cropRect).height as int32_t);
-    let croppedCenterYN: int64_t = croppedCenterY.n as int64_t
-        + (*cropRect).y as int64_t * croppedCenterY.d as int64_t;
+    croppedCenterX.n = croppedCenterXN as i32;
+    let mut croppedCenterY: avifFraction = calcCenter((*cropRect).height as i32);
+    let croppedCenterYN: i64 =
+        croppedCenterY.n as i64 + (*cropRect).y as i64 * croppedCenterY.d as i64;
     if overflowsInt32(croppedCenterYN) != 0 {
         avifDiagnosticsPrintf(
             diag,
-            b"[Strict] croppedCenterY overflowed\0" as *const u8
-                as *const core::ffi::c_char,
+            b"[Strict] croppedCenterY overflowed\0" as *const u8 as *const core::ffi::c_char,
         );
         return AVIF_FALSE;
     }
-    croppedCenterY.n = croppedCenterYN as int32_t;
+    croppedCenterY.n = croppedCenterYN as i32;
     let mut horizOff: avifFraction = avifFraction { n: 0, d: 0 };
     if avifFractionSub(croppedCenterX, uncroppedCenterX, &mut horizOff) == 0 {
         avifDiagnosticsPrintf(
@@ -2034,37 +1365,40 @@ pub unsafe extern "C" fn avifCleanApertureBoxFromCropRect(
         return AVIF_FALSE;
     }
     (*clap).widthN = (*cropRect).width;
-    (*clap).widthD = 1 as uint32_t;
+    (*clap).widthD = 1 as u32;
     (*clap).heightN = (*cropRect).height;
-    (*clap).heightD = 1 as uint32_t;
-    (*clap).horizOffN = horizOff.n as uint32_t;
-    (*clap).horizOffD = horizOff.d as uint32_t;
-    (*clap).vertOffN = vertOff.n as uint32_t;
-    (*clap).vertOffD = vertOff.d as uint32_t;
+    (*clap).heightD = 1 as u32;
+    (*clap).horizOffN = horizOff.n as u32;
+    (*clap).horizOffD = horizOff.d as u32;
+    (*clap).vertOffN = vertOff.n as u32;
+    (*clap).vertOffD = vertOff.d as u32;
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCropRectRequiresUpsampling")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCropRectRequiresUpsampling"
+)]
 pub unsafe extern "C" fn avifCropRectRequiresUpsampling(
     mut cropRect: *const avifCropRect,
     mut yuvFormat: avifPixelFormat,
 ) -> avifBool {
-    return ((yuvFormat as core::ffi::c_uint
-        == AVIF_PIXEL_FORMAT_YUV420 as core::ffi::c_int as core::ffi::c_uint
-        || yuvFormat as core::ffi::c_uint
-            == AVIF_PIXEL_FORMAT_YUV422 as core::ffi::c_int as core::ffi::c_uint)
-        && ((*cropRect).x).wrapping_rem(2 as uint32_t) != 0
-        || yuvFormat as core::ffi::c_uint
-            == AVIF_PIXEL_FORMAT_YUV420 as core::ffi::c_int as core::ffi::c_uint
-            && ((*cropRect).y).wrapping_rem(2 as uint32_t) != 0) as core::ffi::c_int;
+    return ((yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV420 as i32 as u32
+        || yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV422 as i32 as u32)
+        && ((*cropRect).x).wrapping_rem(2 as u32) != 0
+        || yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV420 as i32 as u32
+            && ((*cropRect).y).wrapping_rem(2 as u32) != 0) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCropRectConvertCleanApertureBox")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCropRectConvertCleanApertureBox"
+)]
 pub unsafe extern "C" fn avifCropRectConvertCleanApertureBox(
     mut cropRect: *mut avifCropRect,
     mut clap: *const avifCleanApertureBox,
-    mut imageW: uint32_t,
-    mut imageH: uint32_t,
+    mut imageW: u32,
+    mut imageH: u32,
     mut yuvFormat: avifPixelFormat,
     mut diag: *mut avifDiagnostics,
 ) -> avifBool {
@@ -2082,12 +1416,15 @@ pub unsafe extern "C" fn avifCropRectConvertCleanApertureBox(
     return AVIF_TRUE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCleanApertureBoxConvertCropRect")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCleanApertureBoxConvertCropRect"
+)]
 pub unsafe extern "C" fn avifCleanApertureBoxConvertCropRect(
     mut clap: *mut avifCleanApertureBox,
     mut cropRect: *const avifCropRect,
-    mut imageW: uint32_t,
-    mut imageH: uint32_t,
+    mut imageW: u32,
+    mut imageH: u32,
     mut yuvFormat: avifPixelFormat,
     mut diag: *mut avifDiagnostics,
 ) -> avifBool {
@@ -2104,35 +1441,33 @@ pub unsafe extern "C" fn avifCleanApertureBoxConvertCropRect(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIsAlpha")]
 pub unsafe extern "C" fn avifIsAlpha(mut itemCategory: avifItemCategory) -> avifBool {
-    if itemCategory as core::ffi::c_uint
-        == AVIF_ITEM_ALPHA as core::ffi::c_int as core::ffi::c_uint
-    {
+    if itemCategory as u32 == AVIF_ITEM_ALPHA as i32 as u32 {
         return AVIF_TRUE;
     }
-    if itemCategory as core::ffi::c_uint
-        >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as core::ffi::c_int
-            as core::ffi::c_uint
-        && (itemCategory as core::ffi::c_uint)
-            < (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as core::ffi::c_int
-                + (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as core::ffi::c_int
-                    - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as core::ffi::c_int))
-                as core::ffi::c_uint
+    if itemCategory as u32 >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32 as u32
+        && (itemCategory as u32)
+            < (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
+                + (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
+                    - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32)) as u32
     {
         return AVIF_TRUE;
     }
     return AVIF_FALSE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifAreGridDimensionsValid")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifAreGridDimensionsValid"
+)]
 pub unsafe extern "C" fn avifAreGridDimensionsValid(
     mut yuvFormat: avifPixelFormat,
-    mut imageW: uint32_t,
-    mut imageH: uint32_t,
-    mut tileW: uint32_t,
-    mut tileH: uint32_t,
+    mut imageW: u32,
+    mut imageH: u32,
+    mut tileW: u32,
+    mut tileH: u32,
     mut diag: *mut avifDiagnostics,
 ) -> avifBool {
-    if tileW < 64 as uint32_t || tileH < 64 as uint32_t {
+    if tileW < 64 as u32 || tileH < 64 as u32 {
         avifDiagnosticsPrintf(
             diag,
             b"Grid image tile width (%u) or height (%u) cannot be smaller than 64. See MIAF (ISO/IEC 23000-22:2019), Section 7.3.11.4.2\0"
@@ -2142,16 +1477,12 @@ pub unsafe extern "C" fn avifAreGridDimensionsValid(
         );
         return AVIF_FALSE;
     }
-    if (yuvFormat as core::ffi::c_uint
-        == AVIF_PIXEL_FORMAT_YUV420 as core::ffi::c_int as core::ffi::c_uint
-        || yuvFormat as core::ffi::c_uint
-            == AVIF_PIXEL_FORMAT_YUV422 as core::ffi::c_int as core::ffi::c_uint)
-        && (imageW.wrapping_rem(2 as uint32_t) != 0 as uint32_t
-            || tileW.wrapping_rem(2 as uint32_t) != 0 as uint32_t)
-        || yuvFormat as core::ffi::c_uint
-            == AVIF_PIXEL_FORMAT_YUV420 as core::ffi::c_int as core::ffi::c_uint
-            && (imageH.wrapping_rem(2 as uint32_t) != 0 as uint32_t
-                || tileH.wrapping_rem(2 as uint32_t) != 0 as uint32_t)
+    if (yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV420 as i32 as u32
+        || yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV422 as i32 as u32)
+        && (imageW.wrapping_rem(2 as u32) != 0 as u32 || tileW.wrapping_rem(2 as u32) != 0 as u32)
+        || yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV420 as i32 as u32
+            && (imageH.wrapping_rem(2 as u32) != 0 as u32
+                || tileH.wrapping_rem(2 as u32) != 0 as u32)
     {
         avifDiagnosticsPrintf(
             diag,
@@ -2166,58 +1497,65 @@ pub unsafe extern "C" fn avifAreGridDimensionsValid(
     }
     return AVIF_TRUE;
 }
-unsafe extern "C" fn avifStrdup(
-    mut str: *const core::ffi::c_char,
-) -> *mut core::ffi::c_char {
-    let mut len: size_t = strlen(str);
-    let mut dup: *mut core::ffi::c_char = avifAlloc(len.wrapping_add(1 as size_t))
-        as *mut core::ffi::c_char;
+unsafe extern "C" fn avifStrdup(mut str: *const core::ffi::c_char) -> *mut core::ffi::c_char {
+    let mut len: usize = strlen(str);
+    let mut dup: *mut core::ffi::c_char =
+        avifAlloc(len.wrapping_add(1 as usize)) as *mut core::ffi::c_char;
     if dup.is_null() {
         return 0 as *mut core::ffi::c_char;
     }
     memcpy(
         dup as *mut core::ffi::c_void,
         str as *const core::ffi::c_void,
-        len.wrapping_add(1 as size_t),
+        len.wrapping_add(1 as usize),
     );
     return dup;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecSpecificOptionsCreate")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecSpecificOptionsCreate"
+)]
 pub unsafe extern "C" fn avifCodecSpecificOptionsCreate() -> *mut avifCodecSpecificOptions {
-    let mut ava: *mut avifCodecSpecificOptions = avifAlloc(
-        ::core::mem::size_of::<avifCodecSpecificOptions>() as size_t,
-    ) as *mut avifCodecSpecificOptions;
+    let mut ava: *mut avifCodecSpecificOptions = avifAlloc(::core::mem::size_of::<
+        avifCodecSpecificOptions,
+    >() as usize) as *mut avifCodecSpecificOptions;
     if ava.is_null()
         || avifArrayCreate(
             ava as *mut core::ffi::c_void,
-            ::core::mem::size_of::<avifCodecSpecificOption>() as uint32_t,
-            4 as uint32_t,
+            ::core::mem::size_of::<avifCodecSpecificOption>() as u32,
+            4 as u32,
         ) == 0
     {
         avifFree(ava as *mut core::ffi::c_void);
         return 0 as *mut avifCodecSpecificOptions;
     } else {
-        return ava
+        return ava;
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecSpecificOptionsClear")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecSpecificOptionsClear"
+)]
 pub unsafe extern "C" fn avifCodecSpecificOptionsClear(
     mut csOptions: *mut avifCodecSpecificOptions,
 ) {
-    let mut i: uint32_t = 0 as uint32_t;
+    let mut i: u32 = 0 as u32;
     while i < (*csOptions).count {
-        let mut entry: *mut avifCodecSpecificOption = &mut *((*csOptions).entries)
-            .offset(i as isize) as *mut avifCodecSpecificOption;
+        let mut entry: *mut avifCodecSpecificOption =
+            &mut *((*csOptions).entries).offset(i as isize) as *mut avifCodecSpecificOption;
         avifFree((*entry).key as *mut core::ffi::c_void);
         avifFree((*entry).value as *mut core::ffi::c_void);
         i = i.wrapping_add(1);
     }
-    (*csOptions).count = 0 as uint32_t;
+    (*csOptions).count = 0 as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecSpecificOptionsDestroy")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecSpecificOptionsDestroy"
+)]
 pub unsafe extern "C" fn avifCodecSpecificOptionsDestroy(
     mut csOptions: *mut avifCodecSpecificOptions,
 ) {
@@ -2226,16 +1564,19 @@ pub unsafe extern "C" fn avifCodecSpecificOptionsDestroy(
     avifFree(csOptions as *mut core::ffi::c_void);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecSpecificOptionsSet")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecSpecificOptionsSet"
+)]
 pub unsafe extern "C" fn avifCodecSpecificOptionsSet(
     mut csOptions: *mut avifCodecSpecificOptions,
     mut key: *const core::ffi::c_char,
     mut value: *const core::ffi::c_char,
 ) -> avifResult {
-    let mut i: uint32_t = 0 as uint32_t;
+    let mut i: u32 = 0 as u32;
     while i < (*csOptions).count {
-        let mut entry: *mut avifCodecSpecificOption = &mut *((*csOptions).entries)
-            .offset(i as isize) as *mut avifCodecSpecificOption;
+        let mut entry: *mut avifCodecSpecificOption =
+            &mut *((*csOptions).entries).offset(i as isize) as *mut avifCodecSpecificOption;
         if strcmp((*entry).key, key) == 0 {
             if !value.is_null() {
                 let mut newValue: *mut core::ffi::c_char = avifStrdup(value);
@@ -2248,15 +1589,16 @@ pub unsafe extern "C" fn avifCodecSpecificOptionsSet(
                 avifFree((*entry).key as *mut core::ffi::c_void);
                 avifFree((*entry).value as *mut core::ffi::c_void);
                 (*csOptions).count = ((*csOptions).count).wrapping_sub(1);
-                if (*csOptions).count > 0 as uint32_t {
+                if (*csOptions).count > 0 as u32 {
                     memmove(
                         &mut *((*csOptions).entries).offset(i as isize)
-                            as *mut avifCodecSpecificOption as *mut core::ffi::c_void,
-                        &mut *((*csOptions).entries)
-                            .offset(i.wrapping_add(1 as uint32_t) as isize)
-                            as *mut avifCodecSpecificOption as *const core::ffi::c_void,
-                        (((*csOptions).count).wrapping_sub(i) as size_t)
-                            .wrapping_mul((*csOptions).elementSize as size_t),
+                            as *mut avifCodecSpecificOption
+                            as *mut core::ffi::c_void,
+                        &mut *((*csOptions).entries).offset(i.wrapping_add(1 as u32) as isize)
+                            as *mut avifCodecSpecificOption
+                            as *const core::ffi::c_void,
+                        (((*csOptions).count).wrapping_sub(i) as usize)
+                            .wrapping_mul((*csOptions).elementSize as usize),
                     );
                 }
             }
@@ -2274,9 +1616,8 @@ pub unsafe extern "C" fn avifCodecSpecificOptionsSet(
             avifFree(newKey as *mut core::ffi::c_void);
             return AVIF_RESULT_OUT_OF_MEMORY;
         }
-        let mut entry_0: *mut avifCodecSpecificOption = avifArrayPush(
-            csOptions as *mut core::ffi::c_void,
-        ) as *mut avifCodecSpecificOption;
+        let mut entry_0: *mut avifCodecSpecificOption =
+            avifArrayPush(csOptions as *mut core::ffi::c_void) as *mut avifCodecSpecificOption;
         if entry_0.is_null() {
             avifFree(newKey as *mut core::ffi::c_void);
             avifFree(newValue_0 as *mut core::ffi::c_void);
@@ -2288,7 +1629,7 @@ pub unsafe extern "C" fn avifCodecSpecificOptionsSet(
     return AVIF_RESULT_OK;
 }
 // The table ends with an entry that is not counted, as in the original.
-const availableCodecsCount: core::ffi::c_int = 2;
+const availableCodecsCount: i32 = 2;
 static mut availableCodecs: [AvailableCodec; availableCodecsCount as usize + 1] = unsafe {
     [
         {
@@ -2297,13 +1638,10 @@ static mut availableCodecs: [AvailableCodec; availableCodecsCount as usize + 1] 
                 type_0: AVIF_CODEC_TYPE_AV1,
                 name: b"dav1d\0" as *const u8 as *const core::ffi::c_char,
                 version: Some(
-                    avifCodecVersionDav1d
-                        as unsafe extern "C" fn() -> *const core::ffi::c_char,
+                    avifCodecVersionDav1d as unsafe extern "C" fn() -> *const core::ffi::c_char,
                 ),
-                create: Some(
-                    avifCodecCreateDav1d as unsafe extern "C" fn() -> *mut avifCodec,
-                ),
-                flags: AVIF_CODEC_FLAG_CAN_DECODE as core::ffi::c_int as uint32_t,
+                create: Some(avifCodecCreateDav1d as unsafe extern "C" fn() -> *mut avifCodec),
+                flags: AVIF_CODEC_FLAG_CAN_DECODE as i32 as u32,
             };
             init
         },
@@ -2313,21 +1651,18 @@ static mut availableCodecs: [AvailableCodec; availableCodecsCount as usize + 1] 
                 type_0: AVIF_CODEC_TYPE_AV1,
                 name: b"aom\0" as *const u8 as *const core::ffi::c_char,
                 version: Some(
-                    avifCodecVersionAOM
-                        as unsafe extern "C" fn() -> *const core::ffi::c_char,
+                    avifCodecVersionAOM as unsafe extern "C" fn() -> *const core::ffi::c_char,
                 ),
-                create: Some(
-                    avifCodecCreateAOM as unsafe extern "C" fn() -> *mut avifCodec,
-                ),
+                create: Some(avifCodecCreateAOM as unsafe extern "C" fn() -> *mut avifCodec),
                 flags: ((if cfg!(feature = "codec-aom-decode") {
-                    AVIF_CODEC_FLAG_CAN_DECODE as core::ffi::c_int
+                    AVIF_CODEC_FLAG_CAN_DECODE as i32
                 } else {
                     0
                 }) | (if cfg!(feature = "codec-aom-encode") {
-                    AVIF_CODEC_FLAG_CAN_ENCODE as core::ffi::c_int
+                    AVIF_CODEC_FLAG_CAN_ENCODE as i32
                 } else {
                     0
-                })) as uint32_t,
+                })) as u32,
             };
             init
         },
@@ -2338,7 +1673,7 @@ static mut availableCodecs: [AvailableCodec; availableCodecsCount as usize + 1] 
                 name: 0 as *const core::ffi::c_char,
                 version: None,
                 create: None,
-                flags: 0 as uint32_t,
+                flags: 0 as u32,
             };
             init
         },
@@ -2348,19 +1683,17 @@ unsafe extern "C" fn findAvailableCodec(
     mut choice: avifCodecChoice,
     mut requiredFlags: avifCodecFlags,
 ) -> *mut AvailableCodec {
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < availableCodecsCount {
-        if !(choice as core::ffi::c_uint
-            != AVIF_CODEC_CHOICE_AUTO as core::ffi::c_int as core::ffi::c_uint
-            && availableCodecs[i as usize].choice as core::ffi::c_uint
-                != choice as core::ffi::c_uint)
+        if !(choice as u32 != AVIF_CODEC_CHOICE_AUTO as i32 as u32
+            && availableCodecs[i as usize].choice as u32 != choice as u32)
         {
             if !(requiredFlags != 0
-                && availableCodecs[i as usize].flags & requiredFlags as uint32_t
-                    != requiredFlags)
+                && availableCodecs[i as usize].flags & requiredFlags as u32 != requiredFlags)
             {
-                return &mut *core::ptr::addr_of_mut!(availableCodecs).cast::<AvailableCodec>().offset(i as isize)
-                    as *mut AvailableCodec;
+                return &mut *core::ptr::addr_of_mut!(availableCodecs)
+                    .cast::<AvailableCodec>()
+                    .offset(i as isize) as *mut AvailableCodec;
             }
         }
         i += 1;
@@ -2373,36 +1706,36 @@ pub unsafe extern "C" fn avifCodecName(
     mut choice: avifCodecChoice,
     mut requiredFlags: avifCodecFlags,
 ) -> *const core::ffi::c_char {
-    let mut availableCodec: *mut AvailableCodec = findAvailableCodec(
-        choice,
-        requiredFlags,
-    );
+    let mut availableCodec: *mut AvailableCodec = findAvailableCodec(choice, requiredFlags);
     if !availableCodec.is_null() {
         return (*availableCodec).name;
     }
     return 0 as *const core::ffi::c_char;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecTypeFromChoice")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecTypeFromChoice"
+)]
 pub unsafe extern "C" fn avifCodecTypeFromChoice(
     mut choice: avifCodecChoice,
     mut requiredFlags: avifCodecFlags,
 ) -> avifCodecType {
-    let mut availableCodec: *mut AvailableCodec = findAvailableCodec(
-        choice,
-        requiredFlags,
-    );
+    let mut availableCodec: *mut AvailableCodec = findAvailableCodec(choice, requiredFlags);
     if !availableCodec.is_null() {
         return (*availableCodec).type_0;
     }
     return AVIF_CODEC_TYPE_UNKNOWN;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecChoiceFromName")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifCodecChoiceFromName"
+)]
 pub unsafe extern "C" fn avifCodecChoiceFromName(
     mut name: *const core::ffi::c_char,
 ) -> avifCodecChoice {
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < availableCodecsCount {
         if strcmp(availableCodecs[i as usize].name, name) == 0 {
             return availableCodecs[i as usize].choice;
@@ -2419,10 +1752,7 @@ pub unsafe extern "C" fn avifCodecCreate(
     mut codec: *mut *mut avifCodec,
 ) -> avifResult {
     *codec = 0 as *mut avifCodec;
-    let mut availableCodec: *mut AvailableCodec = findAvailableCodec(
-        choice,
-        requiredFlags,
-    );
+    let mut availableCodec: *mut AvailableCodec = findAvailableCodec(choice, requiredFlags);
     if availableCodec.is_null() {
         return AVIF_RESULT_NO_CODEC_AVAILABLE;
     }
@@ -2434,10 +1764,10 @@ pub unsafe extern "C" fn avifCodecCreate(
 }
 unsafe extern "C" fn append(
     mut writePos: *mut *mut core::ffi::c_char,
-    mut remainingLen: *mut size_t,
+    mut remainingLen: *mut usize,
     mut appendStr: *const core::ffi::c_char,
 ) {
-    let mut appendLen: size_t = strlen(appendStr);
+    let mut appendLen: usize = strlen(appendStr);
     if appendLen > *remainingLen {
         appendLen = *remainingLen;
     }
@@ -2453,40 +1783,40 @@ unsafe extern "C" fn append(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecVersions")]
 pub unsafe extern "C" fn avifCodecVersions(mut outBuffer: *mut core::ffi::c_char) {
-    let mut remainingLen: size_t = 255 as size_t;
+    let mut remainingLen: usize = 255 as usize;
     let mut writePos: *mut core::ffi::c_char = outBuffer as *mut core::ffi::c_char;
     *writePos = 0 as core::ffi::c_char;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0 as i32;
     while i < availableCodecsCount {
-        if i > 0 as core::ffi::c_int {
+        if i > 0 as i32 {
             append(
                 &mut writePos,
                 &mut remainingLen,
                 b", \0" as *const u8 as *const core::ffi::c_char,
             );
         }
-        append(&mut writePos, &mut remainingLen, availableCodecs[i as usize].name);
+        append(
+            &mut writePos,
+            &mut remainingLen,
+            availableCodecs[i as usize].name,
+        );
         if availableCodecs[i as usize].flags
-            & (AVIF_CODEC_FLAG_CAN_ENCODE as core::ffi::c_int
-                | AVIF_CODEC_FLAG_CAN_DECODE as core::ffi::c_int) as uint32_t
-            == (AVIF_CODEC_FLAG_CAN_ENCODE as core::ffi::c_int
-                | AVIF_CODEC_FLAG_CAN_DECODE as core::ffi::c_int) as uint32_t
+            & (AVIF_CODEC_FLAG_CAN_ENCODE as i32 | AVIF_CODEC_FLAG_CAN_DECODE as i32) as u32
+            == (AVIF_CODEC_FLAG_CAN_ENCODE as i32 | AVIF_CODEC_FLAG_CAN_DECODE as i32) as u32
         {
             append(
                 &mut writePos,
                 &mut remainingLen,
                 b" [enc/dec]\0" as *const u8 as *const core::ffi::c_char,
             );
-        } else if availableCodecs[i as usize].flags
-            & AVIF_CODEC_FLAG_CAN_ENCODE as core::ffi::c_int as uint32_t != 0
+        } else if availableCodecs[i as usize].flags & AVIF_CODEC_FLAG_CAN_ENCODE as i32 as u32 != 0
         {
             append(
                 &mut writePos,
                 &mut remainingLen,
                 b" [enc]\0" as *const u8 as *const core::ffi::c_char,
             );
-        } else if availableCodecs[i as usize].flags
-            & AVIF_CODEC_FLAG_CAN_DECODE as core::ffi::c_int as uint32_t != 0
+        } else if availableCodecs[i as usize].flags & AVIF_CODEC_FLAG_CAN_DECODE as i32 as u32 != 0
         {
             append(
                 &mut writePos,
@@ -2510,9 +1840,8 @@ pub unsafe extern "C" fn avifCodecVersions(mut outBuffer: *mut core::ffi::c_char
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGainMapCreate")]
 pub unsafe extern "C" fn avifGainMapCreate() -> *mut avifGainMap {
-    let mut gainMap: *mut avifGainMap = avifAlloc(
-        ::core::mem::size_of::<avifGainMap>() as size_t,
-    ) as *mut avifGainMap;
+    let mut gainMap: *mut avifGainMap =
+        avifAlloc(::core::mem::size_of::<avifGainMap>() as usize) as *mut avifGainMap;
     if gainMap.is_null() {
         return 0 as *mut avifGainMap;
     }
@@ -2520,33 +1849,35 @@ pub unsafe extern "C" fn avifGainMapCreate() -> *mut avifGainMap {
     return gainMap;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGainMapSetDefaults")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifGainMapSetDefaults"
+)]
 pub unsafe extern "C" fn avifGainMapSetDefaults(mut gainMap: *mut avifGainMap) {
     memset(
         gainMap as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<avifGainMap>() as size_t,
+        0 as i32,
+        ::core::mem::size_of::<avifGainMap>() as usize,
     );
-    (*gainMap).altColorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED as core::ffi::c_int
-        as avifColorPrimaries;
-    (*gainMap).altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED
-        as core::ffi::c_int as avifTransferCharacteristics;
-    (*gainMap).altMatrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED
-        as core::ffi::c_int as avifMatrixCoefficients;
+    (*gainMap).altColorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32 as avifColorPrimaries;
+    (*gainMap).altTransferCharacteristics =
+        AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32 as avifTransferCharacteristics;
+    (*gainMap).altMatrixCoefficients =
+        AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED as i32 as avifMatrixCoefficients;
     (*gainMap).altYUVRange = AVIF_RANGE_FULL;
-    (*gainMap).useBaseColorSpace = AVIF_TRUE as avifBool;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i < 3 as core::ffi::c_int {
-        (*gainMap).gainMapMin[i as usize].d = 1 as uint32_t;
-        (*gainMap).gainMapMax[i as usize].d = 1 as uint32_t;
-        (*gainMap).gainMapGamma[i as usize].n = 1 as uint32_t;
-        (*gainMap).gainMapGamma[i as usize].d = 1 as uint32_t;
-        (*gainMap).baseOffset[i as usize].d = 1 as uint32_t;
-        (*gainMap).alternateOffset[i as usize].d = 1 as uint32_t;
+    (*gainMap).useBaseColorSpace = AVIF_TRUE;
+    let mut i: i32 = 0 as i32;
+    while i < 3 as i32 {
+        (*gainMap).gainMapMin[i as usize].d = 1 as u32;
+        (*gainMap).gainMapMax[i as usize].d = 1 as u32;
+        (*gainMap).gainMapGamma[i as usize].n = 1 as u32;
+        (*gainMap).gainMapGamma[i as usize].d = 1 as u32;
+        (*gainMap).baseOffset[i as usize].d = 1 as u32;
+        (*gainMap).alternateOffset[i as usize].d = 1 as u32;
         i += 1;
     }
-    (*gainMap).baseHdrHeadroom.d = 1 as uint32_t;
-    (*gainMap).alternateHdrHeadroom.d = 1 as uint32_t;
+    (*gainMap).baseHdrHeadroom.d = 1 as u32;
+    (*gainMap).alternateHdrHeadroom.d = 1 as u32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifGainMapDestroy")]
