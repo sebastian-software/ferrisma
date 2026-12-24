@@ -1,5 +1,5 @@
-//! Mechanical libavif translation with an idiomatic safe Rust wrapper in
-//! [`safe`]. The C-ABI modules follow the original C headers and caller
+//! Rust port of libavif with an idiomatic safe wrapper in [`safe`]. The C-ABI
+//! modules share the types in [`types`]; they follow the original C headers and caller
 //! obligations: pointers, allocation ownership, and callbacks retain the
 //! source contract, and their exported functions are `unsafe`. Use [`safe`]
 //! for RAII ownership, lifetime-checked I/O, and typed errors.

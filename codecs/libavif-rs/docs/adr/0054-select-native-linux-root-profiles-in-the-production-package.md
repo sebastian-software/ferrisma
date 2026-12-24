@@ -39,6 +39,10 @@ and sanitizer parity. Production sanitizer and AVM/AV2 claims remain separate.
 
 ## Amendment: the owned read seam (2026-11-13)
 
+**Superseded (2026-12-24):** `read_sample_access` is a module of its own; the
+functions it needs from `read` are `pub(crate)`. `root_production.OWNED` lists
+every module without a C unit.
+
 Commit `1ec31c68` (workspace AVIF input, Ferrisma ADR-0031) composes every
 `read` module from the unchanged generated `read.rs` and the handwritten
 `src/read_sample_access.rs`, through `CARGO_MANIFEST_DIR` includes that the
