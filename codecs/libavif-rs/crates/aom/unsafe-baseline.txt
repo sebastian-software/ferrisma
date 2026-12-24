@@ -6,7 +6,7 @@
 # lines <safe> <unsafe>: the function-body lines of the non-test sources.
 # module <file below src> <unsafe regions> <of these without a SAFETY: comment>
 #   [forbid]: the file is under #![forbid(unsafe_code)].
-lines 5430 374164
+lines 5448 374094
 module api.rs 0 0
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -170,8 +170,8 @@ module libaom/av1/encoder/svc_layercontext.rs 25 25
 module libaom/av1/encoder/temporal_filter.rs 49 49
 module libaom/av1/encoder/tokenize.rs 17 17
 module libaom/av1/encoder/tpl_model.rs 84 84
-module libaom/av1/encoder/tx_search.rs 99 99
-module libaom/av1/encoder/txb_rdopt.rs 33 33
+module libaom/av1/encoder/tx_search.rs 97 96
+module libaom/av1/encoder/txb_rdopt.rs 31 30
 module libaom/av1/encoder/types.rs 0 0
 module libaom/av1/encoder/var_based_part.rs 44 44
 module libaom/av1/encoder/wedge_utils.rs 3 3

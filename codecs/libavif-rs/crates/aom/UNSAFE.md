@@ -25,11 +25,11 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Measure | Value |
 | --- | ---: |
 | Safe share of function-body lines | 1.43 % |
-| Function-body lines | 379,594 |
-| Safe function-body lines | 5,430 |
-| `unsafe` function-body lines | 374,164 |
-| `unsafe` regions | 9,768 |
-| Regions without a `SAFETY:` comment | 9,757 |
+| Function-body lines | 379,542 |
+| Safe function-body lines | 5,448 |
+| `unsafe` function-body lines | 374,094 |
+| `unsafe` regions | 9,764 |
+| Regions without a `SAFETY:` comment | 9,751 |
 | Modules | 310 |
 | Modules without an `unsafe` region | 20 |
 | Modules under `#![forbid(unsafe_code)]` | 2 |
@@ -47,7 +47,7 @@ No region is a measured exception so far.
 | foreign call | 6 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 26 | 23 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,963 | 2,961 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 6,773 | 6,773 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 6,769 | 6,767 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -60,6 +60,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/aom_dsp_rtcd.rs` | `fn xgetbv` | CPU feature dispatch | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/aom_scale/aom_scale_rtcd.rs` | `fn xgetbv` | CPU feature dispatch | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `libaom/av1/common/av1_rtcd.rs` | `fn xgetbv` | CPU feature dispatch | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
+| `libaom/av1/encoder/tx_search.rs` | `fn dist_block_tx_domain` | translated C | the transform and the quantizer have written the `n` coefficients of this block to the plane's buffers, `qmatrix` and `scan` are the static tables of a transform with `n` coefficients, and nothing writes to any of them before the call returns. |
+| `libaom/av1/encoder/txb_rdopt.rs` | `unsafe` block in `get_eob_cost` | translated C | the function writes one value through its pointer, to the local `eob_extra`, and reads its static tables with bounds checks. |
 | `platform.rs` | `fn ferrisma_assert_fail` | foreign call | the translation passes the original static NUL-terminated strings. |
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
 | `platform.rs` | `fn ferrisma_errno` | foreign call | each C runtime returns a valid thread-local pointer to `errno`. |
@@ -178,7 +180,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/encode_strategy.rs` | 35 | 35 | 16 | 1,839 | translated C |
 | `libaom/av1/encoder/encodeframe.rs` | 97 | 97 | 61 | 3,962 | translated C |
 | `libaom/av1/encoder/encodeframe_utils.rs` | 63 | 63 | 30 | 3,993 | translated C |
-| `libaom/av1/encoder/encodemb.rs` | 52 | 52 | 60 | 2,241 | translated C |
+| `libaom/av1/encoder/encodemb.rs` | 52 | 52 | 60 | 2,244 | translated C |
 | `libaom/av1/encoder/encodemv.rs` | 22 | 22 | 9 | 642 | translated C |
 | `libaom/av1/encoder/encoder.rs` | 646 | 646 | 58 | 14,980 | translated C |
 | `libaom/av1/encoder/encoder_utils.rs` | 41 | 41 | 17 | 1,731 | translated C |
@@ -221,8 +223,8 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/encoder/temporal_filter.rs` | 49 | 49 | 5 | 2,467 | translated C |
 | `libaom/av1/encoder/tokenize.rs` | 17 | 17 | 6 | 848 | translated C |
 | `libaom/av1/encoder/tpl_model.rs` | 84 | 84 | 51 | 4,438 | translated C |
-| `libaom/av1/encoder/tx_search.rs` | 99 | 99 | 90 | 8,152 | translated C |
-| `libaom/av1/encoder/txb_rdopt.rs` | 33 | 33 | 63 | 1,482 | translated C |
+| `libaom/av1/encoder/tx_search.rs` | 97 | 96 | 109 | 8,105 | translated C |
+| `libaom/av1/encoder/txb_rdopt.rs` | 31 | 30 | 91 | 1,456 | translated C |
 | `libaom/av1/encoder/var_based_part.rs` | 44 | 44 | 58 | 2,604 | translated C |
 | `libaom/av1/encoder/wedge_utils.rs` | 3 | 3 | 7 | 35 | translated C |
 | `libaom/common/args_helper.rs` | 7 | 7 | 13 | 331 | translated C |
@@ -369,7 +371,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | Module | Safe lines | `#![forbid(unsafe_code)]` |
 | --- | ---: | --- |
 | `api.rs` | 0 | no |
-| `fast_paths.rs` | 2,141 | yes |
+| `fast_paths.rs` | 2,112 | yes |
 | `jump.rs` | 14 | yes |
 | `lib.rs` | 0 | no |
 | `libaom/aom_dsp/entcode.rs` | 19 | no |
