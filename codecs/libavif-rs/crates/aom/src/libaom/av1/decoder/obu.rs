@@ -22,6 +22,7 @@ use crate::aom_scale::generic::yv12config::aom_alloc_frame_buffer;
 use crate::aom_scale::generic::yv12extend::{
     aom_yv12_partial_copy_u_c, aom_yv12_partial_copy_v_c, aom_yv12_partial_copy_y_c,
 };
+use crate::av1::common::av1_common_int::{av1_num_planes, is_valid_seq_level_idx};
 use crate::av1::common::obu_util::aom_read_obu_header_and_size;
 use crate::av1::common::tile_common::av1_get_uniform_tile_size;
 use crate::av1::common::timing::av1_max_level_bitrate;
@@ -38,33 +39,6 @@ use libc::{memcmp, memset, realloc};
 
 pub const CONFIG_MAX_DECODE_PROFILE: i32 = 2;
 pub const CONFIG_NORMAL_TILE_MODE: i32 = 0;
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
-    return (seq_level_idx as i32 == SEQ_LEVEL_MAX as i32
-        || (seq_level_idx as i32) < SEQ_LEVELS as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_3 as i32) as i32;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

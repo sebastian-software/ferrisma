@@ -12,6 +12,8 @@
 // Ported from upstream/aom/av1/common/cdef_block.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
+use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::av1_rtcd::{
     cdef_filter_16_0, cdef_filter_16_1, cdef_filter_16_2, cdef_filter_16_3, cdef_filter_8_0,
     cdef_filter_8_1, cdef_filter_8_2, cdef_filter_8_3, cdef_find_dir, cdef_find_dir_dual,
@@ -19,29 +21,6 @@ use crate::av1::common::av1_rtcd::{
 use crate::types::*;
 use libc::{abs, memcpy};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
 #[inline]
 extern "C-unwind" fn sign(i: i32) -> i32 {
     return if i < 0 { -1 } else { 1 };
@@ -807,3 +786,22 @@ unsafe extern "C-unwind" fn run_static_initializers() {
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
 #[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
 static INIT_ARRAY: [unsafe extern "C-unwind" fn(); 1] = [run_static_initializers];
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn fill_rect(
+    dst: *mut u16,
+    dstride: i32,
+    v: i32,
+    h: i32,
+    x: u16,
+) {
+    let mut i: i32 = 0;
+    while i < v {
+        let mut j: i32 = 0;
+        while j < h {
+            *dst.offset((i * dstride + j) as isize) = x;
+            j += 1;
+        }
+        i += 1;
+    }
+}

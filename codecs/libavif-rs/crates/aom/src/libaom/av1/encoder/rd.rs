@@ -13,20 +13,24 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_mem::aom_mem::aom_malloc;
+use crate::aom_ports::bitops::get_msb;
+use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only, get_ref_frame_buf};
 #[cfg(target_arch = "x86_64")]
 use crate::av1::common::av1_rtcd::av1_interp_cubic_rate_dist;
-use crate::av1::common::common_data::{
-    block_size_high, block_size_wide, mi_size_high, mi_size_wide,
-};
+use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::entropymode::av1_ext_tx_inv;
+use crate::av1::common::filter::av1_extract_interp_filter;
+use crate::av1::common::mv::clamp_mv;
 use crate::av1::common::pred_common::av1_get_pred_context_switchable_interp;
 use crate::av1::common::quant_common::{av1_dc_quant_QTX, av1_get_qindex};
 use crate::av1::common::reconinter::{av1_is_wedge_used, setup_pred_plane};
+use crate::av1::common::reconintra::av1_filter_intra_allowed_bsize;
 use crate::av1::encoder::cost::av1_cost_tokens_from_cdf;
 use crate::av1::encoder::encodemv::{av1_build_nmv_cost_table, av1_get_ref_mv_from_stack};
 use crate::av1::encoder::encoder::{
-    is_frame_resize_pending, is_stat_consumption_stage, is_stat_generation_stage,
+    av1_need_dv_costs, is_frame_resize_pending, is_stat_consumption_stage,
 };
 use crate::av1::encoder::nonrd_opt::{intra_mode_list, mode_idx};
 use crate::av1::encoder::ratectrl::av1_convert_qindex_to_q;
@@ -35,29 +39,6 @@ use crate::platform::libm::{floor, pow, rint, sqrt};
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
 unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
@@ -65,75 +46,6 @@ unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() 
             unsafe { routine() }
         }
     });
-}
-#[inline]
-unsafe extern "C-unwind" fn clamp_mv(mv: *mut MV, mv_limits: *const SubpelMvLimits) {
-    (*mv).col = clamp((*mv).col as i32, (*mv_limits).col_min, (*mv_limits).col_max) as i16;
-    (*mv).row = clamp((*mv).row as i32, (*mv_limits).row_min, (*mv_limits).row_max) as i16;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_extract_interp_filter(
-    filters: int_interpfilters,
-    dir: i32,
-) -> InterpFilter {
-    return (if dir != 0 {
-        filters.as_filters.x_filter as i32
-    } else {
-        filters.as_filters.y_filter as i32
-    }) as InterpFilter;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_allow_intrabc(cm: *const AV1_COMMON) -> i32 {
-    return (frame_is_intra_only(cm) != 0
-        && (*cm).features.allow_screen_content_tools as i32 != 0
-        && (*cm).features.allow_intrabc as i32 != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_filter_intra_allowed_bsize(
-    cm: *const AV1_COMMON,
-    bs: BLOCK_SIZE,
-) -> i32 {
-    if (*(*cm).seq_params).enable_filter_intra == 0 || bs as i32 == BLOCK_INVALID as i32 {
-        return 0;
-    }
-    return (block_size_wide[bs as usize] as i32 <= 32 && block_size_high[bs as usize] as i32 <= 32)
-        as i32;
 }
 pub(crate) static real_time_ref_combos: [[MV_REFERENCE_FRAME; 2]; 4] = [
     [
@@ -184,12 +96,6 @@ pub(crate) unsafe extern "C-unwind" fn mode_offset(mode: PREDICTION_MODE) -> i32
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_set_error_per_bit(errorperbit: *mut i32, rdmult: i32) {
     *errorperbit = if rdmult >> 6 > 1 { rdmult >> 6 } else { 1 };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_need_dv_costs(cpi: *const AV1_COMP) -> bool {
-    return ((*cpi).sf.rt_sf.use_nonrd_pick_mode == 0 || (*cpi).sf.rt_sf.rt_use_intrabc != 0)
-        && av1_allow_intrabc(&(*cpi).common) != 0
-        && is_stat_generation_stage(cpi) == 0;
 }
 static inter_mode_list: [PREDICTION_MODE; 4] = [
     NEARESTMV as i32 as PREDICTION_MODE,
@@ -2785,4 +2691,133 @@ pub unsafe extern "C-unwind" fn av1_get_intra_cost_penalty(
             return -1;
         }
     };
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_calculate_rd_cost(
+    mult: i32,
+    rate: i32,
+    dist: i64,
+) -> i64 {
+    if cfg!(debug_assertions) as i32 != 0 && !(mult >= 0) {
+        crate::platform::ferrisma_assert_fail(
+            b"mult >= 0\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/encoder/rd.h\0" as *const u8 as *const core::ffi::c_char,
+            220 as u32,
+            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
+                *b"av1_calculate_rd_cost\0",
+            ))
+            .as_ptr(),
+        );
+    } else {
+    };
+    if rate >= 0 {
+        return (rate as i64 * mult as i64 + (1 << 9 >> 1) as i64 >> 9)
+            + dist * (1 << RDDIV_BITS) as i64;
+    }
+    return dist * (1 << RDDIV_BITS) as i64
+        - (-rate as i64 * mult as i64 + (1 << 9 >> 1) as i64 >> 9);
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_init_rd_stats(rd_stats: *mut RD_STATS) {
+    (*rd_stats).rate = 0;
+    (*rd_stats).dist = 0 as i64;
+    (*rd_stats).rdcost = 0 as i64;
+    (*rd_stats).sse = 0 as i64;
+    (*rd_stats).skip_txfm = 1 as u8;
+    (*rd_stats).zero_rate = 0;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_invalid_rd_stats(rd_stats: *mut RD_STATS) {
+    (*rd_stats).rate = i32::MAX;
+    (*rd_stats).dist = i64::MAX as i64;
+    (*rd_stats).rdcost = i64::MAX as i64;
+    (*rd_stats).sse = i64::MAX as i64;
+    (*rd_stats).skip_txfm = 0 as u8;
+    (*rd_stats).zero_rate = 0;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_merge_rd_stats(
+    rd_stats_dst: *mut RD_STATS,
+    rd_stats_src: *const RD_STATS,
+) {
+    if (*rd_stats_dst).rate == i32::MAX || (*rd_stats_src).rate == i32::MAX {
+        av1_invalid_rd_stats(rd_stats_dst);
+        return;
+    }
+    (*rd_stats_dst).rate =
+        (if ((*rd_stats_dst).rate as i64 + (*rd_stats_src).rate as i64) < 2147483647 as i64 {
+            (*rd_stats_dst).rate as i64 + (*rd_stats_src).rate as i64
+        } else {
+            2147483647 as i64
+        }) as i32;
+    if (*rd_stats_dst).zero_rate == 0 {
+        (*rd_stats_dst).zero_rate = (*rd_stats_src).zero_rate;
+    }
+    (*rd_stats_dst).dist += (*rd_stats_src).dist;
+    if (*rd_stats_dst).sse < i64::MAX as i64 && (*rd_stats_src).sse < i64::MAX as i64 {
+        (*rd_stats_dst).sse += (*rd_stats_src).sse;
+    }
+    (*rd_stats_dst).skip_txfm =
+        ((*rd_stats_dst).skip_txfm as i32 & (*rd_stats_src).skip_txfm as i32) as u8;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_rd_cost_update(mult: i32, rd_cost: *mut RD_STATS) {
+    if (*rd_cost).rate < i32::MAX
+        && (*rd_cost).dist < i64::MAX as i64
+        && (*rd_cost).rdcost < i64::MAX as i64
+    {
+        (*rd_cost).rdcost = av1_calculate_rd_cost(mult, (*rd_cost).rate, (*rd_cost).dist);
+    } else {
+        av1_invalid_rd_stats(rd_cost);
+    };
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_rd_opt_coeff_thresh(
+    coeff_opt_threshold: *const [u32; 2],
+    txfm_params: *mut TxfmSearchParams,
+    enable_winner_mode_for_coeff_opt: i32,
+    is_winner_mode: i32,
+) {
+    if enable_winner_mode_for_coeff_opt == 0 {
+        (*txfm_params).coeff_opt_thresholds[0] =
+            (*coeff_opt_threshold.offset(DEFAULT_EVAL as i32 as isize))[0] as u32;
+        (*txfm_params).coeff_opt_thresholds[1] =
+            (*coeff_opt_threshold.offset(DEFAULT_EVAL as i32 as isize))[1] as u32;
+        return;
+    }
+    if is_winner_mode != 0 {
+        (*txfm_params).coeff_opt_thresholds[0] =
+            (*coeff_opt_threshold.offset(WINNER_MODE_EVAL as i32 as isize))[0] as u32;
+        (*txfm_params).coeff_opt_thresholds[1] =
+            (*coeff_opt_threshold.offset(WINNER_MODE_EVAL as i32 as isize))[1] as u32;
+    } else {
+        (*txfm_params).coeff_opt_thresholds[0] =
+            (*coeff_opt_threshold.offset(MODE_EVAL as i32 as isize))[0] as u32;
+        (*txfm_params).coeff_opt_thresholds[1] =
+            (*coeff_opt_threshold.offset(MODE_EVAL as i32 as isize))[1] as u32;
+    };
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn rd_less_than_thresh(
+    best_rd: i64,
+    thresh: i64,
+    thresh_fact: i32,
+) -> i32 {
+    return (best_rd < thresh * thresh_fact as i64 >> 5 || thresh == i32::MAX as i64) as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn reset_mb_rd_record(mb_rd_record: *mut MB_RD_RECORD) {
+    if mb_rd_record.is_null() {
+        return;
+    }
+    (*mb_rd_record).index_start = 0;
+    (*mb_rd_record).num = (*mb_rd_record).index_start;
 }

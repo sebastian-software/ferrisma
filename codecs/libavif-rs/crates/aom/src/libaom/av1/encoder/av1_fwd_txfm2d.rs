@@ -14,11 +14,10 @@
 
 use crate::av1::common::av1_rtcd::av1_round_shift_array;
 use crate::av1::common::av1_txfm::{
-    av1_txfm_stage_num_list, av1_txfm_type_ls, round_shift, NewSqrt2,
+    av1_txfm_stage_num_list, av1_txfm_type_ls, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx,
+    round_shift, set_flip_cfg, NewSqrt2,
 };
-use crate::av1::common::common_data::{
-    htx_tab, tx_size_high, tx_size_high_log2, tx_size_wide, tx_size_wide_log2, vtx_tab,
-};
+use crate::av1::common::common_data::{htx_tab, tx_size_high, tx_size_wide, vtx_tab};
 use crate::av1::encoder::av1_fwd_txfm1d::{
     av1_fadst16, av1_fadst4, av1_fadst8, av1_fdct16, av1_fdct32, av1_fdct4, av1_fdct64, av1_fdct8,
     av1_fidentity16_c, av1_fidentity32_c, av1_fidentity4_c, av1_fidentity8_c,
@@ -26,106 +25,6 @@ use crate::av1::encoder::av1_fwd_txfm1d::{
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
-#[inline]
-unsafe extern "C-unwind" fn get_flip_cfg(tx_type: TX_TYPE, ud_flip: *mut i32, lr_flip: *mut i32) {
-    match tx_type as i32 {
-        0 | 1 | 2 | 3 => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        9 | 10 | 11 | 12 | 13 => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        4 | 8 | 14 => {
-            *ud_flip = 1;
-            *lr_flip = 0;
-        }
-        5 | 7 | 15 => {
-            *ud_flip = 0;
-            *lr_flip = 1;
-        }
-        6 => {
-            *ud_flip = 1;
-            *lr_flip = 1;
-        }
-        _ => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    244 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"get_flip_cfg\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn set_flip_cfg(tx_type: TX_TYPE, cfg: *mut TXFM_2D_FLIP_CFG) {
-    get_flip_cfg(tx_type, &raw mut (*cfg).ud_flip, &raw mut (*cfg).lr_flip);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_rect_tx_log_ratio(col: i32, row: i32) -> i32 {
-    if col == row {
-        return 0;
-    }
-    if col > row {
-        if col == row * 2 {
-            return 1;
-        }
-        if col == row * 4 {
-            return 2;
-        }
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Unsupported transform size\"\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8 as *const core::ffi::c_char,
-                259 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"get_rect_tx_log_ratio\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    } else {
-        if row == col * 2 {
-            return -1;
-        }
-        if row == col * 4 {
-            return -2;
-        }
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Unsupported transform size\"\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_txfm.h\0" as *const u8 as *const core::ffi::c_char,
-                263 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"get_rect_tx_log_ratio\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-    return 0;
-}
-#[inline]
-extern "C-unwind" fn get_txw_idx(tx_size: TX_SIZE) -> i32 {
-    return tx_size_wide_log2[tx_size as usize] - tx_size_wide_log2[0];
-}
-#[inline]
-extern "C-unwind" fn get_txh_idx(tx_size: TX_SIZE) -> i32 {
-    return tx_size_high_log2[tx_size as usize] - tx_size_high_log2[0];
-}
 #[inline]
 unsafe extern "C-unwind" fn fwd_txfm_type_to_func(txfm_type: TXFM_TYPE) -> TxfmFunc {
     match txfm_type as i32 {

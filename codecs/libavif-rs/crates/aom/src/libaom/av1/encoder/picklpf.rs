@@ -13,11 +13,13 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::psnr::aom_get_sse_plane;
 use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
 use crate::aom_scale::generic::yv12extend::{
     aom_yv12_copy_u_c, aom_yv12_copy_v_c, aom_yv12_copy_y_c,
 };
+use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only, get_ref_frame_buf};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
 use crate::av1::common::thread_common::av1_loop_filter_frame_mt;
 use crate::av1::encoder::aq_cyclicrefresh::av1_cyclic_refresh_disable_lf_cdef;
@@ -28,52 +30,6 @@ use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::memset;
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
 unsafe extern "C-unwind" fn yv12_copy_plane(
     src_bc: *const YV12_BUFFER_CONFIG,
     dst_bc: *mut YV12_BUFFER_CONFIG,

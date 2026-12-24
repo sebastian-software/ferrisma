@@ -14,12 +14,14 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
+use crate::aom_dsp::aom_dsp_common::clip_pixel_highbd;
+use crate::aom_mem::aom_mem::{aom_free, aom_memalign, aom_memset16};
 use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
 use crate::aom_scale::generic::yv12extend::{
     aom_yv12_partial_coloc_copy_u_c, aom_yv12_partial_coloc_copy_v_c,
     aom_yv12_partial_coloc_copy_y_c,
 };
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::av1::common::av1_rtcd::{
     av1_apply_selfguided_restoration, av1_highbd_wiener_convolve_add_src,
     av1_wiener_convolve_add_src,
@@ -55,47 +57,6 @@ pub type copy_fun = Option<
     ) -> (),
 >;
 #[inline]
-unsafe extern "C-unwind" fn aom_memset16(
-    dest: *mut core::ffi::c_void,
-    val: i32,
-    length: usize,
-) -> *mut core::ffi::c_void {
-    let mut i: usize = 0;
-    let mut dest16: *mut u16 = dest as *mut u16;
-    i = 0 as usize;
-    while i < length {
-        let fresh0 = dest16;
-        dest16 = dest16.offset(1);
-        *fresh0 = val as u16;
-        i = i.wrapping_add(1);
-    }
-    return dest;
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
-    match bd {
-        10 => {
-            return clamp(val, 0, 1023) as u16;
-        }
-        12 => {
-            return clamp(val, 0, 4095) as u16;
-        }
-        8 | _ => {
-            return clamp(val, 0, 255) as u16;
-        }
-    };
-}
-#[inline]
 unsafe extern "C-unwind" fn get_conv_params_wiener(bd: i32) -> WienerConvolveParams {
     let mut conv_params: WienerConvolveParams = WienerConvolveParams {
         round_0: 0,
@@ -121,14 +82,6 @@ unsafe extern "C-unwind" fn get_conv_params_wiener(bd: i32) -> WienerConvolvePar
         conv_params.round_1 -= intbufrange - 16;
     }
     return conv_params;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_sgr_params")]
@@ -2619,4 +2572,30 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_save_boundary_lines(
         save_boundary_lines(frame, use_highbd, p, cm, after_cdef);
         p += 1;
     }
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn set_default_sgrproj(sgrproj_info: *mut SgrprojInfo) {
+    (*sgrproj_info).xqd[0] = (SGRPROJ_PRJ_MIN0 + SGRPROJ_PRJ_MAX0) / 2;
+    (*sgrproj_info).xqd[1] = (SGRPROJ_PRJ_MIN1 + SGRPROJ_PRJ_MAX1) / 2;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn set_default_wiener(wiener_info: *mut WienerInfo) {
+    (*wiener_info).hfilter[0] = WIENER_FILT_TAP0_MIDV as i16;
+    (*wiener_info).vfilter[0] = (*wiener_info).hfilter[0];
+    (*wiener_info).hfilter[1] = WIENER_FILT_TAP1_MIDV as i16;
+    (*wiener_info).vfilter[1] = (*wiener_info).hfilter[1];
+    (*wiener_info).hfilter[2] = WIENER_FILT_TAP2_MIDV as i16;
+    (*wiener_info).vfilter[2] = (*wiener_info).hfilter[2];
+    (*wiener_info).hfilter[WIENER_HALFWIN as usize] =
+        (-2 * (WIENER_FILT_TAP2_MIDV + WIENER_FILT_TAP1_MIDV + WIENER_FILT_TAP0_MIDV)) as i16;
+    (*wiener_info).vfilter[WIENER_HALFWIN as usize] =
+        (*wiener_info).hfilter[WIENER_HALFWIN as usize];
+    (*wiener_info).hfilter[4] = WIENER_FILT_TAP2_MIDV as i16;
+    (*wiener_info).vfilter[4] = (*wiener_info).hfilter[4];
+    (*wiener_info).hfilter[5] = WIENER_FILT_TAP1_MIDV as i16;
+    (*wiener_info).vfilter[5] = (*wiener_info).hfilter[5];
+    (*wiener_info).hfilter[6] = WIENER_FILT_TAP0_MIDV as i16;
+    (*wiener_info).vfilter[6] = (*wiener_info).hfilter[6];
 }

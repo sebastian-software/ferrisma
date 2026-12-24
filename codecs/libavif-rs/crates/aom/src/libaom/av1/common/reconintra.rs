@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/reconintra.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::{clip_pixel, clip_pixel_highbd};
 #[cfg(target_arch = "aarch64")]
 use crate::aom_dsp::aom_dsp_rtcd::{
     aom_dc_128_predictor_16x16, aom_dc_128_predictor_4x4, aom_dc_128_predictor_8x8,
@@ -236,6 +237,8 @@ use crate::aom_dsp::intrapred::{
     aom_highbd_v_predictor_8x8_c, aom_v_predictor_16x16_c, aom_v_predictor_4x4_c,
     aom_v_predictor_8x8_c,
 };
+use crate::aom_mem::aom_mem::aom_memset16;
+use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::common::av1_rtcd::{
     av1_dr_prediction_z1, av1_dr_prediction_z2, av1_dr_prediction_z3, av1_filter_intra_edge,
     av1_filter_intra_predictor, av1_highbd_dr_prediction_z1, av1_highbd_dr_prediction_z2,
@@ -244,15 +247,15 @@ use crate::av1::common::av1_rtcd::{
 };
 #[cfg(debug_assertions)]
 use crate::av1::common::blockd::get_plane_block_size;
-use crate::av1::common::blockd::is_inter_block;
+use crate::av1::common::blockd::{get_uv_mode, is_cur_buf_hbd, is_inter_block};
 #[cfg(debug_assertions)]
 use crate::av1::common::cfl::is_cfl_allowed;
-use crate::av1::common::cfl::{av1_cfl_predict_block, cfl_load_dc_pred, cfl_store_dc_pred};
-#[cfg(debug_assertions)]
-use crate::av1::common::common_data::block_size_high;
+use crate::av1::common::cfl::{
+    av1_cfl_predict_block, cfl_load_dc_pred, cfl_store_dc_pred, get_cfl_pred_type,
+};
 use crate::av1::common::common_data::{
-    block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide, mi_size_wide_log2,
-    tx_size_high, tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
+    block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
+    mi_size_wide_log2, tx_size_high, tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
 };
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -266,97 +269,6 @@ pub const NEED_ABOVELEFT: u32 = 16;
 pub const NEED_ABOVE: u32 = 4;
 pub const NEED_LEFT: u32 = 2;
 pub const NEED_ABOVERIGHT: u32 = 8;
-#[inline]
-extern "C-unwind" fn clip_pixel(val: i32) -> u8 {
-    return (if val > 255 {
-        255
-    } else if val < 0 {
-        0
-    } else {
-        val
-    }) as u8;
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
-    match bd {
-        10 => {
-            return clamp(val, 0, 1023) as u16;
-        }
-        12 => {
-            return clamp(val, 0, 4095) as u16;
-        }
-        8 | _ => {
-            return clamp(val, 0, 255) as u16;
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn aom_memset16(
-    dest: *mut core::ffi::c_void,
-    val: i32,
-    length: usize,
-) -> *mut core::ffi::c_void {
-    let mut i: usize = 0;
-    let mut dest16: *mut u16 = dest as *mut u16;
-    i = 0 as usize;
-    while i < length {
-        let fresh0 = dest16;
-        dest16 = dest16.offset(1);
-        *fresh0 = val as u16;
-        i = i.wrapping_add(1);
-    }
-    return dest;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_uv_mode(mode: UV_PREDICTION_MODE) -> PREDICTION_MODE {
-    if cfg!(debug_assertions) as i32 != 0 && !((mode as i32) < UV_INTRA_MODES as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"mode < UV_INTRA_MODES\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            350 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_uv_mode\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    static uv2y: [PREDICTION_MODE; 16] = [
-        DC_PRED as i32 as PREDICTION_MODE,
-        V_PRED as i32 as PREDICTION_MODE,
-        H_PRED as i32 as PREDICTION_MODE,
-        D45_PRED as i32 as PREDICTION_MODE,
-        D135_PRED as i32 as PREDICTION_MODE,
-        D113_PRED as i32 as PREDICTION_MODE,
-        D157_PRED as i32 as PREDICTION_MODE,
-        D203_PRED as i32 as PREDICTION_MODE,
-        D67_PRED as i32 as PREDICTION_MODE,
-        SMOOTH_PRED as i32 as PREDICTION_MODE,
-        SMOOTH_V_PRED as i32 as PREDICTION_MODE,
-        SMOOTH_H_PRED as i32 as PREDICTION_MODE,
-        PAETH_PRED as i32 as PREDICTION_MODE,
-        DC_PRED as i32 as PREDICTION_MODE,
-        INTRA_INVALID as i32 as PREDICTION_MODE,
-        INTRA_INVALID as i32 as PREDICTION_MODE,
-    ];
-    return uv2y[mode as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
 static mode_to_angle_map: [u8; 13] = [0, 90, 180, 45, 135, 113, 157, 203, 67, 0, 0, 0, 0];
 unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
@@ -367,21 +279,7 @@ unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() 
     });
 }
 #[inline]
-unsafe extern "C-unwind" fn get_cfl_pred_type(plane: i32) -> CFL_PRED_TYPE {
-    if cfg!(debug_assertions) as i32 != 0 && !(plane > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.h\0" as *const u8 as *const core::ffi::c_char,
-            65 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_cfl_pred_type\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return (plane - 1) as CFL_PRED_TYPE;
-}
-#[inline]
-extern "C-unwind" fn av1_is_directional_mode(mode: PREDICTION_MODE) -> i32 {
+pub(crate) extern "C-unwind" fn av1_is_directional_mode(mode: PREDICTION_MODE) -> i32 {
     return (mode as i32 >= V_PRED as i32 && mode as i32 <= D67_PRED as i32) as i32;
 }
 static dr_intra_derivative: [i16; 90] = [
@@ -4817,4 +4715,38 @@ pub unsafe extern "C-unwind" fn av1_predict_intra_block_facade(
 )]
 pub unsafe extern "C-unwind" fn av1_init_intra_predictors() {
     aom_once(Some(init_intra_predictors_internal));
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_allow_intrabc(cm: *const AV1_COMMON) -> i32 {
+    return (frame_is_intra_only(cm) != 0
+        && (*cm).features.allow_screen_content_tools as i32 != 0
+        && (*cm).features.allow_intrabc as i32 != 0) as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_filter_intra_allowed(
+    cm: *const AV1_COMMON,
+    mbmi: *const MB_MODE_INFO,
+) -> i32 {
+    return ((*mbmi).mode as i32 == DC_PRED as i32
+        && (*mbmi).palette_mode_info.palette_size[0] as i32 == 0
+        && av1_filter_intra_allowed_bsize(cm, (*mbmi).bsize) != 0) as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_filter_intra_allowed_bsize(
+    cm: *const AV1_COMMON,
+    bs: BLOCK_SIZE,
+) -> i32 {
+    if (*(*cm).seq_params).enable_filter_intra == 0 || bs as i32 == BLOCK_INVALID as i32 {
+        return 0;
+    }
+    return (block_size_wide[bs as usize] as i32 <= 32 && block_size_high[bs as usize] as i32 <= 32)
+        as i32;
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn av1_use_angle_delta(bsize: BLOCK_SIZE) -> i32 {
+    return (bsize as i32 >= BLOCK_8X8 as i32) as i32;
 }

@@ -12,45 +12,12 @@
 // Ported from upstream/aom/aom_dsp/aom_convolve.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::{clip_pixel, clip_pixel_highbd};
 use crate::types::*;
 use libc::memmove;
 
 #[inline]
-extern "C-unwind" fn clip_pixel(val: i32) -> u8 {
-    return (if val > 255 {
-        255
-    } else if val < 0 {
-        0
-    } else {
-        val
-    }) as u8;
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
-    match bd {
-        10 => {
-            return clamp(val, 0, 1023) as u16;
-        }
-        12 => {
-            return clamp(val, 0, 4095) as u16;
-        }
-        8 | _ => {
-            return clamp(val, 0, 255) as u16;
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn horz_scalar_product(a: *const u8, b: *const i16) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn horz_scalar_product(a: *const u8, b: *const i16) -> i32 {
     let mut sum: i32 = 0;
     let mut k: i32 = 0;
     while k < SUBPEL_TAPS {
@@ -132,10 +99,13 @@ unsafe extern "C-unwind" fn convolve_vert(
         x += 1;
     }
 }
-extern "C-unwind" fn get_filter_base(filter: *const i16) -> *const InterpKernel {
+pub(crate) extern "C-unwind" fn get_filter_base(filter: *const i16) -> *const InterpKernel {
     return (filter as isize & !(0xff as isize)) as *const InterpKernel;
 }
-unsafe extern "C-unwind" fn get_filter_offset(f: *const i16, base: *const InterpKernel) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn get_filter_offset(
+    f: *const i16,
+    base: *const InterpKernel,
+) -> i32 {
     return (f as isize as *const InterpKernel).offset_from(base) as isize as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -283,7 +253,7 @@ pub unsafe extern "C-unwind" fn aom_convolve_copy_c(
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn highbd_vert_scalar_product(
+pub(crate) unsafe extern "C-unwind" fn highbd_vert_scalar_product(
     a: *const u16,
     a_stride: isize,
     b: *const i16,
@@ -297,7 +267,10 @@ unsafe extern "C-unwind" fn highbd_vert_scalar_product(
     return sum;
 }
 #[inline]
-unsafe extern "C-unwind" fn highbd_horz_scalar_product(a: *const u16, b: *const i16) -> i32 {
+pub(crate) unsafe extern "C-unwind" fn highbd_horz_scalar_product(
+    a: *const u16,
+    b: *const i16,
+) -> i32 {
     let mut sum: i32 = 0;
     let mut k: i32 = 0;
     while k < SUBPEL_TAPS {

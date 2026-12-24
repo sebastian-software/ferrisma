@@ -52,11 +52,12 @@ use std::{
     str::FromStr,
 };
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, Spacing, Span, TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::{
     Attribute, Block, Expr, ExprLit, ExprPath, ExprUnsafe, ImplItem, ImplItemFn, Item, ItemFn,
-    ItemForeignMod, ItemImpl, ItemMod, Lit, LitStr, Macro, Meta, Safety, Signature, Stmt, Token,
-    TraitItem, TraitItemFn, Type, Visibility,
+    ItemForeignMod, ItemImpl, ItemMod, ItemStatic, Lit, LitStr, Macro, Meta, Safety, Signature,
+    Stmt, Token, TraitItem, TraitItemFn, Type, Visibility,
     punctuated::Punctuated,
     spanned::Spanned,
     visit::{self, Visit},
@@ -100,6 +101,25 @@ pub struct Region {
     pub foreign: bool,
 }
 
+/// A function or a `static` that stands in a module by itself: not in an
+/// `impl`, a trait, another body or macro input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleItem {
+    pub name: String,
+    /// Its tokens without comments, visibility and attributes (except
+    /// `#[target_feature]`, which a kernel is compiled for), so that two
+    /// copies are equal however they are formatted or exported, and whatever
+    /// number C2Rust gave their temporaries.
+    pub text: String,
+    pub function: bool,
+    /// The function-body lines and `unsafe` regions inside the item.
+    pub safe_lines: usize,
+    pub unsafe_lines: usize,
+    pub regions: usize,
+    /// Regions without a `SAFETY:` comment.
+    pub undocumented: usize,
+}
+
 /// A file this one pulls into the crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Child {
@@ -123,6 +143,7 @@ pub struct Measured {
     pub safe_lines: usize,
     pub unsafe_lines: usize,
     pub regions: Vec<Region>,
+    pub items: Vec<ModuleItem>,
     /// The file starts with `#![forbid(unsafe_code)]`, plainly or for
     /// non-test builds (`#![cfg_attr(not(test), forbid(unsafe_code))]`).
     pub forbids_unsafe: bool,
@@ -327,6 +348,66 @@ fn test_only(attrs: &[Attribute], test_features: &[&str]) -> bool {
     })
 }
 
+/// The number C2Rust gave a temporary (`fresh12`).
+fn fresh_number(name: &str) -> Option<&str> {
+    name.strip_prefix("fresh")
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Writes the tokens of `stream` to `out`: without comments, and without the
+/// comma after the last element that rustfmt adds when it breaks a list. The
+/// temporaries that C2Rust numbered through a whole file (`fresh12`) are
+/// numbered from the start of the item (`fresh`), in the order they appear.
+fn plain_text(stream: TokenStream, fresh: &mut Vec<String>, out: &mut String) {
+    let mut trees = stream.into_iter().peekable();
+    while let Some(tree) = trees.next() {
+        match tree {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ("( ", ") "),
+                    Delimiter::Bracket => ("[ ", "] "),
+                    Delimiter::Brace => ("{ ", "} "),
+                    Delimiter::None => ("", ""),
+                };
+                out.push_str(open);
+                plain_text(group.stream(), fresh, out);
+                out.push_str(close);
+            }
+            TokenTree::Punct(punct) if punct.as_char() == ',' && trees.peek().is_none() => {}
+            TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                // `///` is `#[doc = ".."]` to the tokenizer.
+                let doc = matches!(trees.peek(), Some(TokenTree::Group(group))
+                    if is_word(group.stream().into_iter().next().as_ref(), &["doc"]));
+                if doc {
+                    trees.next();
+                } else {
+                    out.push_str("# ");
+                }
+            }
+            TokenTree::Punct(punct) => {
+                out.push(punct.as_char());
+                if punct.spacing() == Spacing::Alone {
+                    out.push(' ');
+                }
+            }
+            other => {
+                let text = other.to_string();
+                if let Some(number) = fresh_number(&text) {
+                    let index = fresh.iter().position(|seen| seen == number);
+                    let index = index.unwrap_or_else(|| {
+                        fresh.push(number.to_string());
+                        fresh.len() - 1
+                    });
+                    out.push_str(&format!("fresh #{index} "));
+                } else {
+                    out.push_str(&text);
+                    out.push(' ');
+                }
+            }
+        }
+    }
+}
+
 fn has_ident(stream: TokenStream, name: &str) -> bool {
     stream.into_iter().any(|tree| match tree {
         TokenTree::Ident(ident) => ident == name,
@@ -457,6 +538,14 @@ struct Pending {
     anchors: Vec<usize>,
 }
 
+/// An item to compare with other modules' copies, with its place.
+struct Standing {
+    name: String,
+    text: String,
+    function: bool,
+    range: Range<usize>,
+}
+
 struct Walker<'a, 'ast> {
     source: &'a Source<'a>,
     test_features: &'a [&'a str],
@@ -465,6 +554,7 @@ struct Walker<'a, 'ast> {
     fragments: BTreeSet<String>,
     class: Vec<u8>,
     regions: Vec<Pending>,
+    items: Vec<Standing>,
     children: Vec<Child>,
     errors: Vec<String>,
     /// Inside test-only code: only `children` are collected.
@@ -507,6 +597,27 @@ impl<'ast> Walker<'_, 'ast> {
         self.regions.len() - 1
     }
 
+    /// Notes an item whose tokens after the visibility are `parts`.
+    fn stand(
+        &mut self,
+        name: &Ident,
+        function: bool,
+        parts: &[&dyn ToTokens],
+        range: Range<usize>,
+    ) {
+        let mut text = String::new();
+        let mut fresh = Vec::new();
+        for part in parts {
+            plain_text(part.to_token_stream(), &mut fresh, &mut text);
+        }
+        self.items.push(Standing {
+            name: name.to_string(),
+            text,
+            function,
+            range,
+        });
+    }
+
     /// The first line of the innermost statement or item around the code.
     fn around_line(&self) -> Vec<usize> {
         let span = match self.around.last() {
@@ -515,6 +626,18 @@ impl<'ast> Walker<'_, 'ast> {
             None => return Vec::new(),
         };
         vec![span.start().line]
+    }
+
+    /// The item being visited is not test code and stands in a module (or an
+    /// inline module), not in a body.
+    fn standing(&self) -> bool {
+        !self.testing
+            && self
+                .around
+                .iter()
+                .rev()
+                .skip(1)
+                .all(|around| matches!(around, Around::Item(Item::Mod(_))))
     }
 
     /// An `unsafe` block from its keyword to its closing brace. Returns what
@@ -859,7 +982,36 @@ impl<'ast> Visit<'ast> for Walker<'_, 'ast> {
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if self.standing() {
+            // A kernel for another CPU feature is another function.
+            let features: TokenStream = node
+                .attrs
+                .iter()
+                .filter(|attr| attr.path().is_ident("target_feature"))
+                .map(ToTokens::to_token_stream)
+                .collect();
+            let range = node.span().byte_range();
+            self.stand(
+                &node.sig.ident,
+                true,
+                &[&features, &node.sig, &node.block],
+                range,
+            );
+        }
         self.function(&node.attrs, Some(&node.vis), &node.sig, &node.block);
+    }
+
+    fn visit_item_static(&mut self, node: &'ast ItemStatic) {
+        if self.standing() {
+            let range = node.span().byte_range();
+            self.stand(
+                &node.ident,
+                false,
+                &[&node.mutability, &node.ty, &node.expr],
+                range,
+            );
+        }
+        visit::visit_item_static(self, node);
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
@@ -1096,6 +1248,7 @@ fn measure_tokens(text: &str, test_only: bool, test_features: &[&str]) -> Result
         fragments: BTreeSet::new(),
         class: vec![NONE; bytes.len()],
         regions: Vec::new(),
+        items: Vec::new(),
         children: Vec::new(),
         errors: Vec::new(),
         testing: test_only,
@@ -1115,6 +1268,8 @@ fn measure_tokens(text: &str, test_only: bool, test_features: &[&str]) -> Result
         children: walker.children,
         ..Measured::default()
     };
+    // By line number, so the first entry is unused.
+    let mut classes = vec![NONE];
     for line in 1..=source.lines.len() {
         let mut class = NONE;
         for at in source.line_range(line) {
@@ -1122,16 +1277,33 @@ fn measure_tokens(text: &str, test_only: bool, test_features: &[&str]) -> Result
                 class = class.max(walker.class[at]);
             }
         }
+        classes.push(class);
         match class {
             SAFE => measured.safe_lines += 1,
             UNSAFE => measured.unsafe_lines += 1,
             _ => {}
         }
     }
+    let mut inside: Vec<(usize, bool)> = Vec::new();
     for pending in walker.regions {
         let mut region = pending.region;
         region.safety = source.safety(&pending.range, &pending.anchors);
+        inside.push((pending.range.start, region.safety.is_none()));
         measured.regions.push(region);
+    }
+    for item in walker.items {
+        let lines = &classes[source.line(item.range.start)..=source.line(item.range.end - 1)];
+        let count = |class| lines.iter().filter(|line| **line == class).count();
+        let regions = inside.iter().filter(|(at, _)| item.range.contains(at));
+        measured.items.push(ModuleItem {
+            name: item.name,
+            text: item.text,
+            function: item.function,
+            safe_lines: count(SAFE),
+            unsafe_lines: count(UNSAFE),
+            regions: regions.clone().count(),
+            undocumented: regions.filter(|(_, undocumented)| *undocumented).count(),
+        });
     }
     measured.regions.sort_by_key(|region| region.line);
     Ok(measured)
@@ -1506,6 +1678,37 @@ mod tests {
         assert!(!measured("#![deny(unsafe_code)]\n").forbids_unsafe);
         assert!(!measured("#![cfg_attr(feature = \"x\", forbid(unsafe_code))]\n").forbids_unsafe);
         assert!(!measured("#[forbid(unsafe_code)]\nmod a {}\n").forbids_unsafe);
+    }
+
+    #[test]
+    fn items_are_compared_by_their_tokens() {
+        let items = |source: &str| measured(source).items;
+        let one = items("unsafe fn f(a: *mut u8) {\n    let fresh3 = a;\n    *fresh3 = 1;\n}\n");
+        let two = items(
+            "/// Text.\n#[inline]\npub(crate) unsafe fn f(\n    a: *mut u8,\n) {\n    // More text.\n    let fresh7 = a;\n\n    *fresh7 = 1;\n}\n",
+        );
+        assert_eq!(one, two);
+        assert_eq!((one[0].name.as_str(), one[0].function), ("f", true));
+        assert_eq!((one[0].safe_lines, one[0].unsafe_lines), (0, 2));
+        assert_eq!((one[0].regions, one[0].undocumented), (1, 1));
+        for other in [
+            // Two temporaries are not one, and a token is not another.
+            "unsafe fn f(a: *mut u8) {\n    let fresh3 = a;\n    *fresh4 = 1;\n}\n",
+            "unsafe fn f(a: *mut u8) {\n    let fresh3 = a;\n    *fresh3 = 2;\n}\n",
+            "fn f(a: *mut u8) {\n    let fresh3 = a;\n    *fresh3 = 1;\n}\n",
+            "#[target_feature(enable = \"avx2\")]\nunsafe fn f(a: *mut u8) {\n    let fresh3 = a;\n    *fresh3 = 1;\n}\n",
+        ] {
+            assert_ne!(one[0].text, items(other)[0].text, "{other}");
+        }
+        // Statics count, and what is not in a module by itself does not.
+        let found = items(
+            "static T: [u8; 1] = [1];\nconst C: u8 = 1;\nmod inner {\n    fn g() {\n        fn nested() {}\n        static N: u8 = 1;\n    }\n}\nimpl S {\n    fn method() {}\n}\n#[test]\nfn t() {}\n",
+        );
+        let names: Vec<_> = found
+            .iter()
+            .map(|item| (item.name.as_str(), item.function))
+            .collect();
+        assert_eq!(names, [("T", false), ("g", true)]);
     }
 
     #[test]

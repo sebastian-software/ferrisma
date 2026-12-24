@@ -12,7 +12,8 @@
 // Ported from upstream/aom/aom_dsp/noise_model.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::mathutils::TINY_NEAR_ZERO;
+use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
+use crate::aom_dsp::mathutils::linsolve;
 use crate::aom_dsp::noise_util::{
     aom_noise_psd_get_default_value, aom_noise_tx_filter, aom_noise_tx_forward, aom_noise_tx_free,
     aom_noise_tx_inverse, aom_noise_tx_malloc, aom_normalized_cross_correlation,
@@ -27,92 +28,6 @@ use libc::{abs, fprintf, memcpy, memmove, memset};
 pub struct index_and_score_t {
     pub index: i32,
     pub score: f32,
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn fclamp(value: f64, low: f64, high: f64) -> f64 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn linsolve(
-    n: i32,
-    A: *mut f64,
-    stride: i32,
-    b: *mut f64,
-    x: *mut f64,
-) -> i32 {
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    let mut k: i32 = 0;
-    let mut c: f64 = 0.;
-    k = 0;
-    while k < n - 1 {
-        i = n - 1;
-        while i > k {
-            if fabs(*A.offset(((i - 1) * stride + k) as isize))
-                < fabs(*A.offset((i * stride + k) as isize))
-            {
-                j = 0;
-                while j < n {
-                    c = *A.offset((i * stride + j) as isize);
-                    *A.offset((i * stride + j) as isize) =
-                        *A.offset(((i - 1) * stride + j) as isize);
-                    *A.offset(((i - 1) * stride + j) as isize) = c;
-                    j += 1;
-                }
-                c = *b.offset(i as isize);
-                *b.offset(i as isize) = *b.offset((i - 1) as isize);
-                *b.offset((i - 1) as isize) = c;
-            }
-            i -= 1;
-        }
-        i = k;
-        while i < n - 1 {
-            if fabs(*A.offset((k * stride + k) as isize)) < TINY_NEAR_ZERO {
-                return 0;
-            }
-            c = *A.offset(((i + 1) * stride + k) as isize) / *A.offset((k * stride + k) as isize);
-            j = 0;
-            while j < n {
-                *A.offset(((i + 1) * stride + j) as isize) -=
-                    c * *A.offset((k * stride + j) as isize);
-                j += 1;
-            }
-            *b.offset((i + 1) as isize) -= c * *b.offset(k as isize);
-            i += 1;
-        }
-        k += 1;
-    }
-    i = n - 1;
-    while i >= 0 {
-        if fabs(*A.offset((i * stride + i) as isize)) < TINY_NEAR_ZERO {
-            return 0;
-        }
-        c = 0 as f64;
-        j = i + 1;
-        while j <= n - 1 {
-            c += *A.offset((i * stride + j) as isize) * *x.offset(j as isize);
-            j += 1;
-        }
-        *x.offset(i as isize) = (*b.offset(i as isize) - c) / *A.offset((i * stride + i) as isize);
-        i -= 1;
-    }
-    return 1;
 }
 #[inline]
 unsafe extern "C-unwind" fn multiply_mat(

@@ -12,41 +12,15 @@
 // Ported from upstream/aom/av1/common/cdef.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::av1::common::av1_rtcd::{cdef_copy_rect8_16bit_to_16bit, cdef_copy_rect8_8bit_to_16bit};
-use crate::av1::common::cdef_block::av1_cdef_filter_fb;
+use crate::av1::common::blockd::get_plane_type;
+use crate::av1::common::cdef_block::{av1_cdef_filter_fb, fill_rect};
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::reconinter::av1_setup_dst_planes;
 use crate::types::*;
 use libc::memset;
 
-#[inline]
-extern "C-unwind" fn get_plane_type(plane: i32) -> PLANE_TYPE {
-    return (if plane == 0 {
-        PLANE_TYPE_Y as i32
-    } else {
-        PLANE_TYPE_UV as i32
-    }) as PLANE_TYPE;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn fill_rect(dst: *mut u16, dstride: i32, v: i32, h: i32, x: u16) {
-    let mut i: i32 = 0;
-    while i < v {
-        let mut j: i32 = 0;
-        while j < h {
-            *dst.offset((i * dstride + j) as isize) = x;
-            j += 1;
-        }
-        i += 1;
-    }
-}
 unsafe extern "C-unwind" fn is_8x8_block_skip(
     grid: *mut *mut MB_MODE_INFO,
     mi_row: i32,

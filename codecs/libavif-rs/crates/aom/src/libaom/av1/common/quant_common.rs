@@ -12,46 +12,12 @@
 // Ported from upstream/aom/av1/common/quant_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
+use crate::av1::common::blockd::av1_get_adjusted_tx_size;
 use crate::av1::common::common_data::tx_size_2d;
+use crate::av1::common::seg_common::{get_segdata, segfeature_active};
 use crate::types::*;
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn segfeature_active(
-    seg: *const segmentation,
-    segment_id: u8,
-    feature_id: SEG_LVL_FEATURES,
-) -> i32 {
-    return ((*seg).enabled as i32 != 0
-        && (*seg).feature_mask[segment_id as usize] & (1 << feature_id as i32) as u32 != 0)
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_segdata(
-    seg: *const segmentation,
-    segment_id: i32,
-    feature_id: SEG_LVL_FEATURES,
-) -> i32 {
-    return (*seg).feature_data[segment_id as usize][feature_id as usize] as i32;
-}
-#[inline]
-extern "C-unwind" fn av1_get_adjusted_tx_size(tx_size: TX_SIZE) -> TX_SIZE {
-    match tx_size as i32 {
-        4 | 12 | 11 => return TX_32X32 as i32 as TX_SIZE,
-        18 => return TX_32X16 as i32 as TX_SIZE,
-        17 => return TX_16X32 as i32 as TX_SIZE,
-        _ => return tx_size,
-    };
-}
 static dc_qlookup_QTX: [i16; 256] = [
     4, 8, 8, 9, 10, 11, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 23, 24, 25, 26, 26, 27,
     28, 29, 30, 31, 32, 32, 33, 34, 35, 36, 37, 38, 38, 39, 40, 41, 42, 43, 43, 44, 45, 46, 47, 48,

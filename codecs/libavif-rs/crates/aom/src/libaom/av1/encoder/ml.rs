@@ -12,24 +12,10 @@
 // Ported from upstream/aom/av1/encoder/ml.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::mathutils::approx_exp;
 use crate::av1::encoder::types::*;
 use crate::platform::libm::expf;
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union FloatBits {
-    pub as_float: f32,
-    pub as_int32: i32,
-}
-#[inline]
-unsafe extern "C-unwind" fn approx_exp(y: f32) -> f32 {
-    let mut container: FloatBits = FloatBits { as_float: 0. };
-    container.as_int32 = (y * A) as i32 + (((B as i32) << 23) - C as i32);
-    return container.as_float;
-}
-pub const A: f32 = (1 << 23) as f32 / 0.69314718056f32;
-pub const B: i32 = 127;
-pub const C: i32 = 60801;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

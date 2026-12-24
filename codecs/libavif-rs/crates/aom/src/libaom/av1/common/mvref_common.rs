@@ -13,9 +13,17 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::av1::common::blockd::is_inter_block;
+use crate::aom_dsp::aom_dsp_common::clamp;
+use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only, get_ref_frame_buf};
+use crate::av1::common::blockd::{
+    comp_ref0, comp_ref1, has_second_ref, have_newmv_in_inter_mode, is_global_mv_block,
+    is_inter_block,
+};
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high, mi_size_wide,
+};
+use crate::av1::common::mv::{
+    clamp_mv, convert_fullmv_to_mv, gm_get_motion_vector, integer_mv_precision,
 };
 use crate::platform::libm::qsort;
 use crate::types::*;
@@ -27,209 +35,6 @@ pub struct REF_FRAME_INFO {
     pub map_idx: i32,
     pub buf: *mut RefCntBuffer,
     pub sort_idx: i32,
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn block_center_x(mi_col: i32, bs: BLOCK_SIZE) -> i32 {
-    let bw: i32 = block_size_wide[bs as usize] as i32;
-    return mi_col * MI_SIZE + bw / 2 - 1;
-}
-#[inline]
-extern "C-unwind" fn block_center_y(mi_row: i32, bs: BLOCK_SIZE) -> i32 {
-    let bh: i32 = block_size_high[bs as usize] as i32;
-    return mi_row * MI_SIZE + bh / 2 - 1;
-}
-#[inline]
-extern "C-unwind" fn convert_to_trans_prec(allow_hp: i32, coor: i32) -> i32 {
-    if allow_hp != 0 {
-        return if coor < 0 {
-            -(-coor + (1 << 16 - 3 >> 1) >> 16 - 3)
-        } else {
-            coor + (1 << 16 - 3 >> 1) >> 16 - 3
-        };
-    } else {
-        return (if coor < 0 {
-            -(-coor + (1 << 16 - 2 >> 1) >> 16 - 2)
-        } else {
-            coor + (1 << 16 - 2 >> 1) >> 16 - 2
-        }) * 2;
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn integer_mv_precision(mv: *mut MV) {
-    let mut mod_0: i32 = (*mv).row as i32 % 8;
-    if mod_0 != 0 {
-        (*mv).row = ((*mv).row as i32 - mod_0) as i16;
-        if abs(mod_0) > 4 {
-            if mod_0 > 0 {
-                (*mv).row = ((*mv).row as i32 + 8) as i16;
-            } else {
-                (*mv).row = ((*mv).row as i32 - 8) as i16;
-            }
-        }
-    }
-    mod_0 = (*mv).col as i32 % 8;
-    if mod_0 != 0 {
-        (*mv).col = ((*mv).col as i32 - mod_0) as i16;
-        if abs(mod_0) > 4 {
-            if mod_0 > 0 {
-                (*mv).col = ((*mv).col as i32 + 8) as i16;
-            } else {
-                (*mv).col = ((*mv).col as i32 - 8) as i16;
-            }
-        }
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn gm_get_motion_vector(
-    gm: *const WarpedMotionParams,
-    allow_hp: i32,
-    bsize: BLOCK_SIZE,
-    mi_col: i32,
-    mi_row: i32,
-    is_integer: i32,
-) -> int_mv {
-    let mut res: int_mv = int_mv { as_int: 0 };
-    if (*gm).wmtype as i32 == IDENTITY as i32 {
-        res.as_int = 0 as u32;
-        return res;
-    }
-    let mat: *const i32 = ((*gm).wmmat).as_ptr();
-    let mut x: i32 = 0;
-    let mut y: i32 = 0;
-    let mut tx: i32 = 0;
-    let mut ty: i32 = 0;
-    if (*gm).wmtype as i32 == TRANSLATION as i32 {
-        res.as_mv.row = ((*gm).wmmat[0] >> GM_TRANS_ONLY_PREC_DIFF) as i16;
-        res.as_mv.col = ((*gm).wmmat[1] >> GM_TRANS_ONLY_PREC_DIFF) as i16;
-        if cfg!(debug_assertions) as i32 != 0
-            && !(1 & (res.as_mv.row as i32 | res.as_mv.col as i32) == 0 || allow_hp != 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(1 & (res.as_mv.row | res.as_mv.col), allow_hp)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mv.h\0" as *const u8 as *const core::ffi::c_char,
-                268 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"gm_get_motion_vector\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if is_integer != 0 {
-            integer_mv_precision(&raw mut res.as_mv);
-        }
-        return res;
-    }
-    x = block_center_x(mi_col, bsize);
-    y = block_center_y(mi_row, bsize);
-    if (*gm).wmtype as i32 == ROTZOOM as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !((*gm).wmmat[5] == (*gm).wmmat[2]) {
-            crate::platform::ferrisma_assert_fail(
-                b"gm->wmmat[5] == gm->wmmat[2]\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mv.h\0" as *const u8 as *const core::ffi::c_char,
-                279 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"gm_get_motion_vector\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !((*gm).wmmat[4] == -(*gm).wmmat[3]) {
-            crate::platform::ferrisma_assert_fail(
-                b"gm->wmmat[4] == -gm->wmmat[3]\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mv.h\0" as *const u8 as *const core::ffi::c_char,
-                280 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"gm_get_motion_vector\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-    let xc: i32 =
-        (*mat.offset(2) - (1 << WARPEDMODEL_PREC_BITS)) * x + *mat.offset(3) * y + *mat.offset(0);
-    let yc: i32 =
-        *mat.offset(4) * x + (*mat.offset(5) - (1 << WARPEDMODEL_PREC_BITS)) * y + *mat.offset(1);
-    tx = convert_to_trans_prec(allow_hp, xc);
-    ty = convert_to_trans_prec(allow_hp, yc);
-    res.as_mv.row = ty as i16;
-    res.as_mv.col = tx as i16;
-    if is_integer != 0 {
-        integer_mv_precision(&raw mut res.as_mv);
-    }
-    return res;
-}
-#[inline]
-unsafe extern "C-unwind" fn clamp_mv(mv: *mut MV, mv_limits: *const SubpelMvLimits) {
-    (*mv).col = clamp((*mv).col as i32, (*mv_limits).col_min, (*mv_limits).col_max) as i16;
-    (*mv).row = clamp((*mv).row as i32, (*mv_limits).row_min, (*mv_limits).row_max) as i16;
-}
-#[inline]
-extern "C-unwind" fn have_newmv_in_inter_mode(mode: PREDICTION_MODE) -> i32 {
-    return (mode as i32 == NEWMV as i32
-        || mode as i32 == NEW_NEWMV as i32
-        || mode as i32 == NEAREST_NEWMV as i32
-        || mode as i32 == NEW_NEARESTMV as i32
-        || mode as i32 == NEAR_NEWMV as i32
-        || mode as i32 == NEW_NEARMV as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_global_mv_block(
-    mbmi: *const MB_MODE_INFO,
-    type_0: TransformationType,
-) -> i32 {
-    let mode: PREDICTION_MODE = (*mbmi).mode;
-    let bsize: BLOCK_SIZE = (*mbmi).bsize;
-    let block_size_allowed: i32 =
-        ((if (block_size_wide[bsize as usize] as i32) < block_size_high[bsize as usize] as i32 {
-            block_size_wide[bsize as usize] as i32
-        } else {
-            block_size_high[bsize as usize] as i32
-        }) >= 8) as i32;
-    return ((mode as i32 == GLOBALMV as i32 || mode as i32 == GLOBAL_GLOBALMV as i32)
-        && type_0 as i32 > TRANSLATION as i32
-        && block_size_allowed != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
 }
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn get_relative_dist(
@@ -346,7 +151,7 @@ pub(crate) unsafe extern "C-unwind" fn lower_mv_precision(
         }
     }
 }
-static mut ref_frame_map: [[MV_REFERENCE_FRAME; 2]; 21] = [
+pub(crate) static mut ref_frame_map: [[MV_REFERENCE_FRAME; 2]; 21] = [
     [
         LAST_FRAME as i32 as MV_REFERENCE_FRAME,
         BWDREF_FRAME as i32 as MV_REFERENCE_FRAME,
@@ -433,7 +238,7 @@ static mut ref_frame_map: [[MV_REFERENCE_FRAME; 2]; 21] = [
     ],
 ];
 #[inline]
-unsafe extern "C-unwind" fn av1_set_ref_frame(
+pub(crate) unsafe extern "C-unwind" fn av1_set_ref_frame(
     rf: *mut MV_REFERENCE_FRAME,
     ref_frame_type: MV_REFERENCE_FRAME,
 ) {
@@ -2797,3 +2602,221 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
 
 pub(crate) static compound_mode_ctx_map: [[u16; 5]; 3] =
     [[0, 1, 1, 1, 1], [1, 2, 3, 4, 4], [4, 4, 5, 6, 7]];
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_collect_neighbors_ref_counts(xd: *mut MACROBLOCKD) {
+    memset(
+        &raw mut (*xd).neighbors_ref_counts as *mut [u8; 8] as *mut core::ffi::c_void,
+        0,
+        ::core::mem::size_of::<[u8; 8]>() as usize,
+    );
+    let ref_counts: *mut u8 = ((*xd).neighbors_ref_counts).as_mut_ptr();
+    let above_mbmi: *const MB_MODE_INFO = (*xd).above_mbmi;
+    let left_mbmi: *const MB_MODE_INFO = (*xd).left_mbmi;
+    let above_in_image: i32 = (*xd).up_available as i32;
+    let left_in_image: i32 = (*xd).left_available as i32;
+    if above_in_image != 0 && is_inter_block(above_mbmi) != 0 {
+        let fresh3 = &raw mut *ref_counts.offset((*above_mbmi).ref_frame[0] as isize);
+        *fresh3 = (*fresh3).wrapping_add(1);
+        if has_second_ref(above_mbmi) != 0 {
+            let fresh4 = &raw mut *ref_counts.offset((*above_mbmi).ref_frame[1] as isize);
+            *fresh4 = (*fresh4).wrapping_add(1);
+        }
+    }
+    if left_in_image != 0 && is_inter_block(left_mbmi) != 0 {
+        let fresh5 = &raw mut *ref_counts.offset((*left_mbmi).ref_frame[0] as isize);
+        *fresh5 = (*fresh5).wrapping_add(1);
+        if has_second_ref(left_mbmi) != 0 {
+            let fresh6 = &raw mut *ref_counts.offset((*left_mbmi).ref_frame[1] as isize);
+            *fresh6 = (*fresh6).wrapping_add(1);
+        }
+    }
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_drl_ctx(ref_mv_weight: *const u16, ref_idx: i32) -> u8 {
+    if *ref_mv_weight.offset(ref_idx as isize) as i32 >= REF_CAT_LEVEL
+        && *ref_mv_weight.offset((ref_idx + 1) as isize) as i32 >= REF_CAT_LEVEL
+    {
+        return 0 as u8;
+    }
+    if *ref_mv_weight.offset(ref_idx as isize) as i32 >= REF_CAT_LEVEL
+        && (*ref_mv_weight.offset((ref_idx + 1) as isize) as i32) < REF_CAT_LEVEL
+    {
+        return 1 as u8;
+    }
+    if (*ref_mv_weight.offset(ref_idx as isize) as i32) < REF_CAT_LEVEL
+        && (*ref_mv_weight.offset((ref_idx + 1) as isize) as i32) < REF_CAT_LEVEL
+    {
+        return 2 as u8;
+    }
+    return 0 as u8;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_find_ref_dv(
+    ref_dv: *mut int_mv,
+    tile: *const TileInfo,
+    mib_size: i32,
+    mi_row: i32,
+) {
+    if mi_row - mib_size < (*tile).mi_row_start {
+        (*ref_dv).as_fullmv.row = 0 as i16;
+        (*ref_dv).as_fullmv.col = (-MI_SIZE * mib_size - INTRABC_DELAY_PIXELS) as i16;
+    } else {
+        (*ref_dv).as_fullmv.row = (-MI_SIZE * mib_size) as i16;
+        (*ref_dv).as_fullmv.col = 0 as i16;
+    }
+    convert_fullmv_to_mv(ref_dv);
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_is_dv_valid(
+    dv: MV,
+    cm: *const AV1_COMMON,
+    xd: *const MACROBLOCKD,
+    mi_row: i32,
+    mi_col: i32,
+    bsize: BLOCK_SIZE,
+    mib_size_log2: i32,
+) -> i32 {
+    let bw: i32 = block_size_wide[bsize as usize] as i32;
+    let bh: i32 = block_size_high[bsize as usize] as i32;
+    let SCALE_PX_TO_MV: i32 = 8;
+    if dv.row as i32 & SCALE_PX_TO_MV - 1 != 0 || dv.col as i32 & SCALE_PX_TO_MV - 1 != 0 {
+        return 0;
+    }
+    let tile: *const TileInfo = &(*xd).tile;
+    let src_top_edge: i32 = mi_row * MI_SIZE * SCALE_PX_TO_MV + dv.row as i32;
+    let tile_top_edge: i32 = (*tile).mi_row_start * MI_SIZE * SCALE_PX_TO_MV;
+    if src_top_edge < tile_top_edge {
+        return 0;
+    }
+    let src_left_edge: i32 = mi_col * MI_SIZE * SCALE_PX_TO_MV + dv.col as i32;
+    let tile_left_edge: i32 = (*tile).mi_col_start * MI_SIZE * SCALE_PX_TO_MV;
+    if src_left_edge < tile_left_edge {
+        return 0;
+    }
+    let src_bottom_edge: i32 = (mi_row * MI_SIZE + bh) * SCALE_PX_TO_MV + dv.row as i32;
+    let tile_bottom_edge: i32 = (*tile).mi_row_end * MI_SIZE * SCALE_PX_TO_MV;
+    if src_bottom_edge > tile_bottom_edge {
+        return 0;
+    }
+    let src_right_edge: i32 = (mi_col * MI_SIZE + bw) * SCALE_PX_TO_MV + dv.col as i32;
+    let tile_right_edge: i32 = (*tile).mi_col_end * MI_SIZE * SCALE_PX_TO_MV;
+    if src_right_edge > tile_right_edge {
+        return 0;
+    }
+    if (*xd).is_chroma_ref as i32 != 0 && av1_num_planes(cm) > 1 {
+        let pd: *const macroblockd_plane =
+            &*((*xd).plane).as_ptr().offset(1) as *const macroblockd_plane;
+        if bw < 8 && (*pd).subsampling_x != 0 {
+            if src_left_edge < tile_left_edge + 4 * SCALE_PX_TO_MV {
+                return 0;
+            }
+        }
+        if bh < 8 && (*pd).subsampling_y != 0 {
+            if src_top_edge < tile_top_edge + 4 * SCALE_PX_TO_MV {
+                return 0;
+            }
+        }
+    }
+    let max_mib_size: i32 = 1 << mib_size_log2;
+    let active_sb_row: i32 = mi_row >> mib_size_log2;
+    let active_sb64_col: i32 = mi_col * MI_SIZE >> 6;
+    let sb_size: i32 = max_mib_size * MI_SIZE;
+    let src_sb_row: i32 = ((src_bottom_edge >> 3) - 1) / sb_size;
+    let src_sb64_col: i32 = (src_right_edge >> 3) - 1 >> 6;
+    let total_sb64_per_row: i32 = ((*tile).mi_col_end - (*tile).mi_col_start - 1 >> 4) + 1;
+    let active_sb64: i32 = active_sb_row * total_sb64_per_row + active_sb64_col;
+    let src_sb64: i32 = src_sb_row * total_sb64_per_row + src_sb64_col;
+    if src_sb64 >= active_sb64 - INTRABC_DELAY_SB64 {
+        return 0;
+    }
+    let gradient: i32 = 1 + INTRABC_DELAY_SB64 + (sb_size > 64) as i32;
+    let wf_offset: i32 = gradient * (active_sb_row - src_sb_row);
+    if src_sb_row > active_sb_row
+        || src_sb64_col >= active_sb64_col - INTRABC_DELAY_SB64 + wf_offset
+    {
+        return 0;
+    }
+    return 1;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_mode_context_analyzer(
+    mode_context: *const i16,
+    rf: *const MV_REFERENCE_FRAME,
+) -> i16 {
+    let ref_frame: i8 = av1_ref_frame_type(rf) as i8;
+    if *rf.offset(1) as i32 <= INTRA_FRAME as i32 {
+        return *mode_context.offset(ref_frame as isize);
+    }
+    let newmv_ctx: i16 = (*mode_context.offset(ref_frame as isize) as i32 & NEWMV_CTX_MASK) as i16;
+    let refmv_ctx: i16 =
+        (*mode_context.offset(ref_frame as isize) as i32 >> REFMV_OFFSET & REFMV_CTX_MASK) as i16;
+    let comp_ctx: i16 =
+        compound_mode_ctx_map[(refmv_ctx as i32 >> 1) as usize][(if (newmv_ctx as i32) < 5 - 1 {
+            newmv_ctx as i32
+        } else {
+            5 - 1
+        }) as usize] as i16;
+    return comp_ctx;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_ref_frame_type(rf: *const MV_REFERENCE_FRAME) -> i8 {
+    if *rf.offset(1) as i32 > INTRA_FRAME as i32 {
+        let uni_comp_ref_idx: i8 = get_uni_comp_ref_idx(rf) as i8;
+        if uni_comp_ref_idx as i32 >= 0 {
+            if cfg!(debug_assertions) as i32 != 0
+                && !((REF_FRAMES as i32
+                    + FWD_REFS as i32 * BWD_REFS as i32
+                    + uni_comp_ref_idx as i32)
+                    < REF_FRAMES as i32
+                        + (FWD_REFS as i32 * BWD_REFS as i32 + TOTAL_UNIDIR_COMP_REFS as i32))
+            {
+                crate::platform::ferrisma_assert_fail(
+                    b"(REF_FRAMES + FWD_REFS * BWD_REFS + uni_comp_ref_idx) < MODE_CTX_REF_FRAMES\0"
+                        as *const u8 as *const core::ffi::c_char,
+                    b"upstream/aom/av1/common/mvref_common.h\0" as *const u8
+                        as *const core::ffi::c_char,
+                    118 as u32,
+                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
+                        *b"av1_ref_frame_type\0",
+                    ))
+                    .as_ptr(),
+                );
+            } else {
+            };
+            return (REF_FRAMES as i32 + FWD_REFS as i32 * BWD_REFS as i32 + uni_comp_ref_idx as i32)
+                as i8;
+        } else {
+            return (REF_FRAMES as i32
+                + (*rf.offset(0) as i32 - LAST_FRAME as i32)
+                + (*rf.offset(1) as i32 - BWDREF_FRAME as i32) * FWD_REFS as i32)
+                as i8;
+        }
+    }
+    return *rf.offset(0);
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_uni_comp_ref_idx(rf: *const MV_REFERENCE_FRAME) -> i8 {
+    if *rf.offset(1) as i32 <= INTRA_FRAME as i32 {
+        return -1 as i8;
+    }
+    if (*rf.offset(0) as i32) < BWDREF_FRAME as i32 && *rf.offset(1) as i32 >= BWDREF_FRAME as i32 {
+        return -1 as i8;
+    }
+    let mut ref_idx: i8 = 0 as i8;
+    while (ref_idx as i32) < TOTAL_UNIDIR_COMP_REFS as i32 {
+        if *rf.offset(0) as i32 == comp_ref0(ref_idx as i32) as i32
+            && *rf.offset(1) as i32 == comp_ref1(ref_idx as i32) as i32
+        {
+            return ref_idx;
+        }
+        ref_idx += 1;
+    }
+    return -1 as i8;
+}

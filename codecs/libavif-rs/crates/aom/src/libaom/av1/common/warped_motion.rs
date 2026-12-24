@@ -12,68 +12,13 @@
 // Ported from upstream/aom/av1/common/warped_motion.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::{clamp, clamp64, clip_pixel, clip_pixel_highbd};
+use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::common_data::{block_size_high, block_size_wide};
 use crate::platform::libm::llabs;
 use crate::types::*;
 use libc::abs;
 
-#[inline]
-extern "C-unwind" fn clip_pixel(val: i32) -> u8 {
-    return (if val > 255 {
-        255
-    } else if val < 0 {
-        0
-    } else {
-        val
-    }) as u8;
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clamp64(value: i64, low: i64, high: i64) -> i64 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
-    match bd {
-        10 => {
-            return clamp(val, 0, 1023) as u16;
-        }
-        12 => {
-            return clamp(val, 0, 4095) as u16;
-        }
-        8 | _ => {
-            return clamp(val, 0, 255) as u16;
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_warped_filter")]
 pub static av1_warped_filter: [[WarpedFilterCoeff; 8]; 193] = [

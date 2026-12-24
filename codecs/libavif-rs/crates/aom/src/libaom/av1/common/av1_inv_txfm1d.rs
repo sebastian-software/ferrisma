@@ -12,41 +12,18 @@
 // Ported from upstream/aom/av1/common/av1_inv_txfm1d.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp64;
 use crate::av1::common::av1_txfm::{
-    av1_cospi_arr_data, av1_range_check_buf, av1_sinpi_arr_data, cos_bit_min, round_shift, NewSqrt2,
+    av1_range_check_buf, cospi_arr, half_btf, round_shift, sinpi_arr, NewSqrt2,
 };
 use crate::types::*;
 
-#[inline]
-extern "C-unwind" fn clamp64(value: i64, low: i64, high: i64) -> i64 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn cospi_arr(n: i32) -> *const i32 {
-    return (av1_cospi_arr_data[(n - cos_bit_min) as usize]).as_ptr();
-}
-#[inline]
-extern "C-unwind" fn sinpi_arr(n: i32) -> *const i32 {
-    return (av1_sinpi_arr_data[(n - cos_bit_min) as usize]).as_ptr();
-}
 #[inline]
 extern "C-unwind" fn range_check_value64(value: i64, bit: i8) -> i64 {
     return value;
 }
 #[inline]
-extern "C-unwind" fn half_btf(w0: i32, in0: i32, w1: i32, in1: i32, bit: i32) -> i32 {
-    let result_64: i64 = (w0 * in0) as i64 + (w1 * in1) as i64;
-    let intermediate: i64 = result_64 + ((1 as i64) << bit - 1);
-    return (intermediate >> bit) as i32;
-}
-#[inline]
-extern "C-unwind" fn clamp_value(value: i32, bit: i8) -> i32 {
+pub(crate) extern "C-unwind" fn clamp_value(value: i32, bit: i8) -> i32 {
     if bit as i32 <= 0 {
         return value;
     }

@@ -12,257 +12,28 @@
 // Ported from upstream/aom/av1/encoder/txb_rdopt.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::av1_rtcd::{av1_get_nz_map_contexts, av1_txb_init_levels};
 use crate::av1::common::blockd::{
-    av1_ext_tx_set_lookup, av1_num_ext_tx_set, ext_tx_set_index, fimode_to_intradir, is_inter_block,
+    av1_get_ext_tx_set_type, av1_num_ext_tx_set, ext_tx_set_index, fimode_to_intradir,
+    get_plane_type, is_inter_block,
 };
-use crate::av1::common::common_data::{
-    tx_size_high, tx_size_high_log2, tx_size_wide, txsize_log2_minus4, txsize_sqr_map,
-    txsize_sqr_up_map,
-};
+use crate::av1::common::common_data::{txsize_log2_minus4, txsize_sqr_map};
+use crate::av1::common::entropy::get_txsize_entropy_ctx;
 use crate::av1::common::idct::av1_get_tx_scale;
 use crate::av1::common::quant_common::{av1_get_iqmatrix, av1_get_qmatrix};
-use crate::av1::common::scan::av1_scan_orders;
+use crate::av1::common::scan::get_scan;
 use crate::av1::common::txb_common::{
-    av1_eob_offset_bits, av1_nz_map_ctx_offset, clip_max3, nz_map_ctx_offset_1d, tx_type_to_class,
+    av1_eob_offset_bits, get_br_ctx, get_br_ctx_eob, get_lower_levels_ctx,
+    get_lower_levels_ctx_eob, get_padded_idx, get_txb_bhl, get_txb_high, get_txb_wide, set_levels,
+    tx_type_to_class,
 };
 use crate::av1::encoder::encodetxb::{av1_get_eob_pos_token, av1_get_txb_entropy_context};
+use crate::av1::encoder::txb_rdopt_utils::get_dqv;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::abs;
 
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-extern "C-unwind" fn get_txsize_entropy_ctx(txsize: TX_SIZE) -> TX_SIZE {
-    return (txsize_sqr_map[txsize as usize] as i32 + txsize_sqr_up_map[txsize as usize] as i32 + 1
-        >> 1) as TX_SIZE;
-}
-#[inline]
-extern "C-unwind" fn av1_get_ext_tx_set_type(
-    tx_size: TX_SIZE,
-    is_inter: i32,
-    use_reduced_set: i32,
-) -> TxSetType {
-    let tx_size_sqr_up: TX_SIZE = txsize_sqr_up_map[tx_size as usize];
-    if tx_size_sqr_up as i32 > TX_32X32 as i32 {
-        return EXT_TX_SET_DCTONLY as i32 as TxSetType;
-    }
-    if tx_size_sqr_up as i32 == TX_32X32 as i32 {
-        return (if is_inter != 0 {
-            EXT_TX_SET_DCT_IDTX as i32
-        } else {
-            EXT_TX_SET_DCTONLY as i32
-        }) as TxSetType;
-    }
-    if use_reduced_set != 0 {
-        return (if is_inter != 0 {
-            EXT_TX_SET_DCT_IDTX as i32
-        } else {
-            EXT_TX_SET_DTT4_IDTX as i32
-        }) as TxSetType;
-    }
-    let tx_size_sqr: TX_SIZE = txsize_sqr_map[tx_size as usize];
-    return av1_ext_tx_set_lookup[is_inter as usize]
-        [(tx_size_sqr as i32 == TX_16X16 as i32) as i32 as usize];
-}
-#[inline]
-extern "C-unwind" fn av1_get_adjusted_tx_size(tx_size: TX_SIZE) -> TX_SIZE {
-    match tx_size as i32 {
-        4 | 12 | 11 => return TX_32X32 as i32 as TX_SIZE,
-        18 => return TX_32X16 as i32 as TX_SIZE,
-        17 => return TX_16X32 as i32 as TX_SIZE,
-        _ => return tx_size,
-    };
-}
-#[inline]
-extern "C-unwind" fn get_plane_type(plane: i32) -> PLANE_TYPE {
-    return (if plane == 0 {
-        PLANE_TYPE_Y as i32
-    } else {
-        PLANE_TYPE_UV as i32
-    }) as PLANE_TYPE;
-}
-#[inline]
-extern "C-unwind" fn get_txb_bhl(mut tx_size: TX_SIZE) -> i32 {
-    tx_size = av1_get_adjusted_tx_size(tx_size);
-    return tx_size_high_log2[tx_size as usize];
-}
-#[inline]
-extern "C-unwind" fn get_txb_wide(mut tx_size: TX_SIZE) -> i32 {
-    tx_size = av1_get_adjusted_tx_size(tx_size);
-    return tx_size_wide[tx_size as usize];
-}
-#[inline]
-extern "C-unwind" fn get_txb_high(mut tx_size: TX_SIZE) -> i32 {
-    tx_size = av1_get_adjusted_tx_size(tx_size);
-    return tx_size_high[tx_size as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn set_levels(levels_buf: *mut u8, height: i32) -> *mut u8 {
-    return levels_buf.offset((TX_PAD_TOP * (height + TX_PAD_HOR)) as isize);
-}
-#[inline]
-extern "C-unwind" fn get_padded_idx(idx: i32, bhl: i32) -> i32 {
-    return idx + (idx >> bhl << TX_PAD_HOR_LOG2);
-}
-#[inline(always)]
-extern "C-unwind" fn get_br_ctx_eob(c: i32, bhl: i32, tx_class: TX_CLASS) -> i32 {
-    let col: i32 = c >> bhl;
-    let row: i32 = c - (col << bhl);
-    if c == 0 {
-        return 0;
-    }
-    if tx_class as i32 == TX_CLASS_2D as i32 && row < 2 && col < 2
-        || tx_class as i32 == TX_CLASS_HORIZ as i32 && col == 0
-        || tx_class as i32 == TX_CLASS_VERT as i32 && row == 0
-    {
-        return 7;
-    }
-    return 14;
-}
-#[inline(always)]
-unsafe extern "C-unwind" fn get_br_ctx(
-    levels: *const u8,
-    c: i32,
-    bhl: i32,
-    tx_class: TX_CLASS,
-) -> i32 {
-    let col: i32 = c >> bhl;
-    let row: i32 = c - (col << bhl);
-    let stride: i32 = (1 << bhl) + TX_PAD_HOR;
-    let pos: i32 = col * stride + row;
-    let mut mag: i32 = *levels.offset((pos + 1) as isize) as i32;
-    mag += *levels.offset((pos + stride) as isize) as i32;
-    match tx_class as i32 {
-        0 => {
-            mag += *levels.offset((pos + stride + 1) as isize) as i32;
-            mag = if (mag + 1 >> 1) < 6 { mag + 1 >> 1 } else { 6 };
-            if c == 0 {
-                return mag;
-            }
-            if row < 2 && col < 2 {
-                return mag + 7;
-            }
-        }
-        1 => {
-            mag += *levels.offset((pos + (stride << 1)) as isize) as i32;
-            mag = if (mag + 1 >> 1) < 6 { mag + 1 >> 1 } else { 6 };
-            if c == 0 {
-                return mag;
-            }
-            if col == 0 {
-                return mag + 7;
-            }
-        }
-        2 => {
-            mag += *levels.offset((pos + 2) as isize) as i32;
-            mag = if (mag + 1 >> 1) < 6 { mag + 1 >> 1 } else { 6 };
-            if c == 0 {
-                return mag;
-            }
-            if row == 0 {
-                return mag + 7;
-            }
-        }
-        _ => {}
-    }
-    return mag + 14;
-}
-#[inline(always)]
-unsafe extern "C-unwind" fn get_nz_mag(levels: *const u8, bhl: i32, tx_class: TX_CLASS) -> i32 {
-    let mut mag: i32 = 0;
-    mag = clip_max3[*levels.offset(((1 << bhl) + TX_PAD_HOR) as isize) as usize] as i32;
-    mag += clip_max3[*levels.offset(1) as usize] as i32;
-    if tx_class as i32 == TX_CLASS_2D as i32 {
-        mag += clip_max3[*levels.offset(((1 << bhl) + TX_PAD_HOR + 1) as isize) as usize] as i32;
-        mag += clip_max3[*levels.offset(((2 << bhl) + (2 << TX_PAD_HOR_LOG2)) as isize) as usize]
-            as i32;
-        mag += clip_max3[*levels.offset(2) as usize] as i32;
-    } else if tx_class as i32 == TX_CLASS_VERT as i32 {
-        mag += clip_max3[*levels.offset(2) as usize] as i32;
-        mag += clip_max3[*levels.offset(3) as usize] as i32;
-        mag += clip_max3[*levels.offset(4) as usize] as i32;
-    } else {
-        mag += clip_max3[*levels.offset(((2 << bhl) + (2 << TX_PAD_HOR_LOG2)) as isize) as usize]
-            as i32;
-        mag += clip_max3[*levels.offset(((3 << bhl) + (3 << TX_PAD_HOR_LOG2)) as isize) as usize]
-            as i32;
-        mag += clip_max3[*levels.offset(((4 << bhl) + (4 << TX_PAD_HOR_LOG2)) as isize) as usize]
-            as i32;
-    }
-    return mag;
-}
-#[inline(always)]
-unsafe extern "C-unwind" fn get_nz_map_ctx_from_stats(
-    stats: i32,
-    coeff_idx: i32,
-    bhl: i32,
-    tx_size: TX_SIZE,
-    tx_class: TX_CLASS,
-) -> i32 {
-    if tx_class as i32 | coeff_idx == 0 {
-        return 0;
-    }
-    let mut ctx: i32 = stats + 1 >> 1;
-    ctx = if ctx < 4 { ctx } else { 4 };
-    match tx_class as i32 {
-        0 => {
-            return ctx
-                + *(av1_nz_map_ctx_offset[tx_size as usize]).offset(coeff_idx as isize) as i32;
-        }
-        1 => {
-            let col: i32 = coeff_idx >> bhl;
-            return ctx + nz_map_ctx_offset_1d[col as usize];
-        }
-        2 => {
-            let col_0: i32 = coeff_idx >> bhl;
-            let row: i32 = coeff_idx - (col_0 << bhl);
-            return ctx + nz_map_ctx_offset_1d[row as usize];
-        }
-        _ => {}
-    }
-    return 0;
-}
-#[inline]
-extern "C-unwind" fn get_lower_levels_ctx_eob(bhl: i32, width: i32, scan_idx: i32) -> i32 {
-    if scan_idx == 0 {
-        return 0;
-    }
-    if scan_idx <= (width << bhl) / 8 {
-        return 1;
-    }
-    if scan_idx <= (width << bhl) / 4 {
-        return 2;
-    }
-    return 3;
-}
-#[inline(always)]
-unsafe extern "C-unwind" fn get_lower_levels_ctx(
-    levels: *const u8,
-    coeff_idx: i32,
-    bhl: i32,
-    tx_size: TX_SIZE,
-    tx_class: TX_CLASS,
-) -> i32 {
-    let stats: i32 = get_nz_mag(
-        levels.offset(get_padded_idx(coeff_idx, bhl) as isize),
-        bhl,
-        tx_class,
-    ) as i32;
-    return get_nz_map_ctx_from_stats(stats, coeff_idx, bhl, tx_size, tx_class);
-}
 #[inline]
 unsafe extern "C-unwind" fn get_lower_levels_ctx_general(
     is_last: i32,
@@ -287,21 +58,6 @@ unsafe extern "C-unwind" fn get_lower_levels_ctx_general(
         return 3;
     }
     return get_lower_levels_ctx(levels, coeff_idx, bhl, tx_size, tx_class);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_default_scan(
-    tx_size: TX_SIZE,
-    tx_type: TX_TYPE,
-) -> *const SCAN_ORDER {
-    return &*(*(&raw const av1_scan_orders)
-        .cast::<[SCAN_ORDER; 16]>()
-        .offset(tx_size as isize))
-    .as_ptr()
-    .offset(tx_type as isize) as *const SCAN_ORDER;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_scan(tx_size: TX_SIZE, tx_type: TX_TYPE) -> *const SCAN_ORDER {
-    return get_default_scan(tx_size, tx_type);
 }
 static plane_rd_mult_chroma: [[i32; 2]; 2] = [[17, 13], [16, 10]];
 static plane_rd_mult: [[i32; 2]; 2] = [[17, 20], [16, 20]];
@@ -378,19 +134,6 @@ static costLUT: [i32; 15] = [
 ];
 static const_term: i32 = 1 << AV1_PROB_COST_SHIFT;
 static loge_par: i32 = ((14427 << AV1_PROB_COST_SHIFT) + 5000) / 10000;
-#[inline]
-unsafe extern "C-unwind" fn get_dqv(
-    dequant: *const i16,
-    coeff_idx: i32,
-    iqmatrix: *const qm_val_t,
-) -> i32 {
-    let mut dqv: i32 = *dequant.offset((coeff_idx != 0) as i32 as isize) as i32;
-    if !iqmatrix.is_null() {
-        dqv = *iqmatrix.offset(coeff_idx as isize) as i32 * dqv + (1 << AOM_QM_BITS - 1)
-            >> AOM_QM_BITS;
-    }
-    return dqv;
-}
 #[inline]
 unsafe extern "C-unwind" fn get_coeff_dist(
     tcoeff: tran_low_t,

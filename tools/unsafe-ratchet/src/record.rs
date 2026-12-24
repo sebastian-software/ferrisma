@@ -3,6 +3,7 @@
 use std::{collections::BTreeMap, fmt::Write};
 
 use crate::{
+    copies::surplus,
     measure::{Kind, Region},
     tree::Tree,
 };
@@ -22,6 +23,9 @@ pub struct Baseline {
     pub safe_lines: usize,
     pub unsafe_lines: usize,
     pub modules: BTreeMap<String, Counts>,
+    /// The identical copies beyond the first, by `fn name` or `static name`.
+    /// `None`: recorded before the ratchet counted them.
+    pub copies: Option<BTreeMap<String, usize>>,
 }
 
 /// `1234567` as `1,234,567`.
@@ -39,7 +43,10 @@ pub fn grouped(number: usize) -> String {
 
 impl Baseline {
     pub fn of(tree: &Tree) -> Self {
-        let mut baseline = Self::default();
+        let mut baseline = Self {
+            copies: Some(surplus(tree)),
+            ..Self::default()
+        };
         for (path, module) in &tree.modules {
             baseline.safe_lines += module.safe_lines;
             baseline.unsafe_lines += module.unsafe_lines;
@@ -65,6 +72,10 @@ impl Baseline {
 
     pub fn undocumented(&self) -> usize {
         self.modules.values().map(|m| m.undocumented).sum()
+    }
+
+    pub fn surplus(&self) -> usize {
+        self.copies.iter().flat_map(BTreeMap::values).sum()
     }
 
     /// The safe share in percent, rounded down to two decimals. A crate
@@ -109,12 +120,20 @@ impl Baseline {
             .unwrap();
             out.push_str(if counts.forbids { " forbid\n" } else { "\n" });
         }
+        if let Some(copies) = &self.copies {
+            writeln!(out, "copies {}", self.surplus()).unwrap();
+            for (item, count) in copies {
+                writeln!(out, "copy {item} {count}").unwrap();
+            }
+        }
         out
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut baseline = Self::default();
         let mut lines = false;
+        let mut total = None;
+        let mut copies = BTreeMap::new();
         for (number, line) in text.lines().enumerate() {
             let error = |what: &str| format!("line {}: {what}", number + 1);
             let line = line.trim();
@@ -148,17 +167,33 @@ impl Baseline {
                         return Err(error(&format!("{path} is listed twice")));
                     }
                 }
-                _ => return Err(error("expected `lines` once or a `module` entry")),
+                ["copies", number] if total.is_none() => total = Some(count(number)?),
+                ["copy", kind @ ("fn" | "static"), name, number] => {
+                    let item = format!("{kind} {name}");
+                    if copies.insert(item, count(number)?).is_some() {
+                        return Err(error(&format!("{kind} {name} is listed twice")));
+                    }
+                }
+                _ => {
+                    return Err(error(
+                        "expected `lines` once, `copies` once, a `module` or a `copy` entry",
+                    ));
+                }
             }
         }
         if !lines {
             return Err("no `lines` entry".to_string());
         }
+        if copies.values().sum::<usize>() != total.unwrap_or(0) {
+            return Err("`copies` is not the sum of the `copy` entries".to_string());
+        }
+        baseline.copies = total.map(|_| copies);
         Ok(baseline)
     }
 
-    /// What `now` has made worse than `self`: the three things the ratchet
-    /// of ADR 0059 holds. A module the record does not know starts at zero.
+    /// What `now` has made worse than `self`: the things the ratchet of ADR
+    /// 0059 holds. A module the record does not know starts at zero, and so
+    /// does a function or table that had no identical copy.
     pub fn regressions(&self, now: &Self) -> Vec<String> {
         let mut found = Vec::new();
         if now.share_below(self) {
@@ -184,6 +219,16 @@ impl Baseline {
             }
             if recorded.forbids && !counts.forbids {
                 found.push(format!("{path}: no longer under `#![forbid(unsafe_code)]`"));
+            }
+        }
+        if let (Some(recorded), Some(copies)) = (&self.copies, &now.copies) {
+            for (item, count) in copies {
+                let before = recorded.get(item).copied().unwrap_or_default();
+                if *count > before {
+                    found.push(format!(
+                        "`{item}`: {count} identical copies beyond the first, {before} recorded"
+                    ));
+                }
             }
         }
         found
@@ -221,6 +266,16 @@ impl Baseline {
             if !now.modules.contains_key(path) {
                 found.push(format!("{path}: recorded, but no longer a module"));
             }
+        }
+        if self.copies != now.copies {
+            found.push(match self.copies {
+                Some(_) => format!(
+                    "identical copies beyond the first: {} recorded, now {}",
+                    grouped(self.surplus()),
+                    grouped(now.surplus())
+                ),
+                None => "identical copies: not recorded".to_string(),
+            });
         }
         found
     }
@@ -456,6 +511,7 @@ mod tests {
                     )
                 })
                 .collect(),
+            copies: None,
         }
     }
 
@@ -472,6 +528,13 @@ mod tests {
             "# header\nlines 316 511511\nmodule a.rs 0 0 forbid\nmodule b/c.rs 7 5\n"
         );
         assert_eq!(Baseline::parse(&text).unwrap(), recorded);
+        let counted = Baseline {
+            copies: Some([("fn a".to_string(), 2), ("static b".to_string(), 1)].into()),
+            ..recorded
+        };
+        let text = counted.render("");
+        assert!(text.ends_with("copies 3\ncopy fn a 2\ncopy static b 1\n"));
+        assert_eq!(Baseline::parse(&text).unwrap(), counted);
     }
 
     #[test]
@@ -487,6 +550,11 @@ mod tests {
             "lines 1 2\nmodule a.rs 1 0 allow\n",
             "lines 1 2\nmodule a.rs 1 0\nmodule a.rs 1 0\n",
             "lines 1 2\nother\n",
+            "lines 1 2\ncopy fn a 1\n",
+            "lines 1 2\ncopies 2\ncopy fn a 1\n",
+            "lines 1 2\ncopies 2\ncopy fn a 1\ncopy fn a 1\n",
+            "lines 1 2\ncopies 1\ncopy type a 1\n",
+            "lines 1 2\ncopies 0\ncopies 0\n",
         ] {
             assert!(Baseline::parse(text).is_err(), "{text:?}");
         }

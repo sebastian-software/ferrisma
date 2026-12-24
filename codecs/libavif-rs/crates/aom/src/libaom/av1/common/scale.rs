@@ -35,7 +35,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_scaled_y(val: i32, sf: *const scale_f
     }) as i32;
 }
 #[inline]
-extern "C-unwind" fn valid_ref_frame_size(
+pub(crate) extern "C-unwind" fn valid_ref_frame_size(
     ref_width: i32,
     ref_height: i32,
     this_width: i32,
@@ -92,4 +92,41 @@ pub unsafe extern "C-unwind" fn av1_setup_scale_factors_for_frame(
     (*sf).y_scale_fp = get_fixed_point_scale_factor(other_h, this_h);
     (*sf).x_step_q4 = fixed_point_scale_to_coarse_point_scale((*sf).x_scale_fp);
     (*sf).y_step_q4 = fixed_point_scale_to_coarse_point_scale((*sf).y_scale_fp);
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
+        crate::platform::ferrisma_assert_fail(
+            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
+            71 as u32,
+            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_is_scaled\0"))
+                .as_ptr(),
+        );
+    } else {
+    };
+    return (av1_is_valid_scale(sf) != 0
+        && ((*sf).x_scale_fp != REF_NO_SCALE || (*sf).y_scale_fp != REF_NO_SCALE))
+        as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_is_valid_scale(sf: *const scale_factors) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
+        crate::platform::ferrisma_assert_fail(
+            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
+            65 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_is_valid_scale\0"))
+                .as_ptr(),
+        );
+    } else {
+    };
+    return ((*sf).x_scale_fp != REF_INVALID_SCALE && (*sf).y_scale_fp != REF_INVALID_SCALE) as i32;
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn av1_unscaled_value(val: i32, sf: *const scale_factors) -> i32 {
+    return val * (1 << SCALE_EXTRA_BITS);
 }

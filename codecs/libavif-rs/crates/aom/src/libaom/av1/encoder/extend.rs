@@ -12,26 +12,10 @@
 // Ported from upstream/aom/av1/encoder/extend.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_mem::aom_mem::aom_memset16;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-unsafe extern "C-unwind" fn aom_memset16(
-    dest: *mut core::ffi::c_void,
-    val: i32,
-    length: usize,
-) -> *mut core::ffi::c_void {
-    let mut i: usize = 0;
-    let mut dest16: *mut u16 = dest as *mut u16;
-    i = 0 as usize;
-    while i < length {
-        let fresh0 = dest16;
-        dest16 = dest16.offset(1);
-        *fresh0 = val as u16;
-        i = i.wrapping_add(1);
-    }
-    return dest;
-}
 unsafe extern "C-unwind" fn copy_and_extend_plane(
     src: *const u8,
     src_pitch: i32,

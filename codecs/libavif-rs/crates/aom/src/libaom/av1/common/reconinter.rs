@@ -13,22 +13,35 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::aom_dsp_common::{clamp, negative_to_zero};
 use crate::aom_dsp::blend_a64_hmask::{aom_blend_a64_hmask_c, aom_highbd_blend_a64_hmask_c};
 use crate::aom_dsp::blend_a64_mask::{
     aom_blend_a64_mask_c, aom_highbd_blend_a64_d16_mask_c, aom_highbd_blend_a64_mask_c,
     aom_lowbd_blend_a64_d16_mask_c,
 };
 use crate::aom_dsp::blend_a64_vmask::{aom_blend_a64_vmask_c, aom_highbd_blend_a64_vmask_c};
-use crate::av1::common::blockd::{get_plane_block_size, is_inter_block, max_neighbor_obmc};
+use crate::av1::common::av1_common_int::{get_ref_frame_buf, get_ref_scale_factors_const};
+use crate::av1::common::blockd::{
+    get_plane_block_size, has_second_ref, is_comp_ref_allowed, is_cur_buf_hbd, is_inter_block,
+    is_intrabc_block, is_masked_compound_type, is_motion_variation_allowed_bsize,
+    is_nontrans_global_motion, max_neighbor_obmc,
+};
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, max_txsize_rect_lookup, mi_size_high, mi_size_high_log2,
     mi_size_wide, mi_size_wide_log2,
 };
 use crate::av1::common::convolve::{av1_convolve_2d_facade, av1_highbd_convolve_2d_facade};
-use crate::av1::common::mv::default_warp_params;
+use crate::av1::common::filter::{
+    av1_broadcast_interp_filter, av1_get_interp_filter_params_with_block_size,
+    av1_intrabc_filter_params, av1_unswitchable_filter,
+};
+use crate::av1::common::mv::{clamp_mv, default_warp_params};
 use crate::av1::common::mvref_common::get_relative_dist;
+use crate::av1::common::obmc::{foreach_overlappable_nb_above, foreach_overlappable_nb_left};
 use crate::av1::common::reconintra::av1_predict_intra_block;
-use crate::av1::common::scale::{av1_scaled_x, av1_scaled_y};
+use crate::av1::common::scale::{
+    av1_is_scaled, av1_is_valid_scale, av1_scaled_x, av1_scaled_y, av1_unscaled_value,
+};
 use crate::av1::common::warped_motion::av1_warp_plane;
 use crate::types::*;
 use libc::{abs, memset};
@@ -39,256 +52,8 @@ pub struct obmc_inter_pred_ctxt {
     pub adjacent: *mut *mut u8,
     pub adjacent_stride: *mut i32,
 }
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn negative_to_zero(value: i32) -> u32 {
-    return (value
-        & !(value
-            >> (::core::mem::size_of::<i32>() as usize)
-                .wrapping_mul(8 as usize)
-                .wrapping_sub(1 as usize))) as u32;
-}
 static quant_dist_weight: [[i32; 2]; 4] = [[2, 3], [2, 5], [2, 7], [1, MAX_FRAME_DISTANCE]];
 static quant_dist_lookup_table: [[i32; 2]; 4] = [[9, 7], [11, 5], [12, 4], [13, 3]];
-#[inline]
-extern "C-unwind" fn av1_unscaled_value(val: i32, sf: *const scale_factors) -> i32 {
-    return val * (1 << SCALE_EXTRA_BITS);
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_valid_scale(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            65 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_is_valid_scale\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*sf).x_scale_fp != REF_INVALID_SCALE && (*sf).y_scale_fp != REF_INVALID_SCALE) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            71 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_is_scaled\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return (av1_is_valid_scale(sf) != 0
-        && ((*sf).x_scale_fp != REF_NO_SCALE || (*sf).y_scale_fp != REF_NO_SCALE))
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn has_second_ref(mbmi: *const MB_MODE_INFO) -> i32 {
-    return ((*mbmi).ref_frame[1] as i32 > INTRA_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_motion_variation_allowed_bsize(bsize: BLOCK_SIZE) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1461 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"is_motion_variation_allowed_bsize\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return ((if (block_size_wide[bsize as usize] as i32) < block_size_high[bsize as usize] as i32 {
-        block_size_wide[bsize as usize] as i32
-    } else {
-        block_size_high[bsize as usize] as i32
-    }) >= 8) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_neighbor_overlappable(mbmi: *const MB_MODE_INFO) -> i32 {
-    return is_inter_block(mbmi);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_scale_factors_const(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *const scale_factors {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        &*((*cm).ref_scale_factors).as_ptr().offset(map_idx as isize) as *const scale_factors
-    } else {
-        0 as *const scale_factors
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn foreach_overlappable_nb_above(
-    cm: *const AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    nb_max: i32,
-    fun: overlappable_nb_visitor_t,
-    fun_ctxt: *mut core::ffi::c_void,
-) {
-    if !(*xd).up_available {
-        return;
-    }
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    let mut nb_count: i32 = 0;
-    let mi_col: i32 = (*xd).mi_col;
-    let prev_row_mi: *mut *mut MB_MODE_INFO = ((*xd).mi)
-        .offset(-(mi_col as isize))
-        .offset(-((1 * (*xd).mi_stride) as isize));
-    let end_col: i32 = if (mi_col + (*xd).width as i32) < (*cm).mi_params.mi_cols {
-        mi_col + (*xd).width as i32
-    } else {
-        (*cm).mi_params.mi_cols
-    };
-    let mut mi_step: u8 = 0;
-    let mut above_mi_col: i32 = mi_col;
-    while above_mi_col < end_col && nb_count < nb_max {
-        let mut above_mi: *mut *mut MB_MODE_INFO = prev_row_mi.offset(above_mi_col as isize);
-        mi_step = (if (mi_size_wide[(**above_mi.offset(0)).bsize as usize] as i32)
-            < mi_size_wide[BLOCK_64X64 as i32 as usize] as i32
-        {
-            mi_size_wide[(**above_mi.offset(0)).bsize as usize] as i32
-        } else {
-            mi_size_wide[BLOCK_64X64 as i32 as usize] as i32
-        }) as u8;
-        if mi_step as i32 == 1 {
-            above_mi_col &= !(1);
-            above_mi = prev_row_mi.offset(above_mi_col as isize).offset(1);
-            mi_step = 2 as u8;
-        }
-        if is_neighbor_overlappable(*above_mi) != 0 {
-            nb_count += 1;
-            fun.expect("non-null function pointer")(
-                xd,
-                0,
-                above_mi_col - mi_col,
-                (if ((*xd).width as i32) < mi_step as i32 {
-                    (*xd).width as i32
-                } else {
-                    mi_step as i32
-                }) as u8,
-                0,
-                *above_mi,
-                fun_ctxt,
-                num_planes,
-            );
-        }
-        above_mi_col += mi_step as i32;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn foreach_overlappable_nb_left(
-    cm: *const AV1_COMMON,
-    xd: *mut MACROBLOCKD,
-    nb_max: i32,
-    fun: overlappable_nb_visitor_t,
-    fun_ctxt: *mut core::ffi::c_void,
-) {
-    if !(*xd).left_available {
-        return;
-    }
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    let mut nb_count: i32 = 0;
-    let mi_row: i32 = (*xd).mi_row;
-    let prev_col_mi: *mut *mut MB_MODE_INFO = ((*xd).mi)
-        .offset(-(1 as isize))
-        .offset(-((mi_row * (*xd).mi_stride) as isize));
-    let end_row: i32 = if (mi_row + (*xd).height as i32) < (*cm).mi_params.mi_rows {
-        mi_row + (*xd).height as i32
-    } else {
-        (*cm).mi_params.mi_rows
-    };
-    let mut mi_step: u8 = 0;
-    let mut left_mi_row: i32 = mi_row;
-    while left_mi_row < end_row && nb_count < nb_max {
-        let mut left_mi: *mut *mut MB_MODE_INFO =
-            prev_col_mi.offset((left_mi_row * (*xd).mi_stride) as isize);
-        mi_step = (if (mi_size_high[(**left_mi.offset(0)).bsize as usize] as i32)
-            < mi_size_high[BLOCK_64X64 as i32 as usize] as i32
-        {
-            mi_size_high[(**left_mi.offset(0)).bsize as usize] as i32
-        } else {
-            mi_size_high[BLOCK_64X64 as i32 as usize] as i32
-        }) as u8;
-        if mi_step as i32 == 1 {
-            left_mi_row &= !(1);
-            left_mi = prev_col_mi.offset(((left_mi_row + 1) * (*xd).mi_stride) as isize);
-            mi_step = 2 as u8;
-        }
-        if is_neighbor_overlappable(*left_mi) != 0 {
-            nb_count += 1;
-            fun.expect("non-null function pointer")(
-                xd,
-                left_mi_row - mi_row,
-                0,
-                (if ((*xd).height as i32) < mi_step as i32 {
-                    (*xd).height as i32
-                } else {
-                    mi_step as i32
-                }) as u8,
-                1,
-                *left_mi,
-                fun_ctxt,
-                num_planes,
-            );
-        }
-        left_mi_row += mi_step as i32;
-    }
-}
 #[inline]
 extern "C-unwind" fn has_scale(xs: i32, ys: i32) -> i32 {
     return (xs != SCALE_SUBPEL_SHIFTS || ys != SCALE_SUBPEL_SHIFTS) as i32;
@@ -11320,3 +11085,315 @@ unsafe extern "C-unwind" fn run_static_initializers() {
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
 #[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
 static INIT_ARRAY: [unsafe extern "C-unwind" fn(); 1] = [run_static_initializers];
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_init_comp_mode(inter_pred_params: *mut InterPredParams) {
+    (*inter_pred_params).comp_mode = UNIFORM_COMP;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_init_inter_params(
+    inter_pred_params: *mut InterPredParams,
+    block_width: i32,
+    block_height: i32,
+    pix_row: i32,
+    pix_col: i32,
+    subsampling_x: i32,
+    subsampling_y: i32,
+    bit_depth: i32,
+    use_hbd_buf: i32,
+    is_intrabc: i32,
+    sf: *const scale_factors,
+    ref_buf: *const buf_2d,
+    mut interp_filters: int_interpfilters,
+) {
+    init_inter_block_params(
+        inter_pred_params,
+        block_width,
+        block_height,
+        pix_row,
+        pix_col,
+        subsampling_x,
+        subsampling_y,
+        bit_depth,
+        use_hbd_buf,
+        is_intrabc,
+    );
+    init_interp_filter_params(
+        ((*inter_pred_params).interp_filter_params).as_mut_ptr(),
+        &raw mut interp_filters.as_filters,
+        block_width,
+        block_height,
+        is_intrabc,
+    );
+    (*inter_pred_params).scale_factors = sf;
+    (*inter_pred_params).ref_frame_buf = *ref_buf;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_is_interp_needed(xd: *const MACROBLOCKD) -> i32 {
+    let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
+    if (*mbmi).skip_mode() != 0 {
+        return 0;
+    }
+    if (*mbmi).motion_mode as i32 == WARPED_CAUSAL as i32 {
+        return 0;
+    }
+    if is_nontrans_global_motion(xd, *((*xd).mi).offset(0)) != 0 {
+        return 0;
+    }
+    return 1;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn clamp_mv_to_umv_border_sb(
+    xd: *const MACROBLOCKD,
+    src_mv: *const MV,
+    bw: i32,
+    bh: i32,
+    ss_x: i32,
+    ss_y: i32,
+) -> MV {
+    let spel_left: i32 = AOM_INTERP_EXTEND + bw << SUBPEL_BITS;
+    let spel_right: i32 = spel_left - SUBPEL_SHIFTS;
+    let spel_top: i32 = AOM_INTERP_EXTEND + bh << SUBPEL_BITS;
+    let spel_bottom: i32 = spel_top - SUBPEL_SHIFTS;
+    let mut clamped_mv: MV = {
+        let init = mv {
+            row: ((*src_mv).row as i32 * (1 << 1 - ss_y)) as i16,
+            col: ((*src_mv).col as i32 * (1 << 1 - ss_x)) as i16,
+        };
+        init
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(ss_x <= 1) {
+        crate::platform::ferrisma_assert_fail(
+            b"ss_x <= 1\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
+            360 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"clamp_mv_to_umv_border_sb\0",
+            ))
+            .as_ptr(),
+        );
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(ss_y <= 1) {
+        crate::platform::ferrisma_assert_fail(
+            b"ss_y <= 1\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
+            361 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"clamp_mv_to_umv_border_sb\0",
+            ))
+            .as_ptr(),
+        );
+    } else {
+    };
+    let mv_limits: SubpelMvLimits = {
+        let init = SubpelMvLimits {
+            col_min: (*xd).mb_to_left_edge * (1 << 1 - ss_x) - spel_left,
+            col_max: (*xd).mb_to_right_edge * (1 << 1 - ss_x) + spel_right,
+            row_min: (*xd).mb_to_top_edge * (1 << 1 - ss_y) - spel_top,
+            row_max: (*xd).mb_to_bottom_edge * (1 << 1 - ss_y) + spel_bottom,
+        };
+        init
+    };
+    clamp_mv(&raw mut clamped_mv, &mv_limits);
+    return clamped_mv;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn init_inter_block_params(
+    inter_pred_params: *mut InterPredParams,
+    block_width: i32,
+    block_height: i32,
+    pix_row: i32,
+    pix_col: i32,
+    subsampling_x: i32,
+    subsampling_y: i32,
+    bit_depth: i32,
+    use_hbd_buf: i32,
+    is_intrabc: i32,
+) {
+    (*inter_pred_params).block_width = block_width;
+    (*inter_pred_params).block_height = block_height;
+    (*inter_pred_params).pix_row = pix_row;
+    (*inter_pred_params).pix_col = pix_col;
+    (*inter_pred_params).subsampling_x = subsampling_x;
+    (*inter_pred_params).subsampling_y = subsampling_y;
+    (*inter_pred_params).bit_depth = bit_depth;
+    (*inter_pred_params).use_hbd_buf = use_hbd_buf;
+    (*inter_pred_params).is_intrabc = is_intrabc;
+    (*inter_pred_params).mode = TRANSLATION_PRED;
+    (*inter_pred_params).comp_mode = UNIFORM_SINGLE;
+    (*inter_pred_params).top =
+        -((AOM_BORDER_IN_PIXELS >> subsampling_y) - AOM_INTERP_EXTEND << SCALE_SUBPEL_BITS);
+    (*inter_pred_params).left =
+        -((AOM_BORDER_IN_PIXELS >> subsampling_x) - AOM_INTERP_EXTEND << SCALE_SUBPEL_BITS);
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn init_interp_filter_params(
+    interp_filter_params: *mut *const InterpFilterParams,
+    filter: *const InterpFilters,
+    block_width: i32,
+    block_height: i32,
+    is_intrabc: i32,
+) {
+    if is_intrabc as core::ffi::c_long != 0 {
+        let fresh17 = &raw mut *interp_filter_params.offset(0);
+        *fresh17 = &raw const av1_intrabc_filter_params;
+        let fresh18 = &raw mut *interp_filter_params.offset(1);
+        *fresh18 = &raw const av1_intrabc_filter_params;
+    } else {
+        let fresh19 = &raw mut *interp_filter_params.offset(0);
+        *fresh19 = av1_get_interp_filter_params_with_block_size(
+            (*filter).x_filter as InterpFilter,
+            block_width,
+        );
+        let fresh20 = &raw mut *interp_filter_params.offset(1);
+        *fresh20 = av1_get_interp_filter_params_with_block_size(
+            (*filter).y_filter as InterpFilter,
+            block_height,
+        );
+    };
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn init_subpel_params(
+    src_mv: *const MV,
+    inter_pred_params: *mut InterPredParams,
+    subpel_params: *mut SubpelParams,
+    width: i32,
+    height: i32,
+) {
+    let sf: *const scale_factors = (*inter_pred_params).scale_factors;
+    let ssx: i32 = (*inter_pred_params).subsampling_x;
+    let ssy: i32 = (*inter_pred_params).subsampling_y;
+    let mut orig_pos_y: i32 = (*inter_pred_params).pix_row << SUBPEL_BITS;
+    orig_pos_y += (*src_mv).row as i32 * (1 << 1 - ssy);
+    let mut orig_pos_x: i32 = (*inter_pred_params).pix_col << SUBPEL_BITS;
+    orig_pos_x += (*src_mv).col as i32 * (1 << 1 - ssx);
+    let is_scaled: i32 = av1_is_scaled(sf) as i32;
+    let mut pos_x: i32 = 0;
+    let mut pos_y: i32 = 0;
+    if (is_scaled == 0) as i32 as core::ffi::c_long != 0 {
+        pos_y = av1_unscaled_value(orig_pos_y, sf);
+        pos_x = av1_unscaled_value(orig_pos_x, sf);
+    } else {
+        pos_y = av1_scaled_y(orig_pos_y, sf);
+        pos_x = av1_scaled_x(orig_pos_x, sf);
+    }
+    pos_x += SCALE_EXTRA_OFF;
+    pos_y += SCALE_EXTRA_OFF;
+    let bottom: i32 = height + AOM_INTERP_EXTEND << SCALE_SUBPEL_BITS;
+    let right: i32 = width + AOM_INTERP_EXTEND << SCALE_SUBPEL_BITS;
+    pos_y = clamp(pos_y, (*inter_pred_params).top, bottom);
+    pos_x = clamp(pos_x, (*inter_pred_params).left, right);
+    (*subpel_params).pos_x = pos_x;
+    (*subpel_params).pos_y = pos_y;
+    (*subpel_params).subpel_x = pos_x & SCALE_SUBPEL_MASK;
+    (*subpel_params).subpel_y = pos_y & SCALE_SUBPEL_MASK;
+    (*subpel_params).xs = (*sf).x_step_q4;
+    (*subpel_params).ys = (*sf).y_step_q4;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn is_any_masked_compound_used(sb_type: BLOCK_SIZE) -> i32 {
+    let mut comp_type: COMPOUND_TYPE = 0;
+    let mut i: i32 = 0;
+    if is_comp_ref_allowed(sb_type) == 0 {
+        return 0;
+    }
+    i = 0;
+    while i < COMPOUND_TYPES as i32 {
+        comp_type = i as COMPOUND_TYPE;
+        if is_masked_compound_type(comp_type) != 0
+            && is_interinter_compound_used(comp_type, sb_type) != 0
+        {
+            return 1;
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn is_interinter_compound_used(
+    type_0: COMPOUND_TYPE,
+    sb_type: BLOCK_SIZE,
+) -> i32 {
+    let comp_allowed: i32 = is_comp_ref_allowed(sb_type) as i32;
+    match type_0 as i32 {
+        0 | 1 | 3 => return comp_allowed,
+        2 => {
+            return (comp_allowed != 0 && av1_wedge_params_lookup[sb_type as usize].wedge_types > 0)
+                as i32;
+        }
+        _ => {
+            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
+                crate::platform::ferrisma_assert_fail(
+                    b"0\0" as *const u8 as *const core::ffi::c_char,
+                    b"upstream/aom/av1/common/reconinter.h\0" as *const u8
+                        as *const core::ffi::c_char,
+                    313 as u32,
+                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                        *b"is_interinter_compound_used\0",
+                    ))
+                    .as_ptr(),
+                );
+            } else {
+            };
+            return 0;
+        }
+    };
+}
+
+pub(crate) unsafe extern "C-unwind" fn is_sub8x8_inter(
+    xd: *const MACROBLOCKD,
+    plane: i32,
+    bsize: BLOCK_SIZE,
+    is_intrabc: i32,
+    build_for_obmc: i32,
+) -> bool {
+    if is_intrabc != 0 || build_for_obmc != 0 {
+        return 0 != 0;
+    }
+    let pd: *const macroblockd_plane =
+        &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
+    let ss_x: i32 = (*pd).subsampling_x;
+    let ss_y: i32 = (*pd).subsampling_y;
+    let is_sub4_x: i32 = (block_size_wide[bsize as usize] as i32 == 4 && ss_x != 0) as i32;
+    let is_sub4_y: i32 = (block_size_high[bsize as usize] as i32 == 4 && ss_y != 0) as i32;
+    if is_sub4_x == 0 && is_sub4_y == 0 {
+        return 0 != 0;
+    }
+    let row_start: i32 = if is_sub4_y != 0 { -1 } else { 0 };
+    let col_start: i32 = if is_sub4_x != 0 { -1 } else { 0 };
+    let mut row: i32 = row_start;
+    while row <= 0 {
+        let mut col: i32 = col_start;
+        while col <= 0 {
+            let this_mbmi: *const MB_MODE_INFO =
+                *((*xd).mi).offset((row * (*xd).mi_stride + col) as isize);
+            if is_inter_block(this_mbmi) == 0 {
+                return 0 != 0;
+            }
+            if is_intrabc_block(this_mbmi) != 0 {
+                return 0 != 0;
+            }
+            col += 1;
+        }
+        row += 1;
+    }
+    return 1 != 0;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn set_default_interp_filters(
+    mbmi: *mut MB_MODE_INFO,
+    frame_interp_filter: InterpFilter,
+) {
+    (*mbmi).interp_filters =
+        av1_broadcast_interp_filter(av1_unswitchable_filter(frame_interp_filter));
+}
