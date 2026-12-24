@@ -731,15 +731,21 @@ static mut av1_intra_prediction_edges: [C2RustUnnamed; 2] = [C2RustUnnamed {
             self.assertEqual(abi_probe.parse_rust_statics(source)['PartitionContextLookup'][0], 'lookup')
 
     def test_records_in_a_module_without_a_c_unit_are_reported(self):
-        sources = {Path('av1/common/filter.rs'): 'pub(crate) static table: [i16; 2] = [0, 1];\n// struct Not {}\n'}
-        self.assertEqual(check_aom_abi.unprobed_records(sources, set()), [])
+        unit = {'aom::av1::common::blockd'}
+        for text in ('pub(crate) static table: [i16; 2] = [0, 1];\n// struct Not {}\n',
+                     'static text: &str = r#"\nstruct Comment {}\n"#;\n', 'fn f(union: i32) -> i32 {\n    union + 1\n}\n'):
+            self.assertEqual(check_aom_abi.unprobed_records({Path('av1/common/filter.rs'): text}, set()), [])
+        lost = ['aom::av1::common::blockd::Lost']
+        for text in ('#[repr(C)] pub(crate) struct Lost { pub a: i32 }\n', 'pub struct Lost { pub a: i32 }\nfn f() {\n}\n',
+                     '/*\npub struct Lost {\n    pub a: i32,\n}\n*/\nstruct Lost {\n    a: i32,\n}\n', 'pub struct\nLost(i32);\n'):
+            self.assertEqual(check_aom_abi.unprobed_records({Path('av1/common/blockd.rs'): text}, unit), lost, text)
         for visibility in ('pub ', 'pub(crate) ', 'pub(super) ', ''):
             for kind in ('struct', 'union'):
                 record = f'#[repr(C)]\n{visibility}{kind} Lost {{\n    pub above: i8,\n}}\n'
                 sources = {Path('av1/common/mv.rs'): record, Path('av1/common/blockd.rs'): record}
                 # The probe of a C unit reads only `pub` records, so the others are lost there too.
-                self.assertEqual(check_aom_abi.unprobed_records(sources, {'aom::av1::common::blockd'}),
-                                 [*(['aom::av1::common::blockd::Lost'] if visibility != 'pub ' else []),
+                self.assertEqual(check_aom_abi.unprobed_records(sources, unit),
+                                 [*(lost if visibility != 'pub ' else []),
                                   'aom::av1::common::mv::Lost'])
 
     def test_macro_expanded_nested_anonymous_union_and_struct(self):

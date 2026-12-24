@@ -1,4 +1,5 @@
 """Checks for the owned libaom kernel selection and its error transfer."""
+from contextlib import contextmanager
 from pathlib import Path
 import re
 import sys
@@ -57,8 +58,9 @@ class AomDispatchTest(unittest.TestCase):
         except SystemExit as error:
             return [str(error)]
 
-    def check_with(self, changes):
-        """The message of the complete check when files of the tree are changed: `{file: function of its text}`."""
+    @contextmanager
+    def changed_tree(self, changes):
+        """Files of the tree read as if they were changed: `{file: function of its text}`."""
         read_text = Path.read_text
         changes = {ROOT / name: change for name, change in changes.items()}
 
@@ -66,7 +68,12 @@ class AomDispatchTest(unittest.TestCase):
             text = read_text(path, *args, **kwargs)
             return changes[path](text) if path in changes else text
 
-        with mock.patch.object(Path, 'read_text', changed), self.assertRaises(SystemExit) as failure:
+        with mock.patch.object(Path, 'read_text', changed):
+            yield
+
+    def check_with(self, changes):
+        """The message of the complete check in a changed tree."""
+        with self.changed_tree(changes), self.assertRaises(SystemExit) as failure:
             dispatch.check()
         return str(failure.exception)
 
@@ -147,6 +154,21 @@ class AomDispatchTest(unittest.TestCase):
                                    for name in names})
         for name in names:
             self.assertIn(f'{name} (x86_64): the CPU flags do not all come from types.rs', message)
+
+    def test_a_module_of_one_target_may_read_its_shared_flag(self):
+        def reads(flag):
+            return lambda text: f'{text}use crate::types::*;\nfn cpu_flag() -> i32 {{\n    let flag = {flag};\n    flag\n}}\n'
+
+        with self.changed_tree({'crates/aom/src/simd/aom_dsp/arm/blk_sse_sum_neon.rs': reads('HAS_NEON'),
+                                'crates/aom/src/simd/aom_dsp/x86/highbd_subtract_sse2.rs': reads('HAS_AVX2')}):
+            dispatch.check()
+
+    def test_a_wrong_flag_of_the_fast_paths_fails(self):
+        for old, new in (('AOM_HAS_AVX2: u64 = 0x80;', 'AOM_HAS_AVX2: u64 = 0x40;'),
+                         ('AOM_HAS_NEON: u64 = 1 << 0;', 'AOM_HAS_NEON: u64 = 1 << 1;'),
+                         ('AOM_HAS_AVX2: u64 = 0x80;', 'AOM_HAS_AVX2: u64 = 128;')):
+            message = self.check_with({'crates/aom/src/fast_paths.rs': lambda text: text.replace(old, new)})
+            self.assertEqual(message, 'crates/aom/src/fast_paths.rs: the AOM_HAS_ flags differ from the C headers')
 
     def test_a_wrong_shared_cpu_flag_fails(self):
         # Only the CPU detection uses HAS_AVX, no guard does.

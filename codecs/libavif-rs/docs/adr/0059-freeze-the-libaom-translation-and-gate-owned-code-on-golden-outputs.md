@@ -1085,8 +1085,9 @@ Resolved:
   and no longer in the three modules that had a copy. `tools/check_aom_abi.py`
   now fails for a record that no C unit is compared with; it used to skip
   records in modules without a C unit and records that are not `pub`.
-  `tools/check_aom_dispatch.py` checks the CPU flags in every module of the
-  crate, not only in those with a C unit. Seven oracle suites that no workflow ran
+  `tools/check_aom_dispatch.py` checks the `HAS_*` CPU flags in every module of
+  the crate, not only in those with a C unit, and compares the `AOM_HAS_*`
+  constants of `fast_paths.rs` with the C headers. Seven oracle suites that no workflow ran
   are part of `avif-aom-translate-linux.yml`.
 - 2026-12-24 — libaom shares its C-ABI types as well. `types.rs` holds the
   definitions of the original headers once, ordered by header; what only the

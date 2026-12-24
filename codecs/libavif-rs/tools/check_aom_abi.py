@@ -44,7 +44,10 @@ SHARED = {
 }
 # Records that have another name than in C.
 C_NAMES = {'VectorIterator': 'Iterator'}
-RECORD = re.compile(r'(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|union)\s+(\w+)')
+# `union` is a name elsewhere, so what follows decides.
+RECORD = re.compile(r'\b(?:struct\s+(\w+)|union\s+(\w+)\s*[<{])')
+# The body of one record, not one that goes on into the next item.
+WHOLE_BODY = re.compile(r'[^{}]*(?:\{[^{}]*\}[^{}]*)*')
 # Records without a C layout to compare: the thread handle of the Rust platform
 # layer, and the codec state that `aom_codec.h` only declares.
 NOT_IN_C = {'aom::aom_util::aom_thread::ferrisma_pthread', 'aom::types::aom_codec_alg_priv'}
@@ -91,9 +94,12 @@ def unprobed_records(sources, probed_modules):
     unprobed = []
     for relative, text in sources.items():
         module = module_path(relative)
-        declared = Counter(RECORD.findall(clean(text)))
+        text = clean(text, literals=True)
+        declared = Counter(match[1] or match[2] for match in RECORD.finditer(text))
         if module in probed_modules:
-            declared -= Counter(record.name for record in parse_records(text))
+            # A record in one line reads as one that goes on to the end of the next item.
+            declared -= Counter(record.name for record in parse_records(text)
+                                if WHOLE_BODY.fullmatch(record.body))
         unprobed.extend(f'{module}::{name}' for name in declared)
     return sorted(set(unprobed) - NOT_IN_C)
 
