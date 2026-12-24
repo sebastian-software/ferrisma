@@ -2,6 +2,8 @@
 
 Status: Accepted (superseded in part by [ADR 0036](0036-map-libaom-nonlocal-errors-to-rust-unwinding.md); finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: historical.** The corrections are part of the owned source; `tools/import_translation.py`, which applied them, is removed, see [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md).
+
 Keep C2Rust's control flow and repeated header declarations, applying documented
 corrections through `tools/import_translation.py`: Darwin AArch64 `long double`
 maps to `double`, variadic diagnostics use Rust's ABI-compatible `VaList`, SDK

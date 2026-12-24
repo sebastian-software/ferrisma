@@ -17,6 +17,8 @@
   [ADR 0008](../../../libjpeg-turbo-rs/docs/adr/0008-x86-64-kernels-from-nasm.md).
   Number 0061 is used by the unmerged branch `v1/avif-drop-dav1d`, whose
   removal of dav1d is paused.
+- **Amended 2026-12-24:** `tools/enable_dav1d_dispatch.py` and `dispatch.txt` are removed; the dispatch is maintained directly in the owned units, see
+  [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)
 
 ## Context
 

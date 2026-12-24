@@ -110,10 +110,6 @@ def main():
                         help="Explicitly confirm original Debug C preprocessing (implied by --debug)")
     parser.add_argument("--root-references", type=Path,
                         help="Use the pinned original dav1d/SharpYUV archives from build_root_references.py")
-    parser.add_argument("--root-profile", type=Path,
-                        help="Build an isolated native generated profile for pre-admission original consumer checks")
-    parser.add_argument("--production-profile", type=Path,
-                        help="Record that the production package compiled exactly this generated native profile")
     parser.add_argument("--owned-production", action="store_true",
                         help="Record the owned single-tree production package build proof (issue #627)")
     parser.add_argument("--build-dir", type=Path, help="Isolated output directory inside this checkout's build directory")
@@ -130,11 +126,7 @@ def main():
     if args.upstream_debug and not args.debug:
         parser.error('--upstream-debug requires --debug')
     c_profile = 'debug' if args.debug else 'release'
-    if args.root_profile and (args.implementation != 'port' or args.compiler_default_diagnostic or args.avm):
-        parser.error('--root-profile requires port consumers with a generated AV1 codec closure; AVM is separate')
-    if args.production_profile and (args.implementation != 'port' or args.root_profile or args.asan):
-        parser.error('--production-profile records ordinary production port consumers')
-    if args.owned_production and (args.implementation != 'port' or args.root_profile or args.production_profile):
+    if args.owned_production and args.implementation != 'port':
         parser.error('--owned-production records owned single-tree port consumers')
     if args.asan and args.debug:
         parser.error('The sanitizer configuration uses original Release preprocessing')
@@ -245,26 +237,7 @@ def main():
             from aom_sanitizer import instrumented_reference
             reference, _, _ = instrumented_reference()
             command += [f'-DLIBAVIF_RS_AOM_REFERENCE_BUILD={reference}', '-DCMAKE_DISABLE_FIND_PACKAGE_aom=TRUE']
-    if args.root_profile:
-        from check_root_profile import validate_profile, profile_work, digest
-        target_triple = ('aarch64-apple-darwin' if sys.platform == 'darwin' and platform.machine() == 'arm64'
-                         else 'x86_64-unknown-linux-gnu' if sys.platform == 'linux' and platform.machine() == 'x86_64'
-                         else None)
-        generated = validate_profile(args.root_profile.resolve(), target_triple)
-        sanitizer = 'address' if args.asan else None
-        variant = '-'.join(features) or 'default'
-        if generated['preprocessing_profile'] != c_profile or generated['variant'] != variant:
-            parser.error('The isolated Rust root profile must match original C preprocessing and container features')
-        run(['python3', ROOT / 'tools/check_root_profile.py', args.root_profile.resolve(), '--build',
-             *(['--sanitizer', sanitizer] if sanitizer else [])])
-        proof = json.loads((profile_work(generated, sanitizer) / 'summary.json').read_text())
-        item = proof['artifacts']['libavif.a']
-        archive = Path(item['path'])
-        if (proof['translation_manifest_sha256'] != digest(args.root_profile.resolve())
-                or proof.get('sanitizer') != sanitizer or digest(archive) != item['sha256']):
-            raise SystemExit('The isolated root archive does not match its actual generated build proof')
-        command += [f'-DLIBAVIF_RS_ARCHIVE={archive}']
-    elif args.implementation == "port":
+    if args.implementation == "port":
         cargo = ["cargo", "rustc", "--locked", "--lib", "--crate-type", "staticlib,rlib,cdylib"]
         if not args.debug:
             cargo.append("--release")
@@ -292,14 +265,7 @@ def main():
             cargo += ["--", "-C", "link-arg=-Wl,-Bsymbolic"]
         run(cargo, env=environment)
         archive = target / ("debug" if args.debug else "release") / "libavif.a"
-        if args.production_profile:
-            from root_production import native_target, record_build
-            proof = record_build(target, "debug" if args.debug else "release", features, cargo,
-                                 args.production_profile, native_target())
-            build.mkdir(parents=True, exist_ok=True)
-            (build / "production-package.json").write_text(json.dumps(proof, indent=2) + "\n")
-            print(f"Production package compiled the {proof['root_profile']['units']}-unit {proof['variant']} profile")
-        elif args.owned_production:
+        if args.owned_production:
             from root_production import native_target, record_owned_build
             proof = record_owned_build(target, "debug" if args.debug else "release", features, cargo,
                                        native_target())

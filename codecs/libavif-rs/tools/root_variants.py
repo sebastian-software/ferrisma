@@ -4,8 +4,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
-import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,24 +59,6 @@ def sources(variant):
         # External libyuv replaces the bundled scalar subset; see ADR 0007.
         units = [source for source in units if BUNDLED_SCALER not in source]
     return units + [ADAPTERS[feature] for feature in selected if feature in ADAPTERS]
-
-
-def libyuv_overlay(include, destination):
-    """Write ADR 0007's translation-only header overlay for external libyuv.
-
-    Only the pointer-only vector constant records become opaque; the external
-    library and its build remain unchanged.
-    """
-    destination.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(include / 'libyuv.h', destination.parent / 'libyuv.h')
-    header = (include / 'libyuv/row.h').read_text()
-    header, count = re.subn(r'^typedef \w+ __attribute__\(\(vector_size\(\d+\)\)\) \w+;\n', '', header, flags=re.M)
-    if count != 13:
-        raise SystemExit('Unexpected libyuv vector declarations; review the pinned header')
-    for record in ['YuvConstants', 'ArgbConstants']:
-        header = re.sub(r'struct ' + record + r' \{.*?\};', 'struct ' + record + ';', header, flags=re.S)
-    (destination / 'row.h').write_text(header)
-    return destination.parent
 
 
 def pkg_config(package, dependency_root=ROOT):

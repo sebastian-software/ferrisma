@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Reject incomplete, modified, and cross-target generated root evidence."""
-import copy
-import io
+"""Reject incomplete and mismatched root validation evidence."""
 import json
-from contextlib import redirect_stderr
 from pathlib import Path
 import platform
 import shlex
@@ -15,7 +12,6 @@ from unittest.mock import patch
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / 'tools'))
-import check_root_profile as subject
 import build as root_build
 import build_root_references as reference
 import check_aom_root_linkage as linkage
@@ -99,102 +95,11 @@ class ScalarReferenceGuards(unittest.TestCase):
             self.macros('#define __SSE2__ 1\n')
 
 
-class RootProfileGuards(unittest.TestCase):
+class RootReferenceGuards(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.previous = subject.ROOT
-        subject.ROOT = self.root
-        self.addCleanup(setattr, subject, 'ROOT', self.previous)
-        units = json.loads((REPOSITORY / 'TRANSLATION.json').read_text())['units']
-        (self.root / 'TRANSLATION.json').write_text(json.dumps(dict(units=units)))
-        prefix = Path('src/profiles/linux/release/default')
-        entries = []
-        for index, unit in enumerate(units):
-            source = self.root / unit['source']
-            source.parent.mkdir(parents=True, exist_ok=True)
-            source.write_bytes((REPOSITORY / unit['source']).read_bytes())
-            output = prefix / f'subject_{index}.rs'
-            path = self.root / output
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f'pub const SUBJECT_{index}: u32 = {index};\n')
-            entries.append(dict(source=unit['source'], source_sha256=subject.digest(source),
-                                rust=str(output), rust_sha256=subject.digest(path)))
-        selector = prefix / 'modules.rs'
-        (self.root / selector).write_text('// Guard fixture; this is not codec execution evidence.\n')
-        self.record = dict(generation_target='x86_64-unknown-linux-gnu', preprocessing_profile='release',
-                           variant='default', original_translation_units=28, units=entries,
-                           selector=str(selector), selector_sha256=subject.digest(self.root / selector))
-        self.manifest = self.root / 'profile.json'
-
-    def validate(self, record=None):
-        self.manifest.write_text(json.dumps(self.record if record is None else record))
-        return subject.validate_profile(self.manifest, 'x86_64-unknown-linux-gnu')
-
-    def test_isolated_crate_links_the_selector_package_includes(self):
-        owned = self.root / 'src/read_sample_access.rs'
-        owned.write_text('// Owned seam fixture.\n')
-        generated = self.root / 'src/profiles/linux/release/default/read.rs'
-        generated.write_text('// Generated reader fixture.\n')
-        selector = self.root / self.record['selector']
-        selector.write_text('pub mod read {\n'
-                            '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/profiles/linux/release/default/read.rs"));\n'
-                            '    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_sample_access.rs"));\n}\n')
-        work = self.root / 'build/work'
-        for _ in range(2):  # A rerun replaces its own links.
-            subject.link_manifest_includes(selector, work)
-        for source in [generated, owned]:
-            link = work / source.relative_to(self.root)
-            self.assertTrue(link.is_symlink())
-            self.assertEqual(link.resolve(), source.resolve())
-        # An existing package file outside src/ is not a selector include.
-        selector.write_text('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/TRANSLATION.json"));\n')
-        with self.assertRaises(SystemExit):
-            subject.link_manifest_includes(selector, work)
-
-    def test_complete_matching_profile_is_readable(self):
-        self.assertEqual(len(self.validate()['units']), 28)
-
-    def test_missing_original_unit_is_rejected(self):
-        self.record['units'].pop()
-        with self.assertRaises(SystemExit):
-            self.validate()
-
-    def test_duplicate_source_cannot_replace_an_original_unit(self):
-        self.record['units'][-1] = copy.deepcopy(self.record['units'][0])
-        with self.assertRaises(SystemExit):
-            self.validate()
-
-    def test_other_native_target_is_rejected(self):
-        self.record['generation_target'] = 'aarch64-apple-darwin'
-        with self.assertRaises(SystemExit):
-            self.validate()
-
-    def test_unknown_preprocessing_profile_is_rejected(self):
-        self.record['preprocessing_profile'] = 'checked'
-        with self.assertRaises(SystemExit):
-            self.validate()
-
-    def test_changed_original_source_is_rejected(self):
-        (self.root / self.record['units'][0]['source']).write_text('changed original source')
-        with self.assertRaises(SystemExit):
-            self.validate()
-
-    def test_changed_translation_is_rejected(self):
-        (self.root / self.record['units'][0]['rust']).write_text('changed translation')
-        with self.assertRaises(SystemExit):
-            self.validate()
-
-    def test_output_outside_the_declared_profile_is_rejected(self):
-        self.record['units'][0]['rust'] = 'src/alpha.rs'
-        with self.assertRaises(SystemExit):
-            self.validate()
-
-    def test_changed_selector_is_rejected(self):
-        (self.root / self.record['selector']).write_text('different module selection')
-        with self.assertRaises(SystemExit):
-            self.validate()
 
     def test_original_c_profile_mismatch_is_rejected_by_build_cli(self):
         target = 'aarch64-apple-darwin' if platform.system() == 'Darwin' else 'x86_64-unknown-linux-gnu'
@@ -205,7 +110,6 @@ class RootProfileGuards(unittest.TestCase):
                                 cwd=REPOSITORY, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('different target, C profile, or source closure', result.stdout + result.stderr)
-
 
 
 class RootConfigurationGuards(unittest.TestCase):
@@ -251,8 +155,7 @@ class RootConfigurationGuards(unittest.TestCase):
                 with self.subTest(variant=variant, native=native):
                     args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
                         ['--phase', 'all', '--profile', 'release', '--tier', 'full',
-                         '--sanitizer', 'address', '--package', 'profile', '--variant', variant,
-                         '--clang-include', '/clang/include', '--jobs', '2'],
+                         '--sanitizer', 'address', '--variant', variant, '--jobs', '2'],
                         system=system, machine=machine,
                     )
                     self.assertEqual(resolved_native, native)
@@ -261,26 +164,25 @@ class RootConfigurationGuards(unittest.TestCase):
                     self.assertEqual(engines, root_variants.engines(variant))
                     plan = dict((phase, commands) for phase, _, commands in pipeline.plan_commands(
                         args, selected, engines, resolved_native, resolved_triple))
-                    self.assertEqual(list(plan), ['references', 'generate', 'consumers', 'validate'])
+                    self.assertEqual(list(plan), ['references', 'consumers', 'validate'])
                     self.assertIn(['python3', 'tools/prepare_optional_deps.py', '--jobs', 2, *expected_engines],
                                   plan['references'])
                     self.assertIn(['python3', 'tools/aom_sanitizer.py', '--root-reference'], plan['references'])
                     baseline = f'build/root-c-{native}-release-{variant}'
-                    candidate = f'build/root-rust-{native}-release-{variant}'
-                    manifest = f'translations/root-{native}-release-{variant}.json'
+                    candidate = f'build/root-rust-production-{native}-release-{variant}'
                     refs = f'build/root-references-{triple}-release'
                     self.assertIn(['python3', 'tools/build.py', 'baseline', '--asan', '--instrumented-aom-reference',
                                    '--jobs', 2, *expected_features, '--root-references', refs,
                                    '--build-dir', baseline + '-asan'], plan['references'])
                     self.assertEqual(plan['consumers'], [[
                         'python3', 'tools/build.py', 'port', '--jobs', 2, *expected_features, '--asan',
-                        '--root-references', refs, '--root-profile', manifest,
+                        '--root-references', refs, '--owned-production',
                         '--build-dir', candidate + '-asan',
                     ]])
                     self.assertEqual(plan['validate'], [[
                         'python3', 'tools/validate_root_profile.py', '--baseline', baseline + '-asan',
                         '--port', candidate + '-asan', '--reference-baseline', baseline, '--sanitizer', 'address',
-                        '--root-profile', manifest, '--tier', 'full', '--jobs', 2,
+                        '--profile', 'release', '--variant', variant, '--tier', 'full', '--jobs', 2,
                     ]])
 
     def test_pipeline_rejects_sanitized_avm_and_production_optional_engines(self):
@@ -293,7 +195,7 @@ class RootConfigurationGuards(unittest.TestCase):
             with self.subTest(variant=variant, extra=extra):
                 result = subprocess.run([sys.executable, str(REPOSITORY / 'tools/root_pipeline.py'), '--phase', 'validate',
                                          '--sanitizer', 'address', '--profile', 'release', '--tier', 'full',
-                                         '--variant', variant, '--clang-include', '/nonexistent', *extra],
+                                         '--variant', variant, *extra],
                                         cwd=REPOSITORY, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(fragment, result.stderr)
@@ -344,14 +246,6 @@ class SanitizerReferenceGuards(unittest.TestCase):
                               ['-fsanitize=address', '-fno-omit-frame-pointer'], units=27)
         with self.assertRaises(SystemExit):
             validator.library_commands(build, 'address')
-
-    def test_sanitized_profile_never_shares_ordinary_outputs(self):
-        for variant in ['default', 'libgav1-rav1e-svt-libyuv', 'mini-extended-pixi-libgav1-rav1e-svt-libyuv']:
-            with self.subTest(variant=variant):
-                record = dict(generation_target='x86_64-unknown-linux-gnu', preprocessing_profile='release', variant=variant)
-                self.assertNotEqual(subject.profile_work(record, 'address'), subject.profile_work(record))
-                ordinary, sanitized = subject.profile_target(record), subject.profile_target(record, 'address')
-                self.assertFalse(ordinary.is_relative_to(sanitized) or sanitized.is_relative_to(ordinary))
 
     def test_optional_engine_26_unit_closure_matches_sanitized_preprocessing(self):
         units = len(root_variants.sources('libgav1-rav1e-svt-libyuv'))
@@ -652,7 +546,7 @@ class SanitizerReferenceGuards(unittest.TestCase):
     def test_pipeline_rejects_sanitized_debug_or_bounded_tiers(self):
         for arguments in [['--profile', 'debug', '--tier', 'full'], ['--profile', 'release', '--tier', 'smoke']]:
             result = subprocess.run([sys.executable, str(REPOSITORY / 'tools/root_pipeline.py'), '--phase', 'validate',
-                                     '--sanitizer', 'address', '--clang-include', '/nonexistent', *arguments],
+                                     '--sanitizer', 'address', *arguments],
                                     cwd=REPOSITORY, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('complete original suite', result.stderr)
@@ -735,8 +629,6 @@ class DebugReferenceGuards(unittest.TestCase):
             with self.subTest(implementation=implementation):
                 cmd = [sys.executable, str(REPOSITORY / 'tools/build.py'), implementation,
                        '--debug', '--root-references', str(self.root)]
-                if implementation == 'port':
-                    cmd += ['--root-profile', str(self.root / 'manifest.json')]
                 result = subprocess.run(cmd, cwd=REPOSITORY, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('different target, C profile, or source closure', result.stdout + result.stderr)
@@ -756,9 +648,9 @@ class DebugReferenceGuards(unittest.TestCase):
                 self.assertEqual(provenance['assertions_enabled'], not expected_ndebug)
                 self.assertEqual(provenance['debug_symbols'], profile == 'debug')
                 self.assertEqual(provenance['original_translation_units'], 28)
-                self.assertEqual(provenance['compile_commands_sha256'], subject.digest(baseline / 'compile_commands.json'))
-                self.assertEqual(provenance['cmake_cache_sha256'], subject.digest(baseline / 'CMakeCache.txt'))
-                self.assertEqual(provenance['port_cmake_cache_sha256'], subject.digest(port / 'CMakeCache.txt'))
+                self.assertEqual(provenance['compile_commands_sha256'], root_production.digest(baseline / 'compile_commands.json'))
+                self.assertEqual(provenance['cmake_cache_sha256'], root_production.digest(baseline / 'CMakeCache.txt'))
+                self.assertEqual(provenance['port_cmake_cache_sha256'], root_production.digest(port / 'CMakeCache.txt'))
 
     def test_validate_c_reference_rejects_release_vs_debug_mismatches(self):
         debug_baseline = self.make_build('c-debug-ok', profile='debug', include_ref_profile=True)
@@ -797,29 +689,6 @@ class DebugReferenceGuards(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'reference-profile.json'):
             validator.verify_c_reference(bad_ref, debug_port, debug_record)
 
-    def test_isolated_proof_rejects_release_vs_debug_mismatch(self):
-        manifest = self.root / 'manifest.json'
-        manifest.write_text('{"preprocessing_profile": "debug"}')
-        artifact = self.root / 'libavif.a'
-        artifact.write_bytes(b'archive')
-        record = dict(generation_target='aarch64-apple-darwin', preprocessing_profile='debug', variant='default')
-        valid_proof = dict(
-            target='aarch64-apple-darwin',
-            profile='debug',
-            rust_profile='debug',
-            debug_assertions=True,
-            variant='default',
-            sanitizer=None,
-            translation_manifest_sha256=subject.digest(manifest),
-            artifacts={'libavif.a': dict(path=str(artifact), sha256=subject.digest(artifact))},
-        )
-        validator.verify_isolated_proof(valid_proof, manifest, record)
-        for field, bad_value in [('profile', 'release'), ('rust_profile', 'release'), ('debug_assertions', False)]:
-            with self.subTest(field=field):
-                bad = dict(valid_proof, **{field: bad_value})
-                with self.assertRaisesRegex(SystemExit, 'isolated native root build proof'):
-                    validator.verify_isolated_proof(bad, manifest, record)
-
     def test_production_proof_rejects_debug_vs_release_mismatch(self):
         proof = dict(
             package='ferrisma-libavif',
@@ -840,8 +709,8 @@ class DebugReferenceGuards(unittest.TestCase):
         ]:
             with self.subTest(native=native):
                 args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
-                    ['--phase', 'all', '--profile', 'debug', '--tier', 'smoke', '--package', 'production',
-                     '--variant', 'default', '--clang-include', '/clang/include', '--jobs', '2'],
+                    ['--phase', 'all', '--profile', 'debug', '--tier', 'smoke',
+                     '--variant', 'default', '--jobs', '2'],
                     system=system, machine=machine,
                 )
                 self.assertEqual((resolved_native, resolved_triple), (native, triple))
@@ -862,7 +731,7 @@ class DebugReferenceGuards(unittest.TestCase):
                 ]])
                 self.assertEqual(plan['validate'], [[
                     'python3', 'tools/validate_root_profile.py', '--baseline', baseline, '--port', candidate,
-                    '--production', '--profile', 'debug', '--variant', 'default', '--tier', 'smoke', '--jobs', 2,
+                    '--profile', 'debug', '--variant', 'default', '--tier', 'smoke', '--jobs', 2,
                 ]])
 
     def test_check_abi_rejects_release_c_build_paired_with_debug_profile(self):

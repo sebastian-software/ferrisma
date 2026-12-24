@@ -12,7 +12,7 @@ identity runs against `main`.
 
 - **Before build:** `main` at `7358f4c2`.
 - **After build:** `perf/issue-121-aom-translation-overheads`, which applies:
-  1. [`codecs/libavif-rs/tools/optimize_aom_overheads.py`](../../codecs/libavif-rs/tools/optimize_aom_overheads.py)
+  1. `codecs/libavif-rs/tools/optimize_aom_overheads.py` (removed 2026-12-24)
      (deterministic, idempotent, checked in CI and `cargo xtask codecs`):
      - Replaces all 125 `#[derive(BitfieldStruct)]` definitions across 76
        translated libaom units (`MB_MODE_INFO` and `TokenExtra`, the only two

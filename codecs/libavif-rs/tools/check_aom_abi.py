@@ -19,7 +19,7 @@ from abi_probe import (
     resolve_records,
 )
 import aom_manifest
-from merge_aom_platforms import ARCHES, project
+from aom_platform_projection import ARCHES, project
 
 ROOT = Path(__file__).resolve().parents[1]
 

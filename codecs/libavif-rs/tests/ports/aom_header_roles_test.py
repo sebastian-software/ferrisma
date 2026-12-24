@@ -1,7 +1,6 @@
 """Unit tests for the complete AOM header-role, macro, indirect-call, and scalar audit."""
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -15,7 +14,6 @@ if str(TOOLS_DIR) not in sys.path:
 
 import audit_aom_header_roles  # noqa: E402
 import check_aom_oracles  # noqa: E402
-from dav1d_storage import tokens  # noqa: E402
 
 
 class AomHeaderRoleHelpersTest(unittest.TestCase):
@@ -107,7 +105,6 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
         macros = self.report['macro_subjects']
         self.assertEqual(macros['invoked_production_macros'], 23)
         self.assertEqual(macros['unclassified_production_macros'], 0)
-        self.assertEqual(macros['generated_rust_macro_manifests_verified'], 4)
         self.assertEqual(macros['category_counts']['rust_macro_subject'], 1)
         self.assertEqual(macros['category_counts']['forwarding_to_rust_inline_bridge'], 1)
         self.assertEqual(macros['category_counts']['forwarding_to_rust_codec_global'], 4)
@@ -153,7 +150,7 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
         for suite_name in new_suites:
             suite = check_aom_oracles.SUITES[suite_name]
             original = (aom_root / suite['source']).read_text()
-            lexemes = tokens(original)
+            lexemes = check_aom_oracles.tokens(original)
             oracle_sites = suite['sites']
             matched = {name: [] for name in oracle_sites}
             for idx, token in enumerate(lexemes[:-1]):

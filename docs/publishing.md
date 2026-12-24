@@ -348,12 +348,9 @@ Options and their cost:
   translations), about 97,000 in `libavif-dav1d` and about 20,000 in
   `libavif-rs` (upper bounds from a token count, including floating
   point). Signed overflow is undefined in C, so a conforming original never
-  relies on it. The translation tooling (C2Rust 0.21.0, called without
-  options in `tools/transpile_aom.py`) has no switch for this that the
-  repository uses, and port ADR 0059 froze the libaom translation: the
-  committed Rust is now the source, so a rewrite would be an owned-code
-  change of some 230,000 sites gated on the golden outputs, not a
-  regeneration.
+  relies on it. The committed Rust is the source (port ADR 0059) and the
+  translator is gone, so a rewrite would be an owned-code change of some
+  230,000 sites gated on the golden outputs, not a regeneration.
 - **(c) What Cargo offers a library.** Nothing that forces a profile:
   `[profile]` in a dependency is ignored, `panic` cannot be set per package,
   and a build script cannot pass `-C overflow-checks`. On the pinned

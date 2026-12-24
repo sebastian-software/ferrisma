@@ -6,7 +6,7 @@ Closes the open correspondence-review items tracked under GitHub issue #147:
    target-guarded host harness helpers across all 149 C++ test inputs and 20
    included test headers.
 2. Production-header function-like macros invoked by the selected tests,
-   including the generated Rust OD_DIVU_SMALL macro subject and thin forwarding
+   including the Rust OD_DIVU_SMALL macro subject and thin forwarding
    wrappers to Rust inline bridges or external Rust codec globals.
 3. Indirect helper calls across both the 149 original C++ test inputs (zero
    indirect references to production-header inlines) and all 166 translated
@@ -72,7 +72,7 @@ MACRO_ROLES = {
         'category': 'rust_macro_subject',
         'header': 'aom_dsp/odintrin.h',
         'rust_target': 'port_aom_macro_OD_DIVU_SMALL',
-        'rationale': 'Translated from upstream header via transpile_aom_macros.py behind port-macro-tests and verified against C in check_aom_macros.py.',
+        'rationale': 'Rust form in crates/aom/src/test_macros.rs behind port-macro-tests, verified against the original test in check_aom_macros.py.',
     },
     'aom_read': {
         'category': 'forwarding_to_rust_inline_bridge',
@@ -529,41 +529,22 @@ def audit_macro_subjects(root: Path, defined_rust_fns: set) -> dict:
             'rationale': meta['rationale'],
         }
 
-    # Verify all 4 generated Rust macro manifests and generated source hashes.
-    wrapper_path = root / 'tests/ports/aom_macro_subjects.c'
-    wrapper_sha = sha256_file(wrapper_path)
-    source_manifest_sha = sha256_file(root / 'provenance/aom-source.json')
-    macro_manifests = []
-    for platform in ('macos', 'linux'):
-        for profile in ('debug', 'release'):
-            manifest_path = root / f'translations/aom-macros-{platform}-{profile}.json'
-            manifest = json.loads(manifest_path.read_text())
-            if manifest['source_wrapper_sha256'] != wrapper_sha:
-                raise SystemExit(f'Macro wrapper digest mismatch in {manifest_path.name}')
-            if manifest['source_manifest_sha256'] != source_manifest_sha:
-                raise SystemExit(f'Source provenance digest mismatch in {manifest_path.name}')
-            for header, expected in manifest['original_headers'].items():
-                if originals[header] != expected or sha256_file(aom_root / header) != expected:
-                    raise SystemExit(f'Original macro header digest mismatch: {header}')
-            for unit in manifest['units']:
-                rs_path = root / unit['rust']
-                if sha256_file(rs_path) != unit['rust_sha256']:
-                    raise SystemExit(f'Generated Rust macro file differs from manifest: {unit["rust"]}')
-            macro_manifests.append({
-                'manifest': manifest_path.relative_to(root).as_posix(),
-                'manifest_sha256': sha256_file(manifest_path),
-                'target': manifest['generation_target'],
-                'profile': manifest['preprocessing_profile'],
-                'subjects': [s['macro'] for s in manifest['subjects']],
-            })
+    # The Rust form of each macro subject is defined, and its original header
+    # is the pinned one.
+    subject_source = (root / 'crates/aom/src/test_macros.rs').read_text()
+    for name, meta in classified.items():
+        if meta['category'] != 'rust_macro_subject':
+            continue
+        if not re.search(rf'\bfn {meta["rust_target"]}\b', subject_source):
+            raise SystemExit(f'Macro subject missing in Rust: {name} -> {meta["rust_target"]}')
+        if sha256_file(aom_root / meta['header']) != originals[meta['header']]:
+            raise SystemExit(f'Original macro header digest mismatch: {meta["header"]}')
 
     return {
         'production_function_like_macros_scanned': len(prod_macros),
         'invoked_production_macros': len(invoked),
         'unclassified_production_macros': 0,
         'category_counts': dict(sorted(category_counts.items())),
-        'generated_rust_macro_manifests_verified': len(macro_manifests),
-        'generated_rust_macro_manifests': macro_manifests,
         'macros': classified,
     }
 
@@ -921,7 +902,7 @@ def verify_live_summaries(root: Path) -> dict:
             raise SystemExit('Unexpected live macro summary')
         verified['macros'] = {
             'executed_original_cases': data['executed_original_cases'],
-            'generated_rust_macro_subject': data['generated_rust_macro_subject'],
+            'rust_macro_subject': data['rust_macro_subject'],
         }
     oracles = {}
     for suite_name, suite in sorted(check_aom_oracles.SUITES.items()):

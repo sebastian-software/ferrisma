@@ -33,15 +33,13 @@ cargo test -p ferrisma-libaom --test feature_configs
 
 ## One source
 
-`src/libaom` is the one owned translation for every build profile on both
-targets ([ADR 0063](../../docs/adr/0063-translate-libaom-once-into-one-owned-source.md)).
-`tools/aom_one_source.py` produced it once from the unchanged C, presented
-through `tools/aom_one_source/` (forced-include prelude, neutral system
-headers, the Debug-only blocks of `debug_blocks.json`), and
-`tools/merge_aom_platforms.py` merged the two targets. Target differences are
+`src/libaom` is the one owned source for every build profile and target
+([ADR 0063](../../docs/adr/0063-translate-libaom-once-into-one-owned-source.md)).
+It was translated once from the unchanged C and is maintained by hand since;
+the tools that made it are no longer in the repository. Target differences are
 `#[cfg(target_arch)]` items, Debug-only C code is `#[cfg(debug_assertions)]`.
-`TRANSLATION.json` records the presentation, both targets' dispatch and every
-unit; `tools/aom_manifest.py` reads it.
+`TRANSLATION.json` records the origin of every unit and both targets'
+dispatch; `tools/aom_manifest.py` reads it.
 
 ## `unsafe`
 
@@ -58,21 +56,15 @@ cargo xtask aom-unsafe --write  # record progress; refuses a regression
 ## SIMD dispatch
 
 Hand-translated kernels live in `src/simd` at their original paths and are
-reached through the translated RTCD tables
+reached through the RTCD tables
 ([ADR 0056](../../docs/adr/0056-dispatch-hand-translated-aom-simd-through-translated-rtcd.md),
 [ADR 0058](../../docs/adr/0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md)).
-`tools/aom_one_source.py` generates the dispatch headers (through
-`dispatch_headers` of the frozen `tools/transpile_aom.py`) with the original
-`cmake/rtcd.pl` and one overlay per target: `rtcd/arm64.pl` for macOS ARM64 and
-`rtcd/x86_64.pl` for GNU Linux x86-64 (run with `--arch=x86_64 --require-c` and
-every family other than SSE2, SSSE3, SSE4.1, and AVX2 disabled). The overlay withdraws
-every specialization the port does not implement, so the headers name only
-existing functions. `TRANSLATION.json` records each overlay's hash. Since
-the freeze (ADR 0059), `tools/enable_aom_dispatch.py` changes the arm64 overlay
-together with the dispatch headers, the owned RTCD and caller units, and their
-recorded hashes (ADR 0056, amendment of 2026-11-13); `--linux` does the same
-for the x86 overlay and the x86-64 side of the units (ADR 0058, amendment of
-2026-11-14; since ADR 0063 both work on their target's projection of the one tree).
+Each target has a list of the functions the port implements: `rtcd/arm64.pl`
+for AArch64 and `rtcd/x86_64.pl` for x86-64. They were written as overlays for
+the original `cmake/rtcd.pl`, which withdraw every specialization that has no
+kernel here. `tools/audit_aom_header_roles.py` checks that the RTCD units
+dispatch exactly these functions, so a new kernel needs its entry in the list
+and its assignment in the RTCD unit (ADR 0056, ADR 0058).
 
 - Arm: 631 RTCD functions dispatch to Neon kernels: the high-bitdepth set (190
   intra predictors, transforms, CDEF, quantization) and, since 2026-11-13, the
@@ -131,11 +123,9 @@ for the x86 overlay and the x86-64 side of the units (ADR 0058, amendment of
   switches behind the generator's `--disable-*` options, or run with
   `AOM_SIMD_CAPS_MASK=0x1ff` (x86-64) or `0x3` (arm64).
 - `x86_simd_caps()` is translated with the RTCD units. Only its CPUID lowering is
-  replaced by `core::arch::x86_64::__cpuid_count` (correction
-  `cpuid-register-mapping`, three sites, `map_cpuid` in
-  `tools/transpile_aom.py`). XGETBV runs through `core::arch::x86_64::_xgetbv(0)`
-  since 2026-11-16 (`rewrite_xgetbv` in `tools/stable_rust.py`; engine
-  ADR-0044, port ADR 0023).
+  replaced by `core::arch::x86_64::__cpuid_count` (three sites). XGETBV runs
+  through `core::arch::x86_64::_xgetbv(0)` since 2026-11-16 (engine ADR-0044,
+  port ADR 0023).
 
 Every dispatched `<name>_<extension>` must be bit-exact with `<name>_c` for the
 same arguments. `cargo test --release -p ferrisma-libaom --test simd` runs

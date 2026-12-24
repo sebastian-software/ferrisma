@@ -9,18 +9,16 @@ An additional generated x86 CPU-query variant preserves the original detector
 that remains present on Linux even with SIMD disabled; see ADR 0023.
 
 The production conversion uses the shared safe numeric core through this
-crate's C ABI adapter. The generated `src/sharpyuv.rs` is retained unchanged as
-the mechanical reference, selected out of production by `src/lib.rs`; its
-translation hashes remain immutable. See Ferrisma [ADR-0033](../../../../docs/adr/0033-shared-sharpyuv-conversion-core.md).
+crate's C ABI adapter. The translated `src/sharpyuv.rs` is retained unchanged as
+the mechanical reference, selected out of production by `src/lib.rs`. See Ferrisma [ADR-0033](../../../../docs/adr/0033-shared-sharpyuv-conversion-core.md).
 
 The Rust API keeps the original unsafe pointer, stride, ownership, callback,
 and initialization contracts. It exports the original structures and functions,
 including the inline options initializer as a Rust function. Read the preserved
 headers under `upstream/libwebp/sharpyuv/` for caller preconditions.
 
-`TRANSLATION.json` records each source, translation hash, and correction rule.
-`tools/transpile_sharpyuv.py --check` reproduces the translation with C2Rust
-0.21.0 and LLVM 16 using the recorded macOS preprocessing configuration.
+`TRANSLATION.json` records each source, translation hash, and correction rule
+of the original translation; the translator is no longer in the repository.
 Platform mutexes and assertions use the target libc; algorithms and numeric
 expressions retain their source forms. See ADRs 0020 and 0023 for the mappings
 and ADR 0024 for the noncontracting C reference and normal Rust arithmetic.

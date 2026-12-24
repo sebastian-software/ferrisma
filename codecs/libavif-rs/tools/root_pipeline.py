@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Run observable native root build and validation phases with shared commands.
 
-An isolated profile is preparation for admission, not a fallback
-implementation and not a supported production target. For AddressSanitizer
+The original consumers link the real package archives. For AddressSanitizer
 parity run `--phase all --profile release --tier full --sanitizer address`.
 For an optional engine configuration pass its name, such as
 `--variant libgav1-rav1e-svt-libyuv`; the references phase first builds the
 pinned engines with `tools/prepare_optional_deps.py` and shares those
 uninstrumented engine binaries across ordinary and `--sanitizer address`
-consumers (ADRs 0052 and 0053). `--package production` runs the same checks
-against the real package archives instead of the isolated profile; the
-decisions are in ADRs 0050 to 0054. Native Linux and macOS runs never share
-headers or CMake caches.
+consumers (ADRs 0052 and 0053). The decisions are in ADRs 0050 to 0054. Native
+Linux and macOS runs never share headers or CMake caches.
 """
 import argparse
 from pathlib import Path
@@ -32,17 +29,14 @@ def run(command):
 
 def parse_args(argv=None, system=None, machine=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--phase', choices=['all', 'references', 'generate', 'consumers', 'validate'], default='all')
+    parser.add_argument('--phase', choices=['all', 'references', 'consumers', 'validate'], default='all')
     parser.add_argument('--profile', choices=['both', 'release', 'debug'], default='release')
     parser.add_argument('--variant', default='default',
                         help='Container features and optional external engines, for example libgav1-rav1e-svt-libyuv')
     parser.add_argument('--tier', choices=['prepare', 'smoke', 'regression', 'full'], default='smoke')
-    parser.add_argument('--clang-include', type=Path, required=True)
     parser.add_argument('--jobs', type=int, default=2)
     parser.add_argument('--sanitizer', choices=['none', 'address'], default='none',
                         help='Also build and compare separately instrumented original C and Rust consumers')
-    parser.add_argument('--package', choices=['profile', 'production'], default='production',
-                        help='Link consumers to the owned production package (default) or an isolated profile')
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error('--jobs must be positive')
@@ -53,7 +47,6 @@ def parse_args(argv=None, system=None, machine=None):
     except ValueError as error:
         parser.error(str(error))
     engines = root_variants.engines(args.variant)
-    production = args.package == 'production'
     host_system = platform.system() if system is None else system
     host_machine = platform.machine() if machine is None else machine
     if (host_system, host_machine) == ('Linux', 'x86_64'):
@@ -66,8 +59,7 @@ def parse_args(argv=None, system=None, machine=None):
 
 
 def plan_commands(args, selected, engines, native, triple):
-    production = args.package == 'production'
-    phases = ['references', 'generate', 'consumers', 'validate'] if args.phase == 'all' else [args.phase]
+    phases = ['references', 'consumers', 'validate'] if args.phase == 'all' else [args.phase]
     plan = []
     for phase in phases:
         if args.tier == 'prepare' and phase in ['consumers', 'validate']:
@@ -77,11 +69,9 @@ def plan_commands(args, selected, engines, native, triple):
             original_debug = ['--upstream-debug'] if profile == 'debug' else []
             features = ['--' + name for name in selected]
             baseline = f'build/root-c-{native}-{profile}-{args.variant}'
-            candidate = f'build/root-rust-{"production-" if production else ""}{native}-{profile}-{args.variant}'
-            # The sanitized consumers are separate builds. Source generation
-            # always uses the ordinary original preprocessing reference.
+            candidate = f'build/root-rust-production-{native}-{profile}-{args.variant}'
+            # The sanitized consumers are separate builds.
             asan = args.sanitizer == 'address'
-            manifest = f'translations/root-{native}-{profile}-{args.variant}.json'
             references = f'build/root-references-{triple}-{profile}'
             commands = []
             if phase == 'references':
@@ -99,28 +89,19 @@ def plan_commands(args, selected, engines, native, triple):
                     commands.append(['python3', 'tools/build.py', 'baseline', '--asan', '--instrumented-aom-reference',
                                      '--jobs', args.jobs, *features, '--root-references', references,
                                      '--build-dir', baseline + '-asan'])
-            elif phase == 'generate':
-                if production:
-                    # Single portable owned Rust tree (issue #627); no C2Rust profile generation needed.
-                    continue
-                commands.append(['python3', 'tools/transpile_root.py', '--build', baseline, '--profile', profile,
-                                 '--variant', args.variant, '--clang-include', args.clang_include])
-                commands.append(['python3', 'tools/check_root_profile.py', manifest])
             elif phase == 'consumers':
                 commands.append(['python3', 'tools/build.py', 'port', '--jobs', args.jobs, *debug, *original_debug, *features,
                                  *(['--asan'] if asan else []), '--root-references', references,
-                                 *(['--owned-production'] if production else ['--root-profile', manifest]),
+                                 '--owned-production',
                                  '--build-dir', candidate + ('-asan' if asan else '')])
             elif asan:
                 commands.append(['python3', 'tools/validate_root_profile.py', '--baseline', baseline + '-asan',
                                  '--port', candidate + '-asan', '--reference-baseline', baseline, '--sanitizer', 'address',
-                                 *(['--production', '--profile', profile, '--variant', args.variant] if production
-                                   else ['--root-profile', manifest]),
+                                 '--profile', profile, '--variant', args.variant,
                                  '--tier', args.tier, '--jobs', args.jobs])
             else:
                 commands.append(['python3', 'tools/validate_root_profile.py', '--baseline', baseline, '--port', candidate,
-                                 *(['--production', '--profile', profile, '--variant', args.variant] if production
-                                   else ['--root-profile', manifest]),
+                                 '--profile', profile, '--variant', args.variant,
                                  '--tier', args.tier, '--jobs', args.jobs])
             plan.append((phase, profile, commands))
     return plan
