@@ -340,39 +340,77 @@ pub fn compute_block_l2_distance(
     by: usize,
     bx: usize,
 ) -> f32 {
-    let rect = Rect::new_clamped(
-        bx * BLOCK_DIM,
-        by * BLOCK_DIM,
-        BLOCK_DIM,
-        BLOCK_DIM,
-        a.xsize(),
-        a.ysize(),
-    );
-    let mut err2 = [0.0f32; 3];
-    // Each row is sliced to the rect's width once, so the pixel loop needs
-    // no per-sample bounds checks; same samples in the same order.
-    let xs = rect.xsize();
-    for y in 0..rect.ysize() {
-        let row_a: [&[f32]; 3] =
-            std::array::from_fn(|c| &a.plane(c).row(rect.y0() + y)[rect.x0()..][..xs]);
-        let row_b: [&[f32]; 3] =
-            std::array::from_fn(|c| &b.plane(c).row(rect.y0() + y)[rect.x0()..][..xs]);
-        let row_mask = &mask1x1.row(rect.y0() + y)[rect.x0()..][..xs];
-        for x in 0..xs {
-            let mask = row_mask[x];
-            let mask2 = mask * mask;
-            for i in 0..3 {
-                let diff = row_a[i][x] - row_b[i][x];
-                // err2[i] += mask2 * diff * diff (contracted).
-                err2[i] = mul_add_f32(mask2 * diff, diff, err2[i]);
+    let mut distance = [0.0f32];
+    compute_block_l2_distances(a, b, mask1x1, by, bx, &mut distance);
+    distance[0]
+}
+
+/// ComputeBlockL2Distance of the blocks from (`bx0`, `by`) on, one per
+/// element of `distances`.
+///
+/// The samples of a block are summed one after the other, so each addition
+/// waits for the one before. Going through a row of samples across several
+/// blocks keeps the order within every block and leaves the processor other
+/// sums to work on meanwhile.
+fn compute_block_l2_distances(
+    a: &Image3F,
+    b: &Image3F,
+    mask1x1: &ImageF,
+    by: usize,
+    bx0: usize,
+    distances: &mut [f32],
+) {
+    const BLOCKS: usize = 16;
+    for (i, distances) in distances.chunks_mut(BLOCKS).enumerate() {
+        let rect = Rect::new_clamped(
+            (bx0 + i * BLOCKS) * BLOCK_DIM,
+            by * BLOCK_DIM,
+            distances.len() * BLOCK_DIM,
+            BLOCK_DIM,
+            a.xsize(),
+            a.ysize(),
+        );
+        let mut err2 = [[0.0f32; 3]; BLOCKS];
+        // Each row is sliced to the rect's width once, so the pixel loop needs
+        // no per-sample bounds checks; same samples in the same order.
+        let xs = rect.xsize();
+        for y in 0..rect.ysize() {
+            let row_a: [&[f32]; 3] =
+                std::array::from_fn(|c| &a.plane(c).row(rect.y0() + y)[rect.x0()..][..xs]);
+            let row_b: [&[f32]; 3] =
+                std::array::from_fn(|c| &b.plane(c).row(rect.y0() + y)[rect.x0()..][..xs]);
+            let row_mask = &mask1x1.row(rect.y0() + y)[rect.x0()..][..xs];
+            for (block, err2) in err2[..xs.div_ceil(BLOCK_DIM)].iter_mut().enumerate() {
+                let samples = |row: &[f32]| -> [f32; BLOCK_DIM] {
+                    let row = &row[block * BLOCK_DIM..];
+                    match row.first_chunk() {
+                        Some(samples) => *samples,
+                        // Zeros behind the image's edge add nothing.
+                        None => std::array::from_fn(|x| row.get(x).copied().unwrap_or(0.0)),
+                    }
+                };
+                let mask2 = samples(row_mask).map(|mask| mask * mask);
+                for c in 0..3 {
+                    let (a, b) = (samples(row_a[c]), samples(row_b[c]));
+                    let diff: [f32; BLOCK_DIM] = std::array::from_fn(|x| a[x] - b[x]);
+                    let weighted: [f32; BLOCK_DIM] = std::array::from_fn(|x| mask2[x] * diff[x]);
+                    let mut sum = err2[c];
+                    for x in 0..BLOCK_DIM {
+                        // err2[c] += mask2 * diff * diff (contracted).
+                        sum = mul_add_f32(weighted[x], diff[x], sum);
+                    }
+                    err2[c] = sum;
+                }
             }
         }
+        const W: [f64; 3] = [12.339445295782363, 1.0, 0.2];
+        for (distance, err2) in distances.iter_mut().zip(&err2) {
+            // kW[0] * err2[0] + kW[1] * err2[1] + kW[2] * err2[2] in double,
+            // both additions contracted with their left product, then narrowed.
+            let sum01 = mul_add_f64(W[0], f64::from(err2[0]), W[1] * f64::from(err2[1]));
+            *distance = mul_add_f64(W[2], f64::from(err2[2]), sum01) as f32;
+        }
     }
-    const W: [f64; 3] = [12.339445295782363, 1.0, 0.2];
-    // kW[0] * err2[0] + kW[1] * err2[1] + kW[2] * err2[2] in double, both
-    // additions contracted with their left product, then narrowed.
-    let sum01 = mul_add_f64(W[0], f64::from(err2[0]), W[1] * f64::from(err2[1]));
-    mul_add_f64(W[2], f64::from(err2[2]), sum01) as f32
 }
 
 /// ComputeARHeuristics: choose the per-block EPF sharpness (the adaptive
@@ -445,9 +483,8 @@ pub fn compute_ar_heuristics(
         // its own samples, so the block rows run through the pool.
         let mask1x1 = &enc_state.initial_quant_masking1x1;
         let error_row = |row: &mut [f32], by: u32, _thread: usize| -> Status {
-            for (bx, error) in row[..frame_dim.xsize_blocks].iter_mut().enumerate() {
-                *error = compute_block_l2_distance(orig_opsin, &decoded, mask1x1, by as usize, bx);
-            }
+            let errors = &mut row[..frame_dim.xsize_blocks];
+            compute_block_l2_distances(orig_opsin, &decoded, mask1x1, by as usize, 0, errors);
             Ok(())
         };
         let rows = image.split_rows_mut(0, frame_dim.ysize_blocks);
@@ -550,4 +587,53 @@ pub fn compute_ar_heuristics(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_distances_equal_the_source_loop() {
+        // More blocks than one step takes, and a partial one at both edges.
+        let (xsize, ysize) = (8 * 21 + 3, 8 * 2 + 5);
+        let mut seed = 7u32;
+        let mut unit = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let mut a = Image3F::create(xsize, ysize).unwrap();
+        let mut b = Image3F::create(xsize, ysize).unwrap();
+        let mut mask = ImageF::create(xsize, ysize).unwrap();
+        for y in 0..ysize {
+            for x in 0..xsize {
+                for c in 0..3 {
+                    a.plane_row_mut(c, y)[x] = unit();
+                    b.plane_row_mut(c, y)[x] = unit();
+                }
+                mask.row_mut(y)[x] = unit();
+            }
+        }
+        for by in 0..ysize.div_ceil(BLOCK_DIM) {
+            let mut distances = vec![0.0f32; xsize.div_ceil(BLOCK_DIM)];
+            compute_block_l2_distances(&a, &b, &mask, by, 0, &mut distances);
+            for (bx, distance) in distances.into_iter().enumerate() {
+                let mut err2 = [0.0f32; 3];
+                for y in by * 8..(by * 8 + 8).min(ysize) {
+                    for x in bx * 8..(bx * 8 + 8).min(xsize) {
+                        let mask2 = mask.row(y)[x] * mask.row(y)[x];
+                        for (c, err2) in err2.iter_mut().enumerate() {
+                            let diff = a.plane(c).row(y)[x] - b.plane(c).row(y)[x];
+                            *err2 = mul_add_f32(mask2 * diff, diff, *err2);
+                        }
+                    }
+                }
+                let sum = mul_add_f64(12.339445295782363, f64::from(err2[0]), f64::from(err2[1]));
+                let expected = mul_add_f64(0.2, f64::from(err2[2]), sum) as f32;
+                assert_eq!(distance.to_bits(), expected.to_bits(), "block {bx}, {by}");
+                let single = compute_block_l2_distance(&a, &b, &mask, by, bx);
+                assert_eq!(single.to_bits(), expected.to_bits(), "block {bx}, {by}");
+            }
+        }
+    }
 }
