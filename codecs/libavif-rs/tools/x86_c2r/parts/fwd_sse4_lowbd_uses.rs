@@ -1,5 +1,5 @@
-use crate::av1__common__idct::TxfmParam;
-use crate::av1__encoder__av1_fwd_txfm2d::{av1_fwd_cos_bit_col, av1_fwd_cos_bit_row, av1_fwd_txfm_shift_ls};
+use crate::types::TxfmParam;
+use crate::av1::encoder::av1_fwd_txfm2d::{av1_fwd_cos_bit_col, av1_fwd_cos_bit_row, av1_fwd_txfm_shift_ls};
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
     get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, tx_size_high, AOMMIN, DCT_DCT, NewSqrt2,

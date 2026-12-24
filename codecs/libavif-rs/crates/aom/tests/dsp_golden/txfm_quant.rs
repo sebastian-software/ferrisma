@@ -1,9 +1,10 @@
 //! Per-function golden cases for forward transforms, inverse transforms,
 //! FWHT4x4, and quantization DSP roles (scalar `_c` and active SIMD variants).
 
-use aom::av1__common__idct::TxfmParam;
-use aom::av1__common__scan::av1_scan_orders;
-use aom::av1__encoder__av1_quantize::{aom_bit_depth_t, Dequants, QUANTS};
+use aom::types::TxfmParam;
+use aom::av1::common::scan::av1_scan_orders;
+use aom::av1::encoder::types::{Dequants, QUANTS};
+use aom::types::aom_bit_depth_t;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::{
     aom_dsp__arm__highbd_quantize_neon::{

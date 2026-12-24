@@ -36,7 +36,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::aom_dsp__sum_squares::{
+use crate::aom_dsp::sum_squares::{
     aom_sum_squares_2d_i16_c, aom_sum_squares_i16_c, aom_sum_sse_2d_i16_c,
 };
 use crate::simd::aom_dsp__x86__sum_squares_sse2::*;

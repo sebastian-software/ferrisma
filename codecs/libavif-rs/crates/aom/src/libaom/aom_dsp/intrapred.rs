@@ -9,173 +9,53 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/intrapred.c.
+// Ported from upstream/aom/aom_dsp/intrapred.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type ptrdiff_t = isize;
-pub type size_t = usize;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
+
+use crate::types::*;
+use libc::{memcpy, memset};
+
 #[inline]
 unsafe extern "C-unwind" fn aom_memset16(
-    mut dest: *mut core::ffi::c_void,
-    mut val: core::ffi::c_int,
-    mut length: size_t,
+    dest: *mut core::ffi::c_void,
+    val: i32,
+    length: usize,
 ) -> *mut core::ffi::c_void {
-    let mut i: size_t = 0;
-    let mut dest16: *mut uint16_t = dest as *mut uint16_t;
-    i = 0 as size_t;
+    let mut i: usize = 0;
+    let mut dest16: *mut u16 = dest as *mut u16;
+    i = 0 as usize;
     while i < length {
         let fresh0 = dest16;
         dest16 = dest16.offset(1);
-        *fresh0 = val as uint16_t;
+        *fresh0 = val as u16;
         i = i.wrapping_add(1);
     }
     return dest;
 }
-pub const SMOOTH_WEIGHT_LOG2_SCALE: core::ffi::c_int = 8 as core::ffi::c_int;
-static mut smooth_weights: crate::platform::Aligned8<[uint8_t; 124]> = crate::platform::Aligned8([
-    255 as core::ffi::c_int as uint8_t,
-    149 as core::ffi::c_int as uint8_t,
-    85 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    255 as core::ffi::c_int as uint8_t,
-    197 as core::ffi::c_int as uint8_t,
-    146 as core::ffi::c_int as uint8_t,
-    105 as core::ffi::c_int as uint8_t,
-    73 as core::ffi::c_int as uint8_t,
-    50 as core::ffi::c_int as uint8_t,
-    37 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    255 as core::ffi::c_int as uint8_t,
-    225 as core::ffi::c_int as uint8_t,
-    196 as core::ffi::c_int as uint8_t,
-    170 as core::ffi::c_int as uint8_t,
-    145 as core::ffi::c_int as uint8_t,
-    123 as core::ffi::c_int as uint8_t,
-    102 as core::ffi::c_int as uint8_t,
-    84 as core::ffi::c_int as uint8_t,
-    68 as core::ffi::c_int as uint8_t,
-    54 as core::ffi::c_int as uint8_t,
-    43 as core::ffi::c_int as uint8_t,
-    33 as core::ffi::c_int as uint8_t,
-    26 as core::ffi::c_int as uint8_t,
-    20 as core::ffi::c_int as uint8_t,
-    17 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    255 as core::ffi::c_int as uint8_t,
-    240 as core::ffi::c_int as uint8_t,
-    225 as core::ffi::c_int as uint8_t,
-    210 as core::ffi::c_int as uint8_t,
-    196 as core::ffi::c_int as uint8_t,
-    182 as core::ffi::c_int as uint8_t,
-    169 as core::ffi::c_int as uint8_t,
-    157 as core::ffi::c_int as uint8_t,
-    145 as core::ffi::c_int as uint8_t,
-    133 as core::ffi::c_int as uint8_t,
-    122 as core::ffi::c_int as uint8_t,
-    111 as core::ffi::c_int as uint8_t,
-    101 as core::ffi::c_int as uint8_t,
-    92 as core::ffi::c_int as uint8_t,
-    83 as core::ffi::c_int as uint8_t,
-    74 as core::ffi::c_int as uint8_t,
-    66 as core::ffi::c_int as uint8_t,
-    59 as core::ffi::c_int as uint8_t,
-    52 as core::ffi::c_int as uint8_t,
-    45 as core::ffi::c_int as uint8_t,
-    39 as core::ffi::c_int as uint8_t,
-    34 as core::ffi::c_int as uint8_t,
-    29 as core::ffi::c_int as uint8_t,
-    25 as core::ffi::c_int as uint8_t,
-    21 as core::ffi::c_int as uint8_t,
-    17 as core::ffi::c_int as uint8_t,
-    14 as core::ffi::c_int as uint8_t,
-    12 as core::ffi::c_int as uint8_t,
-    10 as core::ffi::c_int as uint8_t,
-    9 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    255 as core::ffi::c_int as uint8_t,
-    248 as core::ffi::c_int as uint8_t,
-    240 as core::ffi::c_int as uint8_t,
-    233 as core::ffi::c_int as uint8_t,
-    225 as core::ffi::c_int as uint8_t,
-    218 as core::ffi::c_int as uint8_t,
-    210 as core::ffi::c_int as uint8_t,
-    203 as core::ffi::c_int as uint8_t,
-    196 as core::ffi::c_int as uint8_t,
-    189 as core::ffi::c_int as uint8_t,
-    182 as core::ffi::c_int as uint8_t,
-    176 as core::ffi::c_int as uint8_t,
-    169 as core::ffi::c_int as uint8_t,
-    163 as core::ffi::c_int as uint8_t,
-    156 as core::ffi::c_int as uint8_t,
-    150 as core::ffi::c_int as uint8_t,
-    144 as core::ffi::c_int as uint8_t,
-    138 as core::ffi::c_int as uint8_t,
-    133 as core::ffi::c_int as uint8_t,
-    127 as core::ffi::c_int as uint8_t,
-    121 as core::ffi::c_int as uint8_t,
-    116 as core::ffi::c_int as uint8_t,
-    111 as core::ffi::c_int as uint8_t,
-    106 as core::ffi::c_int as uint8_t,
-    101 as core::ffi::c_int as uint8_t,
-    96 as core::ffi::c_int as uint8_t,
-    91 as core::ffi::c_int as uint8_t,
-    86 as core::ffi::c_int as uint8_t,
-    82 as core::ffi::c_int as uint8_t,
-    77 as core::ffi::c_int as uint8_t,
-    73 as core::ffi::c_int as uint8_t,
-    69 as core::ffi::c_int as uint8_t,
-    65 as core::ffi::c_int as uint8_t,
-    61 as core::ffi::c_int as uint8_t,
-    57 as core::ffi::c_int as uint8_t,
-    54 as core::ffi::c_int as uint8_t,
-    50 as core::ffi::c_int as uint8_t,
-    47 as core::ffi::c_int as uint8_t,
-    44 as core::ffi::c_int as uint8_t,
-    41 as core::ffi::c_int as uint8_t,
-    38 as core::ffi::c_int as uint8_t,
-    35 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    29 as core::ffi::c_int as uint8_t,
-    27 as core::ffi::c_int as uint8_t,
-    25 as core::ffi::c_int as uint8_t,
-    22 as core::ffi::c_int as uint8_t,
-    20 as core::ffi::c_int as uint8_t,
-    18 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    15 as core::ffi::c_int as uint8_t,
-    13 as core::ffi::c_int as uint8_t,
-    12 as core::ffi::c_int as uint8_t,
-    10 as core::ffi::c_int as uint8_t,
-    9 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    7 as core::ffi::c_int as uint8_t,
-    6 as core::ffi::c_int as uint8_t,
-    6 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
+static smooth_weights: crate::platform::Aligned8<[u8; 124]> = crate::platform::Aligned8([
+    255, 149, 85, 64, 255, 197, 146, 105, 73, 50, 37, 32, 255, 225, 196, 170, 145, 123, 102, 84,
+    68, 54, 43, 33, 26, 20, 17, 16, 255, 240, 225, 210, 196, 182, 169, 157, 145, 133, 122, 111,
+    101, 92, 83, 74, 66, 59, 52, 45, 39, 34, 29, 25, 21, 17, 14, 12, 10, 9, 8, 8, 255, 248, 240,
+    233, 225, 218, 210, 203, 196, 189, 182, 176, 169, 163, 156, 150, 144, 138, 133, 127, 121, 116,
+    111, 106, 101, 96, 91, 86, 82, 77, 73, 69, 65, 61, 57, 54, 50, 47, 44, 41, 38, 35, 32, 29, 27,
+    25, 22, 20, 18, 16, 15, 13, 12, 10, 9, 8, 7, 6, 6, 5, 5, 4, 4, 4,
 ]);
 #[inline]
 unsafe extern "C-unwind" fn v_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
         memcpy(
             dst as *mut core::ffi::c_void,
             above as *const core::ffi::c_void,
-            bw as size_t,
+            bw as usize,
         );
         dst = dst.offset(stride as isize);
         r += 1;
@@ -183,75 +63,64 @@ unsafe extern "C-unwind" fn v_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn h_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
         memset(
             dst as *mut core::ffi::c_void,
-            *left.offset(r as isize) as core::ffi::c_int,
-            bw as size_t,
+            *left.offset(r as isize) as i32,
+            bw as usize,
         );
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn abs_diff(
-    mut a: core::ffi::c_int,
-    mut b: core::ffi::c_int,
-) -> core::ffi::c_int {
+extern "C-unwind" fn abs_diff(a: i32, b: i32) -> i32 {
     return if a > b { a - b } else { b - a };
 }
 #[inline]
-unsafe extern "C-unwind" fn paeth_predictor_single(
-    mut left: uint16_t,
-    mut top: uint16_t,
-    mut top_left: uint16_t,
-) -> uint16_t {
-    let base: core::ffi::c_int = top as core::ffi::c_int + left as core::ffi::c_int
-        - top_left as core::ffi::c_int;
-    let p_left: core::ffi::c_int = abs_diff(base, left as core::ffi::c_int)
-        as core::ffi::c_int;
-    let p_top: core::ffi::c_int = abs_diff(base, top as core::ffi::c_int)
-        as core::ffi::c_int;
-    let p_top_left: core::ffi::c_int = abs_diff(base, top_left as core::ffi::c_int)
-        as core::ffi::c_int;
+extern "C-unwind" fn paeth_predictor_single(left: u16, top: u16, top_left: u16) -> u16 {
+    let base: i32 = top as i32 + left as i32 - top_left as i32;
+    let p_left: i32 = abs_diff(base, left as i32) as i32;
+    let p_top: i32 = abs_diff(base, top as i32) as i32;
+    let p_top_left: i32 = abs_diff(base, top_left as i32) as i32;
     return (if p_left <= p_top && p_left <= p_top_left {
-        left as core::ffi::c_int
+        left as i32
     } else if p_top <= p_top_left {
-        top as core::ffi::c_int
+        top as i32
     } else {
-        top_left as core::ffi::c_int
-    }) as uint16_t;
+        top_left as i32
+    }) as u16;
 }
 #[inline]
 unsafe extern "C-unwind" fn paeth_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    let mut c: core::ffi::c_int = 0;
-    let ytop_left: uint8_t = *above.offset(-(1 as core::ffi::c_int) as isize);
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    let mut c: i32 = 0;
+    let ytop_left: u8 = *above.offset(-1 as isize);
+    r = 0;
     while r < bh {
-        c = 0 as core::ffi::c_int;
+        c = 0;
         while c < bw {
             *dst.offset(c as isize) = paeth_predictor_single(
-                *left.offset(r as isize) as uint16_t,
-                *above.offset(c as isize) as uint16_t,
-                ytop_left as uint16_t,
-            ) as uint8_t;
+                *left.offset(r as isize) as u16,
+                *above.offset(c as isize) as u16,
+                ytop_left as u16,
+            ) as u8;
             c += 1;
         }
         dst = dst.offset(stride as isize);
@@ -260,163 +129,126 @@ unsafe extern "C-unwind" fn paeth_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn smooth_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let below_pred: uint8_t = *left.offset((bh - 1 as core::ffi::c_int) as isize);
-    let right_pred: uint8_t = *above.offset((bw - 1 as core::ffi::c_int) as isize);
-    let sm_weights_w: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+    let below_pred: u8 = *left.offset((bh - 1) as isize);
+    let right_pred: u8 = *above.offset((bw - 1) as isize);
+    let sm_weights_w: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bw as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let sm_weights_h: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+        .offset(-(4 as isize));
+    let sm_weights_h: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bh as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let log2_scale: core::ffi::c_int = 1 as core::ffi::c_int + SMOOTH_WEIGHT_LOG2_SCALE;
-    let scale: uint16_t = ((1 as core::ffi::c_int) << SMOOTH_WEIGHT_LOG2_SCALE)
-        as uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights_w.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+        .offset(-(4 as isize));
+    let log2_scale: i32 = 1 + SMOOTH_WEIGHT_LOG2_SCALE;
+    let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_w.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights_w[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            95 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"smooth_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            95 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights_h.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_h.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights_h[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            95 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"smooth_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            95 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights_w.offset((bw - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights_w.offset((bw - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_w[bw - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            95 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"smooth_predictor\0"))
+            b"scale - sm_weights_w[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            95 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights_h.offset((bh - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights_h.offset((bh - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_h[bh - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            95 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"smooth_predictor\0"))
+            b"scale - sm_weights_h[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            95 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((log2_scale as usize)
-            .wrapping_add(::core::mem::size_of::<uint8_t>() as usize) < 31 as usize)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize)
+            < 31 as usize)
     {
         crate::platform::ferrisma_assert_fail(
             b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            95 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"smooth_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            95 as u32,
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        let mut c: core::ffi::c_int = 0;
-        c = 0 as core::ffi::c_int;
+        let mut c: i32 = 0;
+        c = 0;
         while c < bw {
-            let pixels: [uint8_t; 4] = [
+            let pixels: [u8; 4] = [
                 *above.offset(c as isize),
                 below_pred,
                 *left.offset(r as isize),
                 right_pred,
             ];
-            let weights: [uint8_t; 4] = [
+            let weights: [u8; 4] = [
                 *sm_weights_h.offset(r as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights_h.offset(r as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights_h.offset(r as isize) as i32) as u8,
                 *sm_weights_w.offset(c as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights_w.offset(c as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights_w.offset(c as isize) as i32) as u8,
             ];
-            let mut this_pred: uint32_t = 0 as uint32_t;
-            let mut i: core::ffi::c_int = 0;
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(scale as core::ffi::c_int
-                    >= *sm_weights_h.offset(r as isize) as core::ffi::c_int
-                    && scale as core::ffi::c_int
-                        >= *sm_weights_w.offset(c as isize) as core::ffi::c_int)
+            let mut this_pred: u32 = 0 as u32;
+            let mut i: i32 = 0;
+            if cfg!(debug_assertions) as i32 != 0
+                && !(scale as i32 >= *sm_weights_h.offset(r as isize) as i32
+                    && scale as i32 >= *sm_weights_w.offset(c as isize) as i32)
             {
                 crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
+                    b"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]\0" as *const u8
                         as *const core::ffi::c_char,
-                    105 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 17],
-                        [core::ffi::c_char; 17],
-                    >(*b"smooth_predictor\0"))
-                        .as_ptr(),
+                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+                    105 as u32,
+                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
+                        *b"smooth_predictor\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            i = 0 as core::ffi::c_int;
-            while i < 4 as core::ffi::c_int {
+            } else {
+            };
+            i = 0;
+            while i < 4 {
                 this_pred = this_pred
-                    .wrapping_add(
-                        (weights[i as usize] as core::ffi::c_int
-                            * pixels[i as usize] as core::ffi::c_int) as uint32_t,
-                    );
+                    .wrapping_add((weights[i as usize] as i32 * pixels[i as usize] as i32) as u32);
                 i += 1;
             }
-            *dst.offset(c as isize) = (this_pred
-                .wrapping_add(
-                    ((1 as core::ffi::c_int) << log2_scale - 1 as core::ffi::c_int)
-                        as uint32_t,
-                ) >> log2_scale) as uint8_t;
+            *dst.offset(c as isize) =
+                (this_pred.wrapping_add((1 << log2_scale - 1) as u32) >> log2_scale) as u8;
             c += 1;
         }
         dst = dst.offset(stride as isize);
@@ -425,148 +257,112 @@ unsafe extern "C-unwind" fn smooth_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn smooth_v_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let below_pred: uint8_t = *left.offset((bh - 1 as core::ffi::c_int) as isize);
-    let sm_weights: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+    let below_pred: u8 = *left.offset((bh - 1) as isize);
+    let sm_weights: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bh as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let log2_scale: core::ffi::c_int = SMOOTH_WEIGHT_LOG2_SCALE;
-    let scale: uint16_t = ((1 as core::ffi::c_int) << SMOOTH_WEIGHT_LOG2_SCALE)
-        as uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+        .offset(-(4 as isize));
+    let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
+    let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            124 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_v_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            124 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            124 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_v_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            124 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bw - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            124 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_v_predictor\0"))
+            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            124 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bh - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            124 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_v_predictor\0"))
+            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            124 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((log2_scale as usize)
-            .wrapping_add(::core::mem::size_of::<uint8_t>() as usize) < 31 as usize)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize)
+            < 31 as usize)
     {
         crate::platform::ferrisma_assert_fail(
             b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            124 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_v_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            124 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        let mut c: core::ffi::c_int = 0;
-        c = 0 as core::ffi::c_int;
+        let mut c: i32 = 0;
+        c = 0;
         while c < bw {
-            let pixels: [uint8_t; 2] = [*above.offset(c as isize), below_pred];
-            let weights: [uint8_t; 2] = [
+            let pixels: [u8; 2] = [*above.offset(c as isize), below_pred];
+            let weights: [u8; 2] = [
                 *sm_weights.offset(r as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights.offset(r as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights.offset(r as isize) as i32) as u8,
             ];
-            let mut this_pred: uint32_t = 0 as uint32_t;
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(scale as core::ffi::c_int
-                    >= *sm_weights.offset(r as isize) as core::ffi::c_int)
+            let mut this_pred: u32 = 0 as u32;
+            if cfg!(debug_assertions) as i32 != 0
+                && !(scale as i32 >= *sm_weights.offset(r as isize) as i32)
             {
                 crate::platform::ferrisma_assert_fail(
                     b"scale >= sm_weights[r]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    133 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 19],
-                        [core::ffi::c_char; 19],
-                    >(*b"smooth_v_predictor\0"))
-                        .as_ptr(),
+                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+                    133 as u32,
+                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
+                        *b"smooth_v_predictor\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            let mut i: core::ffi::c_int = 0;
-            i = 0 as core::ffi::c_int;
-            while i < 2 as core::ffi::c_int {
+            } else {
+            };
+            let mut i: i32 = 0;
+            i = 0;
+            while i < 2 {
                 this_pred = this_pred
-                    .wrapping_add(
-                        (weights[i as usize] as core::ffi::c_int
-                            * pixels[i as usize] as core::ffi::c_int) as uint32_t,
-                    );
+                    .wrapping_add((weights[i as usize] as i32 * pixels[i as usize] as i32) as u32);
                 i += 1;
             }
-            *dst.offset(c as isize) = (this_pred
-                .wrapping_add(
-                    ((1 as core::ffi::c_int) << log2_scale - 1 as core::ffi::c_int)
-                        as uint32_t,
-                ) >> log2_scale) as uint8_t;
+            *dst.offset(c as isize) =
+                (this_pred.wrapping_add((1 << log2_scale - 1) as u32) >> log2_scale) as u8;
             c += 1;
         }
         dst = dst.offset(stride as isize);
@@ -575,148 +371,112 @@ unsafe extern "C-unwind" fn smooth_v_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn smooth_h_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let right_pred: uint8_t = *above.offset((bw - 1 as core::ffi::c_int) as isize);
-    let sm_weights: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+    let right_pred: u8 = *above.offset((bw - 1) as isize);
+    let sm_weights: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bw as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let log2_scale: core::ffi::c_int = SMOOTH_WEIGHT_LOG2_SCALE;
-    let scale: uint16_t = ((1 as core::ffi::c_int) << SMOOTH_WEIGHT_LOG2_SCALE)
-        as uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+        .offset(-(4 as isize));
+    let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
+    let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            153 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_h_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            153 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            153 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_h_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            153 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bw - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            153 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_h_predictor\0"))
+            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            153 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bh - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            153 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_h_predictor\0"))
+            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            153 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((log2_scale as usize)
-            .wrapping_add(::core::mem::size_of::<uint8_t>() as usize) < 31 as usize)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize)
+            < 31 as usize)
     {
         crate::platform::ferrisma_assert_fail(
             b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            153 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"smooth_h_predictor\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            153 as u32,
+            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
                 .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        let mut c: core::ffi::c_int = 0;
-        c = 0 as core::ffi::c_int;
+        let mut c: i32 = 0;
+        c = 0;
         while c < bw {
-            let pixels: [uint8_t; 2] = [*left.offset(r as isize), right_pred];
-            let weights: [uint8_t; 2] = [
+            let pixels: [u8; 2] = [*left.offset(r as isize), right_pred];
+            let weights: [u8; 2] = [
                 *sm_weights.offset(c as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights.offset(c as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights.offset(c as isize) as i32) as u8,
             ];
-            let mut this_pred: uint32_t = 0 as uint32_t;
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(scale as core::ffi::c_int
-                    >= *sm_weights.offset(c as isize) as core::ffi::c_int)
+            let mut this_pred: u32 = 0 as u32;
+            if cfg!(debug_assertions) as i32 != 0
+                && !(scale as i32 >= *sm_weights.offset(c as isize) as i32)
             {
                 crate::platform::ferrisma_assert_fail(
                     b"scale >= sm_weights[c]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    162 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 19],
-                        [core::ffi::c_char; 19],
-                    >(*b"smooth_h_predictor\0"))
-                        .as_ptr(),
+                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+                    162 as u32,
+                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
+                        *b"smooth_h_predictor\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            let mut i: core::ffi::c_int = 0;
-            i = 0 as core::ffi::c_int;
-            while i < 2 as core::ffi::c_int {
+            } else {
+            };
+            let mut i: i32 = 0;
+            i = 0;
+            while i < 2 {
                 this_pred = this_pred
-                    .wrapping_add(
-                        (weights[i as usize] as core::ffi::c_int
-                            * pixels[i as usize] as core::ffi::c_int) as uint32_t,
-                    );
+                    .wrapping_add((weights[i as usize] as i32 * pixels[i as usize] as i32) as u32);
                 i += 1;
             }
-            *dst.offset(c as isize) = (this_pred
-                .wrapping_add(
-                    ((1 as core::ffi::c_int) << log2_scale - 1 as core::ffi::c_int)
-                        as uint32_t,
-                ) >> log2_scale) as uint8_t;
+            *dst.offset(c as isize) =
+                (this_pred.wrapping_add((1 << log2_scale - 1) as u32) >> log2_scale) as u8;
             c += 1;
         }
         dst = dst.offset(stride as isize);
@@ -725,451 +485,358 @@ unsafe extern "C-unwind" fn smooth_h_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn dc_128_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        memset(dst as *mut core::ffi::c_void, 128 as core::ffi::c_int, bw as size_t);
+        memset(dst as *mut core::ffi::c_void, 128, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn dc_left_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut r: core::ffi::c_int = 0;
-    let mut expected_dc: core::ffi::c_int = 0;
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    i = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
+    let mut r: i32 = 0;
+    let mut expected_dc: i32 = 0;
+    let mut sum: i32 = 0;
+    i = 0;
     while i < bh {
-        sum += *left.offset(i as isize) as core::ffi::c_int;
+        sum += *left.offset(i as isize) as i32;
         i += 1;
     }
-    expected_dc = (sum + (bh >> 1 as core::ffi::c_int)) / bh;
-    r = 0 as core::ffi::c_int;
+    expected_dc = (sum + (bh >> 1)) / bh;
+    r = 0;
     while r < bh {
-        memset(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        memset(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn dc_top_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut r: core::ffi::c_int = 0;
-    let mut expected_dc: core::ffi::c_int = 0;
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    i = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
+    let mut r: i32 = 0;
+    let mut expected_dc: i32 = 0;
+    let mut sum: i32 = 0;
+    i = 0;
     while i < bw {
-        sum += *above.offset(i as isize) as core::ffi::c_int;
+        sum += *above.offset(i as isize) as i32;
         i += 1;
     }
-    expected_dc = (sum + (bw >> 1 as core::ffi::c_int)) / bw;
-    r = 0 as core::ffi::c_int;
+    expected_dc = (sum + (bw >> 1)) / bw;
+    r = 0;
     while r < bh {
-        memset(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        memset(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn dc_predictor(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut r: core::ffi::c_int = 0;
-    let mut expected_dc: core::ffi::c_int = 0;
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    let count: core::ffi::c_int = bw + bh;
-    i = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
+    let mut r: i32 = 0;
+    let mut expected_dc: i32 = 0;
+    let mut sum: i32 = 0;
+    let count: i32 = bw + bh;
+    i = 0;
     while i < bw {
-        sum += *above.offset(i as isize) as core::ffi::c_int;
+        sum += *above.offset(i as isize) as i32;
         i += 1;
     }
-    i = 0 as core::ffi::c_int;
+    i = 0;
     while i < bh {
-        sum += *left.offset(i as isize) as core::ffi::c_int;
+        sum += *left.offset(i as isize) as i32;
         i += 1;
     }
-    expected_dc = (sum + (count >> 1 as core::ffi::c_int)) / count;
-    r = 0 as core::ffi::c_int;
+    expected_dc = (sum + (count >> 1)) / count;
+    r = 0;
     while r < bh {
-        memset(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        memset(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn divide_using_multiply_shift(
-    mut num: core::ffi::c_int,
-    mut shift1: core::ffi::c_int,
-    mut multiplier: core::ffi::c_int,
-    mut shift2: core::ffi::c_int,
-) -> core::ffi::c_int {
-    let interm: core::ffi::c_int = num >> shift1;
+extern "C-unwind" fn divide_using_multiply_shift(
+    num: i32,
+    shift1: i32,
+    multiplier: i32,
+    shift2: i32,
+) -> i32 {
+    let interm: i32 = num >> shift1;
     return interm * multiplier >> shift2;
 }
-pub const DC_MULTIPLIER_1X2: core::ffi::c_int = 0x5556 as core::ffi::c_int;
-pub const DC_MULTIPLIER_1X4: core::ffi::c_int = 0x3334 as core::ffi::c_int;
-pub const DC_SHIFT2: core::ffi::c_int = 16 as core::ffi::c_int;
+pub const DC_MULTIPLIER_1X2: i32 = 0x5556;
+pub const DC_MULTIPLIER_1X4: i32 = 0x3334;
+pub const DC_SHIFT2: i32 = 16;
 #[inline]
 unsafe extern "C-unwind" fn dc_predictor_rect(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
-    mut shift1: core::ffi::c_int,
-    mut multiplier: core::ffi::c_int,
+    mut dst: *mut u8,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u8,
+    left: *const u8,
+    shift1: i32,
+    multiplier: i32,
 ) {
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut sum: i32 = 0;
+    let mut i: i32 = 0;
     while i < bw {
-        sum += *above.offset(i as isize) as core::ffi::c_int;
+        sum += *above.offset(i as isize) as i32;
         i += 1;
     }
-    let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_0: i32 = 0;
     while i_0 < bh {
-        sum += *left.offset(i_0 as isize) as core::ffi::c_int;
+        sum += *left.offset(i_0 as isize) as i32;
         i_0 += 1;
     }
-    let expected_dc: core::ffi::c_int = divide_using_multiply_shift(
-        sum + (bw + bh >> 1 as core::ffi::c_int),
-        shift1,
-        multiplier,
-        DC_SHIFT2,
-    ) as core::ffi::c_int;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(expected_dc < (1 as core::ffi::c_int) << 8 as core::ffi::c_int)
-    {
+    let expected_dc: i32 =
+        divide_using_multiply_shift(sum + (bw + bh >> 1), shift1, multiplier, DC_SHIFT2) as i32;
+    if cfg!(debug_assertions) as i32 != 0 && !(expected_dc < 1 << 8) {
         crate::platform::ferrisma_assert_fail(
             b"expected_dc < (1 << 8)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            280 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"dc_predictor_rect\0"))
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            280 as u32,
+            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dc_predictor_rect\0"))
                 .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
     while r < bh {
-        memset(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        memset(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        2 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 4, 8, above, left, 2, DC_MULTIPLIER_1X2);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        2 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 8, 4, above, left, 2, DC_MULTIPLIER_1X2);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        2 as core::ffi::c_int,
-        DC_MULTIPLIER_1X4,
-    );
+    dc_predictor_rect(dst, stride, 4, 16, above, left, 2, DC_MULTIPLIER_1X4);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        2 as core::ffi::c_int,
-        DC_MULTIPLIER_1X4,
-    );
+    dc_predictor_rect(dst, stride, 16, 4, above, left, 2, DC_MULTIPLIER_1X4);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        3 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 8, 16, above, left, 3, DC_MULTIPLIER_1X2);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        3 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 16, 8, above, left, 3, DC_MULTIPLIER_1X2);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        3 as core::ffi::c_int,
-        DC_MULTIPLIER_1X4,
-    );
+    dc_predictor_rect(dst, stride, 8, 32, above, left, 3, DC_MULTIPLIER_1X4);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        3 as core::ffi::c_int,
-        DC_MULTIPLIER_1X4,
-    );
+    dc_predictor_rect(dst, stride, 32, 8, above, left, 3, DC_MULTIPLIER_1X4);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        4 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 16, 32, above, left, 4, DC_MULTIPLIER_1X2);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        4 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 32, 16, above, left, 4, DC_MULTIPLIER_1X2);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        4 as core::ffi::c_int,
-        DC_MULTIPLIER_1X4,
-    );
+    dc_predictor_rect(dst, stride, 16, 64, above, left, 4, DC_MULTIPLIER_1X4);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        4 as core::ffi::c_int,
-        DC_MULTIPLIER_1X4,
-    );
+    dc_predictor_rect(dst, stride, 64, 16, above, left, 4, DC_MULTIPLIER_1X4);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        5 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 32, 64, above, left, 5, DC_MULTIPLIER_1X2);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor_rect(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        5 as core::ffi::c_int,
-        DC_MULTIPLIER_1X2,
-    );
+    dc_predictor_rect(dst, stride, 64, 32, above, left, 5, DC_MULTIPLIER_1X2);
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_v_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
         memcpy(
             dst as *mut core::ffi::c_void,
             above as *const core::ffi::c_void,
-            (bw as size_t).wrapping_mul(::core::mem::size_of::<uint16_t>() as size_t),
+            (bw as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
         );
         dst = dst.offset(stride as isize);
         r += 1;
@@ -1177,21 +844,21 @@ unsafe extern "C-unwind" fn highbd_v_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_h_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
         aom_memset16(
             dst as *mut core::ffi::c_void,
-            *left.offset(r as isize) as core::ffi::c_int,
-            bw as size_t,
+            *left.offset(r as isize) as i32,
+            bw as usize,
         );
         dst = dst.offset(stride as isize);
         r += 1;
@@ -1199,20 +866,20 @@ unsafe extern "C-unwind" fn highbd_h_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_paeth_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    let mut c: core::ffi::c_int = 0;
-    let ytop_left: uint16_t = *above.offset(-(1 as core::ffi::c_int) as isize);
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    let mut c: i32 = 0;
+    let ytop_left: u16 = *above.offset(-1 as isize);
+    r = 0;
     while r < bh {
-        c = 0 as core::ffi::c_int;
+        c = 0;
         while c < bw {
             *dst.offset(c as isize) = paeth_predictor_single(
                 *left.offset(r as isize),
@@ -1227,164 +894,137 @@ unsafe extern "C-unwind" fn highbd_paeth_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_smooth_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let below_pred: uint16_t = *left.offset((bh - 1 as core::ffi::c_int) as isize);
-    let right_pred: uint16_t = *above.offset((bw - 1 as core::ffi::c_int) as isize);
-    let sm_weights_w: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+    let below_pred: u16 = *left.offset((bh - 1) as isize);
+    let right_pred: u16 = *above.offset((bw - 1) as isize);
+    let sm_weights_w: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bw as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let sm_weights_h: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+        .offset(-(4 as isize));
+    let sm_weights_h: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bh as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let log2_scale: core::ffi::c_int = 1 as core::ffi::c_int + SMOOTH_WEIGHT_LOG2_SCALE;
-    let scale: uint16_t = ((1 as core::ffi::c_int) << SMOOTH_WEIGHT_LOG2_SCALE)
-        as uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights_w.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+        .offset(-(4 as isize));
+    let log2_scale: i32 = 1 + SMOOTH_WEIGHT_LOG2_SCALE;
+    let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_w.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights_w[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            422 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 24],
-                [core::ffi::c_char; 24],
-            >(*b"highbd_smooth_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            422 as u32,
+            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                *b"highbd_smooth_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights_h.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_h.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights_h[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            422 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 24],
-                [core::ffi::c_char; 24],
-            >(*b"highbd_smooth_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            422 as u32,
+            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                *b"highbd_smooth_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights_w.offset((bw - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights_w.offset((bw - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_w[bw - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            422 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 24],
-                [core::ffi::c_char; 24],
-            >(*b"highbd_smooth_predictor\0"))
-                .as_ptr(),
+            b"scale - sm_weights_w[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            422 as u32,
+            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                *b"highbd_smooth_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights_h.offset((bh - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights_h.offset((bh - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_h[bh - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            422 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 24],
-                [core::ffi::c_char; 24],
-            >(*b"highbd_smooth_predictor\0"))
-                .as_ptr(),
+            b"scale - sm_weights_h[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            422 as u32,
+            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                *b"highbd_smooth_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((log2_scale as usize)
-            .wrapping_add(::core::mem::size_of::<uint16_t>() as usize) < 31 as usize)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize)
+            < 31 as usize)
     {
         crate::platform::ferrisma_assert_fail(
             b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            422 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 24],
-                [core::ffi::c_char; 24],
-            >(*b"highbd_smooth_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            422 as u32,
+            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                *b"highbd_smooth_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        let mut c: core::ffi::c_int = 0;
-        c = 0 as core::ffi::c_int;
+        let mut c: i32 = 0;
+        c = 0;
         while c < bw {
-            let pixels: [uint16_t; 4] = [
+            let pixels: [u16; 4] = [
                 *above.offset(c as isize),
                 below_pred,
                 *left.offset(r as isize),
                 right_pred,
             ];
-            let weights: [uint8_t; 4] = [
+            let weights: [u8; 4] = [
                 *sm_weights_h.offset(r as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights_h.offset(r as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights_h.offset(r as isize) as i32) as u8,
                 *sm_weights_w.offset(c as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights_w.offset(c as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights_w.offset(c as isize) as i32) as u8,
             ];
-            let mut this_pred: uint32_t = 0 as uint32_t;
-            let mut i: core::ffi::c_int = 0;
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(scale as core::ffi::c_int
-                    >= *sm_weights_h.offset(r as isize) as core::ffi::c_int
-                    && scale as core::ffi::c_int
-                        >= *sm_weights_w.offset(c as isize) as core::ffi::c_int)
+            let mut this_pred: u32 = 0 as u32;
+            let mut i: i32 = 0;
+            if cfg!(debug_assertions) as i32 != 0
+                && !(scale as i32 >= *sm_weights_h.offset(r as isize) as i32
+                    && scale as i32 >= *sm_weights_w.offset(c as isize) as i32)
             {
                 crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
+                    b"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]\0" as *const u8
                         as *const core::ffi::c_char,
-                    432 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 24],
-                        [core::ffi::c_char; 24],
-                    >(*b"highbd_smooth_predictor\0"))
-                        .as_ptr(),
+                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+                    432 as u32,
+                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                        *b"highbd_smooth_predictor\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            i = 0 as core::ffi::c_int;
-            while i < 4 as core::ffi::c_int {
+            } else {
+            };
+            i = 0;
+            while i < 4 {
                 this_pred = this_pred
-                    .wrapping_add(
-                        (weights[i as usize] as core::ffi::c_int
-                            * pixels[i as usize] as core::ffi::c_int) as uint32_t,
-                    );
+                    .wrapping_add((weights[i as usize] as i32 * pixels[i as usize] as i32) as u32);
                 i += 1;
             }
-            *dst.offset(c as isize) = (this_pred
-                .wrapping_add(
-                    ((1 as core::ffi::c_int) << log2_scale - 1 as core::ffi::c_int)
-                        as uint32_t,
-                ) >> log2_scale) as uint16_t;
+            *dst.offset(c as isize) =
+                (this_pred.wrapping_add((1 << log2_scale - 1) as u32) >> log2_scale) as u16;
             c += 1;
         }
         dst = dst.offset(stride as isize);
@@ -1393,149 +1033,123 @@ unsafe extern "C-unwind" fn highbd_smooth_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_smooth_v_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let below_pred: uint16_t = *left.offset((bh - 1 as core::ffi::c_int) as isize);
-    let sm_weights: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+    let below_pred: u16 = *left.offset((bh - 1) as isize);
+    let sm_weights: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bh as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let log2_scale: core::ffi::c_int = SMOOTH_WEIGHT_LOG2_SCALE;
-    let scale: uint16_t = ((1 as core::ffi::c_int) << SMOOTH_WEIGHT_LOG2_SCALE)
-        as uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+        .offset(-(4 as isize));
+    let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
+    let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            453 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_v_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            453 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_v_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            453 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_v_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            453 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_v_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bw - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            453 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_v_predictor\0"))
-                .as_ptr(),
+            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            453 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_v_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bh - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            453 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_v_predictor\0"))
-                .as_ptr(),
+            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            453 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_v_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((log2_scale as usize)
-            .wrapping_add(::core::mem::size_of::<uint16_t>() as usize) < 31 as usize)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize)
+            < 31 as usize)
     {
         crate::platform::ferrisma_assert_fail(
             b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            453 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_v_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            453 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_v_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        let mut c: core::ffi::c_int = 0;
-        c = 0 as core::ffi::c_int;
+        let mut c: i32 = 0;
+        c = 0;
         while c < bw {
-            let pixels: [uint16_t; 2] = [*above.offset(c as isize), below_pred];
-            let weights: [uint8_t; 2] = [
+            let pixels: [u16; 2] = [*above.offset(c as isize), below_pred];
+            let weights: [u8; 2] = [
                 *sm_weights.offset(r as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights.offset(r as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights.offset(r as isize) as i32) as u8,
             ];
-            let mut this_pred: uint32_t = 0 as uint32_t;
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(scale as core::ffi::c_int
-                    >= *sm_weights.offset(r as isize) as core::ffi::c_int)
+            let mut this_pred: u32 = 0 as u32;
+            if cfg!(debug_assertions) as i32 != 0
+                && !(scale as i32 >= *sm_weights.offset(r as isize) as i32)
             {
                 crate::platform::ferrisma_assert_fail(
                     b"scale >= sm_weights[r]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    462 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 26],
-                        [core::ffi::c_char; 26],
-                    >(*b"highbd_smooth_v_predictor\0"))
-                        .as_ptr(),
+                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+                    462 as u32,
+                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                        *b"highbd_smooth_v_predictor\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            let mut i: core::ffi::c_int = 0;
-            i = 0 as core::ffi::c_int;
-            while i < 2 as core::ffi::c_int {
+            } else {
+            };
+            let mut i: i32 = 0;
+            i = 0;
+            while i < 2 {
                 this_pred = this_pred
-                    .wrapping_add(
-                        (weights[i as usize] as core::ffi::c_int
-                            * pixels[i as usize] as core::ffi::c_int) as uint32_t,
-                    );
+                    .wrapping_add((weights[i as usize] as i32 * pixels[i as usize] as i32) as u32);
                 i += 1;
             }
-            *dst.offset(c as isize) = (this_pred
-                .wrapping_add(
-                    ((1 as core::ffi::c_int) << log2_scale - 1 as core::ffi::c_int)
-                        as uint32_t,
-                ) >> log2_scale) as uint16_t;
+            *dst.offset(c as isize) =
+                (this_pred.wrapping_add((1 << log2_scale - 1) as u32) >> log2_scale) as u16;
             c += 1;
         }
         dst = dst.offset(stride as isize);
@@ -1544,149 +1158,123 @@ unsafe extern "C-unwind" fn highbd_smooth_v_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_smooth_h_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let right_pred: uint16_t = *above.offset((bw - 1 as core::ffi::c_int) as isize);
-    let sm_weights: *const uint8_t = core::ptr::addr_of!(smooth_weights.0).cast::<uint8_t>()
+    let right_pred: u16 = *above.offset((bw - 1) as isize);
+    let sm_weights: *const u8 = core::ptr::addr_of!(smooth_weights.0)
+        .cast::<u8>()
         .offset(bw as isize)
-        .offset(-(4 as core::ffi::c_int as isize));
-    let log2_scale: core::ffi::c_int = SMOOTH_WEIGHT_LOG2_SCALE;
-    let scale: uint16_t = ((1 as core::ffi::c_int) << SMOOTH_WEIGHT_LOG2_SCALE)
-        as uint16_t;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+        .offset(-(4 as isize));
+    let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
+    let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            484 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_h_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            484 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_h_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sm_weights.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int)
-            < scale as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            484 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_h_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            484 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_h_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bw - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            484 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_h_predictor\0"))
-                .as_ptr(),
+            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            484 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_h_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((scale as core::ffi::c_int
-            - *sm_weights.offset((bh - 1 as core::ffi::c_int) as isize)
-                as core::ffi::c_int) < scale as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            484 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_h_predictor\0"))
-                .as_ptr(),
+            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            484 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_h_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((log2_scale as usize)
-            .wrapping_add(::core::mem::size_of::<uint16_t>() as usize) < 31 as usize)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize)
+            < 31 as usize)
     {
         crate::platform::ferrisma_assert_fail(
             b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            484 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"highbd_smooth_h_predictor\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            484 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"highbd_smooth_h_predictor\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        let mut c: core::ffi::c_int = 0;
-        c = 0 as core::ffi::c_int;
+        let mut c: i32 = 0;
+        c = 0;
         while c < bw {
-            let pixels: [uint16_t; 2] = [*left.offset(r as isize), right_pred];
-            let weights: [uint8_t; 2] = [
+            let pixels: [u16; 2] = [*left.offset(r as isize), right_pred];
+            let weights: [u8; 2] = [
                 *sm_weights.offset(c as isize),
-                (scale as core::ffi::c_int
-                    - *sm_weights.offset(c as isize) as core::ffi::c_int) as uint8_t,
+                (scale as i32 - *sm_weights.offset(c as isize) as i32) as u8,
             ];
-            let mut this_pred: uint32_t = 0 as uint32_t;
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(scale as core::ffi::c_int
-                    >= *sm_weights.offset(c as isize) as core::ffi::c_int)
+            let mut this_pred: u32 = 0 as u32;
+            if cfg!(debug_assertions) as i32 != 0
+                && !(scale as i32 >= *sm_weights.offset(c as isize) as i32)
             {
                 crate::platform::ferrisma_assert_fail(
                     b"scale >= sm_weights[c]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    493 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 26],
-                        [core::ffi::c_char; 26],
-                    >(*b"highbd_smooth_h_predictor\0"))
-                        .as_ptr(),
+                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+                    493 as u32,
+                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                        *b"highbd_smooth_h_predictor\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            let mut i: core::ffi::c_int = 0;
-            i = 0 as core::ffi::c_int;
-            while i < 2 as core::ffi::c_int {
+            } else {
+            };
+            let mut i: i32 = 0;
+            i = 0;
+            while i < 2 {
                 this_pred = this_pred
-                    .wrapping_add(
-                        (weights[i as usize] as core::ffi::c_int
-                            * pixels[i as usize] as core::ffi::c_int) as uint32_t,
-                    );
+                    .wrapping_add((weights[i as usize] as i32 * pixels[i as usize] as i32) as u32);
                 i += 1;
             }
-            *dst.offset(c as isize) = (this_pred
-                .wrapping_add(
-                    ((1 as core::ffi::c_int) << log2_scale - 1 as core::ffi::c_int)
-                        as uint32_t,
-                ) >> log2_scale) as uint16_t;
+            *dst.offset(c as isize) =
+                (this_pred.wrapping_add((1 << log2_scale - 1) as u32) >> log2_scale) as u16;
             c += 1;
         }
         dst = dst.offset(stride as isize);
@@ -1695,6664 +1283,5235 @@ unsafe extern "C-unwind" fn highbd_smooth_h_predictor(
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_dc_128_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let mut r: core::ffi::c_int = 0;
-    r = 0 as core::ffi::c_int;
+    let mut r: i32 = 0;
+    r = 0;
     while r < bh {
-        aom_memset16(
-            dst as *mut core::ffi::c_void,
-            (128 as core::ffi::c_int) << bd - 8 as core::ffi::c_int,
-            bw as size_t,
-        );
+        aom_memset16(dst as *mut core::ffi::c_void, 128 << bd - 8, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_dc_left_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut r: core::ffi::c_int = 0;
-    let mut expected_dc: core::ffi::c_int = 0;
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    i = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
+    let mut r: i32 = 0;
+    let mut expected_dc: i32 = 0;
+    let mut sum: i32 = 0;
+    i = 0;
     while i < bh {
-        sum += *left.offset(i as isize) as core::ffi::c_int;
+        sum += *left.offset(i as isize) as i32;
         i += 1;
     }
-    expected_dc = (sum + (bh >> 1 as core::ffi::c_int)) / bh;
-    r = 0 as core::ffi::c_int;
+    expected_dc = (sum + (bh >> 1)) / bh;
+    r = 0;
     while r < bh {
-        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_dc_top_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut r: core::ffi::c_int = 0;
-    let mut expected_dc: core::ffi::c_int = 0;
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    i = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
+    let mut r: i32 = 0;
+    let mut expected_dc: i32 = 0;
+    let mut sum: i32 = 0;
+    i = 0;
     while i < bw {
-        sum += *above.offset(i as isize) as core::ffi::c_int;
+        sum += *above.offset(i as isize) as i32;
         i += 1;
     }
-    expected_dc = (sum + (bw >> 1 as core::ffi::c_int)) / bw;
-    r = 0 as core::ffi::c_int;
+    expected_dc = (sum + (bw >> 1)) / bw;
+    r = 0;
     while r < bh {
-        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn highbd_dc_predictor(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    let mut i: core::ffi::c_int = 0;
-    let mut r: core::ffi::c_int = 0;
-    let mut expected_dc: core::ffi::c_int = 0;
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    let count: core::ffi::c_int = bw + bh;
-    i = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
+    let mut r: i32 = 0;
+    let mut expected_dc: i32 = 0;
+    let mut sum: i32 = 0;
+    let count: i32 = bw + bh;
+    i = 0;
     while i < bw {
-        sum += *above.offset(i as isize) as core::ffi::c_int;
+        sum += *above.offset(i as isize) as i32;
         i += 1;
     }
-    i = 0 as core::ffi::c_int;
+    i = 0;
     while i < bh {
-        sum += *left.offset(i as isize) as core::ffi::c_int;
+        sum += *left.offset(i as isize) as i32;
         i += 1;
     }
-    expected_dc = (sum + (count >> 1 as core::ffi::c_int)) / count;
-    r = 0 as core::ffi::c_int;
+    expected_dc = (sum + (count >> 1)) / count;
+    r = 0;
     while r < bh {
-        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
-pub const HIGHBD_DC_MULTIPLIER_1X2: core::ffi::c_int = 0xaaab as core::ffi::c_int;
-pub const HIGHBD_DC_MULTIPLIER_1X4: core::ffi::c_int = 0x6667 as core::ffi::c_int;
-pub const HIGHBD_DC_SHIFT2: core::ffi::c_int = 17 as core::ffi::c_int;
+pub const HIGHBD_DC_MULTIPLIER_1X2: i32 = 0xaaab;
+pub const HIGHBD_DC_MULTIPLIER_1X4: i32 = 0x6667;
+pub const HIGHBD_DC_SHIFT2: i32 = 17;
 #[inline]
 unsafe extern "C-unwind" fn highbd_dc_predictor_rect(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
-    mut shift1: core::ffi::c_int,
-    mut multiplier: uint32_t,
+    mut dst: *mut u16,
+    stride: isize,
+    bw: i32,
+    bh: i32,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
+    shift1: i32,
+    multiplier: u32,
 ) {
-    let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut sum: i32 = 0;
+    let mut i: i32 = 0;
     while i < bw {
-        sum += *above.offset(i as isize) as core::ffi::c_int;
+        sum += *above.offset(i as isize) as i32;
         i += 1;
     }
-    let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_0: i32 = 0;
     while i_0 < bh {
-        sum += *left.offset(i_0 as isize) as core::ffi::c_int;
+        sum += *left.offset(i_0 as isize) as i32;
         i_0 += 1;
     }
-    let expected_dc: core::ffi::c_int = divide_using_multiply_shift(
-        sum + (bw + bh >> 1 as core::ffi::c_int),
+    let expected_dc: i32 = divide_using_multiply_shift(
+        sum + (bw + bh >> 1),
         shift1,
-        multiplier as core::ffi::c_int,
+        multiplier as i32,
         HIGHBD_DC_SHIFT2,
-    ) as core::ffi::c_int;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(expected_dc < (1 as core::ffi::c_int) << bd)
-    {
+    ) as i32;
+    if cfg!(debug_assertions) as i32 != 0 && !(expected_dc < 1 << bd) {
         crate::platform::ferrisma_assert_fail(
             b"expected_dc < (1 << bd)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8
-                as *const core::ffi::c_char,
-            605 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"highbd_dc_predictor_rect\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
+            605 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"highbd_dc_predictor_rect\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut r: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut r: i32 = 0;
     while r < bh {
-        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as size_t);
+        aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
         dst = dst.offset(stride as isize);
         r += 1;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
+        4,
+        8,
         above,
         left,
         bd,
-        2 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        2,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
+        8,
+        4,
         above,
         left,
         bd,
-        2 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        2,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
+        4,
+        16,
         above,
         left,
         bd,
-        2 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X4 as uint32_t,
+        2,
+        HIGHBD_DC_MULTIPLIER_1X4 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
+        16,
+        4,
         above,
         left,
         bd,
-        2 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X4 as uint32_t,
+        2,
+        HIGHBD_DC_MULTIPLIER_1X4 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
+        8,
+        16,
         above,
         left,
         bd,
-        3 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        3,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
+        16,
+        8,
         above,
         left,
         bd,
-        3 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        3,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
+        8,
+        32,
         above,
         left,
         bd,
-        3 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X4 as uint32_t,
+        3,
+        HIGHBD_DC_MULTIPLIER_1X4 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
+        32,
+        8,
         above,
         left,
         bd,
-        3 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X4 as uint32_t,
+        3,
+        HIGHBD_DC_MULTIPLIER_1X4 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
+        16,
+        32,
         above,
         left,
         bd,
-        4 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        4,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
+        32,
+        16,
         above,
         left,
         bd,
-        4 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        4,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
+        16,
+        64,
         above,
         left,
         bd,
-        4 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X4 as uint32_t,
+        4,
+        HIGHBD_DC_MULTIPLIER_1X4 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
+        64,
+        16,
         above,
         left,
         bd,
-        4 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X4 as uint32_t,
+        4,
+        HIGHBD_DC_MULTIPLIER_1X4 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
+        32,
+        64,
         above,
         left,
         bd,
-        5 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        5,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
     highbd_dc_predictor_rect(
         dst,
         stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
+        64,
+        32,
         above,
         left,
         bd,
-        5 as core::ffi::c_int,
-        HIGHBD_DC_MULTIPLIER_1X2 as uint32_t,
+        5,
+        HIGHBD_DC_MULTIPLIER_1X2 as u32,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_4x4_c")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 4 as core::ffi::c_int, 4 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_4x8_c")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 4 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 8 as core::ffi::c_int, 16 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 4 as core::ffi::c_int, 16 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 32 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 8 as core::ffi::c_int, 32 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 8 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 16 as core::ffi::c_int, 4 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 16 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_8x4_c")]
 pub unsafe extern "C-unwind" fn aom_v_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(dst, stride, 8 as core::ffi::c_int, 4 as core::ffi::c_int, above, left);
+    v_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_v_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_v_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_v_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_v_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_v_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_v_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_v_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    v_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_4x4_c")]
 pub unsafe extern "C-unwind" fn aom_h_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 4 as core::ffi::c_int, 4 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 32 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 8 as core::ffi::c_int, 16 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 8 as core::ffi::c_int, 32 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_8x4_c")]
 pub unsafe extern "C-unwind" fn aom_h_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 8 as core::ffi::c_int, 4 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_h_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 8 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_h_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_h_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_h_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_h_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 16 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 16 as core::ffi::c_int, 4 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    h_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_4x8_c")]
 pub unsafe extern "C-unwind" fn aom_h_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 4 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_h_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_h_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_h_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    h_predictor(dst, stride, 4 as core::ffi::c_int, 16 as core::ffi::c_int, above, left);
+    h_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_v_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_v_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_v_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_v_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_v_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_v_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_v_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_v_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_smooth_h_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_smooth_h_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_smooth_h_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    smooth_h_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_smooth_h_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_smooth_h_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_smooth_h_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_smooth_h_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_paeth_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_paeth_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_paeth_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    paeth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    paeth_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_paeth_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_paeth_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_paeth_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_paeth_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_paeth_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_128_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_128_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_128_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_128_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_128_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_128_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_128_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_128_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_128_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_128_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_left_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_left_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_left_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_left_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_left_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_left_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_left_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_left_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_left_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_left_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 32, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_64x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 64, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 32, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 16, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 16, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 8, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 16, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 8, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 8, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 32, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_8x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_8x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_8x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 8, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_64x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_64x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 64, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_4x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 4, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 16, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_64x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 64, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_16x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_16x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 16, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 16, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_16x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_16x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 16, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_16x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_16x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_16x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 16, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_32x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_32x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 32, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_16x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_16x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_16x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 16, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_32x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_32x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_32x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 32, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_32x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_32x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_32x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 32, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_top_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_top_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_top_predictor_4x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_top_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_top_predictor(dst, stride, 4, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_4x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_4x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_4x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 4, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_4x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_4x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_4x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 4, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_64x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_64x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_64x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 64, 16, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_8x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_8x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 8, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_top_predictor_8x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_top_predictor_8x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_top_predictor_8x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_top_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_top_predictor(dst, stride, 8, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_32x32_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_predictor(dst, stride, 32, 32, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_16x16_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_predictor(dst, stride, 16, 16, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_32x32_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_32x32_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_32x32_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor(
-        dst,
-        stride,
-        32 as core::ffi::c_int,
-        32 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_predictor(dst, stride, 32, 32, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_8x8_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_predictor(
-        dst,
-        stride,
-        8 as core::ffi::c_int,
-        8 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_predictor(dst, stride, 8, 8, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_64x64_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_predictor(dst, stride, 64, 64, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_4x4_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor(dst, stride, 4 as core::ffi::c_int, 4 as core::ffi::c_int, above, left);
+    dc_predictor(dst, stride, 4, 4, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_64x64_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_64x64_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_64x64_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor(
-        dst,
-        stride,
-        64 as core::ffi::c_int,
-        64 as core::ffi::c_int,
-        above,
-        left,
-    );
+    dc_predictor(dst, stride, 64, 64, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_dc_predictor_8x8_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_dc_predictor_8x8_c"
+)]
 pub unsafe extern "C-unwind" fn aom_dc_predictor_8x8_c(
-    mut dst: *mut uint8_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint8_t,
-    mut left: *const uint8_t,
+    dst: *mut u8,
+    stride: isize,
+    above: *const u8,
+    left: *const u8,
 ) {
-    dc_predictor(dst, stride, 8 as core::ffi::c_int, 8 as core::ffi::c_int, above, left);
+    dc_predictor(dst, stride, 8, 8, above, left);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_4x4_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_4x4_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_4x4_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_predictor(
-        dst,
-        stride,
-        4 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
+    highbd_dc_predictor(dst, stride, 4, 4, above, left, bd);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_highbd_dc_predictor_16x16_c")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_highbd_dc_predictor_16x16_c"
+)]
 pub unsafe extern "C-unwind" fn aom_highbd_dc_predictor_16x16_c(
-    mut dst: *mut uint16_t,
-    mut stride: ptrdiff_t,
-    mut above: *const uint16_t,
-    mut left: *const uint16_t,
-    mut bd: core::ffi::c_int,
+    dst: *mut u16,
+    stride: isize,
+    above: *const u16,
+    left: *const u16,
+    bd: i32,
 ) {
-    highbd_dc_predictor(
-        dst,
-        stride,
-        16 as core::ffi::c_int,
-        16 as core::ffi::c_int,
-        above,
-        left,
-        bd,
-    );
-}
-
-extern "C" {
-    fn memcpy(
-        destination: *mut core::ffi::c_void,
-        source: *const core::ffi::c_void,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn memset(
-        destination: *mut core::ffi::c_void,
-        value: core::ffi::c_int,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
+    highbd_dc_predictor(dst, stride, 16, 16, above, left, bd);
 }
 
 #[cfg(feature = "port-test-bridges")]
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_port_aom_inline_aom_memset16")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_port_aom_inline_aom_memset16"
+)]
 pub unsafe extern "C-unwind" fn port_aom_inline_aom_memset16(
     dest: *mut core::ffi::c_void,
-    val: core::ffi::c_int,
-    length: size_t,
+    val: i32,
+    length: usize,
 ) -> *mut core::ffi::c_void {
     aom_memset16(dest, val, length)
 }

@@ -16,9 +16,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 #[cfg(feature = "encode")]
-use aom::aom_util__aom_thread::{
-    AVxWorker, AVxWorkerInterface, aom_get_worker_interface, aom_set_worker_interface,
-};
+use aom::aom_util::aom_thread::{aom_get_worker_interface, aom_set_worker_interface};
+use aom::types::{AVxWorker, AVxWorkerInterface};
 use aom::raw::*;
 
 /// Serializes tests that install a process-global `AVxWorkerInterface` hook.
@@ -366,7 +365,7 @@ fn run_mt_tiled_decode(bitstream: &[u8], threads: core::ffi::c_uint) -> DecodeRu
         if init == AOM_CODEC_OK {
             control = aom_codec_control(
                 &raw mut ctx,
-                aom::av1__av1_dx_iface::AV1D_SET_ROW_MT as core::ffi::c_int,
+                aom::types::AV1D_SET_ROW_MT as core::ffi::c_int,
                 1u32,
             );
             if control == AOM_CODEC_OK {

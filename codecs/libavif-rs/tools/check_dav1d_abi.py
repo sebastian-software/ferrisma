@@ -22,11 +22,11 @@ from abi_probe import (
     emit_rust_unit_checks,
     evaluate_c_probes,
     index_ast,
+    pair_units,
     parse_rust_records,
     parse_rust_statics,
     resolve_records,
-    unwrap_rust_type,
-    walk,
+    shared_records_in_unit,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,41 +37,23 @@ SRC = ROOT / 'crates/dav1d/src'
 PORT_RECORDS = {'BitDepthPtr', 'Dav1dDSPTables'}
 
 
-def shared_records_in_unit(shared, ast, ast_index):
-    """Return the shared records the C unit defines completely, with their nested records.
-
-    A nested record that has a name in Rust alone follows its enclosing record;
-    one that C only declares in this unit does not.
-    """
-    in_c = set(ast_index['tags']) | {
-        name for name, alias in ast_index['aliases'].items()
-        if any((sub.get('decl', {}).get('id') or sub.get('ownedTagDecl', {}).get('id')) in ast_index['by_id']
-               for sub in walk(alias))}
-    by_name = {record.name: record for record in shared}
-    declared = {node.get('name') for node in walk(ast) if node.get('kind') in ('RecordDecl', 'TypedefDecl')}
-    known = {name for name in by_name if name in in_c}
-    pending = list(known)
-    while pending:
-        for field in by_name[pending.pop()].regular_fields():
-            target, _ = unwrap_rust_type(field.ty)
-            if target in by_name and target not in known | declared:
-                known.add(target)
-                pending.append(target)
-    return [record for record in shared if record.name in known]
-
-
 def parse_types(module):
     path = SRC / Path(*module.split('::')[1:]).with_suffix('.rs')
     return [record for record in parse_rust_records(path.read_text(), ignore_field_prefixes=('__dav1d_align_',))
             if record.name not in PORT_RECORDS]
 
 
-def probe_unit(index, entry, shared, work):
-    """Probe one C unit against its own Rust records and the shared ones it defines."""
+def compiled_unit(entry):
+    """The C source and the instantiation that a compile command builds."""
     group = 'b8' if 'bitdepth_8.' in entry['output'] else 'b16' if 'bitdepth_16.' in entry['output'] else 'common'
-    source = (Path(entry['directory']) / entry['file']).resolve()
+    return (Path(entry['directory']) / entry['file']).resolve(), group
+
+
+def probe_unit(index, entry, recorded, shared, work):
+    """Probe one C unit against its own Rust records and the shared ones it defines."""
+    source, group = compiled_unit(entry)
     unit = 'dav1d::' + group + '::r#' + ('decoder' if source.stem == 'lib' else source.stem)
-    translated = (SRC / group / source.with_suffix('.rs').name).read_text()
+    translated = (ROOT / recorded['rust']).read_text()
     flags = compiler_flags(entry)
     ast = json.loads(subprocess.check_output(flags + ['-Xclang', '-ast-dump=json', '-fsyntax-only', source],
                                              cwd=entry['directory'], stderr=subprocess.PIPE))
@@ -130,11 +112,16 @@ def main():
     build = ROOT / 'build/dav1d-reference-debug'
     entries = [e for e in json.loads((build / 'compile_commands.json').read_text())
                if e['output'].startswith('src/libdav1d')]
+    units = json.loads((ROOT / 'crates/dav1d/TRANSLATION.json').read_text())['units']
+    native = ROOT / 'build/dav1d-native-source'
+    pairs = pair_units(
+        [(compiled_unit(entry), entry) for entry in entries],
+        [(((native / unit['source'].removeprefix('upstream/dav1d/')).resolve(), unit['instantiation']), unit) for unit in units])
     work = ROOT / 'build/dav1d-abi'
     work.mkdir(exist_ok=True)
     shared = {module: parse_types(module) for module in ('dav1d::types', 'dav1d::b8::types', 'dav1d::b16::types')}
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
-        units = list(pool.map(lambda item: probe_unit(*item, shared, work), enumerate(entries)))
+        units = list(pool.map(lambda item: probe_unit(item[0], *item[1], shared, work), enumerate(pairs)))
     totals = sum((unit[0] for unit in units), Counter())
     expected, rust, functions, excluded, probed = ([item for unit in units for item in unit[i]] for i in range(1, 6))
     missing = sorted({f'{module}::{record.name}' for module, records in shared.items() for record in records}

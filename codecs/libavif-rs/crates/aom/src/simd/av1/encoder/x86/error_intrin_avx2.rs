@@ -11,9 +11,9 @@
 
 // Translated by hand from upstream/aom/av1/encoder/x86/error_intrin_avx2.c
 // (ADR 0056, ADR 0058). Upstream compiles this file with -mavx2.
+use crate::types::tran_low_t;
 use core::arch::x86_64::*;
 
-use crate::simd::types::*;
 
 #[inline]
 #[target_feature(enable = "avx2")]

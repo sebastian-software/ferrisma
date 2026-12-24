@@ -7,7 +7,7 @@
 //! permutations, boundary thresholds, out-of-range coefficients, and poisoned
 //! output buffers.
 
-use aom::aom_dsp__quantize::{aom_highbd_quantize_b_helper_c, aom_quantize_b_helper_c};
+use aom::aom_dsp::quantize::{aom_highbd_quantize_b_helper_c, aom_quantize_b_helper_c};
 
 const AOM_QM_BITS: i32 = 5;
 const AOM_QM_HALF: i32 = 1 << (AOM_QM_BITS - 1);
@@ -296,10 +296,9 @@ fn quantize_b_qmatrix_parity_all_sizes_and_scales() {
 
 #[test]
 fn quantize_fp_qmatrix_parity_all_sizes_and_scales() {
-    use aom::av1__encoder__av1_quantize::{
-        MACROBLOCK_PLANE, QUANT_PARAM, SCAN_ORDER, av1_highbd_quantize_fp_facade,
-        av1_quantize_fp_facade,
-    };
+    use aom::av1::encoder::av1_quantize::{av1_highbd_quantize_fp_facade, av1_quantize_fp_facade};
+    use aom::av1::encoder::types::{MACROBLOCK_PLANE, QUANT_PARAM};
+    use aom::types::SCAN_ORDER;
 
     let sizes = [0usize, 1, 4, 7, 8, 9, 15, 16, 64, 256, 1024];
     let zbin = [120i16, 145];

@@ -24,14 +24,14 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 0.80 % |
-| Function-body lines | 516,086 |
-| Safe function-body lines | 4,154 |
-| `unsafe` function-body lines | 511,932 |
-| `unsafe` regions | 10,840 |
-| Regions without a `SAFETY:` comment | 10,828 |
-| Modules | 304 |
-| Modules without an `unsafe` region | 8 |
+| Safe share of function-body lines | 1.41 % |
+| Function-body lines | 384,534 |
+| Safe function-body lines | 5,453 |
+| `unsafe` function-body lines | 379,081 |
+| `unsafe` regions | 10,139 |
+| Regions without a `SAFETY:` comment | 10,128 |
+| Modules | 306 |
+| Modules without an `unsafe` region | 16 |
 | Modules under `#![forbid(unsafe_code)]` | 2 |
 
 ## Categories
@@ -44,10 +44,10 @@ No region is a measured exception so far.
 
 | Category | Regions | Without `SAFETY:` | Rule |
 | --- | ---: | ---: | --- |
-| foreign call | 7 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
+| foreign call | 6 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 26 | 23 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
 | SIMD kernel | 2,963 | 2,961 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 7,844 | 7,844 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| translated C | 7,144 | 7,144 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -62,7 +62,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_rtcd.rs` | `fn xgetbv` | CPU feature dispatch | XGETBV needs CR4.OSXSAVE, which CPUID.1:ECX bit 27 (OSXSAVE) reports and the OS can set only on a CPU with XSAVE, the feature `read_xcr` enables. The original calls xgetbv() only inside its branch that requires CPUID.1:ECX bits 27 and 28; the callers keep that branch. |
 | `platform.rs` | `fn ferrisma_assert_fail` | foreign call | the translation passes the original static NUL-terminated strings. |
 | `platform.rs` | `fn ferrisma_stderr` | foreign call | the C library initializes its standard streams before main. |
-| `platform.rs` | `fn ferrisma_stdout` | foreign call | the C library initializes its standard streams before main. |
 | `platform.rs` | `fn ferrisma_errno` | foreign call | each C runtime returns a valid thread-local pointer to `errno`. |
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn ferrisma_fedisableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
@@ -74,171 +73,165 @@ module below and have no reason listed: nobody has reviewed them yet.
 
 | Module | Regions | Without `SAFETY:` | Safe lines | `unsafe` lines | Category |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `libaom/aom/src/aom_codec.rs` | 20 | 20 | 0 | 192 | translated C |
-| `libaom/aom/src/aom_decoder.rs` | 7 | 7 | 0 | 112 | translated C |
-| `libaom/aom/src/aom_encoder.rs` | 11 | 11 | 0 | 246 | translated C |
-| `libaom/aom/src/aom_image.rs` | 20 | 20 | 0 | 634 | translated C |
-| `libaom/aom/src/aom_integer.rs` | 4 | 4 | 0 | 84 | translated C |
-| `libaom/aom_dsp/aom_convolve.rs` | 20 | 20 | 0 | 357 | translated C |
-| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 7 | 6 | 0 | 36,963 | CPU feature dispatch |
-| `libaom/aom_dsp/avg.rs` | 26 | 26 | 0 | 704 | translated C |
-| `libaom/aom_dsp/binary_codes_reader.rs` | 9 | 9 | 0 | 81 | translated C |
-| `libaom/aom_dsp/binary_codes_writer.rs` | 13 | 13 | 0 | 139 | translated C |
-| `libaom/aom_dsp/bitreader.rs` | 6 | 6 | 0 | 16 | translated C |
-| `libaom/aom_dsp/bitreader_buffer.rs` | 13 | 13 | 0 | 159 | translated C |
+| `libaom/aom/src/aom_codec.rs` | 15 | 15 | 43 | 149 | translated C |
+| `libaom/aom/src/aom_decoder.rs` | 7 | 7 | 0 | 113 | translated C |
+| `libaom/aom/src/aom_encoder.rs` | 11 | 11 | 0 | 241 | translated C |
+| `libaom/aom/src/aom_image.rs` | 18 | 18 | 12 | 526 | translated C |
+| `libaom/aom/src/aom_integer.rs` | 3 | 3 | 9 | 77 | translated C |
+| `libaom/aom_dsp/aom_convolve.rs` | 16 | 16 | 26 | 214 | translated C |
+| `libaom/aom_dsp/aom_dsp_rtcd.rs` | 7 | 6 | 0 | 3,977 | CPU feature dispatch |
+| `libaom/aom_dsp/avg.rs` | 26 | 26 | 0 | 554 | translated C |
+| `libaom/aom_dsp/binary_codes_reader.rs` | 7 | 7 | 13 | 50 | translated C |
+| `libaom/aom_dsp/binary_codes_writer.rs` | 11 | 11 | 15 | 84 | translated C |
+| `libaom/aom_dsp/bitreader.rs` | 6 | 6 | 0 | 14 | translated C |
+| `libaom/aom_dsp/bitreader_buffer.rs` | 11 | 11 | 13 | 110 | translated C |
 | `libaom/aom_dsp/bitwriter.rs` | 3 | 3 | 0 | 23 | translated C |
-| `libaom/aom_dsp/bitwriter_buffer.rs` | 16 | 16 | 0 | 183 | translated C |
-| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 2 | 0 | 269 | translated C |
-| `libaom/aom_dsp/blend_a64_mask.rs` | 6 | 6 | 0 | 1,204 | translated C |
-| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 2 | 0 | 269 | translated C |
+| `libaom/aom_dsp/bitwriter_buffer.rs` | 14 | 14 | 15 | 127 | translated C |
+| `libaom/aom_dsp/blend_a64_hmask.rs` | 2 | 2 | 0 | 233 | translated C |
+| `libaom/aom_dsp/blend_a64_mask.rs` | 4 | 4 | 12 | 878 | translated C |
+| `libaom/aom_dsp/blend_a64_vmask.rs` | 2 | 2 | 0 | 213 | translated C |
 | `libaom/aom_dsp/blk_sse_sum.rs` | 1 | 1 | 0 | 14 | translated C |
-| `libaom/aom_dsp/entcode.rs` | 1 | 1 | 0 | 19 | translated C |
-| `libaom/aom_dsp/entdec.rs` | 8 | 8 | 0 | 288 | translated C |
-| `libaom/aom_dsp/entenc.rs` | 14 | 14 | 0 | 432 | translated C |
-| `libaom/aom_dsp/fft.rs` | 28 | 28 | 0 | 4,150 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 7 | 7 | 0 | 227 | translated C |
-| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 6 | 6 | 0 | 347 | translated C |
-| `libaom/aom_dsp/flow_estimation/disflow.rs` | 19 | 19 | 0 | 941 | translated C |
-| `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 1 | 0 | 48 | translated C |
-| `libaom/aom_dsp/flow_estimation/ransac.rs` | 15 | 15 | 0 | 544 | translated C |
-| `libaom/aom_dsp/fwd_txfm.rs` | 3 | 3 | 0 | 246 | translated C |
-| `libaom/aom_dsp/grain_table.rs` | 7 | 7 | 0 | 598 | translated C |
-| `libaom/aom_dsp/intrapred.rs` | 406 | 406 | 0 | 4,310 | translated C |
-| `libaom/aom_dsp/loopfilter.rs` | 67 | 67 | 0 | 1,747 | translated C |
-| `libaom/aom_dsp/noise_model.rs` | 58 | 58 | 0 | 3,128 | translated C |
-| `libaom/aom_dsp/noise_util.rs` | 9 | 9 | 0 | 435 | translated C |
-| `libaom/aom_dsp/psnr.rs` | 27 | 27 | 0 | 1,002 | translated C |
-| `libaom/aom_dsp/pyramid.rs` | 9 | 9 | 0 | 456 | translated C |
-| `libaom/aom_dsp/quantize.rs` | 17 | 17 | 0 | 918 | translated C |
-| `libaom/aom_dsp/sad.rs` | 229 | 229 | 0 | 2,373 | translated C |
-| `libaom/aom_dsp/sad_av1.rs` | 92 | 92 | 0 | 1,660 | translated C |
-| `libaom/aom_dsp/sse.rs` | 2 | 2 | 0 | 40 | translated C |
-| `libaom/aom_dsp/ssim.rs` | 7 | 7 | 0 | 207 | translated C |
-| `libaom/aom_dsp/subtract.rs` | 2 | 2 | 0 | 34 | translated C |
-| `libaom/aom_dsp/sum_squares.rs` | 5 | 5 | 0 | 90 | translated C |
-| `libaom/aom_dsp/variance.rs` | 572 | 572 | 0 | 15,370 | translated C |
-| `libaom/aom_mem/aom_mem.rs` | 9 | 9 | 0 | 106 | translated C |
-| `libaom/aom_scale/aom_scale_rtcd.rs` | 7 | 6 | 0 | 144 | CPU feature dispatch |
-| `libaom/aom_scale/generic/yv12config.rs` | 8 | 8 | 0 | 302 | translated C |
-| `libaom/aom_scale/generic/yv12extend.rs` | 18 | 18 | 0 | 928 | translated C |
-| `libaom/aom_util/aom_thread.rs` | 11 | 11 | 0 | 295 | translated C |
-| `libaom/av1/arg_defs.rs` | 1 | 1 | 0 | 0 | translated C |
-| `libaom/av1/av1_cx_iface.rs` | 236 | 236 | 24 | 7,022 | translated C |
-| `libaom/av1/av1_dx_iface.rs` | 82 | 82 | 18 | 2,241 | translated C |
-| `libaom/av1/common/alloccommon.rs` | 22 | 22 | 18 | 998 | translated C |
-| `libaom/av1/common/av1_inv_txfm1d.rs` | 19 | 19 | 0 | 6,641 | translated C |
-| `libaom/av1/common/av1_inv_txfm2d.rs` | 40 | 40 | 0 | 1,053 | translated C |
-| `libaom/av1/common/av1_loopfilter.rs` | 29 | 29 | 18 | 3,755 | translated C |
-| `libaom/av1/common/av1_rtcd.rs` | 7 | 6 | 0 | 7,390 | CPU feature dispatch |
-| `libaom/av1/common/av1_txfm.rs` | 4 | 4 | 0 | 41 | translated C |
-| `libaom/av1/common/blockd.rs` | 15 | 15 | 18 | 312 | translated C |
-| `libaom/av1/common/cdef.rs` | 18 | 18 | 18 | 722 | translated C |
-| `libaom/av1/common/cdef_block.rs` | 19 | 19 | 0 | 716 | translated C |
-| `libaom/av1/common/cfl.rs` | 182 | 182 | 18 | 1,931 | translated C |
-| `libaom/av1/common/convolve.rs` | 46 | 46 | 0 | 3,273 | translated C |
-| `libaom/av1/common/debugmodes.rs` | 2 | 2 | 0 | 46 | translated C |
-| `libaom/av1/common/entropy.rs` | 5 | 5 | 18 | 1,373 | translated C |
-| `libaom/av1/common/entropymode.rs` | 9 | 9 | 18 | 541 | translated C |
-| `libaom/av1/common/entropymv.rs` | 1 | 1 | 18 | 2 | translated C |
-| `libaom/av1/common/frame_buffers.rs` | 5 | 5 | 0 | 115 | translated C |
-| `libaom/av1/common/idct.rs` | 31 | 31 | 18 | 492 | translated C |
-| `libaom/av1/common/mvref_common.rs` | 49 | 49 | 18 | 2,918 | translated C |
-| `libaom/av1/common/obu_util.rs` | 4 | 4 | 0 | 135 | translated C |
-| `libaom/av1/common/pred_common.rs` | 31 | 31 | 18 | 750 | translated C |
-| `libaom/av1/common/quant_common.rs` | 12 | 12 | 18 | 190 | translated C |
-| `libaom/av1/common/reconinter.rs` | 63 | 63 | 18 | 2,323 | translated C |
-| `libaom/av1/common/reconintra.rs` | 53 | 53 | 18 | 6,851 | translated C |
-| `libaom/av1/common/resize.rs` | 49 | 49 | 18 | 2,273 | translated C |
-| `libaom/av1/common/restoration.rs` | 51 | 51 | 18 | 2,302 | translated C |
-| `libaom/av1/common/scale.rs` | 7 | 7 | 0 | 70 | translated C |
-| `libaom/av1/common/scan.rs` | 1 | 1 | 0 | 0 | translated C |
-| `libaom/av1/common/seg_common.rs` | 6 | 6 | 0 | 86 | translated C |
-| `libaom/av1/common/thread_common.rs` | 50 | 50 | 18 | 2,267 | translated C |
-| `libaom/av1/common/tile_common.rs` | 12 | 12 | 18 | 299 | translated C |
-| `libaom/av1/common/timing.rs` | 4 | 4 | 0 | 26 | translated C |
-| `libaom/av1/common/txb_common.rs` | 1 | 1 | 0 | 0 | translated C |
-| `libaom/av1/common/warped_motion.rs` | 20 | 20 | 0 | 1,443 | translated C |
-| `libaom/av1/decoder/decodeframe.rs` | 249 | 249 | 18 | 11,272 | translated C |
-| `libaom/av1/decoder/decodemv.rs` | 151 | 151 | 18 | 4,320 | translated C |
-| `libaom/av1/decoder/decoder.rs` | 31 | 31 | 18 | 769 | translated C |
-| `libaom/av1/decoder/decodetxb.rs` | 47 | 47 | 18 | 1,826 | translated C |
-| `libaom/av1/decoder/detokenize.rs` | 12 | 12 | 18 | 436 | translated C |
-| `libaom/av1/decoder/grain_synthesis.rs` | 18 | 18 | 0 | 2,281 | translated C |
-| `libaom/av1/decoder/obu.rs` | 28 | 28 | 18 | 1,510 | translated C |
-| `libaom/av1/encoder/allintra_vis.rs` | 35 | 35 | 24 | 2,201 | translated C |
-| `libaom/av1/encoder/aq_complexity.rs` | 9 | 9 | 24 | 183 | translated C |
-| `libaom/av1/encoder/aq_cyclicrefresh.rs` | 32 | 32 | 24 | 1,025 | translated C |
-| `libaom/av1/encoder/aq_variance.rs` | 13 | 13 | 24 | 376 | translated C |
-| `libaom/av1/encoder/av1_ext_ratectrl.rs` | 10 | 10 | 0 | 353 | translated C |
-| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 17 | 17 | 0 | 5,469 | translated C |
-| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 32 | 32 | 0 | 945 | translated C |
-| `libaom/av1/encoder/av1_noise_estimate.rs` | 5 | 5 | 24 | 379 | translated C |
-| `libaom/av1/encoder/av1_quantize.rs` | 42 | 42 | 24 | 2,005 | translated C |
-| `libaom/av1/encoder/bitstream.rs` | 258 | 258 | 24 | 10,395 | translated C |
-| `libaom/av1/encoder/cnn.rs` | 35 | 35 | 0 | 2,552 | translated C |
-| `libaom/av1/encoder/compound_type.rs` | 70 | 70 | 24 | 4,200 | translated C |
-| `libaom/av1/encoder/context_tree.rs` | 14 | 14 | 24 | 777 | translated C |
-| `libaom/av1/encoder/cost.rs` | 5 | 5 | 0 | 104 | translated C |
-| `libaom/av1/encoder/dwt.rs` | 7 | 7 | 0 | 231 | translated C |
-| `libaom/av1/encoder/encode_strategy.rs` | 48 | 48 | 24 | 2,301 | translated C |
-| `libaom/av1/encoder/encodeframe.rs` | 127 | 127 | 24 | 5,285 | translated C |
-| `libaom/av1/encoder/encodeframe_utils.rs` | 79 | 79 | 24 | 5,036 | translated C |
-| `libaom/av1/encoder/encodemb.rs` | 65 | 65 | 24 | 2,884 | translated C |
-| `libaom/av1/encoder/encodemv.rs` | 27 | 27 | 24 | 853 | translated C |
-| `libaom/av1/encoder/encoder.rs` | 667 | 667 | 24 | 35,321 | translated C |
-| `libaom/av1/encoder/encoder_utils.rs` | 54 | 54 | 24 | 2,341 | translated C |
-| `libaom/av1/encoder/encodetxb.rs` | 63 | 63 | 24 | 2,749 | translated C |
-| `libaom/av1/encoder/ethread.rs` | 155 | 155 | 24 | 7,601 | translated C |
-| `libaom/av1/encoder/extend.rs` | 4 | 4 | 0 | 313 | translated C |
-| `libaom/av1/encoder/external_partition.rs` | 5 | 5 | 0 | 171 | translated C |
-| `libaom/av1/encoder/firstpass.rs` | 75 | 75 | 24 | 2,924 | translated C |
-| `libaom/av1/encoder/global_motion.rs` | 19 | 19 | 0 | 877 | translated C |
-| `libaom/av1/encoder/global_motion_facade.rs` | 23 | 23 | 24 | 970 | translated C |
-| `libaom/av1/encoder/gop_structure.rs` | 17 | 17 | 24 | 1,369 | translated C |
-| `libaom/av1/encoder/hash.rs` | 2 | 2 | 0 | 111 | translated C |
-| `libaom/av1/encoder/hash_motion.rs` | 18 | 18 | 0 | 631 | translated C |
-| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 26 | 26 | 0 | 464 | translated C |
-| `libaom/av1/encoder/interp_search.rs` | 55 | 55 | 24 | 2,206 | translated C |
-| `libaom/av1/encoder/intra_mode_search.rs` | 101 | 101 | 24 | 4,832 | translated C |
-| `libaom/av1/encoder/level.rs` | 31 | 31 | 24 | 1,400 | translated C |
-| `libaom/av1/encoder/lookahead.rs` | 10 | 10 | 0 | 445 | translated C |
-| `libaom/av1/encoder/mcomp.rs` | 115 | 115 | 24 | 6,677 | translated C |
-| `libaom/av1/encoder/ml.rs` | 5 | 5 | 0 | 160 | translated C |
-| `libaom/av1/encoder/motion_search_facade.rs` | 58 | 58 | 24 | 2,946 | translated C |
-| `libaom/av1/encoder/mv_prec.rs` | 34 | 34 | 24 | 1,085 | translated C |
-| `libaom/av1/encoder/nonrd_opt.rs` | 29 | 29 | 24 | 1,546 | translated C |
-| `libaom/av1/encoder/nonrd_pickmode.rs` | 136 | 136 | 24 | 8,354 | translated C |
-| `libaom/av1/encoder/palette.rs` | 65 | 65 | 24 | 3,320 | translated C |
-| `libaom/av1/encoder/partition_search.rs` | 209 | 209 | 24 | 10,241 | translated C |
-| `libaom/av1/encoder/partition_strategy.rs` | 105 | 105 | 24 | 5,647 | translated C |
-| `libaom/av1/encoder/pass2_strategy.rs` | 104 | 104 | 24 | 5,835 | translated C |
-| `libaom/av1/encoder/pickcdef.rs` | 27 | 27 | 24 | 2,035 | translated C |
-| `libaom/av1/encoder/picklpf.rs` | 12 | 12 | 24 | 717 | translated C |
-| `libaom/av1/encoder/pickrst.rs` | 59 | 59 | 24 | 3,556 | translated C |
-| `libaom/av1/encoder/ratectrl.rs` | 110 | 110 | 24 | 9,819 | translated C |
-| `libaom/av1/encoder/rd.rs` | 67 | 67 | 24 | 2,462 | translated C |
-| `libaom/av1/encoder/rdopt.rs` | 254 | 254 | 24 | 15,475 | translated C |
-| `libaom/av1/encoder/reconinter_enc.rs` | 70 | 70 | 18 | 2,319 | translated C |
-| `libaom/av1/encoder/segmentation.rs` | 5 | 5 | 18 | 16 | translated C |
-| `libaom/av1/encoder/speed_features.rs` | 39 | 39 | 24 | 3,866 | translated C |
-| `libaom/av1/encoder/superres_scale.rs` | 23 | 23 | 24 | 960 | translated C |
-| `libaom/av1/encoder/svc_layercontext.rs` | 27 | 27 | 24 | 1,064 | translated C |
-| `libaom/av1/encoder/temporal_filter.rs` | 57 | 57 | 24 | 3,088 | translated C |
-| `libaom/av1/encoder/tokenize.rs` | 19 | 19 | 24 | 1,148 | translated C |
-| `libaom/av1/encoder/tpl_model.rs` | 110 | 110 | 24 | 5,649 | translated C |
-| `libaom/av1/encoder/tx_search.rs` | 153 | 153 | 24 | 10,309 | translated C |
-| `libaom/av1/encoder/txb_rdopt.rs` | 45 | 45 | 24 | 1,975 | translated C |
-| `libaom/av1/encoder/var_based_part.rs` | 66 | 66 | 24 | 3,530 | translated C |
-| `libaom/av1/encoder/wedge_utils.rs` | 4 | 4 | 0 | 43 | translated C |
-| `libaom/common/args_helper.rs` | 8 | 8 | 0 | 411 | translated C |
+| `libaom/aom_dsp/entdec.rs` | 8 | 8 | 0 | 252 | translated C |
+| `libaom/aom_dsp/entenc.rs` | 13 | 13 | 1 | 359 | translated C |
+| `libaom/aom_dsp/fft.rs` | 25 | 25 | 3 | 1,941 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_detect.rs` | 6 | 6 | 1 | 202 | translated C |
+| `libaom/aom_dsp/flow_estimation/corner_match.rs` | 4 | 4 | 7 | 294 | translated C |
+| `libaom/aom_dsp/flow_estimation/disflow.rs` | 17 | 17 | 14 | 721 | translated C |
+| `libaom/aom_dsp/flow_estimation/flow_estimation.rs` | 1 | 1 | 0 | 43 | translated C |
+| `libaom/aom_dsp/flow_estimation/ransac.rs` | 14 | 14 | 0 | 467 | translated C |
+| `libaom/aom_dsp/fwd_txfm.rs` | 2 | 2 | 2 | 156 | translated C |
+| `libaom/aom_dsp/grain_table.rs` | 7 | 7 | 0 | 553 | translated C |
+| `libaom/aom_dsp/intrapred.rs` | 403 | 403 | 14 | 1,476 | translated C |
+| `libaom/aom_dsp/loopfilter.rs` | 64 | 64 | 19 | 1,349 | translated C |
+| `libaom/aom_dsp/noise_model.rs` | 55 | 55 | 21 | 2,560 | translated C |
+| `libaom/aom_dsp/noise_util.rs` | 8 | 8 | 1 | 253 | translated C |
+| `libaom/aom_dsp/psnr.rs` | 27 | 27 | 0 | 860 | translated C |
+| `libaom/aom_dsp/pyramid.rs` | 9 | 9 | 0 | 373 | translated C |
+| `libaom/aom_dsp/quantize.rs` | 16 | 16 | 7 | 775 | translated C |
+| `libaom/aom_dsp/sad.rs` | 229 | 229 | 0 | 1,226 | translated C |
+| `libaom/aom_dsp/sad_av1.rs` | 92 | 92 | 0 | 1,320 | translated C |
+| `libaom/aom_dsp/sse.rs` | 2 | 2 | 0 | 34 | translated C |
+| `libaom/aom_dsp/ssim.rs` | 7 | 7 | 0 | 167 | translated C |
+| `libaom/aom_dsp/subtract.rs` | 2 | 2 | 0 | 32 | translated C |
+| `libaom/aom_dsp/sum_squares.rs` | 5 | 5 | 0 | 79 | translated C |
+| `libaom/aom_dsp/variance.rs` | 572 | 572 | 0 | 12,541 | translated C |
+| `libaom/aom_mem/aom_mem.rs` | 9 | 9 | 0 | 99 | translated C |
+| `libaom/aom_scale/aom_scale_rtcd.rs` | 7 | 6 | 0 | 128 | CPU feature dispatch |
+| `libaom/aom_scale/generic/yv12config.rs` | 7 | 7 | 1 | 285 | translated C |
+| `libaom/aom_scale/generic/yv12extend.rs` | 18 | 18 | 0 | 809 | translated C |
+| `libaom/aom_util/aom_thread.rs` | 9 | 9 | 1 | 295 | translated C |
+| `libaom/av1/av1_cx_iface.rs` | 227 | 227 | 51 | 6,360 | translated C |
+| `libaom/av1/av1_dx_iface.rs` | 76 | 76 | 3 | 2,015 | translated C |
+| `libaom/av1/common/alloccommon.rs` | 20 | 20 | 8 | 893 | translated C |
+| `libaom/av1/common/av1_inv_txfm1d.rs` | 13 | 13 | 19 | 5,478 | translated C |
+| `libaom/av1/common/av1_inv_txfm2d.rs` | 31 | 31 | 35 | 821 | translated C |
+| `libaom/av1/common/av1_loopfilter.rs` | 27 | 27 | 13 | 3,000 | translated C |
+| `libaom/av1/common/av1_rtcd.rs` | 7 | 6 | 0 | 851 | CPU feature dispatch |
+| `libaom/av1/common/av1_txfm.rs` | 2 | 2 | 7 | 31 | translated C |
+| `libaom/av1/common/blockd.rs` | 14 | 14 | 5 | 240 | translated C |
+| `libaom/av1/common/cdef.rs` | 17 | 17 | 5 | 636 | translated C |
+| `libaom/av1/common/cdef_block.rs` | 17 | 17 | 8 | 532 | translated C |
+| `libaom/av1/common/cfl.rs` | 160 | 160 | 63 | 916 | translated C |
+| `libaom/av1/common/convolve.rs` | 42 | 42 | 26 | 2,599 | translated C |
+| `libaom/av1/common/debugmodes.rs` | 2 | 2 | 0 | 41 | translated C |
+| `libaom/av1/common/entropy.rs` | 4 | 4 | 10 | 684 | translated C |
+| `libaom/av1/common/entropymode.rs` | 9 | 9 | 0 | 544 | translated C |
+| `libaom/av1/common/entropymv.rs` | 1 | 1 | 0 | 2 | translated C |
+| `libaom/av1/common/frame_buffers.rs` | 5 | 5 | 0 | 108 | translated C |
+| `libaom/av1/common/idct.rs` | 27 | 27 | 34 | 413 | translated C |
+| `libaom/av1/common/mvref_common.rs` | 43 | 43 | 41 | 2,251 | translated C |
+| `libaom/av1/common/obu_util.rs` | 4 | 4 | 0 | 129 | translated C |
+| `libaom/av1/common/pred_common.rs` | 31 | 31 | 0 | 586 | translated C |
+| `libaom/av1/common/quant_common.rs` | 9 | 9 | 14 | 155 | translated C |
+| `libaom/av1/common/reconinter.rs` | 58 | 58 | 14 | 1,919 | translated C |
+| `libaom/av1/common/reconintra.rs` | 43 | 43 | 40 | 3,874 | translated C |
+| `libaom/av1/common/resize.rs` | 36 | 36 | 77 | 1,825 | translated C |
+| `libaom/av1/common/restoration.rs` | 43 | 43 | 23 | 1,877 | translated C |
+| `libaom/av1/common/scale.rs` | 4 | 4 | 6 | 33 | translated C |
+| `libaom/av1/common/seg_common.rs` | 4 | 4 | 2 | 72 | translated C |
+| `libaom/av1/common/thread_common.rs` | 47 | 47 | 10 | 2,051 | translated C |
+| `libaom/av1/common/tile_common.rs` | 11 | 11 | 6 | 239 | translated C |
+| `libaom/av1/common/timing.rs` | 3 | 3 | 9 | 15 | translated C |
+| `libaom/av1/common/warped_motion.rs` | 14 | 14 | 52 | 980 | translated C |
+| `libaom/av1/decoder/decodeframe.rs` | 224 | 224 | 109 | 9,577 | translated C |
+| `libaom/av1/decoder/decodemv.rs` | 129 | 129 | 110 | 3,267 | translated C |
+| `libaom/av1/decoder/decoder.rs` | 30 | 30 | 1 | 682 | translated C |
+| `libaom/av1/decoder/decodetxb.rs` | 34 | 34 | 76 | 1,343 | translated C |
+| `libaom/av1/decoder/detokenize.rs` | 12 | 12 | 0 | 348 | translated C |
+| `libaom/av1/decoder/grain_synthesis.rs` | 17 | 17 | 7 | 1,728 | translated C |
+| `libaom/av1/decoder/obu.rs` | 26 | 26 | 17 | 1,293 | translated C |
+| `libaom/av1/encoder/allintra_vis.rs` | 32 | 32 | 11 | 1,764 | translated C |
+| `libaom/av1/encoder/aq_complexity.rs` | 9 | 9 | 0 | 156 | translated C |
+| `libaom/av1/encoder/aq_cyclicrefresh.rs` | 29 | 29 | 15 | 901 | translated C |
+| `libaom/av1/encoder/aq_variance.rs` | 12 | 12 | 7 | 277 | translated C |
+| `libaom/av1/encoder/av1_ext_ratectrl.rs` | 10 | 10 | 0 | 328 | translated C |
+| `libaom/av1/encoder/av1_fwd_txfm1d.rs` | 13 | 13 | 6 | 3,779 | translated C |
+| `libaom/av1/encoder/av1_fwd_txfm2d.rs` | 28 | 28 | 2 | 893 | translated C |
+| `libaom/av1/encoder/av1_noise_estimate.rs` | 5 | 5 | 0 | 259 | translated C |
+| `libaom/av1/encoder/av1_quantize.rs` | 32 | 32 | 110 | 1,464 | translated C |
+| `libaom/av1/encoder/bitstream.rs` | 230 | 230 | 140 | 8,406 | translated C |
+| `libaom/av1/encoder/cnn.rs` | 31 | 31 | 16 | 2,226 | translated C |
+| `libaom/av1/encoder/compound_type.rs` | 63 | 63 | 32 | 3,390 | translated C |
+| `libaom/av1/encoder/context_tree.rs` | 13 | 13 | 7 | 720 | translated C |
+| `libaom/av1/encoder/cost.rs` | 4 | 4 | 7 | 71 | translated C |
+| `libaom/av1/encoder/dwt.rs` | 7 | 7 | 0 | 205 | translated C |
+| `libaom/av1/encoder/encode_strategy.rs` | 44 | 44 | 16 | 1,938 | translated C |
+| `libaom/av1/encoder/encodeframe.rs` | 114 | 114 | 62 | 4,211 | translated C |
+| `libaom/av1/encoder/encodeframe_utils.rs` | 72 | 72 | 30 | 4,105 | translated C |
+| `libaom/av1/encoder/encodemb.rs` | 56 | 56 | 60 | 2,302 | translated C |
+| `libaom/av1/encoder/encodemv.rs` | 24 | 24 | 9 | 674 | translated C |
+| `libaom/av1/encoder/encoder.rs` | 655 | 655 | 58 | 15,086 | translated C |
+| `libaom/av1/encoder/encoder_utils.rs` | 50 | 50 | 17 | 1,906 | translated C |
+| `libaom/av1/encoder/encodetxb.rs` | 49 | 49 | 66 | 2,214 | translated C |
+| `libaom/av1/encoder/ethread.rs` | 148 | 148 | 10 | 5,911 | translated C |
+| `libaom/av1/encoder/extend.rs` | 4 | 4 | 0 | 280 | translated C |
+| `libaom/av1/encoder/external_partition.rs` | 5 | 5 | 0 | 149 | translated C |
+| `libaom/av1/encoder/firstpass.rs` | 70 | 70 | 26 | 2,222 | translated C |
+| `libaom/av1/encoder/global_motion.rs` | 16 | 16 | 23 | 706 | translated C |
+| `libaom/av1/encoder/global_motion_facade.rs` | 23 | 23 | 0 | 802 | translated C |
+| `libaom/av1/encoder/gop_structure.rs` | 17 | 17 | 0 | 1,162 | translated C |
+| `libaom/av1/encoder/hash.rs` | 2 | 2 | 0 | 88 | translated C |
+| `libaom/av1/encoder/hash_motion.rs` | 15 | 15 | 23 | 505 | translated C |
+| `libaom/av1/encoder/hybrid_fwd_txfm.rs` | 26 | 26 | 0 | 494 | translated C |
+| `libaom/av1/encoder/interp_search.rs` | 46 | 46 | 28 | 1,844 | translated C |
+| `libaom/av1/encoder/intra_mode_search.rs` | 93 | 93 | 18 | 4,046 | translated C |
+| `libaom/av1/encoder/level.rs` | 29 | 29 | 21 | 1,215 | translated C |
+| `libaom/av1/encoder/lookahead.rs` | 9 | 9 | 7 | 375 | translated C |
+| `libaom/av1/encoder/mcomp.rs` | 108 | 108 | 36 | 5,731 | translated C |
+| `libaom/av1/encoder/ml.rs` | 5 | 5 | 0 | 135 | translated C |
+| `libaom/av1/encoder/motion_search_facade.rs` | 52 | 52 | 10 | 2,590 | translated C |
+| `libaom/av1/encoder/mv_prec.rs` | 28 | 28 | 35 | 852 | translated C |
+| `libaom/av1/encoder/nonrd_opt.rs` | 22 | 22 | 4 | 1,282 | translated C |
+| `libaom/av1/encoder/nonrd_pickmode.rs` | 121 | 121 | 71 | 6,274 | translated C |
+| `libaom/av1/encoder/palette.rs` | 59 | 59 | 28 | 2,740 | translated C |
+| `libaom/av1/encoder/partition_search.rs` | 186 | 186 | 104 | 8,452 | translated C |
+| `libaom/av1/encoder/partition_strategy.rs` | 60 | 60 | 33 | 4,738 | translated C |
+| `libaom/av1/encoder/pass2_strategy.rs` | 94 | 94 | 94 | 4,908 | translated C |
+| `libaom/av1/encoder/pickcdef.rs` | 26 | 26 | 7 | 1,622 | translated C |
+| `libaom/av1/encoder/picklpf.rs` | 11 | 11 | 7 | 568 | translated C |
+| `libaom/av1/encoder/pickrst.rs` | 52 | 52 | 20 | 2,982 | translated C |
+| `libaom/av1/encoder/ratectrl.rs` | 101 | 101 | 64 | 4,826 | translated C |
+| `libaom/av1/encoder/rd.rs` | 61 | 61 | 12 | 1,970 | translated C |
+| `libaom/av1/encoder/rdopt.rs` | 224 | 224 | 117 | 12,765 | translated C |
+| `libaom/av1/encoder/reconinter_enc.rs` | 61 | 61 | 17 | 1,988 | translated C |
+| `libaom/av1/encoder/segmentation.rs` | 5 | 5 | 0 | 15 | translated C |
+| `libaom/av1/encoder/speed_features.rs` | 38 | 38 | 0 | 3,071 | translated C |
+| `libaom/av1/encoder/superres_scale.rs` | 22 | 22 | 1 | 820 | translated C |
+| `libaom/av1/encoder/svc_layercontext.rs` | 26 | 26 | 4 | 920 | translated C |
+| `libaom/av1/encoder/temporal_filter.rs` | 52 | 52 | 5 | 2,517 | translated C |
+| `libaom/av1/encoder/tokenize.rs` | 18 | 18 | 6 | 885 | translated C |
+| `libaom/av1/encoder/tpl_model.rs` | 97 | 97 | 51 | 4,664 | translated C |
+| `libaom/av1/encoder/tx_search.rs` | 103 | 103 | 90 | 8,205 | translated C |
+| `libaom/av1/encoder/txb_rdopt.rs` | 35 | 35 | 63 | 1,485 | translated C |
+| `libaom/av1/encoder/var_based_part.rs` | 57 | 57 | 59 | 2,781 | translated C |
+| `libaom/av1/encoder/wedge_utils.rs` | 3 | 3 | 7 | 35 | translated C |
+| `libaom/common/args_helper.rs` | 7 | 7 | 13 | 331 | translated C |
 | `libaom/generated/config/aom_config.rs` | 1 | 1 | 0 | 1 | translated C |
-| `libaom/generated/gen_src/aom_av1_no_op.rs` | 1 | 1 | 0 | 0 | translated C |
-| `libaom/generated/gen_src/aom_dsp_no_op.rs` | 1 | 1 | 0 | 0 | translated C |
-| `libaom/third_party/fastfeat/fast.rs` | 1 | 1 | 0 | 25 | translated C |
-| `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 13,692 | translated C |
-| `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 217 | translated C |
-| `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 201 | translated C |
-| `platform.rs` | 7 | 0 | 1 | 78 | foreign call |
+| `libaom/third_party/fastfeat/fast.rs` | 1 | 1 | 0 | 19 | translated C |
+| `libaom/third_party/fastfeat/fast_9.rs` | 4 | 4 | 0 | 8,531 | translated C |
+| `libaom/third_party/fastfeat/nonmax.rs` | 1 | 1 | 0 | 187 | translated C |
+| `libaom/third_party/vector/vector.rs` | 14 | 14 | 0 | 189 | translated C |
+| `platform.rs` | 6 | 0 | 1 | 133 | foreign call |
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 9 | 9 | 0 | 209 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |
@@ -376,10 +369,18 @@ module below and have no reason listed: nobody has reviewed them yet.
 | Module | Safe lines | `#![forbid(unsafe_code)]` |
 | --- | ---: | --- |
 | `api.rs` | 0 | no |
-| `fast_paths.rs` | 2,164 | yes |
-| `jump.rs` | 12 | yes |
+| `fast_paths.rs` | 2,141 | yes |
+| `jump.rs` | 14 | yes |
 | `lib.rs` | 0 | no |
+| `libaom/aom_dsp/entcode.rs` | 19 | no |
 | `libaom/aom_dsp/odintrin.rs` | 0 | no |
+| `libaom/av1/arg_defs.rs` | 0 | no |
 | `libaom/av1/common/common_data.rs` | 0 | no |
-| `modules.rs` | 0 | no |
+| `libaom/av1/common/scan.rs` | 0 | no |
+| `libaom/av1/common/txb_common.rs` | 0 | no |
+| `libaom/av1/decoder/types.rs` | 0 | no |
+| `libaom/av1/encoder/types.rs` | 9 | no |
+| `libaom/generated/gen_src/aom_av1_no_op.rs` | 0 | no |
+| `libaom/generated/gen_src/aom_dsp_no_op.rs` | 0 | no |
+| `libaom/types.rs` | 18 | no |
 | `simd/mod.rs` | 0 | no |

@@ -22,9 +22,12 @@
 // explicitly, invoked in the original order.
 use core::arch::aarch64::*;
 
-use crate::simd::aom_dsp__arm__mem_neon::{load_unaligned_u16_4x2, load_unaligned_u8, load_unaligned_u8_4x2};
-use crate::simd::aom_dsp__arm__sum_neon::{horizontal_add_s16x8, horizontal_add_s32x4, horizontal_add_u32x4,
-                                          horizontal_add_u64x2};
+use crate::simd::aom_dsp__arm__mem_neon::{
+    load_unaligned_u16_4x2, load_unaligned_u8, load_unaligned_u8_4x2,
+};
+use crate::simd::aom_dsp__arm__sum_neon::{
+    horizontal_add_s16x8, horizontal_add_s32x4, horizontal_add_u32x4, horizontal_add_u64x2,
+};
 
 #[inline(always)]
 unsafe fn variance_4xh_neon(mut src: *const u8, src_stride: i32, mut ref_: *const u8, ref_stride: i32,

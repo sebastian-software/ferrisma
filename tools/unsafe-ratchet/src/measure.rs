@@ -103,11 +103,15 @@ pub struct Region {
 /// A file this one pulls into the crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Child {
-    /// `mod name;`, with its `#[path]` and the inline modules around it.
+    /// `mod name;`, with its `#[path]` and the directories that the inline
+    /// modules around it add: their names, or their own `#[path]`.
     Module {
         name: String,
         path: Option<String>,
         parents: Vec<String>,
+        /// The outermost inline module has a `#[path]`, which starts at the
+        /// directory of this file and not at the one of its modules.
+        beside_file: bool,
         test_only: bool,
     },
     /// `include!("path")`.
@@ -471,6 +475,7 @@ struct Walker<'a, 'ast> {
     /// The function or item the visited code is in.
     context: String,
     parents: Vec<String>,
+    beside_file: bool,
     around: Vec<Around<'ast>>,
 }
 
@@ -944,13 +949,11 @@ impl<'ast> Visit<'ast> for Walker<'_, 'ast> {
             }
         }
         if node.content.is_some() {
-            if path.is_some() {
-                self.errors.push(format!(
-                    "mod {}: #[path] on an inline module is not supported",
-                    node.ident
-                ));
+            if self.parents.is_empty() {
+                self.beside_file = path.is_some();
             }
-            self.parents.push(node.ident.to_string());
+            self.parents
+                .push(path.unwrap_or_else(|| node.ident.to_string()));
             visit::visit_item_mod(self, node);
             self.parents.pop();
         } else {
@@ -964,6 +967,7 @@ impl<'ast> Visit<'ast> for Walker<'_, 'ast> {
                 name: node.ident.to_string(),
                 path,
                 parents: self.parents.clone(),
+                beside_file: self.beside_file && !self.parents.is_empty(),
                 test_only: self.testing,
             });
         }
@@ -1099,6 +1103,7 @@ fn measure_tokens(text: &str, test_only: bool, test_features: &[&str]) -> Result
         region: None,
         context: String::new(),
         parents: Vec::new(),
+        beside_file: false,
         around: Vec::new(),
     };
     walker.visit_file(&file);
@@ -1462,11 +1467,12 @@ mod tests {
 
     #[test]
     fn children_are_reported_with_their_place() {
-        let source = "mod a;\n#[path = \"dir/b.rs\"]\npub mod b;\nmod inline {\n    mod c;\n}\n#[cfg(test)]\nmod t;\n#[cfg(feature = \"bridges\")]\nmod bridge {\n    include!(\"x.rs\");\n}\ninclude!(\"y.rs\");\n";
+        let source = "mod a;\n#[path = \"dir/b.rs\"]\npub mod b;\nmod inline {\n    mod c;\n}\n#[path = \"dir/e\"]\nmod inline_path {\n    mod d;\n}\n#[cfg(test)]\nmod t;\n#[cfg(feature = \"bridges\")]\nmod bridge {\n    include!(\"x.rs\");\n}\ninclude!(\"y.rs\");\n";
         let module = |name: &str, path: Option<&str>, parents: &[&str], test_only| Child::Module {
             name: name.to_string(),
             path: path.map(str::to_string),
             parents: parents.iter().map(|p| p.to_string()).collect(),
+            beside_file: parents.iter().any(|p| p.contains('/')),
             test_only,
         };
         assert_eq!(
@@ -1475,6 +1481,7 @@ mod tests {
                 module("a", None, &[], false),
                 module("b", Some("dir/b.rs"), &[], false),
                 module("c", None, &["inline"], false),
+                module("d", None, &["dir/e"], false),
                 module("t", None, &[], true),
                 Child::Include {
                     path: "x.rs".to_string(),

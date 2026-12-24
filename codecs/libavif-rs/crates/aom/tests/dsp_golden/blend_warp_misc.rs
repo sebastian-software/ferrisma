@@ -14,9 +14,9 @@
 //! - `nn-predict`: `av1_nn_predict` (`_c`, `_neon` / `_sse3` / `_avx2` tolerance)
 //! - `cnn`: `av1_cnn_convolve_no_maxpool_padding_valid` (`_c`, `_neon` / `_avx2` tolerance)
 
-use aom::av1__common__convolve::ConvolveParams;
-use aom::av1__encoder__cnn::{CNN_LAYER_CONFIG, PADDING_VALID, RELU};
-use aom::av1__encoder__ml::NN_CONFIG;
+use aom::types::ConvolveParams;
+use aom::av1::encoder::types::{CNN_LAYER_CONFIG, PADDING_VALID, RELU};
+use aom::av1::encoder::types::NN_CONFIG;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::{
     av1__common__arm__av1_txfm_neon::av1_round_shift_array_neon,

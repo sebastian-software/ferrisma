@@ -18,9 +18,9 @@
 // non-constant count to the shift-by-register instruction with the count
 // zero-extended into the low quadword of an XMM register; the translation
 // writes that form directly as _mm256_s{rl,ll,ra}_epi* with _mm_cvtsi32_si128.
+use crate::types::tran_low_t;
 use core::arch::x86_64::*;
 
-use crate::simd::types::*;
 
 #[inline]
 #[target_feature(enable = "avx2")]

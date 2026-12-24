@@ -44,8 +44,8 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1__common__av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1__common__idct::{av1_inv_txfm_add_c, TxfmParam};
+use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
+use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::simd::aom_dsp__x86__transpose_sse2::{
     transpose_16bit_4x4, transpose_16bit_4x8, transpose_16bit_8x4, transpose_16bit_8x8,
 };
@@ -61,6 +61,7 @@ use crate::simd::av1__common__x86__av1_txfm_sse2::{
     btf_16_4p_sse2, btf_16_sse2, flip_buf_sse2, load_32bit_to_16bit, load_buffer_32bit_to_16bit,
     round_shift_16bit,
 };
+use crate::types::TxfmParam;
 
 // half input is zero
 macro_rules! btf_16_w16_0_avx2 {

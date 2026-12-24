@@ -529,7 +529,7 @@ fn loopfilter_loop8_test9_param_hbd_neon() {
 #[cfg(target_arch = "x86_64")]
 fn rtcd_setup() {
     // SAFETY: the translated RTCD setup, idempotent (once-guarded).
-    unsafe { aom::aom_dsp__aom_dsp_rtcd::aom_dsp_rtcd() };
+    unsafe { aom::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd() };
 }
 
 /// INSTANTIATE_TEST_SUITE_P(SSE2, Loop8Test6Param_lbd, kLoop8Test6).

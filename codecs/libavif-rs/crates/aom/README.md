@@ -1,6 +1,6 @@
 # ferrisma-libaom
 
-Mechanical portable translation of libaom 3.15.2, commit
+Rust port of the portable libaom 3.15.2 codec, commit
 `af3dc9aadc793c1b00edc003e3fc19a44fdeb574`, built without VMAF tuning
 ([ADR 0057](../../docs/adr/0057-translate-libaom-without-vmaf-tuning.md)). It
 covers the 166 C translation units of the generic configuration; the reference
@@ -38,6 +38,10 @@ cargo test -p ferrisma-libaom --test feature_configs
 It was translated once from the unchanged C and is maintained by hand since;
 the tools that made it are no longer in the repository. Target differences are
 `#[cfg(target_arch)]` items, Debug-only C code is `#[cfg(debug_assertions)]`.
+The modules are nested like the C directories. They share the C-ABI types,
+constants and macros in `src/libaom/types.rs`, ordered by C header; what only the
+encoder or the decoder uses is in `av1/encoder/types.rs` or
+`av1/decoder/types.rs`. Do not redeclare them in a unit.
 `TRANSLATION.json` records the origin of every unit and both targets'
 dispatch; `tools/aom_manifest.py` reads it.
 

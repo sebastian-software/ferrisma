@@ -21,18 +21,18 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::types::{TxfmParam, tran_low_t};
 use core::arch::aarch64::*;
 
-use crate::av1__common__av1_inv_txfm1d::{
-    av1_iadst16, av1_iadst4, av1_iadst8, av1_idct16, av1_idct32, av1_idct4, av1_idct64,
-    av1_idct8, av1_iidentity16_c, av1_iidentity4_c, av1_iidentity8_c,
+use crate::av1::common::av1_inv_txfm1d::{
+    av1_iadst16, av1_iadst4, av1_iadst8, av1_idct16, av1_idct32, av1_idct4, av1_idct64, av1_idct8,
+    av1_iidentity16_c, av1_iidentity4_c, av1_iidentity8_c,
 };
-use crate::av1__common__av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1__common__av1_rtcd::av1_round_shift_array;
-use crate::av1__common__av1_txfm::av1_cospi_arr_data;
-use crate::av1__common__idct::{av1_inv_txfm_add_c, TxfmParam};
+use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
+use crate::av1::common::av1_rtcd::av1_round_shift_array;
+use crate::av1::common::av1_txfm::av1_cospi_arr_data;
+use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::simd::aom_dsp__arm__transpose_neon::transpose_arrays_s16_8x8;
-use crate::simd::types::tran_low_t;
 
 // ---------------------------------------------------------------------------
 // Header items used by the original translation unit. Header-local (`static`)

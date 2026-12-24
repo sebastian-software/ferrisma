@@ -13,6 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
+import check_aom_dispatch as dispatch  # noqa: E402
 from source_text import blank  # noqa: E402
 
 UNPREFIXED = re.compile(r'#\[cfg_attr\((?:feature = "c-abi"|all\(debug_assertions, feature = "c-abi"\)), no_mangle\)\]')
@@ -77,6 +78,22 @@ def attribute_problems(source):
     return problems
 
 
+def exported_names(source):
+    """Items with both export attributes, and the names given to macros that write such items."""
+    code = blank(source, literals=True)
+    names, macros = set(), set()
+    for position, (name, kinds, _) in symbol_items(source).items():
+        if {'no_mangle', 'export'} <= kinds.keys():
+            if name.startswith('$'):
+                macros.add(re.findall(r'\bmacro_rules!\s*(\w+)', code[:position])[-1])
+            else:
+                names.add(name)
+    for start, end in dispatch.spans(code)[1]:
+        if re.match(r'\w+', code[start:end])[0] in macros:
+            names.update(re.findall(r'\w+', code[start:end]))
+    return names
+
+
 def is_external(name):
     return bool(name in EXTERNAL or EXTERNAL_PREFIX.match(name))
 
@@ -117,8 +134,33 @@ class CAbiSymbolsTest(unittest.TestCase):
                 exports |= {item} if 'export' in kinds else set()
         self.assertGreater(len(exports), 4500)
         # Not the count itself: it falls when modules call each other directly.
-        self.assertGreater(linked, 6000)
+        self.assertGreater(linked, 700)
         self.assertEqual([name for name in exports if is_external(name)], [])
+
+    def test_shared_items_and_dispatched_kernels_have_their_c_symbols(self):
+        exported, public = set(), re.compile(r'(?m)^pub (?:(?:unsafe )?(?:extern "C-unwind" )?fn|static(?: mut)?) (\w+)')
+        for path in sorted((ROOT / 'crates/aom/src').rglob('*.rs')):
+            source = path.read_text()
+            names = exported_names(source)
+            exported |= names
+            # What the units share is what C shares between its files.
+            if path.is_relative_to(ROOT / 'crates/aom/src/libaom'):
+                self.assertEqual([name for name in public.findall(blank(source)) if name not in names], [], path.name)
+        for platform in dispatch.TARGETS:
+            symbols = dispatch.dispatch_symbols(platform)
+            self.assertGreater(len(symbols), 900)
+            self.assertEqual('aom_arm_cpu_caps' in symbols, platform == 'macos')
+            self.assertEqual(sorted(symbols - exported), [], platform)
+
+    def test_exports_of_functions_and_macros_are_found(self):
+        plain = '#[cfg_attr(feature = "c-abi", no_mangle)]\n'
+        function = plain + '#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_f")]\npub fn f() {}\n'
+        export = plain + '#[cfg_attr(not(feature = "c-abi"), export_name = concat!("ferrisma_", stringify!($name)))]\n'
+        macro = f'macro_rules! kernel {{ ($name:ident, $n:expr) => {{ {export}pub fn $name() {{}} }}; }}\nkernel!(g, 8);\n'
+        self.assertEqual(exported_names(function), {'f'})
+        self.assertIn('g', exported_names(macro))
+        self.assertNotIn('f', exported_names('pub fn f() {}\n' + macro))
+        self.assertNotIn('g', exported_names(macro.replace(export, '')))
 
     def test_other_symbol_attributes_are_found(self):
         plain = '#[cfg_attr(feature = "c-abi", no_mangle)]'

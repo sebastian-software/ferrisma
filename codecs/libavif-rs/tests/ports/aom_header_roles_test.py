@@ -1,6 +1,7 @@
 """Unit tests for the complete AOM header-role, macro, indirect-call, and scalar audit."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 import audit_aom_header_roles  # noqa: E402
 import check_aom_oracles  # noqa: E402
+import source_text  # noqa: E402
 
 
 class AomHeaderRoleHelpersTest(unittest.TestCase):
@@ -49,6 +51,19 @@ class AomHeaderRoleHelpersTest(unittest.TestCase):
         self.assertNotIn('TEST', found)
         self.assertNotIn('round_shift', found)
 
+    def test_callback_targets_must_be_libaom_functions(self):
+        def targets(text):
+            return audit_aom_header_roles.callback_targets(text, {'known', 'other'}, 'unit.rs')
+
+        self.assertEqual(targets('f = Some(known); g = Some(\n    other as unsafe extern "C-unwind" fn(),\n);'), {'known', 'other'})
+        self.assertEqual(targets('match r { Some(value) => return value, None => {} }\nif let Some(routine) = func {}'), set())
+        for unknown in ('f = Some(missing);', 'f(Some(\n    missing,\n));', 'f = Some(missing as unsafe extern "C-unwind" fn());',
+                        'f = Some(missing as extern "C-unwind" fn());',
+                        'extern "C-unwind" {\n    fn missing();\n}\nstatic F: F = Some(missing);',
+                        'use crate::simd::missing;\nstatic F: F = Some(missing);'):
+            with self.assertRaisesRegex(SystemExit, 'unit.rs: missing'):
+                targets('f = Some(known);\n' + unknown)
+
     def test_parse_rtcd_perl_manifest_extracts_symbols(self):
         with tempfile.TemporaryDirectory() as tmp:
             manifest = Path(tmp) / 'sample.pl'
@@ -64,6 +79,32 @@ class AomHeaderRoleHelpersTest(unittest.TestCase):
             manifest.write_text('no qw block here\n')
             with self.assertRaises(SystemExit):
                 audit_aom_header_roles.parse_rtcd_perl_manifest(manifest)
+
+
+# The controls of `aomcx.h` whose argument type has never had a name in `aom::raw`.
+UNNAMED_CONTROLS = '''
+    AOME_USE_REFERENCE AOME_SET_ROI_MAP AOME_SET_ACTIVEMAP AOME_SET_SCALEMODE AOME_SET_SPATIAL_LAYER_ID
+    AOME_GET_LAST_QUANTIZER AOME_GET_LAST_QUANTIZER_64 AOME_SET_NUMBER_SPATIAL_LAYERS AV1E_GET_ACTIVEMAP
+    AV1E_SET_RENDER_SIZE AV1E_GET_SEQ_LEVEL_IDX AV1E_SET_ENABLE_DIST_8X8 AV1E_SET_SVC_LAYER_ID
+    AV1E_SET_SVC_PARAMS AV1E_SET_SVC_REF_FRAME_CONFIG AV1E_GET_BASELINE_GF_INTERVAL
+    AV1E_SET_SVC_REF_FRAME_COMP_PRED AOME_GET_LOOPFILTER_LEVEL AV1E_SET_FP_MT_UNIT_TEST
+    AV1E_GET_TARGET_SEQ_LEVEL_IDX AV1E_GET_NUM_OPERATING_POINTS AV1E_GET_LUMA_CDEF_STRENGTH
+    AV1E_GET_HIGH_MOTION_CONTENT_SCREEN_RTC AV1E_GET_GOP_INFO
+'''.split()
+
+
+class AomRawApiTest(unittest.TestCase):
+    def test_control_types_follow_the_public_header(self):
+        header = audit_aom_header_roles.strip_c_comments((PORT_ROOT / 'upstream/aom/aom/aomcx.h').read_text())
+        rust = {'int': 'core::ffi::c_int', 'unsigned int': 'core::ffi::c_uint', 'const char *': '*const core::ffi::c_char',
+                'aom_ext_part_funcs_t *': '*mut aom_ext_part_funcs_t', 'aom_rc_funcs_t *': '*mut aom_rc_funcs_t'}
+        original = {name: rust.get(' '.join(kind.split()))
+                    for name, kind in re.findall(r'(?m)^AOM_CTRL_USE_TYPE\(\s*(\w+)\s*,\s*([^)]*?)\s*\)', header)}
+        aliases = re.findall(r'pub type aom_codec_control_type_(\w+) = ([^;]+);',
+                             source_text.blank((PORT_ROOT / 'crates/aom/src/api.rs').read_text(), literals=True))
+        self.assertEqual(len(aliases), 140)
+        self.assertEqual(len(UNNAMED_CONTROLS), 24)
+        self.assertEqual({name: kind for name, kind in original.items() if name not in UNNAMED_CONTROLS}, dict(aliases))
 
 
 class AomHeaderRoleAuditContractTest(unittest.TestCase):
@@ -113,7 +154,7 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
 
     def test_indirect_helper_calls_across_libaom(self):
         indirect = self.report['indirect_helper_calls']
-        self.assertEqual(indirect['translated_libaom_units_audited'], 166)
+        self.assertEqual(indirect['translated_libaom_units_audited'], 169)
         self.assertEqual(indirect['rtcd_function_pointers'], 633)
         self.assertEqual(indirect['rtcd_scalar_default_targets_verified'], 633)
         self.assertEqual(indirect['rtcd_aarch64_neon_targets_verified'], 631)

@@ -6,8 +6,9 @@
 // parameter tuples of kernels that the port implements are instantiated. The
 // Neon 8-bit tuples (kQParamArrayNEON, kLPQParamArrayNEON) cover
 // av1/encoder/arm/quantize_neon.c; the 8-bit x86 tuples are in `x86_lowbd`.
-use aom::av1__common__scan::av1_scan_orders;
-use aom::av1__encoder__av1_quantize::{av1_build_quantizer, Dequants, QUANTS};
+use aom::av1::common::scan::av1_scan_orders;
+use aom::av1::encoder::av1_quantize::av1_build_quantizer;
+use aom::av1::encoder::types::{Dequants, QUANTS};
 
 use super::acm_random::ACMRandom;
 

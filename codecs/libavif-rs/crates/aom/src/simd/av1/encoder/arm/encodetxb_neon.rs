@@ -18,10 +18,10 @@
 // mem_neon.rs does), and chained C assignments are split right to left.
 #![allow(unused_mut, unused_parens, unused_variables, unused_braces, clippy::all)]
 
+use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::{load_tran_low_to_s16q, vld1q_lane_u32_unaligned};
-use crate::simd::types::tran_low_t;
 
 // av1/common/enums.h and av1/common/entropy.h
 type TX_SIZE = u8;
@@ -41,7 +41,6 @@ const TX_PAD_END: i32 = 16;
 const SIG_COEF_CONTEXTS_2D: u8 = 26;
 const TX_CLASS_2D: TX_CLASS = 0;
 const TX_CLASS_HORIZ: TX_CLASS = 1;
-const TX_CLASS_VERT: TX_CLASS = 2;
 
 // av1/common/common_data.h
 static tx_size_wide: [i32; 19] = [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];

@@ -1,10 +1,11 @@
-# The libaom and SharpYUV ports keep the layout of their C2Rust translation;
-# units are formatted when they are rewritten. dav1d's rebuilt SIMD kernels
-# keep the layout of the assembly they follow.
+# The SharpYUV port keeps the layout of its C2Rust translation; it is formatted
+# when it is rewritten. The SIMD kernels of libaom and dav1d and libaom's
+# integration tests keep the layout of the C or assembly they follow.
 # The common pinned nightly supports scoped ignores (ADR-0026).
 unstable_features = true
 ignore = [
-    "codecs/libavif-rs/crates/aom",
+    "codecs/libavif-rs/crates/aom/src/simd",
+    "codecs/libavif-rs/crates/aom/tests",
     "codecs/libavif-rs/crates/sharpyuv",
     "codecs/libavif-rs/crates/dav1d/src/simd",
     "codecs/libavif-rs/crates/dav1d-kernels",

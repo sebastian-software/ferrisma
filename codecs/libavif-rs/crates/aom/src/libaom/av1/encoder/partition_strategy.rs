@@ -9,6067 +9,272 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Mechanically translated from upstream/aom/av1/encoder/partition_strategy.c.
+// Ported from upstream/aom/av1/encoder/partition_strategy.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_calloc")]
-    fn aom_calloc(num: size_t, size: size_t) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
-    fn aom_free(memblk: *mut core::ffi::c_void);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_dc_quant_QTX")]
-    fn av1_dc_quant_QTX(
-        qindex: core::ffi::c_int,
-        delta: core::ffi::c_int,
-        bit_depth: aom_bit_depth_t,
-    ) -> int16_t;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nn_predict")]
-    static mut av1_nn_predict: Option<
-        unsafe extern "C-unwind" fn(
-            *const core::ffi::c_float,
-            *const NN_CONFIG,
-            core::ffi::c_int,
-            *mut core::ffi::c_float,
-        ) -> (),
-    >;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
-    fn aom_internal_error(
-        info: *mut aom_internal_error_info,
-        error: aom_codec_err_t,
-        fmt: *const core::ffi::c_char,
-        ...
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_dst_planes")]
-    fn av1_setup_dst_planes(
-        planes: *mut macroblockd_plane,
-        bsize: BLOCK_SIZE,
-        src: *const YV12_BUFFER_CONFIG,
-        mi_row: core::ffi::c_int,
-        mi_col: core::ffi::c_int,
-        plane_start: core::ffi::c_int,
-        plane_end: core::ffi::c_int,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_find_mv_refs")]
-    fn av1_find_mv_refs(
-        cm: *const AV1_COMMON,
-        xd: *const MACROBLOCKD,
-        mi: *mut MB_MODE_INFO,
-        ref_frame: MV_REFERENCE_FRAME,
-        ref_mv_count: *mut uint8_t,
-        ref_mv_stack: *mut [CANDIDATE_MV; 8],
-        ref_mv_weight: *mut [uint16_t; 8],
-        mv_ref_list: *mut [int_mv; 2],
-        global_mvs: *mut int_mv,
-        mode_context: *mut int16_t,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cnn_predict_img_multi_out")]
-    fn av1_cnn_predict_img_multi_out(
-        dgd: *mut *mut uint8_t,
-        width: core::ffi::c_int,
-        height: core::ffi::c_int,
-        stride: core::ffi::c_int,
-        cnn_config: *const CNN_CONFIG,
-        thread_data: *const CNN_THREAD_DATA,
-        output: *mut CNN_MULTI_OUT,
-    ) -> bool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_cnn_predict_img_multi_out_highbd")]
-    fn av1_cnn_predict_img_multi_out_highbd(
-        dgd: *mut *mut uint16_t,
-        width: core::ffi::c_int,
-        height: core::ffi::c_int,
-        stride: core::ffi::c_int,
-        cnn_config: *const CNN_CONFIG,
-        thread_data: *const CNN_THREAD_DATA,
-        bit_depth: core::ffi::c_int,
-        output: *mut CNN_MULTI_OUT,
-    ) -> bool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_nn_softmax")]
-    fn av1_nn_softmax(
-        input: *const core::ffi::c_float,
-        output: *mut core::ffi::c_float,
-        n: core::ffi::c_int,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ext_part_get_partition_decision")]
-    fn av1_ext_part_get_partition_decision(
-        ext_part_controller: *mut ExtPartController,
-        decision: *mut aom_partition_decision_t,
-    ) -> bool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_ext_part_send_features")]
-    fn av1_ext_part_send_features(
-        ext_part_controller: *mut ExtPartController,
-        features: *const aom_partition_features_t,
-    ) -> bool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_get_perpixel_variance_facade")]
-    fn av1_get_perpixel_variance_facade(
-        cpi: *const AV1_COMP,
-        xd: *const MACROBLOCKD,
-        ref_0: *const buf_2d,
-        bsize: BLOCK_SIZE,
-        plane: core::ffi::c_int,
-    ) -> core::ffi::c_uint;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_reset_simple_motion_tree_partition")]
-    fn av1_reset_simple_motion_tree_partition(
-        sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-        bsize: BLOCK_SIZE,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_simple_motion_search_sse_var")]
-    fn av1_simple_motion_search_sse_var(
-        cpi: *mut AV1_COMP,
-        x: *mut MACROBLOCK,
-        mi_row: core::ffi::c_int,
-        mi_col: core::ffi::c_int,
-        bsize: BLOCK_SIZE,
-        ref_0: core::ffi::c_int,
-        start_mv: FULLPEL_MV,
-        num_planes: core::ffi::c_int,
-        use_subpixel: core::ffi::c_int,
-        sse: *mut core::ffi::c_uint,
-        var: *mut core::ffi::c_uint,
-    ) -> int_mv;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_setup_src_planes")]
-    fn av1_setup_src_planes(
-        x: *mut macroblock,
-        src: *const yv12_buffer_config,
-        mi_row: core::ffi::c_int,
-        mi_col: core::ffi::c_int,
-        num_planes: core::ffi::c_int,
-        bsize: BLOCK_SIZE,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_av1_set_offsets_without_segment_id")]
-    fn av1_set_offsets_without_segment_id(
-        cpi: *const AV1_COMP,
-        tile: *const TileInfo,
-        x: *mut MACROBLOCK,
-        mi_row: core::ffi::c_int,
-        mi_col: core::ffi::c_int,
-        bsize: BLOCK_SIZE,
-    );
-}
-#[repr(C)]
-pub struct AVxWorkerImpl([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
-#[repr(C)]
-pub struct aom_denoise_and_model_t([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
-#[repr(C)]
-pub struct EncWorkerData([u8; 0], core::marker::PhantomData<(*mut u8, core::marker::PhantomPinned)>);
-pub type size_t = usize;
-pub type int8_t = i8;
-pub type int16_t = i16;
-pub type int32_t = i32;
-pub type int64_t = i64;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type uint64_t = u64;
-pub type uintptr_t = usize;
-pub type qm_val_t = uint8_t;
-pub type tran_low_t = int32_t;
-pub type TX_SIZE = uint8_t;
-pub type TX_TYPE = uint8_t;
-pub type float_t = core::ffi::c_float;
-pub type FILE = libc::FILE;
-pub type aom_color_primaries = core::ffi::c_uint;
-pub const AOM_CICP_CP_RESERVED_23: aom_color_primaries = 23;
-pub const AOM_CICP_CP_EBU_3213: aom_color_primaries = 22;
-pub const AOM_CICP_CP_RESERVED_13: aom_color_primaries = 13;
-pub const AOM_CICP_CP_SMPTE_432: aom_color_primaries = 12;
-pub const AOM_CICP_CP_SMPTE_431: aom_color_primaries = 11;
-pub const AOM_CICP_CP_XYZ: aom_color_primaries = 10;
-pub const AOM_CICP_CP_BT_2020: aom_color_primaries = 9;
-pub const AOM_CICP_CP_GENERIC_FILM: aom_color_primaries = 8;
-pub const AOM_CICP_CP_SMPTE_240: aom_color_primaries = 7;
-pub const AOM_CICP_CP_BT_601: aom_color_primaries = 6;
-pub const AOM_CICP_CP_BT_470_B_G: aom_color_primaries = 5;
-pub const AOM_CICP_CP_BT_470_M: aom_color_primaries = 4;
-pub const AOM_CICP_CP_RESERVED_3: aom_color_primaries = 3;
-pub const AOM_CICP_CP_UNSPECIFIED: aom_color_primaries = 2;
-pub const AOM_CICP_CP_BT_709: aom_color_primaries = 1;
-pub const AOM_CICP_CP_RESERVED_0: aom_color_primaries = 0;
-pub type aom_color_primaries_t = aom_color_primaries;
-pub type aom_transfer_characteristics = core::ffi::c_uint;
-pub const AOM_CICP_TC_RESERVED_19: aom_transfer_characteristics = 19;
-pub const AOM_CICP_TC_HLG: aom_transfer_characteristics = 18;
-pub const AOM_CICP_TC_SMPTE_428: aom_transfer_characteristics = 17;
-pub const AOM_CICP_TC_SMPTE_2084: aom_transfer_characteristics = 16;
-pub const AOM_CICP_TC_BT_2020_12_BIT: aom_transfer_characteristics = 15;
-pub const AOM_CICP_TC_BT_2020_10_BIT: aom_transfer_characteristics = 14;
-pub const AOM_CICP_TC_SRGB: aom_transfer_characteristics = 13;
-pub const AOM_CICP_TC_BT_1361: aom_transfer_characteristics = 12;
-pub const AOM_CICP_TC_IEC_61966: aom_transfer_characteristics = 11;
-pub const AOM_CICP_TC_LOG_100_SQRT10: aom_transfer_characteristics = 10;
-pub const AOM_CICP_TC_LOG_100: aom_transfer_characteristics = 9;
-pub const AOM_CICP_TC_LINEAR: aom_transfer_characteristics = 8;
-pub const AOM_CICP_TC_SMPTE_240: aom_transfer_characteristics = 7;
-pub const AOM_CICP_TC_BT_601: aom_transfer_characteristics = 6;
-pub const AOM_CICP_TC_BT_470_B_G: aom_transfer_characteristics = 5;
-pub const AOM_CICP_TC_BT_470_M: aom_transfer_characteristics = 4;
-pub const AOM_CICP_TC_RESERVED_3: aom_transfer_characteristics = 3;
-pub const AOM_CICP_TC_UNSPECIFIED: aom_transfer_characteristics = 2;
-pub const AOM_CICP_TC_BT_709: aom_transfer_characteristics = 1;
-pub const AOM_CICP_TC_RESERVED_0: aom_transfer_characteristics = 0;
-pub type aom_transfer_characteristics_t = aom_transfer_characteristics;
-pub type aom_matrix_coefficients = core::ffi::c_uint;
-pub const AOM_CICP_MC_YCGCO_RO: aom_matrix_coefficients = 17;
-pub const AOM_CICP_MC_YCGCO_RE: aom_matrix_coefficients = 16;
-pub const AOM_CICP_MC_IPT_C2: aom_matrix_coefficients = 15;
-pub const AOM_CICP_MC_RESERVED_15: aom_matrix_coefficients = 15;
-pub const AOM_CICP_MC_ICTCP: aom_matrix_coefficients = 14;
-pub const AOM_CICP_MC_CHROMAT_CL: aom_matrix_coefficients = 13;
-pub const AOM_CICP_MC_CHROMAT_NCL: aom_matrix_coefficients = 12;
-pub const AOM_CICP_MC_SMPTE_2085: aom_matrix_coefficients = 11;
-pub const AOM_CICP_MC_BT_2020_CL: aom_matrix_coefficients = 10;
-pub const AOM_CICP_MC_BT_2020_NCL: aom_matrix_coefficients = 9;
-pub const AOM_CICP_MC_SMPTE_YCGCO: aom_matrix_coefficients = 8;
-pub const AOM_CICP_MC_SMPTE_240: aom_matrix_coefficients = 7;
-pub const AOM_CICP_MC_BT_601: aom_matrix_coefficients = 6;
-pub const AOM_CICP_MC_BT_470_B_G: aom_matrix_coefficients = 5;
-pub const AOM_CICP_MC_FCC: aom_matrix_coefficients = 4;
-pub const AOM_CICP_MC_RESERVED_3: aom_matrix_coefficients = 3;
-pub const AOM_CICP_MC_UNSPECIFIED: aom_matrix_coefficients = 2;
-pub const AOM_CICP_MC_BT_709: aom_matrix_coefficients = 1;
-pub const AOM_CICP_MC_IDENTITY: aom_matrix_coefficients = 0;
-pub type aom_matrix_coefficients_t = aom_matrix_coefficients;
-pub type aom_color_range = core::ffi::c_uint;
-pub const AOM_CR_FULL_RANGE: aom_color_range = 1;
-pub const AOM_CR_STUDIO_RANGE: aom_color_range = 0;
-pub type aom_color_range_t = aom_color_range;
-pub type aom_chroma_sample_position = core::ffi::c_uint;
-pub const AOM_CSP_RESERVED: aom_chroma_sample_position = 3;
-pub const AOM_CSP_COLOCATED: aom_chroma_sample_position = 2;
-pub const AOM_CSP_VERTICAL: aom_chroma_sample_position = 1;
-pub const AOM_CSP_UNKNOWN: aom_chroma_sample_position = 0;
-pub type aom_chroma_sample_position_t = aom_chroma_sample_position;
-pub type aom_metadata_insert_flags = core::ffi::c_uint;
-pub const AOM_MIF_ANY_FRAME_LAYER_SPECIFIC: aom_metadata_insert_flags = 18;
-pub const AOM_MIF_KEY_FRAME_LAYER_SPECIFIC: aom_metadata_insert_flags = 17;
-pub const AOM_MIF_NON_KEY_FRAME_LAYER_SPECIFIC: aom_metadata_insert_flags = 16;
-pub const AOM_MIF_ANY_FRAME: aom_metadata_insert_flags = 2;
-pub const AOM_MIF_KEY_FRAME: aom_metadata_insert_flags = 1;
-pub const AOM_MIF_NON_KEY_FRAME: aom_metadata_insert_flags = 0;
-pub type aom_metadata_insert_flags_t = aom_metadata_insert_flags;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_metadata_array {
-    pub sz: size_t,
-    pub metadata_array: *mut *mut aom_metadata_t,
-}
-pub type aom_metadata_t = aom_metadata;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_metadata {
-    pub type_0: uint32_t,
-    pub payload: *mut uint8_t,
-    pub sz: size_t,
-    pub insert_flag: aom_metadata_insert_flags_t,
-}
-pub type aom_metadata_array_t = aom_metadata_array;
-pub type aom_codec_err_t = core::ffi::c_uint;
-pub const AOM_CODEC_LIST_END: aom_codec_err_t = 9;
-pub const AOM_CODEC_INVALID_PARAM: aom_codec_err_t = 8;
-pub const AOM_CODEC_CORRUPT_FRAME: aom_codec_err_t = 7;
-pub const AOM_CODEC_UNSUP_FEATURE: aom_codec_err_t = 6;
-pub const AOM_CODEC_UNSUP_BITSTREAM: aom_codec_err_t = 5;
-pub const AOM_CODEC_INCAPABLE: aom_codec_err_t = 4;
-pub const AOM_CODEC_ABI_MISMATCH: aom_codec_err_t = 3;
-pub const AOM_CODEC_MEM_ERROR: aom_codec_err_t = 2;
-pub const AOM_CODEC_ERROR: aom_codec_err_t = 1;
-pub const AOM_CODEC_OK: aom_codec_err_t = 0;
-pub type aom_codec_pts_t = int64_t;
-pub type aom_fixed_buf_t = aom_fixed_buf;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_fixed_buf {
-    pub buf: *mut core::ffi::c_void,
-    pub sz: size_t,
-}
-pub type aom_rc_mode = core::ffi::c_uint;
-pub const AOM_Q: aom_rc_mode = 3;
-pub const AOM_CQ: aom_rc_mode = 2;
-pub const AOM_CBR: aom_rc_mode = 1;
-pub const AOM_VBR: aom_rc_mode = 0;
-pub type aom_superres_mode = core::ffi::c_uint;
-pub const AOM_SUPERRES_AUTO: aom_superres_mode = 4;
-pub const AOM_SUPERRES_QTHRESH: aom_superres_mode = 3;
-pub const AOM_SUPERRES_RANDOM: aom_superres_mode = 2;
-pub const AOM_SUPERRES_FIXED: aom_superres_mode = 1;
-pub const AOM_SUPERRES_NONE: aom_superres_mode = 0;
-pub type aom_enc_pass = core::ffi::c_uint;
-pub const AOM_RC_LAST_PASS: aom_enc_pass = 2;
-pub const AOM_RC_THIRD_PASS: aom_enc_pass = 3;
-pub const AOM_RC_SECOND_PASS: aom_enc_pass = 2;
-pub const AOM_RC_FIRST_PASS: aom_enc_pass = 1;
-pub const AOM_RC_ONE_PASS: aom_enc_pass = 0;
-pub type aom_bit_depth_t = aom_bit_depth;
-pub type aom_bit_depth = core::ffi::c_uint;
-pub const AOM_BITS_12: aom_bit_depth = 12;
-pub const AOM_BITS_10: aom_bit_depth = 10;
-pub const AOM_BITS_8: aom_bit_depth = 8;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_codec_cx_pkt {
-    pub kind: aom_codec_cx_pkt_kind,
-    pub data: C2RustUnnamed,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2RustUnnamed {
-    pub frame: C2RustUnnamed_0,
-    pub twopass_stats: aom_fixed_buf_t,
-    pub firstpass_mb_stats: aom_fixed_buf_t,
-    pub psnr: aom_psnr_pkt,
-    pub raw: aom_fixed_buf_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_psnr_pkt {
-    pub samples: [core::ffi::c_uint; 4],
-    pub sse: [uint64_t; 4],
-    pub psnr: [core::ffi::c_double; 4],
-    pub samples_hbd: [core::ffi::c_uint; 4],
-    pub sse_hbd: [uint64_t; 4],
-    pub psnr_hbd: [core::ffi::c_double; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed_0 {
-    pub buf: *mut core::ffi::c_void,
-    pub sz: size_t,
-    pub pts: aom_codec_pts_t,
-    pub duration: core::ffi::c_ulong,
-    pub flags: aom_codec_frame_flags_t,
-    pub partition_id: core::ffi::c_int,
-    pub vis_frame_size: size_t,
-}
-pub type aom_codec_frame_flags_t = uint32_t;
-pub type aom_codec_cx_pkt_kind = core::ffi::c_uint;
-pub const AOM_CODEC_CUSTOM_PKT: aom_codec_cx_pkt_kind = 256;
-pub const AOM_CODEC_PSNR_PKT: aom_codec_cx_pkt_kind = 3;
-pub const AOM_CODEC_FPMB_STATS_PKT: aom_codec_cx_pkt_kind = 2;
-pub const AOM_CODEC_STATS_PKT: aom_codec_cx_pkt_kind = 1;
-pub const AOM_CODEC_CX_FRAME_PKT: aom_codec_cx_pkt_kind = 0;
-pub type aom_enc_frame_flags_t = core::ffi::c_long;
-pub type aom_release_frame_buffer_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *mut core::ffi::c_void,
-        *mut aom_codec_frame_buffer_t,
-    ) -> core::ffi::c_int,
->;
-pub type aom_codec_frame_buffer_t = aom_codec_frame_buffer;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_codec_frame_buffer {
-    pub data: *mut uint8_t,
-    pub size: size_t,
-    pub priv_0: *mut core::ffi::c_void,
-}
-pub type aom_get_frame_buffer_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *mut core::ffi::c_void,
-        size_t,
-        *mut aom_codec_frame_buffer_t,
-    ) -> core::ffi::c_int,
->;
-pub type aom_superblock_size = core::ffi::c_uint;
-pub const AOM_SUPERBLOCK_SIZE_DYNAMIC: aom_superblock_size = 2;
-pub const AOM_SUPERBLOCK_SIZE_128X128: aom_superblock_size = 1;
-pub const AOM_SUPERBLOCK_SIZE_64X64: aom_superblock_size = 0;
-pub type aom_superblock_size_t = aom_superblock_size;
-pub type BITSTREAM_PROFILE = int8_t;
-pub type BLOCK_SIZE = core::ffi::c_uchar;
-pub const BLOCK_LARGEST: BLOCK_SIZE = 15;
-pub const BLOCK_INVALID: BLOCK_SIZE = 255;
-pub const BLOCK_SIZES: BLOCK_SIZE = 16;
-pub const BLOCK_SIZES_ALL: BLOCK_SIZE = 22;
-pub const BLOCK_64X16: BLOCK_SIZE = 21;
-pub const BLOCK_16X64: BLOCK_SIZE = 20;
-pub const BLOCK_32X8: BLOCK_SIZE = 19;
-pub const BLOCK_8X32: BLOCK_SIZE = 18;
-pub const BLOCK_16X4: BLOCK_SIZE = 17;
-pub const BLOCK_4X16: BLOCK_SIZE = 16;
-pub const BLOCK_128X128: BLOCK_SIZE = 15;
-pub const BLOCK_128X64: BLOCK_SIZE = 14;
-pub const BLOCK_64X128: BLOCK_SIZE = 13;
-pub const BLOCK_64X64: BLOCK_SIZE = 12;
-pub const BLOCK_64X32: BLOCK_SIZE = 11;
-pub const BLOCK_32X64: BLOCK_SIZE = 10;
-pub const BLOCK_32X32: BLOCK_SIZE = 9;
-pub const BLOCK_32X16: BLOCK_SIZE = 8;
-pub const BLOCK_16X32: BLOCK_SIZE = 7;
-pub const BLOCK_16X16: BLOCK_SIZE = 6;
-pub const BLOCK_16X8: BLOCK_SIZE = 5;
-pub const BLOCK_8X16: BLOCK_SIZE = 4;
-pub const BLOCK_8X8: BLOCK_SIZE = 3;
-pub const BLOCK_8X4: BLOCK_SIZE = 2;
-pub const BLOCK_4X8: BLOCK_SIZE = 1;
-pub const BLOCK_4X4: BLOCK_SIZE = 0;
-pub type C2RustUnnamed_1 = core::ffi::c_uint;
-pub const PARTITION_INVALID: C2RustUnnamed_1 = 255;
-pub const PARTITION_TYPES: C2RustUnnamed_1 = 4;
-pub const EXT_PARTITION_TYPES: C2RustUnnamed_1 = 10;
-pub const PARTITION_VERT_4: C2RustUnnamed_1 = 9;
-pub const PARTITION_HORZ_4: C2RustUnnamed_1 = 8;
-pub const PARTITION_VERT_B: C2RustUnnamed_1 = 7;
-pub const PARTITION_VERT_A: C2RustUnnamed_1 = 6;
-pub const PARTITION_HORZ_B: C2RustUnnamed_1 = 5;
-pub const PARTITION_HORZ_A: C2RustUnnamed_1 = 4;
-pub const PARTITION_SPLIT: C2RustUnnamed_1 = 3;
-pub const PARTITION_VERT: C2RustUnnamed_1 = 2;
-pub const PARTITION_HORZ: C2RustUnnamed_1 = 1;
-pub const PARTITION_NONE: C2RustUnnamed_1 = 0;
-pub type PARTITION_TYPE = uint8_t;
-pub type PARTITION_CONTEXT = core::ffi::c_char;
-pub type TX_MODE = uint8_t;
-pub type C2RustUnnamed_2 = core::ffi::c_uint;
-pub const AOM_REFFRAME_ALL: C2RustUnnamed_2 = 127;
-pub const AOM_ALT_FLAG: C2RustUnnamed_2 = 64;
-pub const AOM_ALT2_FLAG: C2RustUnnamed_2 = 32;
-pub const AOM_BWD_FLAG: C2RustUnnamed_2 = 16;
-pub const AOM_GOLD_FLAG: C2RustUnnamed_2 = 8;
-pub const AOM_LAST3_FLAG: C2RustUnnamed_2 = 4;
-pub const AOM_LAST2_FLAG: C2RustUnnamed_2 = 2;
-pub const AOM_LAST_FLAG: C2RustUnnamed_2 = 1;
-pub type PLANE_TYPE = uint8_t;
-pub type PREDICTION_MODE = uint8_t;
-pub type UV_PREDICTION_MODE = uint8_t;
-pub type MOTION_MODE = uint8_t;
-pub type INTERINTRA_MODE = uint8_t;
-pub type COMPOUND_TYPE = uint8_t;
-pub type FILTER_INTRA_MODE = uint8_t;
-pub type AV1_LEVEL = uint8_t;
-pub type TXFM_CONTEXT = uint8_t;
-pub type C2RustUnnamed_3 = core::ffi::c_int;
-pub const SINGLE_REFS: C2RustUnnamed_3 = 7;
-pub const BWD_REFS: C2RustUnnamed_3 = 3;
-pub const FWD_REFS: C2RustUnnamed_3 = 4;
-pub const INTER_REFS_PER_FRAME: C2RustUnnamed_3 = 7;
-pub const EXTREF_FRAME: C2RustUnnamed_3 = 8;
-pub const REF_FRAMES: C2RustUnnamed_3 = 8;
-pub const ALTREF_FRAME: C2RustUnnamed_3 = 7;
-pub const ALTREF2_FRAME: C2RustUnnamed_3 = 6;
-pub const BWDREF_FRAME: C2RustUnnamed_3 = 5;
-pub const GOLDEN_FRAME: C2RustUnnamed_3 = 4;
-pub const LAST3_FRAME: C2RustUnnamed_3 = 3;
-pub const LAST2_FRAME: C2RustUnnamed_3 = 2;
-pub const LAST_FRAME: C2RustUnnamed_3 = 1;
-pub const INTRA_FRAME: C2RustUnnamed_3 = 0;
-pub const NONE_FRAME: C2RustUnnamed_3 = -1;
-pub type MV_REFERENCE_FRAME = int8_t;
-pub type RestorationType = core::ffi::c_uint;
-pub const RESTORE_TYPES: RestorationType = 4;
-pub const RESTORE_SWITCHABLE_TYPES: RestorationType = 3;
-pub const RESTORE_SWITCHABLE: RestorationType = 3;
-pub const RESTORE_SGRPROJ: RestorationType = 2;
-pub const RESTORE_WIENER: RestorationType = 1;
-pub const RESTORE_NONE: RestorationType = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct image_pyramid {
-    pub mutex: pthread_mutex_t,
-    pub max_levels: core::ffi::c_int,
-    pub filled_levels: core::ffi::c_int,
-    pub buffer_alloc: *mut uint8_t,
-    pub layers: *mut PyramidLayer,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PyramidLayer {
-    pub buffer: *mut uint8_t,
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-    pub stride: core::ffi::c_int,
-}
-pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct corner_list {
-    pub mutex: pthread_mutex_t,
-    pub valid: bool,
-    pub num_corners: core::ffi::c_int,
-    pub corners: [core::ffi::c_int; 8192],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct yv12_buffer_config {
-    pub c2rust_unnamed: C2RustUnnamed_14,
-    pub c2rust_unnamed_0: C2RustUnnamed_12,
-    pub c2rust_unnamed_1: C2RustUnnamed_10,
-    pub c2rust_unnamed_2: C2RustUnnamed_8,
-    pub c2rust_unnamed_3: C2RustUnnamed_6,
-    pub c2rust_unnamed_4: C2RustUnnamed_4,
-    pub use_external_reference_buffers: core::ffi::c_int,
-    pub store_buf_adr: [*mut uint8_t; 3],
-    pub y_pyramid: *mut image_pyramid,
-    pub corners: *mut corner_list,
-    pub buffer_alloc: *mut uint8_t,
-    pub buffer_alloc_sz: size_t,
-    pub border: core::ffi::c_int,
-    pub frame_size: size_t,
-    pub subsampling_x: core::ffi::c_int,
-    pub subsampling_y: core::ffi::c_int,
-    pub bit_depth: core::ffi::c_uint,
-    pub color_primaries: aom_color_primaries_t,
-    pub transfer_characteristics: aom_transfer_characteristics_t,
-    pub matrix_coefficients: aom_matrix_coefficients_t,
-    pub monochrome: uint8_t,
-    pub chroma_sample_position: aom_chroma_sample_position_t,
-    pub color_range: aom_color_range_t,
-    pub render_width: core::ffi::c_int,
-    pub render_height: core::ffi::c_int,
-    pub corrupted: core::ffi::c_int,
-    pub flags: core::ffi::c_int,
-    pub metadata: *mut aom_metadata_array_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2RustUnnamed_4 {
-    pub c2rust_unnamed: C2RustUnnamed_5,
-    pub buffers: [*mut uint8_t; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed_5 {
-    pub y_buffer: *mut uint8_t,
-    pub u_buffer: *mut uint8_t,
-    pub v_buffer: *mut uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2RustUnnamed_6 {
-    pub c2rust_unnamed: C2RustUnnamed_7,
-    pub strides: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed_7 {
-    pub y_stride: core::ffi::c_int,
-    pub uv_stride: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2RustUnnamed_8 {
-    pub c2rust_unnamed: C2RustUnnamed_9,
-    pub crop_heights: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed_9 {
-    pub y_crop_height: core::ffi::c_int,
-    pub uv_crop_height: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2RustUnnamed_10 {
-    pub c2rust_unnamed: C2RustUnnamed_11,
-    pub crop_widths: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed_11 {
-    pub y_crop_width: core::ffi::c_int,
-    pub uv_crop_width: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2RustUnnamed_12 {
-    pub c2rust_unnamed: C2RustUnnamed_13,
-    pub heights: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed_13 {
-    pub y_height: core::ffi::c_int,
-    pub uv_height: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union C2RustUnnamed_14 {
-    pub c2rust_unnamed: C2RustUnnamed_15,
-    pub widths: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed_15 {
-    pub y_width: core::ffi::c_int,
-    pub uv_width: core::ffi::c_int,
-}
-pub type YV12_BUFFER_CONFIG = yv12_buffer_config;
-pub type aom_cdf_prob = uint16_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct segmentation {
-    pub enabled: uint8_t,
-    pub update_map: uint8_t,
-    pub update_data: uint8_t,
-    pub temporal_update: uint8_t,
-    pub feature_data: [[int16_t; 8]; 8],
-    pub feature_mask: [core::ffi::c_uint; 8],
-    pub last_active_segid: core::ffi::c_int,
-    pub segid_preskip: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct segmentation_probs {
-    pub pred_cdf: [[aom_cdf_prob; 3]; 3],
-    pub spatial_pred_seg_cdf: [[aom_cdf_prob; 9]; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1Common {
-    pub current_frame: CurrentFrame,
-    pub error: *mut aom_internal_error_info,
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-    pub render_width: core::ffi::c_int,
-    pub render_height: core::ffi::c_int,
-    pub superres_upscaled_width: core::ffi::c_int,
-    pub superres_upscaled_height: core::ffi::c_int,
-    pub superres_scale_denominator: uint8_t,
-    pub buffer_removal_times: [uint32_t; 33],
-    pub frame_presentation_time: uint32_t,
-    pub prev_frame: *mut RefCntBuffer,
-    pub cur_frame: *mut RefCntBuffer,
-    pub remapped_ref_idx: [core::ffi::c_int; 8],
-    pub sf_identity: scale_factors,
-    pub ref_scale_factors: [scale_factors; 8],
-    pub ref_frame_map: [*mut RefCntBuffer; 8],
-    pub show_frame: core::ffi::c_int,
-    pub showable_frame: core::ffi::c_int,
-    pub show_existing_frame: core::ffi::c_int,
-    pub features: FeatureFlags,
-    pub mi_params: CommonModeInfoParams,
-    pub quant_params: CommonQuantParams,
-    pub seg: segmentation,
-    pub last_frame_seg_map: *mut uint8_t,
-    pub lf_info: loop_filter_info_n,
-    pub lf: loopfilter,
-    pub rst_info: [RestorationInfo; 3],
-    pub rst_tmpbuf: *mut int32_t,
-    pub rlbs: *mut RestorationLineBuffers,
-    pub rst_frame: YV12_BUFFER_CONFIG,
-    pub cdef_info: CdefInfo,
-    pub film_grain_params: aom_film_grain_t,
-    pub delta_q_info: DeltaQInfo,
-    pub global_motion: [WarpedMotionParams; 8],
-    pub seq_params: *mut SequenceHeader,
-    pub fc: *mut FRAME_CONTEXT,
-    pub default_frame_context: *mut FRAME_CONTEXT,
-    pub tiles: CommonTileParams,
-    pub buffer_pool: *mut BufferPool,
-    pub above_contexts: CommonContexts,
-    pub current_frame_id: core::ffi::c_int,
-    pub ref_frame_id: [core::ffi::c_int; 8],
-    pub tpl_mvs: *mut TPL_MV_REF,
-    pub tpl_mvs_mem_size: core::ffi::c_int,
-    pub ref_frame_sign_bias: [core::ffi::c_int; 8],
-    pub ref_frame_side: [int8_t; 8],
-    pub temporal_layer_id: core::ffi::c_int,
-    pub spatial_layer_id: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TPL_MV_REF {
-    pub mfmv0: int_mv,
-    pub ref_frame_offset: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union int_mv {
-    pub as_int: uint32_t,
-    pub as_mv: MV,
-    pub as_fullmv: FULLPEL_MV,
-}
-pub type FULLPEL_MV = fullpel_mv;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct fullpel_mv {
-    pub row: int16_t,
-    pub col: int16_t,
-}
-pub type MV = mv;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct mv {
-    pub row: int16_t,
-    pub col: int16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CommonContexts {
-    pub partition: *mut *mut PARTITION_CONTEXT,
-    pub entropy: [*mut *mut ENTROPY_CONTEXT; 3],
-    pub txfm: *mut *mut TXFM_CONTEXT,
-    pub num_planes: core::ffi::c_int,
-    pub num_tile_rows: core::ffi::c_int,
-    pub num_mi_cols: core::ffi::c_int,
-}
-pub type ENTROPY_CONTEXT = core::ffi::c_char;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct BufferPool {
-    pub pool_mutex: pthread_mutex_t,
-    pub cb_priv: *mut core::ffi::c_void,
-    pub get_fb_cb: aom_get_frame_buffer_cb_fn_t,
-    pub release_fb_cb: aom_release_frame_buffer_cb_fn_t,
-    pub frame_bufs: *mut RefCntBuffer,
-    pub num_frame_bufs: uint8_t,
-    pub int_frame_buffers: InternalFrameBufferList,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct InternalFrameBufferList {
-    pub num_internal_frame_buffers: core::ffi::c_int,
-    pub int_fb: *mut InternalFrameBuffer,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct InternalFrameBuffer {
-    pub data: *mut uint8_t,
-    pub size: size_t,
-    pub in_use: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RefCntBuffer {
-    pub ref_count: core::ffi::c_int,
-    pub order_hint: core::ffi::c_uint,
-    pub ref_order_hints: [core::ffi::c_uint; 7],
-    pub display_order_hint: core::ffi::c_uint,
-    pub ref_display_order_hint: [core::ffi::c_uint; 7],
-    pub pyramid_level: core::ffi::c_uint,
-    pub base_qindex: core::ffi::c_int,
-    pub mvs: *mut MV_REF,
-    pub seg_map: *mut uint8_t,
-    pub seg: segmentation,
-    pub mi_rows: core::ffi::c_int,
-    pub mi_cols: core::ffi::c_int,
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-    pub global_motion: [WarpedMotionParams; 8],
-    pub showable_frame: core::ffi::c_int,
-    pub film_grain_params_present: uint8_t,
-    pub film_grain_params: aom_film_grain_t,
-    pub raw_frame_buffer: aom_codec_frame_buffer_t,
-    pub buf: YV12_BUFFER_CONFIG,
-    pub temporal_id: core::ffi::c_int,
-    pub spatial_id: core::ffi::c_int,
-    pub frame_type: FRAME_TYPE,
-    pub interp_filter_selected: [core::ffi::c_int; 4],
-    pub ref_deltas: [int8_t; 8],
-    pub mode_deltas: [int8_t; 2],
-    pub frame_context: FRAME_CONTEXT,
-    pub filter_level: [core::ffi::c_int; 2],
-}
-pub type FRAME_CONTEXT = frame_contexts;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct frame_contexts {
-    pub txb_skip_cdf: [[[aom_cdf_prob; 3]; 13]; 5],
-    pub eob_extra_cdf: [[[[aom_cdf_prob; 3]; 9]; 2]; 5],
-    pub dc_sign_cdf: [[[aom_cdf_prob; 3]; 3]; 2],
-    pub eob_flag_cdf16: [[[aom_cdf_prob; 6]; 2]; 2],
-    pub eob_flag_cdf32: [[[aom_cdf_prob; 7]; 2]; 2],
-    pub eob_flag_cdf64: [[[aom_cdf_prob; 8]; 2]; 2],
-    pub eob_flag_cdf128: [[[aom_cdf_prob; 9]; 2]; 2],
-    pub eob_flag_cdf256: [[[aom_cdf_prob; 10]; 2]; 2],
-    pub eob_flag_cdf512: [[[aom_cdf_prob; 11]; 2]; 2],
-    pub eob_flag_cdf1024: [[[aom_cdf_prob; 12]; 2]; 2],
-    pub coeff_base_eob_cdf: [[[[aom_cdf_prob; 4]; 4]; 2]; 5],
-    pub coeff_base_cdf: [[[[aom_cdf_prob; 5]; 42]; 2]; 5],
-    pub coeff_br_cdf: [[[[aom_cdf_prob; 5]; 21]; 2]; 5],
-    pub newmv_cdf: [[aom_cdf_prob; 3]; 6],
-    pub zeromv_cdf: [[aom_cdf_prob; 3]; 2],
-    pub refmv_cdf: [[aom_cdf_prob; 3]; 6],
-    pub drl_cdf: [[aom_cdf_prob; 3]; 3],
-    pub inter_compound_mode_cdf: [[aom_cdf_prob; 9]; 8],
-    pub compound_type_cdf: [[aom_cdf_prob; 3]; 22],
-    pub wedge_idx_cdf: [[aom_cdf_prob; 17]; 22],
-    pub interintra_cdf: [[aom_cdf_prob; 3]; 4],
-    pub wedge_interintra_cdf: [[aom_cdf_prob; 3]; 22],
-    pub interintra_mode_cdf: [[aom_cdf_prob; 5]; 4],
-    pub motion_mode_cdf: [[aom_cdf_prob; 4]; 22],
-    pub obmc_cdf: [[aom_cdf_prob; 3]; 22],
-    pub palette_y_size_cdf: [[aom_cdf_prob; 8]; 7],
-    pub palette_uv_size_cdf: [[aom_cdf_prob; 8]; 7],
-    pub palette_y_color_index_cdf: [[[aom_cdf_prob; 9]; 5]; 7],
-    pub palette_uv_color_index_cdf: [[[aom_cdf_prob; 9]; 5]; 7],
-    pub palette_y_mode_cdf: [[[aom_cdf_prob; 3]; 3]; 7],
-    pub palette_uv_mode_cdf: [[aom_cdf_prob; 3]; 2],
-    pub comp_inter_cdf: [[aom_cdf_prob; 3]; 5],
-    pub single_ref_cdf: [[[aom_cdf_prob; 3]; 6]; 3],
-    pub comp_ref_type_cdf: [[aom_cdf_prob; 3]; 5],
-    pub uni_comp_ref_cdf: [[[aom_cdf_prob; 3]; 3]; 3],
-    pub comp_ref_cdf: [[[aom_cdf_prob; 3]; 3]; 3],
-    pub comp_bwdref_cdf: [[[aom_cdf_prob; 3]; 2]; 3],
-    pub txfm_partition_cdf: [[aom_cdf_prob; 3]; 21],
-    pub compound_index_cdf: [[aom_cdf_prob; 3]; 6],
-    pub comp_group_idx_cdf: [[aom_cdf_prob; 3]; 6],
-    pub skip_mode_cdfs: [[aom_cdf_prob; 3]; 3],
-    pub skip_txfm_cdfs: [[aom_cdf_prob; 3]; 3],
-    pub intra_inter_cdf: [[aom_cdf_prob; 3]; 4],
-    pub nmvc: nmv_context,
-    pub ndvc: nmv_context,
-    pub intrabc_cdf: [aom_cdf_prob; 3],
-    pub seg: segmentation_probs,
-    pub filter_intra_cdfs: [[aom_cdf_prob; 3]; 22],
-    pub filter_intra_mode_cdf: [aom_cdf_prob; 6],
-    pub switchable_restore_cdf: [aom_cdf_prob; 4],
-    pub wiener_restore_cdf: [aom_cdf_prob; 3],
-    pub sgrproj_restore_cdf: [aom_cdf_prob; 3],
-    pub y_mode_cdf: [[aom_cdf_prob; 14]; 4],
-    pub uv_mode_cdf: [[[aom_cdf_prob; 15]; 13]; 2],
-    pub partition_cdf: [[aom_cdf_prob; 11]; 20],
-    pub switchable_interp_cdf: [[aom_cdf_prob; 4]; 16],
-    pub kf_y_cdf: [[[aom_cdf_prob; 14]; 5]; 5],
-    pub angle_delta_cdf: [[aom_cdf_prob; 8]; 8],
-    pub tx_size_cdf: [[[aom_cdf_prob; 4]; 3]; 4],
-    pub delta_q_cdf: [aom_cdf_prob; 5],
-    pub delta_lf_multi_cdf: [[aom_cdf_prob; 5]; 4],
-    pub delta_lf_cdf: [aom_cdf_prob; 5],
-    pub intra_ext_tx_cdf: [[[[aom_cdf_prob; 17]; 13]; 4]; 3],
-    pub inter_ext_tx_cdf: [[[aom_cdf_prob; 17]; 4]; 4],
-    pub cfl_sign_cdf: [aom_cdf_prob; 9],
-    pub cfl_alpha_cdf: [[aom_cdf_prob; 17]; 6],
-    pub initialized: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct nmv_context {
-    pub joints_cdf: [aom_cdf_prob; 5],
-    pub comps: [nmv_component; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct nmv_component {
-    pub classes_cdf: [aom_cdf_prob; 12],
-    pub class0_fp_cdf: [[aom_cdf_prob; 5]; 2],
-    pub fp_cdf: [aom_cdf_prob; 5],
-    pub sign_cdf: [aom_cdf_prob; 3],
-    pub class0_hp_cdf: [aom_cdf_prob; 3],
-    pub hp_cdf: [aom_cdf_prob; 3],
-    pub class0_cdf: [aom_cdf_prob; 3],
-    pub bits_cdf: [[aom_cdf_prob; 3]; 10],
-}
-pub type FRAME_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_film_grain_t {
-    pub apply_grain: core::ffi::c_int,
-    pub update_parameters: core::ffi::c_int,
-    pub scaling_points_y: [[core::ffi::c_int; 2]; 14],
-    pub num_y_points: core::ffi::c_int,
-    pub scaling_points_cb: [[core::ffi::c_int; 2]; 10],
-    pub num_cb_points: core::ffi::c_int,
-    pub scaling_points_cr: [[core::ffi::c_int; 2]; 10],
-    pub num_cr_points: core::ffi::c_int,
-    pub scaling_shift: core::ffi::c_int,
-    pub ar_coeff_lag: core::ffi::c_int,
-    pub ar_coeffs_y: [core::ffi::c_int; 24],
-    pub ar_coeffs_cb: [core::ffi::c_int; 25],
-    pub ar_coeffs_cr: [core::ffi::c_int; 25],
-    pub ar_coeff_shift: core::ffi::c_int,
-    pub cb_mult: core::ffi::c_int,
-    pub cb_luma_mult: core::ffi::c_int,
-    pub cb_offset: core::ffi::c_int,
-    pub cr_mult: core::ffi::c_int,
-    pub cr_luma_mult: core::ffi::c_int,
-    pub cr_offset: core::ffi::c_int,
-    pub overlap_flag: core::ffi::c_int,
-    pub clip_to_restricted_range: core::ffi::c_int,
-    pub bit_depth: core::ffi::c_uint,
-    pub chroma_scaling_from_luma: core::ffi::c_int,
-    pub grain_scale_shift: core::ffi::c_int,
-    pub random_seed: uint16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct WarpedMotionParams {
-    pub wmmat: [int32_t; 6],
-    pub alpha: int16_t,
-    pub beta: int16_t,
-    pub gamma: int16_t,
-    pub delta: int16_t,
-    pub wmtype: TransformationType,
-    pub invalid: int8_t,
-}
-pub type TransformationType = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MV_REF {
-    pub mv: int_mv,
-    pub ref_frame: MV_REFERENCE_FRAME,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CommonTileParams {
-    pub cols: core::ffi::c_int,
-    pub rows: core::ffi::c_int,
-    pub max_width_sb: core::ffi::c_int,
-    pub max_height_sb: core::ffi::c_int,
-    pub min_inner_width: core::ffi::c_int,
-    pub uniform_spacing: core::ffi::c_int,
-    pub log2_cols: core::ffi::c_int,
-    pub log2_rows: core::ffi::c_int,
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-    pub min_log2_cols: core::ffi::c_int,
-    pub min_log2_rows: core::ffi::c_int,
-    pub max_log2_cols: core::ffi::c_int,
-    pub max_log2_rows: core::ffi::c_int,
-    pub min_log2: core::ffi::c_int,
-    pub col_start_sb: [core::ffi::c_int; 65],
-    pub row_start_sb: [core::ffi::c_int; 65],
-    pub large_scale: core::ffi::c_uint,
-    pub single_tile_decoding: core::ffi::c_uint,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SequenceHeader {
-    pub num_bits_width: core::ffi::c_int,
-    pub num_bits_height: core::ffi::c_int,
-    pub max_frame_width: core::ffi::c_int,
-    pub max_frame_height: core::ffi::c_int,
-    pub frame_id_numbers_present_flag: uint8_t,
-    pub frame_id_length: core::ffi::c_int,
-    pub delta_frame_id_length: core::ffi::c_int,
-    pub sb_size: BLOCK_SIZE,
-    pub mib_size: core::ffi::c_int,
-    pub mib_size_log2: core::ffi::c_int,
-    pub order_hint_info: OrderHintInfo,
-    pub force_screen_content_tools: uint8_t,
-    pub still_picture: uint8_t,
-    pub reduced_still_picture_hdr: uint8_t,
-    pub force_integer_mv: uint8_t,
-    pub enable_filter_intra: uint8_t,
-    pub enable_intra_edge_filter: uint8_t,
-    pub enable_interintra_compound: uint8_t,
-    pub enable_masked_compound: uint8_t,
-    pub enable_dual_filter: uint8_t,
-    pub enable_warped_motion: uint8_t,
-    pub enable_superres: uint8_t,
-    pub enable_cdef: uint8_t,
-    pub enable_restoration: uint8_t,
-    pub profile: BITSTREAM_PROFILE,
-    pub bit_depth: aom_bit_depth_t,
-    pub use_highbitdepth: uint8_t,
-    pub monochrome: uint8_t,
-    pub color_primaries: aom_color_primaries_t,
-    pub transfer_characteristics: aom_transfer_characteristics_t,
-    pub matrix_coefficients: aom_matrix_coefficients_t,
-    pub color_range: core::ffi::c_int,
-    pub subsampling_x: core::ffi::c_int,
-    pub subsampling_y: core::ffi::c_int,
-    pub chroma_sample_position: aom_chroma_sample_position_t,
-    pub separate_uv_delta_q: uint8_t,
-    pub film_grain_params_present: uint8_t,
-    pub operating_points_cnt_minus_1: core::ffi::c_int,
-    pub operating_point_idc: [core::ffi::c_int; 32],
-    pub has_nonzero_operating_point_idc: bool,
-    pub timing_info_present: core::ffi::c_int,
-    pub timing_info: aom_timing_info_t,
-    pub decoder_model_info_present_flag: uint8_t,
-    pub decoder_model_info: aom_dec_model_info_t,
-    pub display_model_info_present_flag: uint8_t,
-    pub seq_level_idx: [AV1_LEVEL; 32],
-    pub tier: [uint8_t; 32],
-    pub op_params: [aom_dec_model_op_parameters_t; 33],
-}
-pub type aom_dec_model_op_parameters_t = aom_dec_model_op_parameters;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_dec_model_op_parameters {
-    pub decoder_model_param_present_flag: core::ffi::c_int,
-    pub bitrate: int64_t,
-    pub buffer_size: int64_t,
-    pub decoder_buffer_delay: uint32_t,
-    pub encoder_buffer_delay: uint32_t,
-    pub low_delay_mode_flag: core::ffi::c_int,
-    pub display_model_param_present_flag: core::ffi::c_int,
-    pub initial_display_delay: core::ffi::c_int,
-}
-pub type aom_dec_model_info_t = aom_dec_model_info;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_dec_model_info {
-    pub num_units_in_decoding_tick: uint32_t,
-    pub encoder_decoder_buffer_delay_length: core::ffi::c_int,
-    pub buffer_removal_time_length: core::ffi::c_int,
-    pub frame_presentation_time_length: core::ffi::c_int,
-}
-pub type aom_timing_info_t = aom_timing;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_timing {
-    pub num_units_in_display_tick: uint32_t,
-    pub time_scale: uint32_t,
-    pub equal_picture_interval: core::ffi::c_int,
-    pub num_ticks_per_picture: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct OrderHintInfo {
-    pub enable_order_hint: core::ffi::c_int,
-    pub order_hint_bits_minus_1: core::ffi::c_int,
-    pub enable_dist_wtd_comp: core::ffi::c_int,
-    pub enable_ref_frame_mvs: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DeltaQInfo {
-    pub delta_q_present_flag: core::ffi::c_int,
-    pub delta_q_res: core::ffi::c_int,
-    pub delta_lf_present_flag: core::ffi::c_int,
-    pub delta_lf_res: core::ffi::c_int,
-    pub delta_lf_multi: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CdefInfo {
-    pub colbuf: [*mut uint16_t; 3],
-    pub linebuf: [*mut uint16_t; 3],
-    pub srcbuf: *mut uint16_t,
-    pub allocated_colbuf_size: [size_t; 3],
-    pub allocated_linebuf_size: [size_t; 3],
-    pub allocated_srcbuf_size: size_t,
-    pub cdef_damping: core::ffi::c_int,
-    pub nb_cdef_strengths: core::ffi::c_int,
-    pub cdef_strengths: [core::ffi::c_int; 16],
-    pub cdef_uv_strengths: [core::ffi::c_int; 16],
-    pub cdef_bits: core::ffi::c_int,
-    pub allocated_mi_rows: core::ffi::c_int,
-    pub allocated_num_workers: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RestorationLineBuffers {
-    pub tmp_save_above: [[uint16_t; 392]; 3],
-    pub tmp_save_below: [[uint16_t; 392]; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RestorationInfo {
-    pub frame_restoration_type: RestorationType,
-    pub restoration_unit_size: core::ffi::c_int,
-    pub num_rest_units: core::ffi::c_int,
-    pub vert_units: core::ffi::c_int,
-    pub horz_units: core::ffi::c_int,
-    pub unit_info: *mut RestorationUnitInfo,
-    pub boundaries: RestorationStripeBoundaries,
-    pub optimized_lr: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RestorationStripeBoundaries {
-    pub stripe_boundary_above: *mut uint8_t,
-    pub stripe_boundary_below: *mut uint8_t,
-    pub stripe_boundary_stride: core::ffi::c_int,
-    pub stripe_boundary_size: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RestorationUnitInfo {
-    pub restoration_type: RestorationType,
-    pub wiener_info: WienerInfo,
-    pub sgrproj_info: SgrprojInfo,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SgrprojInfo {
-    pub ep: core::ffi::c_int,
-    pub xqd: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct WienerInfo {
-    pub __aom_align_vfilter: [crate::platform::Align16; 0],
 
-    pub vfilter: InterpKernel,
-    pub __aom_align_hfilter: [crate::platform::Align16; 0],
-    pub hfilter: InterpKernel,
-}
-pub type InterpKernel = [int16_t; 8];
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct loopfilter {
-    pub filter_level: [core::ffi::c_int; 2],
-    pub filter_level_u: core::ffi::c_int,
-    pub filter_level_v: core::ffi::c_int,
-    pub backup_filter_level: [core::ffi::c_int; 2],
-    pub backup_filter_level_u: core::ffi::c_int,
-    pub backup_filter_level_v: core::ffi::c_int,
-    pub sharpness_level: core::ffi::c_int,
-    pub mode_ref_delta_enabled: uint8_t,
-    pub mode_ref_delta_update: uint8_t,
-    pub ref_deltas: [int8_t; 8],
-    pub mode_deltas: [int8_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct loop_filter_info_n {
-    pub lfthr: [loop_filter_thresh; 64],
-    pub lvl: [[[[[uint8_t; 2]; 8]; 2]; 8]; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct loop_filter_thresh {
-    pub __aom_align_mblim: [crate::platform::Align16; 0],
+use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
+use crate::av1::common::av1_rtcd::av1_nn_predict;
+use crate::av1::common::mvref_common::av1_find_mv_refs;
+use crate::av1::common::quant_common::av1_dc_quant_QTX;
+use crate::av1::common::reconinter::av1_setup_dst_planes;
+use crate::av1::encoder::cnn::{
+    av1_cnn_predict_img_multi_out, av1_cnn_predict_img_multi_out_highbd,
+};
+use crate::av1::encoder::encodeframe::{av1_get_perpixel_variance_facade, av1_setup_src_planes};
+use crate::av1::encoder::encodeframe_utils::av1_reset_simple_motion_tree_partition;
+use crate::av1::encoder::external_partition::{
+    av1_ext_part_get_partition_decision, av1_ext_part_send_features,
+};
+use crate::av1::encoder::ml::av1_nn_softmax;
+use crate::av1::encoder::motion_search_facade::av1_simple_motion_search_sse_var;
+use crate::av1::encoder::partition_search::av1_set_offsets_without_segment_id;
+use crate::av1::encoder::types::*;
+use crate::platform::libm::{log, log1pf};
+use crate::types::*;
+use libc::{fclose, fopen, fprintf, memcpy, memset, snprintf};
 
-    pub mblim: [uint8_t; 16],
-    pub __aom_align_lim: [crate::platform::Align16; 0],
-    pub lim: [uint8_t; 16],
-    pub __aom_align_hev_thr: [crate::platform::Align16; 0],
-    pub hev_thr: [uint8_t; 16],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CommonQuantParams {
-    pub base_qindex: core::ffi::c_int,
-    pub sharpness: core::ffi::c_int,
-    pub y_dc_delta_q: core::ffi::c_int,
-    pub u_dc_delta_q: core::ffi::c_int,
-    pub v_dc_delta_q: core::ffi::c_int,
-    pub u_ac_delta_q: core::ffi::c_int,
-    pub v_ac_delta_q: core::ffi::c_int,
-    pub y_dequant_QTX: [[int16_t; 2]; 8],
-    pub u_dequant_QTX: [[int16_t; 2]; 8],
-    pub v_dequant_QTX: [[int16_t; 2]; 8],
-    pub giqmatrix: [[[*const qm_val_t; 19]; 3]; 16],
-    pub gqmatrix: [[[*const qm_val_t; 19]; 3]; 16],
-    pub y_iqmatrix: [[*const qm_val_t; 19]; 8],
-    pub u_iqmatrix: [[*const qm_val_t; 19]; 8],
-    pub v_iqmatrix: [[*const qm_val_t; 19]; 8],
-    pub using_qmatrix: bool,
-    pub qmatrix_level_y: core::ffi::c_int,
-    pub qmatrix_level_u: core::ffi::c_int,
-    pub qmatrix_level_v: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CommonModeInfoParams {
-    pub mb_rows: core::ffi::c_int,
-    pub mb_cols: core::ffi::c_int,
-    pub MBs: core::ffi::c_int,
-    pub mi_rows: core::ffi::c_int,
-    pub mi_cols: core::ffi::c_int,
-    pub mi_alloc: *mut MB_MODE_INFO,
-    pub mi_alloc_size: core::ffi::c_int,
-    pub mi_alloc_stride: core::ffi::c_int,
-    pub mi_alloc_bsize: BLOCK_SIZE,
-    pub mi_grid_base: *mut *mut MB_MODE_INFO,
-    pub mi_grid_size: core::ffi::c_int,
-    pub mi_stride: core::ffi::c_int,
-    pub tx_type_map: *mut TX_TYPE,
-    pub free_mi: Option<unsafe extern "C-unwind" fn(*mut CommonModeInfoParams) -> ()>,
-    pub setup_mi: Option<unsafe extern "C-unwind" fn(*mut CommonModeInfoParams) -> ()>,
-    pub set_mb_mi: Option<
-        unsafe extern "C-unwind" fn(
-            *mut CommonModeInfoParams,
-            core::ffi::c_int,
-            core::ffi::c_int,
-            BLOCK_SIZE,
-        ) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MB_MODE_INFO {
-    pub bsize: BLOCK_SIZE,
-    pub partition: PARTITION_TYPE,
-    pub mode: PREDICTION_MODE,
-    pub uv_mode: UV_PREDICTION_MODE,
-    pub current_qindex: core::ffi::c_int,
-    pub mv: [int_mv; 2],
-    pub ref_frame: [MV_REFERENCE_FRAME; 2],
-    pub interp_filters: int_interpfilters,
-    pub motion_mode: MOTION_MODE,
-    pub num_proj_ref: uint8_t,
-    pub overlappable_neighbors: uint8_t,
-    pub wm_params: WarpedMotionParams,
-    pub interintra_mode: INTERINTRA_MODE,
-    pub interintra_wedge_index: int8_t,
-    pub interinter_comp: INTERINTER_COMPOUND_DATA,
-    pub angle_delta: [int8_t; 2],
-    pub filter_intra_mode_info: FILTER_INTRA_MODE_INFO,
-    pub cfl_alpha_signs: int8_t,
-    pub cfl_alpha_idx: uint8_t,
-    pub palette_mode_info: PALETTE_MODE_INFO,
-    pub skip_txfm: uint8_t,
-    pub tx_size: TX_SIZE,
-    pub inter_tx_size: [TX_SIZE; 16],
-    pub delta_lf_from_base: int8_t,
-    pub delta_lf: [int8_t; 4],
-    pub segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength: [u8; 2],
-    pub c2rust_padding: [u8; 7],
-}
-impl MB_MODE_INFO {
-    #[inline(always)]
-    pub fn segment_id(&self) -> uint8_t {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & 0x07
-    }
-    #[inline(always)]
-    pub fn set_segment_id(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !0x07) | (val & 0x07);
-    }
-    #[inline(always)]
-    pub fn seg_id_predicted(&self) -> uint8_t {
-        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 3) & 0x01
-    }
-    #[inline(always)]
-    pub fn set_seg_id_predicted(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x01 << 3)) | ((val & 0x01) << 3);
-    }
-    #[inline(always)]
-    pub fn ref_mv_idx(&self) -> uint8_t {
-        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 4) & 0x03
-    }
-    #[inline(always)]
-    pub fn set_ref_mv_idx(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x03 << 4)) | ((val & 0x03) << 4);
-    }
-    #[inline(always)]
-    pub fn skip_mode(&self) -> uint8_t {
-        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 6) & 0x01
-    }
-    #[inline(always)]
-    pub fn set_skip_mode(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x01 << 6)) | ((val & 0x01) << 6);
-    }
-    #[inline(always)]
-    pub fn use_intrabc(&self) -> uint8_t {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] >> 7
-    }
-    #[inline(always)]
-    pub fn set_use_intrabc(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[0] & !(0x01 << 7)) | ((val & 0x01) << 7);
-    }
-    #[inline(always)]
-    pub fn comp_group_idx(&self) -> uint8_t {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & 0x01
-    }
-    #[inline(always)]
-    pub fn set_comp_group_idx(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !0x01) | (val & 0x01);
-    }
-    #[inline(always)]
-    pub fn compound_idx(&self) -> uint8_t {
-        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] >> 1) & 0x01
-    }
-    #[inline(always)]
-    pub fn set_compound_idx(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !(0x01 << 1)) | ((val & 0x01) << 1);
-    }
-    #[inline(always)]
-    pub fn use_wedge_interintra(&self) -> uint8_t {
-        (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] >> 2) & 0x01
-    }
-    #[inline(always)]
-    pub fn set_use_wedge_interintra(&mut self, val: uint8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !(0x01 << 2)) | ((val & 0x01) << 2);
-    }
-    #[inline(always)]
-    pub fn cdef_strength(&self) -> int8_t {
-        ((self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] << 1) as int8_t) >> 4
-    }
-    #[inline(always)]
-    pub fn set_cdef_strength(&mut self, val: int8_t) {
-        self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] = (self.segment_id_seg_id_predicted_ref_mv_idx_skip_mode_use_intrabc_comp_group_idx_compound_idx_use_wedge_interintra_cdef_strength[1] & !(0x0f << 3)) | (((val as u8) & 0x0f) << 3);
-    }
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PALETTE_MODE_INFO {
-    pub palette_colors: [uint16_t; 24],
-    pub palette_size: [uint8_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FILTER_INTRA_MODE_INFO {
-    pub filter_intra_mode: FILTER_INTRA_MODE,
-    pub use_filter_intra: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct INTERINTER_COMPOUND_DATA {
-    pub seg_mask: *mut uint8_t,
-    pub wedge_index: int8_t,
-    pub wedge_sign: int8_t,
-    pub mask_type: DIFFWTD_MASK_TYPE,
-    pub type_0: COMPOUND_TYPE,
-}
-pub type DIFFWTD_MASK_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union int_interpfilters {
-    pub as_int: uint32_t,
-    pub as_filters: InterpFilters,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct InterpFilters {
-    pub y_filter: uint16_t,
-    pub x_filter: uint16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FeatureFlags {
-    pub disable_cdf_update: bool,
-    pub allow_high_precision_mv: bool,
-    pub cur_frame_force_integer_mv: bool,
-    pub allow_screen_content_tools: bool,
-    pub allow_intrabc: bool,
-    pub allow_warped_motion: bool,
-    pub allow_ref_frame_mvs: bool,
-    pub coded_lossless: bool,
-    pub all_lossless: bool,
-    pub reduced_tx_set_used: bool,
-    pub error_resilient_mode: bool,
-    pub switchable_motion_mode: bool,
-    pub tx_mode: TX_MODE,
-    pub interp_filter: InterpFilter,
-    pub primary_ref_frame: core::ffi::c_int,
-    pub byte_alignment: core::ffi::c_int,
-    pub refresh_frame_context: REFRESH_FRAME_CONTEXT_MODE,
-}
-pub type REFRESH_FRAME_CONTEXT_MODE = uint8_t;
-pub type InterpFilter = core::ffi::c_uchar;
-pub const INTERP_INVALID: InterpFilter = 255;
-pub const EXTRA_FILTERS: InterpFilter = 2;
-pub const SWITCHABLE: InterpFilter = 4;
-pub const SWITCHABLE_FILTERS: InterpFilter = 3;
-pub const INTERP_FILTERS_ALL: InterpFilter = 5;
-pub const MULTITAP_SHARP2: InterpFilter = 4;
-pub const BILINEAR: InterpFilter = 3;
-pub const MULTITAP_SHARP: InterpFilter = 2;
-pub const EIGHTTAP_SMOOTH: InterpFilter = 1;
-pub const EIGHTTAP_REGULAR: InterpFilter = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct scale_factors {
-    pub x_scale_fp: core::ffi::c_int,
-    pub y_scale_fp: core::ffi::c_int,
-    pub x_step_q4: core::ffi::c_int,
-    pub y_step_q4: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_internal_error_info {
-    pub error_code: aom_codec_err_t,
-    pub has_detail: core::ffi::c_int,
-    pub detail: [core::ffi::c_char; 200],
-    pub setjmp: core::ffi::c_int,
-    pub jmp: jmp_buf,
-}
-pub type jmp_buf = crate::platform::jmp_buf;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CurrentFrame {
-    pub frame_type: FRAME_TYPE,
-    pub reference_mode: REFERENCE_MODE,
-    pub order_hint: core::ffi::c_uint,
-    pub display_order_hint: core::ffi::c_uint,
-    pub pyramid_level: core::ffi::c_uint,
-    pub frame_number: core::ffi::c_uint,
-    pub skip_mode_info: SkipModeInfo,
-    pub refresh_frame_flags: core::ffi::c_int,
-    pub frame_refs_short_signaling: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SkipModeInfo {
-    pub skip_mode_allowed: core::ffi::c_int,
-    pub skip_mode_flag: core::ffi::c_int,
-    pub ref_frame_idx_0: core::ffi::c_int,
-    pub ref_frame_idx_1: core::ffi::c_int,
-}
-pub type REFERENCE_MODE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct macroblockd {
-    pub mi_row: core::ffi::c_int,
-    pub mi_col: core::ffi::c_int,
-    pub mi_stride: core::ffi::c_int,
-    pub is_chroma_ref: bool,
-    pub plane: [macroblockd_plane; 3],
-    pub tile: TileInfo,
-    pub mi: *mut *mut MB_MODE_INFO,
-    pub up_available: bool,
-    pub left_available: bool,
-    pub chroma_up_available: bool,
-    pub chroma_left_available: bool,
-    pub left_mbmi: *mut MB_MODE_INFO,
-    pub above_mbmi: *mut MB_MODE_INFO,
-    pub chroma_left_mbmi: *mut MB_MODE_INFO,
-    pub chroma_above_mbmi: *mut MB_MODE_INFO,
-    pub tx_type_map: *mut uint8_t,
-    pub tx_type_map_stride: core::ffi::c_int,
-    pub mb_to_left_edge: core::ffi::c_int,
-    pub mb_to_right_edge: core::ffi::c_int,
-    pub mb_to_top_edge: core::ffi::c_int,
-    pub mb_to_bottom_edge: core::ffi::c_int,
-    pub block_ref_scale_factors: [*const scale_factors; 2],
-    pub cur_buf: *const YV12_BUFFER_CONFIG,
-    pub above_entropy_context: [*mut ENTROPY_CONTEXT; 3],
-    pub left_entropy_context: [[ENTROPY_CONTEXT; 32]; 3],
-    pub above_partition_context: *mut PARTITION_CONTEXT,
-    pub left_partition_context: [PARTITION_CONTEXT; 32],
-    pub above_txfm_context: *mut TXFM_CONTEXT,
-    pub left_txfm_context: *mut TXFM_CONTEXT,
-    pub left_txfm_context_buffer: [TXFM_CONTEXT; 32],
-    pub wiener_info: [WienerInfo; 3],
-    pub sgrproj_info: [SgrprojInfo; 3],
-    pub width: uint8_t,
-    pub height: uint8_t,
-    pub ref_mv_stack: [[CANDIDATE_MV; 8]; 29],
-    pub weight: [[uint16_t; 8]; 29],
-    pub is_last_vertical_rect: bool,
-    pub is_first_horizontal_rect: bool,
-    pub neighbors_ref_counts: [uint8_t; 8],
-    pub tile_ctx: *mut FRAME_CONTEXT,
-    pub bd: core::ffi::c_int,
-    pub qindex: [core::ffi::c_int; 8],
-    pub lossless: [core::ffi::c_int; 8],
-    pub current_base_qindex: core::ffi::c_int,
-    pub cur_frame_force_integer_mv: core::ffi::c_int,
-    pub error_info: *mut aom_internal_error_info,
-    pub global_motion: *const WarpedMotionParams,
-    pub delta_lf_from_base: int8_t,
-    pub delta_lf: [int8_t; 4],
-    pub cdef_transmitted: [bool; 4],
-    pub seg_mask: *mut uint8_t,
-    pub cfl: CFL_CTX,
-    pub color_index_map_offset: [uint16_t; 2],
-    pub tmp_conv_dst: *mut CONV_BUF_TYPE,
-    pub tmp_obmc_bufs: [*mut uint8_t; 2],
-    pub tmp_upsample_pred: *mut uint8_t,
-}
-pub type CONV_BUF_TYPE = uint16_t;
-pub type CFL_CTX = cfl_ctx;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cfl_ctx {
-    pub recon_buf_q3: [uint16_t; 1024],
-    pub ac_buf_q3: [int16_t; 1024],
-    pub dc_pred_is_cached: [bool; 2],
-    pub use_dc_pred_cache: bool,
-    pub dc_pred_cache: [[int16_t; 32]; 2],
-    pub buf_height: core::ffi::c_int,
-    pub buf_width: core::ffi::c_int,
-    pub are_parameters_computed: core::ffi::c_int,
-    pub subsampling_x: core::ffi::c_int,
-    pub subsampling_y: core::ffi::c_int,
-    pub store_y: core::ffi::c_int,
-}
-pub type CANDIDATE_MV = candidate_mv;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct candidate_mv {
-    pub this_mv: int_mv,
-    pub comp_mv: int_mv,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TileInfo {
-    pub mi_row_start: core::ffi::c_int,
-    pub mi_row_end: core::ffi::c_int,
-    pub mi_col_start: core::ffi::c_int,
-    pub mi_col_end: core::ffi::c_int,
-    pub tile_row: core::ffi::c_int,
-    pub tile_col: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct macroblockd_plane {
-    pub plane_type: PLANE_TYPE,
-    pub subsampling_x: core::ffi::c_int,
-    pub subsampling_y: core::ffi::c_int,
-    pub dst: buf_2d,
-    pub pre: [buf_2d; 2],
-    pub above_entropy_context: *mut ENTROPY_CONTEXT,
-    pub left_entropy_context: *mut ENTROPY_CONTEXT,
-    pub seg_dequant_QTX: [[int16_t; 2]; 8],
-    pub color_index_map: *mut uint8_t,
-    pub width: uint8_t,
-    pub height: uint8_t,
-    pub seg_iqmatrix: [[*mut qm_val_t; 19]; 8],
-    pub seg_qmatrix: [[*mut qm_val_t; 19]; 8],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct buf_2d {
-    pub buf: *mut uint8_t,
-    pub buf0: *mut uint8_t,
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-    pub stride: core::ffi::c_int,
-}
-pub type pthread_cond_t = crate::platform::pthread_cond_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MotionModel {
-    pub params: [core::ffi::c_double; 6],
-    pub inliers: *mut core::ffi::c_int,
-    pub num_inliers: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FullMvLimits {
-    pub col_min: core::ffi::c_int,
-    pub col_max: core::ffi::c_int,
-    pub row_min: core::ffi::c_int,
-    pub row_max: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SubpelMvLimits {
-    pub col_min: core::ffi::c_int,
-    pub col_max: core::ffi::c_int,
-    pub row_min: core::ffi::c_int,
-    pub row_max: core::ffi::c_int,
-}
-pub type SUBPEL_SEARCH_TYPE = uint8_t;
-pub type C2RustUnnamed_16 = core::ffi::c_uint;
-pub const FRAME_TYPES: C2RustUnnamed_16 = 4;
-pub const S_FRAME: C2RustUnnamed_16 = 3;
-pub const INTRA_ONLY_FRAME: C2RustUnnamed_16 = 2;
-pub const INTER_FRAME: C2RustUnnamed_16 = 1;
-pub const KEY_FRAME: C2RustUnnamed_16 = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RD_STATS {
-    pub rate: core::ffi::c_int,
-    pub zero_rate: core::ffi::c_int,
-    pub dist: int64_t,
-    pub rdcost: int64_t,
-    pub sse: int64_t,
-    pub skip_txfm: uint8_t,
-}
-pub type MACROBLOCKD = macroblockd;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RestorationTileLimits {
-    pub h_start: core::ffi::c_int,
-    pub h_end: core::ffi::c_int,
-    pub v_start: core::ffi::c_int,
-    pub v_end: core::ffi::c_int,
-}
-pub type rest_unit_visitor_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const RestorationTileLimits,
-        core::ffi::c_int,
-        *mut core::ffi::c_void,
-        *mut int32_t,
-        *mut RestorationLineBuffers,
-        *mut aom_internal_error_info,
-    ) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FilterFrameCtxt {
-    pub rsi: *const RestorationInfo,
-    pub ss_x: core::ffi::c_int,
-    pub ss_y: core::ffi::c_int,
-    pub plane_w: core::ffi::c_int,
-    pub plane_h: core::ffi::c_int,
-    pub highbd: core::ffi::c_int,
-    pub bit_depth: core::ffi::c_int,
-    pub data8: *mut uint8_t,
-    pub dst8: *mut uint8_t,
-    pub data_stride: core::ffi::c_int,
-    pub dst_stride: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LrStruct {
-    pub on_rest_unit: rest_unit_visitor_t,
-    pub ctxt: [FilterFrameCtxt; 3],
-    pub frame: *mut YV12_BUFFER_CONFIG,
-    pub dst: *mut YV12_BUFFER_CONFIG,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LrSyncData {
-    pub mutex_: [*mut pthread_mutex_t; 3],
-    pub cond_: [*mut pthread_cond_t; 3],
-    pub cur_sb_col: [*mut core::ffi::c_int; 3],
-    pub sync_range: core::ffi::c_int,
-    pub rows: core::ffi::c_int,
-    pub num_planes: core::ffi::c_int,
-    pub num_workers: core::ffi::c_int,
-    pub job_mutex: *mut pthread_mutex_t,
-    pub lrworkerdata: *mut LRWorkerData,
-    pub job_queue: *mut AV1LrMTInfo,
-    pub jobs_enqueued: core::ffi::c_int,
-    pub jobs_dequeued: core::ffi::c_int,
-    pub lr_mt_exit: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LrMTInfo {
-    pub v_start: core::ffi::c_int,
-    pub v_end: core::ffi::c_int,
-    pub lr_unit_row: core::ffi::c_int,
-    pub plane: core::ffi::c_int,
-    pub sync_mode: core::ffi::c_int,
-    pub v_copy_start: core::ffi::c_int,
-    pub v_copy_end: core::ffi::c_int,
-}
-pub type LRWorkerData = LoopRestorationWorkerData;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct LoopRestorationWorkerData {
-    pub rst_tmpbuf: *mut int32_t,
-    pub rlbs: *mut core::ffi::c_void,
-    pub lr_ctxt: *mut core::ffi::c_void,
-    pub do_extend_border: core::ffi::c_int,
-    pub error_info: aom_internal_error_info,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct macroblock {
-    pub plane: [macroblock_plane; 3],
-    pub e_mbd: MACROBLOCKD,
-    pub mbmi_ext: MB_MODE_INFO_EXT,
-    pub mbmi_ext_frame: *mut MB_MODE_INFO_EXT_FRAME,
-    pub row_ctx: *mut FRAME_CONTEXT,
-    pub tile_pb_ctx: *mut FRAME_CONTEXT,
-    pub cb_coef_buff: *mut CB_COEFF_BUFFER,
-    pub cb_offset: [uint16_t; 2],
-    pub obmc_buffer: OBMCBuffer,
-    pub palette_buffer: *mut PALETTE_BUFFER,
-    pub comp_rd_buffer: CompoundTypeRdBuffers,
-    pub tmp_conv_dst: *mut CONV_BUF_TYPE,
-    pub tmp_pred_bufs: [*mut uint8_t; 2],
-    pub upsample_pred: *mut uint8_t,
-    pub qindex: core::ffi::c_int,
-    pub delta_qindex: core::ffi::c_int,
-    pub rdmult_delta_qindex: core::ffi::c_int,
-    pub rdmult_cur_qindex: core::ffi::c_int,
-    pub rdmult: core::ffi::c_int,
-    pub intra_sb_rdmult_modifier: core::ffi::c_int,
-    pub rb: core::ffi::c_double,
-    pub mb_energy: core::ffi::c_int,
-    pub sb_energy_level: core::ffi::c_int,
-    pub mode_costs: ModeCosts,
-    pub mv_costs: *mut MvCosts,
-    pub dv_costs: *mut IntraBCMVCosts,
-    pub coeff_costs: CoeffCosts,
-    pub errorperbit: core::ffi::c_int,
-    pub sadperbit: core::ffi::c_int,
-    pub seg_skip_block: core::ffi::c_int,
-    pub actual_num_seg1_blocks: core::ffi::c_int,
-    pub actual_num_seg2_blocks: core::ffi::c_int,
-    pub cnt_zeromv: core::ffi::c_int,
-    pub force_zeromv_skip_for_sb: core::ffi::c_int,
-    pub force_zeromv_skip_for_blk: core::ffi::c_int,
-    pub prev_segment_id: core::ffi::c_int,
-    pub sb_enc: SuperBlockEnc,
-    pub content_state_sb: CONTENT_STATE_SB,
-    pub pred_mv_sad: [core::ffi::c_int; 8],
-    pub best_pred_mv_sad: [core::ffi::c_int; 2],
-    pub pred_mv0_sad: [core::ffi::c_int; 8],
-    pub pred_mv1_sad: [core::ffi::c_int; 8],
-    pub tpl_keep_ref_frame: [uint8_t; 8],
-    pub warp_sample_info: [WARP_SAMPLE_INFO; 8],
-    pub picked_ref_frames_mask: [core::ffi::c_int; 1024],
-    pub nonrd_prune_ref_frame_search: core::ffi::c_int,
-    pub part_search_info: PartitionSearchInfo,
-    pub must_find_valid_partition: core::ffi::c_int,
-    pub skip_mode: core::ffi::c_int,
-    pub thresh_freq_fact: [[core::ffi::c_int; 169]; 22],
-    pub winner_mode_stats: *mut WinnerModeStats,
-    pub winner_mode_count: core::ffi::c_int,
-    pub rd_model: TXFM_RD_MODEL,
-    pub inter_modes_info: *mut inter_modes_info,
-    pub compound_idx: uint8_t,
-    pub comp_rd_stats: [COMP_RD_STATS; 64],
-    pub comp_rd_stats_idx: core::ffi::c_int,
-    pub recalc_luma_mc_data: core::ffi::c_int,
-    pub intrabc_hash_info: IntraBCHashInfo,
-    pub use_mb_mode_cache: core::ffi::c_int,
-    pub mb_mode_cache: *const MB_MODE_INFO,
-    pub pixel_gradient_info: *mut PixelLevelGradientInfo,
-    pub is_sb_gradient_cached: [bool; 2],
-    pub reuse_inter_pred: bool,
-    pub max_mv_context: [core::ffi::c_uint; 8],
-    pub mv_limits: FullMvLimits,
-    pub search_site_cfg_buf: [search_site_config; 6],
-    pub txfm_search_params: TxfmSearchParams,
-    pub txfm_search_info: TxfmSearchInfo,
-    pub color_sensitivity_sb: [uint8_t; 2],
-    pub color_sensitivity_sb_g: [uint8_t; 2],
-    pub color_sensitivity_sb_alt: [uint8_t; 2],
-    pub color_sensitivity: [uint8_t; 2],
-    pub min_dist_inter_uv: int64_t,
-    pub color_palette_thresh: core::ffi::c_int,
-    pub force_color_check_block_level: core::ffi::c_int,
-    pub dqcoeff_buf: *mut tran_low_t,
-    pub source_variance: core::ffi::c_uint,
-    pub block_is_zero_sad: core::ffi::c_int,
-    pub sb_me_partition: core::ffi::c_int,
-    pub sb_me_block: core::ffi::c_int,
-    pub sb_col_scroll: core::ffi::c_int,
-    pub sb_row_scroll: core::ffi::c_int,
-    pub sb_me_mv: int_mv,
-    pub sb_force_fixed_part: core::ffi::c_int,
-    pub pred_sse: [core::ffi::c_uint; 8],
-    pub try_merge_partition: core::ffi::c_int,
-    pub src_var_info_of_4x4_sub_blocks: *mut Block4x4VarInfo,
-    #[cfg(debug_assertions)]
-    pub last_set_offsets_loc: SetOffsetsLoc,
-    pub palette_pixels: core::ffi::c_int,
-    pub top_inter_tx_no_split_rd: [[int64_t; 4]; 4],
-    pub sb_stats_cache: *mut SB_FIRST_PASS_STATS,
-    pub sb_fp_stats: *mut SB_FIRST_PASS_STATS,
-    pub top_comp_avg_est_rd: [int64_t; 5],
-    pub pix_to_bottom_edge: core::ffi::c_int,
-    pub pix_to_right_edge: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SB_FIRST_PASS_STATS {
-    pub x_ctx: RD_SEARCH_MACROBLOCK_CONTEXT,
-    pub rd_count: RD_COUNTS,
-    pub split_count: core::ffi::c_int,
-    pub fc: FRAME_COUNTS,
-    pub inter_mode_rd_models: [InterModeRdModel; 22],
-    pub thresh_freq_fact: [[core::ffi::c_int; 169]; 22],
-    pub current_qindex: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct InterModeRdModel {
-    pub ready: core::ffi::c_int,
-    pub a: core::ffi::c_double,
-    pub b: core::ffi::c_double,
-    pub dist_mean: core::ffi::c_double,
-    pub ld_mean: core::ffi::c_double,
-    pub sse_mean: core::ffi::c_double,
-    pub sse_sse_mean: core::ffi::c_double,
-    pub sse_ld_mean: core::ffi::c_double,
-    pub num: core::ffi::c_int,
-    pub dist_sum: core::ffi::c_double,
-    pub ld_sum: core::ffi::c_double,
-    pub sse_sum: core::ffi::c_double,
-    pub sse_sse_sum: core::ffi::c_double,
-    pub sse_ld_sum: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FRAME_COUNTS {
-    pub switchable_interp: [[core::ffi::c_uint; 3]; 16],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RD_COUNTS {
-    pub compound_ref_used_flag: core::ffi::c_int,
-    pub skip_mode_used_flag: core::ffi::c_int,
-    pub tx_type_used: [[core::ffi::c_int; 16]; 19],
-    pub obmc_used: [[core::ffi::c_int; 2]; 22],
-    pub warped_used: [core::ffi::c_int; 2],
-    pub newmv_or_intra_blocks: core::ffi::c_int,
-    pub seg_tmp_pred_cost: [uint64_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RD_SEARCH_MACROBLOCK_CONTEXT {
-    pub a: [ENTROPY_CONTEXT; 96],
-    pub l: [ENTROPY_CONTEXT; 96],
-    pub sa: [PARTITION_CONTEXT; 32],
-    pub sl: [PARTITION_CONTEXT; 32],
-    pub p_ta: *mut TXFM_CONTEXT,
-    pub p_tl: *mut TXFM_CONTEXT,
-    pub ta: [TXFM_CONTEXT; 32],
-    pub tl: [TXFM_CONTEXT; 32],
-}
-#[cfg(debug_assertions)]
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SetOffsetsLoc {
-    pub mi_row: core::ffi::c_int,
-    pub mi_col: core::ffi::c_int,
-    pub bsize: BLOCK_SIZE,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Block4x4VarInfo {
-    pub log_var: core::ffi::c_double,
-    pub var: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TxfmSearchInfo {
-    pub skip_txfm: uint8_t,
-    pub blk_skip: [uint8_t; 1024],
-    pub tx_type_map_: [uint8_t; 1024],
-    pub mb_rd_record: *mut MB_RD_RECORD,
-    pub txb_split_count: core::ffi::c_uint,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MB_RD_RECORD {
-    pub mb_rd_info: [MB_RD_INFO; 8],
-    pub index_start: core::ffi::c_int,
-    pub num: core::ffi::c_int,
-    pub crc_calculator: CRC32C,
-}
-pub type CRC32C = _CRC32C;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _CRC32C {
-    pub table: [[uint32_t; 256]; 8],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MB_RD_INFO {
-    pub tx_size: TX_SIZE,
-    pub inter_tx_size: [TX_SIZE; 16],
-    pub blk_skip: [uint8_t; 1024],
-    pub tx_type_map: [uint8_t; 1024],
-    pub rd_stats: RD_STATS,
-    pub hash_value: uint32_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TxfmSearchParams {
-    pub use_default_intra_tx_type: core::ffi::c_int,
-    pub use_derived_intra_tx_type_set: core::ffi::c_int,
-    pub default_inter_tx_type_prob_thresh: core::ffi::c_int,
-    pub prune_2d_txfm_mode: core::ffi::c_int,
-    pub coeff_opt_thresholds: [core::ffi::c_uint; 2],
-    pub tx_domain_dist_threshold: core::ffi::c_uint,
-    pub tx_size_search_method: TX_SIZE_SEARCH_METHOD,
-    pub use_transform_domain_distortion: core::ffi::c_uint,
-    pub skip_txfm_level: core::ffi::c_uint,
-    pub tx_mode_search_type: TX_MODE,
-    pub predict_dc_level: core::ffi::c_uint,
-    pub use_qm_dist_metric: core::ffi::c_int,
-    pub mode_eval_type: core::ffi::c_int,
-    pub nn_prune_depths_for_intra_tx: TX_PRUNE_TYPE,
-    pub enable_nn_prune_intra_tx_depths: bool,
-}
-pub type TX_PRUNE_TYPE = uint8_t;
-pub type TX_SIZE_SEARCH_METHOD = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct search_site_config {
-    pub site: [[search_site; 17]; 22],
-    pub num_search_steps: core::ffi::c_int,
-    pub searches_per_step: [core::ffi::c_int; 22],
-    pub radius: [core::ffi::c_int; 22],
-    pub stride: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct search_site {
-    pub mv: FULLPEL_MV,
-    pub offset: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PixelLevelGradientInfo {
-    pub abs_dx_abs_dy_sum: uint16_t,
-    pub hist_bin_idx: int8_t,
-    pub is_dx_zero: bool,
-}
-pub type IntraBCHashInfo = intrabc_hash_info;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct intrabc_hash_info {
-    pub hash_value_buffer: [*mut uint32_t; 2],
-    pub intrabc_hash_table: hash_table,
-    pub crc_calculator: CRC32C,
-    pub crc_initialized: core::ffi::c_int,
-}
-pub type hash_table = _hash_table;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct _hash_table {
-    pub p_lookup_table: *mut *mut Vector,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Vector {
-    pub size: size_t,
-    pub capacity: size_t,
-    pub element_size: size_t,
-    pub data: *mut core::ffi::c_void,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct COMP_RD_STATS {
-    pub rate: [int32_t; 4],
-    pub dist: [int64_t; 4],
-    pub model_rate: [int32_t; 4],
-    pub model_dist: [int64_t; 4],
-    pub comp_rs2: [core::ffi::c_int; 4],
-    pub mv: [int_mv; 2],
-    pub ref_frames: [MV_REFERENCE_FRAME; 2],
-    pub mode: PREDICTION_MODE,
-    pub filter: int_interpfilters,
-    pub ref_mv_idx: core::ffi::c_int,
-    pub is_global: [core::ffi::c_int; 2],
-    pub interinter_comp: INTERINTER_COMPOUND_DATA,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct inter_modes_info {
-    pub num: core::ffi::c_int,
-    pub mbmi_arr: [MB_MODE_INFO; 1024],
-    pub mode_rate_arr: [core::ffi::c_int; 1024],
-    pub sse_arr: [int64_t; 1024],
-    pub est_rd_arr: [int64_t; 1024],
-    pub rd_idx_pair_arr: [RdIdxPair; 1024],
-    pub rd_cost_arr: [RD_STATS; 1024],
-    pub rd_cost_y_arr: [RD_STATS; 1024],
-    pub rd_cost_uv_arr: [RD_STATS; 1024],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RdIdxPair {
-    pub idx: core::ffi::c_int,
-    pub rd: int64_t,
-}
-pub type TXFM_RD_MODEL = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct WinnerModeStats {
-    pub mbmi: MB_MODE_INFO,
-    pub rd_cost: RD_STATS,
-    pub rd: int64_t,
-    pub rate_y: core::ffi::c_int,
-    pub rate_uv: core::ffi::c_int,
-    pub color_index_map: [uint8_t; 16384],
-    pub mode_index: THR_MODES,
-}
-pub type THR_MODES = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PartitionSearchInfo {
-    pub quad_tree_idx: core::ffi::c_int,
-    pub cnn_output_valid: core::ffi::c_int,
-    pub cnn_buffer: [core::ffi::c_float; 1636],
-    pub log_q: core::ffi::c_float,
-    pub variance_low: [uint8_t; 105],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct WARP_SAMPLE_INFO {
-    pub num: core::ffi::c_int,
-    pub pts: [core::ffi::c_int; 16],
-    pub pts_inref: [core::ffi::c_int; 16],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CONTENT_STATE_SB {
-    pub source_sad_nonrd: SOURCE_SAD,
-    pub source_sad_rd: SOURCE_SAD,
-    pub lighting_change: core::ffi::c_int,
-    pub low_sumdiff: core::ffi::c_int,
-}
-pub type SOURCE_SAD = core::ffi::c_uint;
-pub const kHighSad: SOURCE_SAD = 4;
-pub const kMedSad: SOURCE_SAD = 3;
-pub const kLowSad: SOURCE_SAD = 2;
-pub const kVeryLowSad: SOURCE_SAD = 1;
-pub const kZeroSad: SOURCE_SAD = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SuperBlockEnc {
-    pub min_partition_size: BLOCK_SIZE,
-    pub max_partition_size: BLOCK_SIZE,
-    pub tpl_data_count: core::ffi::c_int,
-    pub tpl_inter_cost: [int64_t; 64],
-    pub tpl_intra_cost: [int64_t; 64],
-    pub tpl_mv: [[int_mv; 7]; 64],
-    pub tpl_stride: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CoeffCosts {
-    pub coeff_costs: [[LV_MAP_COEFF_COST; 2]; 5],
-    pub eob_costs: [[LV_MAP_EOB_COST; 2]; 7],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct LV_MAP_EOB_COST {
-    pub eob_cost: [[core::ffi::c_int; 11]; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct LV_MAP_COEFF_COST {
-    pub txb_skip_cost: [[core::ffi::c_int; 2]; 13],
-    pub base_eob_cost: [[core::ffi::c_int; 3]; 4],
-    pub base_cost: [[core::ffi::c_int; 8]; 42],
-    pub eob_extra_cost: [[core::ffi::c_int; 2]; 9],
-    pub dc_sign_cost: [[core::ffi::c_int; 2]; 3],
-    pub lps_cost: [[core::ffi::c_int; 26]; 21],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct IntraBCMVCosts {
-    pub joint_mv: [core::ffi::c_int; 4],
-    pub dv_costs_alloc: [[core::ffi::c_int; 32767]; 2],
-    pub dv_costs: [*mut core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MvCosts {
-    pub nmv_joint_cost: [core::ffi::c_int; 4],
-    pub nmv_cost_alloc: [[core::ffi::c_int; 32767]; 2],
-    pub nmv_cost_hp_alloc: [[core::ffi::c_int; 32767]; 2],
-    pub nmv_cost: [*mut core::ffi::c_int; 2],
-    pub nmv_cost_hp: [*mut core::ffi::c_int; 2],
-    pub mv_cost_stack: *mut *mut core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ModeCosts {
-    pub partition_cost: [[core::ffi::c_int; 10]; 20],
-    pub mbmode_cost: [[core::ffi::c_int; 13]; 4],
-    pub y_mode_costs: [[[core::ffi::c_int; 13]; 13]; 13],
-    pub intra_uv_mode_cost: [[[core::ffi::c_int; 14]; 13]; 2],
-    pub filter_intra_cost: [[core::ffi::c_int; 2]; 22],
-    pub filter_intra_mode_cost: [core::ffi::c_int; 5],
-    pub angle_delta_cost: [[core::ffi::c_int; 7]; 8],
-    pub cfl_cost: [[[core::ffi::c_int; 16]; 2]; 8],
-    pub intrabc_cost: [core::ffi::c_int; 2],
-    pub palette_y_size_cost: [[core::ffi::c_int; 7]; 7],
-    pub palette_uv_size_cost: [[core::ffi::c_int; 7]; 7],
-    pub palette_y_color_cost: [[[core::ffi::c_int; 8]; 5]; 7],
-    pub palette_uv_color_cost: [[[core::ffi::c_int; 8]; 5]; 7],
-    pub palette_y_mode_cost: [[[core::ffi::c_int; 2]; 3]; 7],
-    pub palette_uv_mode_cost: [[core::ffi::c_int; 2]; 2],
-    pub skip_mode_cost: [[core::ffi::c_int; 2]; 3],
-    pub newmv_mode_cost: [[core::ffi::c_int; 2]; 6],
-    pub zeromv_mode_cost: [[core::ffi::c_int; 2]; 2],
-    pub refmv_mode_cost: [[core::ffi::c_int; 2]; 6],
-    pub drl_mode_cost0: [[core::ffi::c_int; 2]; 3],
-    pub single_ref_cost: [[[core::ffi::c_int; 2]; 6]; 3],
-    pub comp_inter_cost: [[core::ffi::c_int; 2]; 5],
-    pub comp_ref_type_cost: [[core::ffi::c_int; 3]; 5],
-    pub uni_comp_ref_cost: [[[core::ffi::c_int; 3]; 3]; 3],
-    pub comp_ref_cost: [[[core::ffi::c_int; 2]; 3]; 3],
-    pub comp_bwdref_cost: [[[core::ffi::c_int; 2]; 2]; 3],
-    pub intra_inter_cost: [[core::ffi::c_int; 2]; 4],
-    pub inter_compound_mode_cost: [[core::ffi::c_int; 8]; 8],
-    pub compound_type_cost: [[core::ffi::c_int; 2]; 22],
-    pub wedge_idx_cost: [[core::ffi::c_int; 16]; 22],
-    pub interintra_cost: [[core::ffi::c_int; 2]; 4],
-    pub wedge_interintra_cost: [[core::ffi::c_int; 2]; 22],
-    pub interintra_mode_cost: [[core::ffi::c_int; 4]; 4],
-    pub comp_idx_cost: [[core::ffi::c_int; 2]; 6],
-    pub comp_group_idx_cost: [[core::ffi::c_int; 2]; 6],
-    pub motion_mode_cost: [[core::ffi::c_int; 3]; 22],
-    pub motion_mode_cost1: [[core::ffi::c_int; 2]; 22],
-    pub switchable_interp_costs: [[core::ffi::c_int; 3]; 16],
-    pub skip_txfm_cost: [[core::ffi::c_int; 2]; 3],
-    pub tx_size_cost: [[[core::ffi::c_int; 5]; 3]; 4],
-    pub txfm_partition_cost: [[core::ffi::c_int; 2]; 21],
-    pub inter_tx_type_costs: [[[core::ffi::c_int; 16]; 4]; 4],
-    pub intra_tx_type_costs: [[[[core::ffi::c_int; 16]; 13]; 4]; 3],
-    pub switchable_restore_cost: [core::ffi::c_int; 3],
-    pub wiener_restore_cost: [core::ffi::c_int; 2],
-    pub sgrproj_restore_cost: [core::ffi::c_int; 2],
-    pub tmp_pred_cost: [[core::ffi::c_int; 2]; 3],
-    pub spatial_pred_cost: [[core::ffi::c_int; 8]; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CompoundTypeRdBuffers {
-    pub pred0: *mut uint8_t,
-    pub pred1: *mut uint8_t,
-    pub residual1: *mut int16_t,
-    pub diff10: *mut int16_t,
-    pub tmp_best_mask_buf: *mut uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PALETTE_BUFFER {
-    pub best_palette_color_map: [uint8_t; 4096],
-    pub kmeans_data_buf: [int16_t; 8192],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct OBMCBuffer {
-    pub wsrc: *mut int32_t,
-    pub mask: *mut int32_t,
-    pub above_pred: *mut uint8_t,
-    pub left_pred: *mut uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CB_COEFF_BUFFER {
-    pub tcoeff: [*mut tran_low_t; 3],
-    pub eobs: [*mut uint16_t; 3],
-    pub entropy_ctx: [*mut uint8_t; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MB_MODE_INFO_EXT_FRAME {
-    pub ref_mv_stack: [CANDIDATE_MV; 4],
-    pub weight: [uint16_t; 4],
-    pub ref_mv_count: uint8_t,
-    pub global_mvs: [int_mv; 8],
-    pub mode_context: int16_t,
-    pub cb_offset: [uint16_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MB_MODE_INFO_EXT {
-    pub ref_mv_stack: [[CANDIDATE_MV; 4]; 29],
-    pub weight: [[uint16_t; 4]; 29],
-    pub ref_mv_count: [uint8_t; 29],
-    pub global_mvs: [int_mv; 8],
-    pub mode_context: [int16_t; 29],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct macroblock_plane {
-    pub src_diff: *mut int16_t,
-    pub dqcoeff: *mut tran_low_t,
-    pub qcoeff: *mut tran_low_t,
-    pub coeff: *mut tran_low_t,
-    pub eobs: *mut uint16_t,
-    pub txb_entropy_ctx: *mut uint8_t,
-    pub src: buf_2d,
-    pub quant_fp_QTX: *const int16_t,
-    pub round_fp_QTX: *const int16_t,
-    pub quant_QTX: *const int16_t,
-    pub round_QTX: *const int16_t,
-    pub quant_shift_QTX: *const int16_t,
-    pub zbin_QTX: *const int16_t,
-    pub dequant_QTX: *const int16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_variance_vtable {
-    pub sdf: aom_sad_fn_t,
-    pub sdsf: aom_sad_fn_t,
-    pub sdaf: aom_sad_avg_fn_t,
-    pub vf: aom_variance_fn_t,
-    pub svf: aom_subpixvariance_fn_t,
-    pub svaf: aom_subp_avg_variance_fn_t,
-    pub sdx4df: aom_sad_multi_d_fn_t,
-    pub sdx3df: aom_sad_multi_d_fn_t,
-    pub sdsx4df: aom_sad_multi_d_fn_t,
-    pub msdf: aom_masked_sad_fn_t,
-    pub msvf: aom_masked_subpixvariance_fn_t,
-    pub osdf: aom_obmc_sad_fn_t,
-    pub ovf: aom_obmc_variance_fn_t,
-    pub osvf: aom_obmc_subpixvariance_fn_t,
-}
-pub type aom_obmc_subpixvariance_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        *const int32_t,
-        *const int32_t,
-        *mut core::ffi::c_uint,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_obmc_variance_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        *const int32_t,
-        *const int32_t,
-        *mut core::ffi::c_uint,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_obmc_sad_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        *const int32_t,
-        *const int32_t,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_masked_subpixvariance_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-        *const uint8_t,
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        *mut core::ffi::c_uint,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_masked_sad_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-        *const uint8_t,
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_sad_multi_d_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        *const *const uint8_t,
-        core::ffi::c_int,
-        *mut core::ffi::c_uint,
-    ) -> (),
->;
-pub type aom_subp_avg_variance_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-        *mut core::ffi::c_uint,
-        *const uint8_t,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_subpixvariance_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-        *mut core::ffi::c_uint,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_variance_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-        *mut core::ffi::c_uint,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_sad_avg_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-        *const uint8_t,
-    ) -> core::ffi::c_uint,
->;
-pub type aom_sad_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const uint8_t,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-    ) -> core::ffi::c_uint,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct NN_CONFIG {
-    pub num_inputs: core::ffi::c_int,
-    pub num_outputs: core::ffi::c_int,
-    pub num_hidden_layers: core::ffi::c_int,
-    pub num_hidden_nodes: [core::ffi::c_int; 10],
-    pub weights: [*const core::ffi::c_float; 11],
-    pub bias: [*const core::ffi::c_float; 11],
-}
-pub type C2RustUnnamed_17 = core::ffi::c_uint;
-pub const SIGMOID: C2RustUnnamed_17 = 3;
-pub const SOFTSIGN: C2RustUnnamed_17 = 2;
-pub const RELU: C2RustUnnamed_17 = 1;
-pub const NONE: C2RustUnnamed_17 = 0;
-pub type ACTIVATION = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CNN_CONFIG {
-    pub num_layers: core::ffi::c_int,
-    pub is_residue: core::ffi::c_int,
-    pub ext_width: core::ffi::c_int,
-    pub ext_height: core::ffi::c_int,
-    pub strict_bounds: core::ffi::c_int,
-    pub layer_config: [CNN_LAYER_CONFIG; 65],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CNN_LAYER_CONFIG {
-    pub in_channels: core::ffi::c_int,
-    pub filter_width: core::ffi::c_int,
-    pub filter_height: core::ffi::c_int,
-    pub out_channels: core::ffi::c_int,
-    pub skip_width: core::ffi::c_int,
-    pub skip_height: core::ffi::c_int,
-    pub maxpool: core::ffi::c_int,
-    pub weights: *const core::ffi::c_float,
-    pub bias: *const core::ffi::c_float,
-    pub pad: PADDING_TYPE,
-    pub activation: ACTIVATION,
-    pub deconvolve: core::ffi::c_int,
-    pub branch: core::ffi::c_int,
-    pub branch_copy_type: BRANCH_COPY,
-    pub branch_combine_type: BRANCH_COMBINE,
-    pub branch_config: CNN_BRANCH_CONFIG,
-    pub bn_params: CNN_BATCHNORM_PARAMS,
-    pub output_num: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CNN_BATCHNORM_PARAMS {
-    pub bn_gamma: *const core::ffi::c_float,
-    pub bn_beta: *const core::ffi::c_float,
-    pub bn_mean: *const core::ffi::c_float,
-    pub bn_std: *const core::ffi::c_float,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CNN_BRANCH_CONFIG {
-    pub input_to_branches: core::ffi::c_int,
-    pub channels_to_copy: core::ffi::c_int,
-    pub branches_to_combine: core::ffi::c_int,
-}
-pub type BRANCH_COMBINE = uint8_t;
-pub type BRANCH_COPY = uint8_t;
-pub type PADDING_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CNN_THREAD_DATA {
-    pub num_workers: core::ffi::c_int,
-    pub workers: *mut AVxWorker,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AVxWorker {
-    pub impl_: *mut AVxWorkerImpl,
-    pub status_: AVxWorkerStatus,
-    pub thread_name: *const core::ffi::c_char,
-    pub hook: AVxWorkerHook,
-    pub data1: *mut core::ffi::c_void,
-    pub data2: *mut core::ffi::c_void,
-    pub had_error: core::ffi::c_int,
-}
-pub type AVxWorkerHook = Option<
-    unsafe extern "C-unwind" fn(
-        *mut core::ffi::c_void,
-        *mut core::ffi::c_void,
-    ) -> core::ffi::c_int,
->;
-pub type AVxWorkerStatus = core::ffi::c_uint;
-pub const AVX_WORKER_STATUS_WORKING: AVxWorkerStatus = 2;
-pub const AVX_WORKER_STATUS_OK: AVxWorkerStatus = 1;
-pub const AVX_WORKER_STATUS_NOT_OK: AVxWorkerStatus = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CNN_MULTI_OUT {
-    pub num_outputs: core::ffi::c_int,
-    pub output_channels: *const core::ffi::c_int,
-    pub output_strides: *const core::ffi::c_int,
-    pub output_buffer: *mut *mut core::ffi::c_float,
-}
-pub type aom_ext_part_model_t = *mut core::ffi::c_void;
-pub type aom_ext_part_decision_mode = core::ffi::c_uint;
-pub const AOM_EXT_PART_RECURSIVE: aom_ext_part_decision_mode = 1;
-pub const AOM_EXT_PART_WHOLE_TREE: aom_ext_part_decision_mode = 0;
-pub type aom_ext_part_decision_mode_t = aom_ext_part_decision_mode;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_ext_part_config {
-    pub superblock_size: core::ffi::c_int,
-}
-pub type aom_ext_part_config_t = aom_ext_part_config;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_features_before_none {
-    pub f: [core::ffi::c_float; 17],
-    pub f_part2: [core::ffi::c_float; 25],
-}
-pub type aom_partition_features_before_none_t = aom_partition_features_before_none;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_features_none {
-    pub f: [core::ffi::c_float; 4],
-    pub f_terminate: [core::ffi::c_float; 28],
-}
-pub type aom_partition_features_none_t = aom_partition_features_none;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_features_split {
-    pub f_terminate: [core::ffi::c_float; 31],
-    pub f_prune_rect: [core::ffi::c_float; 9],
-}
-pub type aom_partition_features_split_t = aom_partition_features_split;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_features_rect {
-    pub f: [core::ffi::c_float; 10],
-}
-pub type aom_partition_features_rect_t = aom_partition_features_rect;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_features_ab {
-    pub f: [core::ffi::c_float; 18],
-}
-pub type aom_partition_features_ab_t = aom_partition_features_ab;
-pub type AOM_EXT_PART_FEATURE_ID = core::ffi::c_uint;
-pub const AOM_EXT_PART_FEATURE_AFTER_AB: AOM_EXT_PART_FEATURE_ID = 7;
-pub const AOM_EXT_PART_FEATURE_AFTER_RECT: AOM_EXT_PART_FEATURE_ID = 6;
-pub const AOM_EXT_PART_FEATURE_AFTER_SPLIT_PART2: AOM_EXT_PART_FEATURE_ID = 5;
-pub const AOM_EXT_PART_FEATURE_AFTER_SPLIT: AOM_EXT_PART_FEATURE_ID = 4;
-pub const AOM_EXT_PART_FEATURE_AFTER_NONE_PART2: AOM_EXT_PART_FEATURE_ID = 3;
-pub const AOM_EXT_PART_FEATURE_AFTER_NONE: AOM_EXT_PART_FEATURE_ID = 2;
-pub const AOM_EXT_PART_FEATURE_BEFORE_NONE_PART2: AOM_EXT_PART_FEATURE_ID = 1;
-pub const AOM_EXT_PART_FEATURE_BEFORE_NONE: AOM_EXT_PART_FEATURE_ID = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_sb_tpl_features {
-    pub available: core::ffi::c_int,
-    pub tpl_unit_length: core::ffi::c_int,
-    pub num_units: core::ffi::c_int,
-    pub intra_cost: [int64_t; 64],
-    pub inter_cost: [int64_t; 64],
-    pub mc_dep_cost: [int64_t; 64],
-}
-pub type aom_sb_tpl_features_t = aom_sb_tpl_features;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_sb_simple_motion_features {
-    pub unit_length: core::ffi::c_int,
-    pub num_units: core::ffi::c_int,
-    pub block_sse: [core::ffi::c_int; 64],
-    pub block_var: [core::ffi::c_int; 64],
-}
-pub type aom_sb_simple_motion_features_t = aom_sb_simple_motion_features;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_sb_features {
-    pub motion_features: aom_sb_simple_motion_features_t,
-    pub tpl_features: aom_sb_tpl_features_t,
-}
-pub type aom_sb_features_t = aom_sb_features;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_features {
-    pub id: AOM_EXT_PART_FEATURE_ID,
-    pub before_part_none: aom_partition_features_before_none_t,
-    pub after_part_none: aom_partition_features_none_t,
-    pub after_part_split: aom_partition_features_split_t,
-    pub after_part_rect: aom_partition_features_rect_t,
-    pub after_part_ab: aom_partition_features_ab_t,
-    pub sb_features: aom_sb_features_t,
-    pub mi_row: core::ffi::c_int,
-    pub mi_col: core::ffi::c_int,
-    pub frame_width: core::ffi::c_int,
-    pub frame_height: core::ffi::c_int,
-    pub block_size: core::ffi::c_int,
-    pub valid_partition_types: core::ffi::c_int,
-    pub update_type: core::ffi::c_int,
-    pub qindex: core::ffi::c_int,
-    pub rdmult: core::ffi::c_int,
-    pub pyramid_level: core::ffi::c_int,
-    pub has_above_block: core::ffi::c_int,
-    pub above_block_width: core::ffi::c_int,
-    pub above_block_height: core::ffi::c_int,
-    pub has_left_block: core::ffi::c_int,
-    pub left_block_width: core::ffi::c_int,
-    pub left_block_height: core::ffi::c_int,
-    pub block_sse: core::ffi::c_uint,
-    pub block_var: core::ffi::c_uint,
-    pub sub_block_sse: [core::ffi::c_uint; 4],
-    pub sub_block_var: [core::ffi::c_uint; 4],
-    pub horz_block_sse: [core::ffi::c_uint; 2],
-    pub horz_block_var: [core::ffi::c_uint; 2],
-    pub vert_block_sse: [core::ffi::c_uint; 2],
-    pub vert_block_var: [core::ffi::c_uint; 2],
-    pub tpl_intra_cost: int64_t,
-    pub tpl_inter_cost: int64_t,
-    pub tpl_mc_dep_cost: int64_t,
-}
-pub type aom_partition_features_t = aom_partition_features;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_decision {
-    pub is_final_decision: core::ffi::c_int,
-    pub num_nodes: core::ffi::c_int,
-    pub partition_decision: [core::ffi::c_int; 2048],
-    pub current_decision: core::ffi::c_int,
-    pub terminate_partition_search: core::ffi::c_int,
-    pub partition_none_allowed: core::ffi::c_int,
-    pub partition_rect_allowed: [core::ffi::c_int; 2],
-    pub do_rectangular_split: core::ffi::c_int,
-    pub do_square_split: core::ffi::c_int,
-    pub prune_rect_part: [core::ffi::c_int; 2],
-    pub horza_partition_allowed: core::ffi::c_int,
-    pub horzb_partition_allowed: core::ffi::c_int,
-    pub verta_partition_allowed: core::ffi::c_int,
-    pub vertb_partition_allowed: core::ffi::c_int,
-    pub partition_horz4_allowed: core::ffi::c_int,
-    pub partition_vert4_allowed: core::ffi::c_int,
-}
-pub type aom_partition_decision_t = aom_partition_decision;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_partition_stats {
-    pub rate: core::ffi::c_int,
-    pub dist: int64_t,
-    pub rdcost: int64_t,
-}
-pub type aom_partition_stats_t = aom_partition_stats;
-pub type aom_ext_part_status = core::ffi::c_uint;
-pub const AOM_EXT_PART_TEST: aom_ext_part_status = 2;
-pub const AOM_EXT_PART_ERROR: aom_ext_part_status = 1;
-pub const AOM_EXT_PART_OK: aom_ext_part_status = 0;
-pub type aom_ext_part_status_t = aom_ext_part_status;
-pub type aom_ext_part_create_model_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *mut core::ffi::c_void,
-        *const aom_ext_part_config_t,
-        *mut aom_ext_part_model_t,
-    ) -> aom_ext_part_status_t,
->;
-pub type aom_ext_part_send_features_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_ext_part_model_t,
-        *const aom_partition_features_t,
-    ) -> aom_ext_part_status_t,
->;
-pub type aom_ext_part_get_decision_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_ext_part_model_t,
-        *mut aom_partition_decision_t,
-    ) -> aom_ext_part_status_t,
->;
-pub type aom_ext_part_send_partition_stats_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_ext_part_model_t,
-        *const aom_partition_stats_t,
-    ) -> aom_ext_part_status_t,
->;
-pub type aom_ext_part_delete_model_fn_t = Option<
-    unsafe extern "C-unwind" fn(aom_ext_part_model_t) -> aom_ext_part_status_t,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_ext_part_funcs {
-    pub create_model: aom_ext_part_create_model_fn_t,
-    pub send_features: aom_ext_part_send_features_fn_t,
-    pub get_partition_decision: aom_ext_part_get_decision_fn_t,
-    pub send_partition_stats: aom_ext_part_send_partition_stats_fn_t,
-    pub delete_model: aom_ext_part_delete_model_fn_t,
-    pub decision_mode: aom_ext_part_decision_mode_t,
-    pub priv_0: *mut core::ffi::c_void,
-}
-pub type aom_ext_part_funcs_t = aom_ext_part_funcs;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_codec_pkt_list {
-    pub cnt: core::ffi::c_uint,
-    pub max: core::ffi::c_uint,
-    pub pkts: [aom_codec_cx_pkt; 1],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1CdefWorker {
-    pub cm: *mut AV1_COMMON,
-    pub xd: *mut MACROBLOCKD,
-    pub colbuf: [*mut uint16_t; 3],
-    pub srcbuf: *mut uint16_t,
-    pub linebuf: [*mut uint16_t; 3],
-    pub cdef_init_fb_row_fn: cdef_init_fb_row_t,
-    pub do_extend_border: core::ffi::c_int,
-    pub error_info: aom_internal_error_info,
-}
-pub type cdef_init_fb_row_t = Option<
-    unsafe extern "C-unwind" fn(
-        *const AV1_COMMON,
-        *const MACROBLOCKD,
-        *mut CdefBlockInfo,
-        *mut *mut uint16_t,
-        *mut uint16_t,
-        *mut AV1CdefSyncData,
-        core::ffi::c_int,
-    ) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1CdefSyncData {
-    pub mutex_: *mut pthread_mutex_t,
-    pub cdef_row_mt: *mut AV1CdefRowSync,
-    pub end_of_frame: core::ffi::c_int,
-    pub fbr: core::ffi::c_int,
-    pub fbc: core::ffi::c_int,
-    pub cdef_mt_exit: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1CdefRowSync {
-    pub row_mutex_: *mut pthread_mutex_t,
-    pub row_cond_: *mut pthread_cond_t,
-    pub is_row_done: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CdefBlockInfo {
-    pub src: *mut uint16_t,
-    pub top_linebuf: [*mut uint16_t; 3],
-    pub bot_linebuf: [*mut uint16_t; 3],
-    pub dst: *mut uint8_t,
-    pub dlist: [cdef_list; 256],
-    pub xdec: core::ffi::c_int,
-    pub ydec: core::ffi::c_int,
-    pub mi_wide_l2: core::ffi::c_int,
-    pub mi_high_l2: core::ffi::c_int,
-    pub frame_boundary: [core::ffi::c_int; 4],
-    pub damping: core::ffi::c_int,
-    pub coeff_shift: core::ffi::c_int,
-    pub level: core::ffi::c_int,
-    pub sec_strength: core::ffi::c_int,
-    pub cdef_count: core::ffi::c_int,
-    pub dir: [[core::ffi::c_int; 16]; 16],
-    pub var: [[core::ffi::c_int; 16]; 16],
-    pub dst_stride: core::ffi::c_int,
-    pub coffset: core::ffi::c_int,
-    pub roffset: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct cdef_list {
-    pub by: uint8_t,
-    pub bx: uint8_t,
-}
-pub type AV1_COMMON = AV1Common;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1_DEBLOCKING_PARAMETERS {
-    pub filter_length: uint8_t,
-    pub lfthr: *const loop_filter_thresh,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct LoopFilterWorkerData {
-    pub frame_buffer: *mut YV12_BUFFER_CONFIG,
-    pub cm: *mut AV1Common,
-    pub planes: [macroblockd_plane; 3],
-    pub xd: *mut MACROBLOCKD,
-    pub params_buf: [AV1_DEBLOCKING_PARAMETERS; 32],
-    pub tx_buf: [TX_SIZE; 32],
-    pub error_info: aom_internal_error_info,
-}
-pub type LFWorkerData = LoopFilterWorkerData;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LfSyncData {
-    pub mutex_: [*mut pthread_mutex_t; 3],
-    pub cond_: [*mut pthread_cond_t; 3],
-    pub cur_sb_col: [*mut core::ffi::c_int; 3],
-    pub sync_range: core::ffi::c_int,
-    pub rows: core::ffi::c_int,
-    pub lfdata: *mut LFWorkerData,
-    pub num_workers: core::ffi::c_int,
-    pub job_mutex: *mut pthread_mutex_t,
-    pub job_queue: *mut AV1LfMTInfo,
-    pub jobs_enqueued: core::ffi::c_int,
-    pub jobs_dequeued: core::ffi::c_int,
-    pub lf_mt_exit: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LfMTInfo {
-    pub mi_row: core::ffi::c_int,
-    pub plane: core::ffi::c_int,
-    pub dir: core::ffi::c_int,
-    pub lpf_opt_level: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_film_grain_table_entry_t {
-    pub params: aom_film_grain_t,
-    pub start_time: int64_t,
-    pub end_time: int64_t,
-    pub next: *mut aom_film_grain_table_entry_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_film_grain_table_t {
-    pub head: *mut aom_film_grain_table_entry_t,
-    pub tail: *mut aom_film_grain_table_entry_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_fullpel_mv {
-    pub row: int16_t,
-    pub col: int16_t,
-}
-pub type AOM_FULLPEL_MV = aom_fullpel_mv;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_mv {
-    pub row: int16_t,
-    pub col: int16_t,
-}
-pub type AOM_MV = aom_mv;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union aom_int_mv {
-    pub as_int: uint32_t,
-    pub as_mv: AOM_MV,
-    pub as_fullmv: AOM_FULLPEL_MV,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AomTplBlockStats {
-    pub row: int16_t,
-    pub col: int16_t,
-    pub srcrf_sse: int64_t,
-    pub srcrf_dist: int64_t,
-    pub recrf_sse: int64_t,
-    pub recrf_dist: int64_t,
-    pub intra_sse: int64_t,
-    pub intra_dist: int64_t,
-    pub cmp_recrf_dist: [int64_t; 2],
-    pub mc_dep_rate: int64_t,
-    pub mc_dep_dist: int64_t,
-    pub pred_error: [int64_t; 7],
-    pub intra_cost: int32_t,
-    pub inter_cost: int32_t,
-    pub srcrf_rate: int32_t,
-    pub recrf_rate: int32_t,
-    pub intra_rate: int32_t,
-    pub cmp_recrf_rate: [int32_t; 2],
-    pub mv: [aom_int_mv; 7],
-    pub ref_frame_index: [int8_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AomTplFrameStats {
-    pub frame_width: core::ffi::c_int,
-    pub frame_height: core::ffi::c_int,
-    pub num_blocks: core::ffi::c_int,
-    pub block_stats_list: *mut AomTplBlockStats,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AomTplGopStats {
-    pub size: core::ffi::c_int,
-    pub frame_stats_list: *mut AomTplFrameStats,
-}
-pub type aom_rc_type = core::ffi::c_uint;
-pub const AOM_RC_GOP_QP_RDMULT: aom_rc_type = 7;
-pub const AOM_RC_GOP_QP: aom_rc_type = 3;
-pub const AOM_RC_RDMULT: aom_rc_type = 4;
-pub const AOM_RC_GOP: aom_rc_type = 2;
-pub const AOM_RC_QP: aom_rc_type = 1;
-pub const AOM_RC_NONE: aom_rc_type = 0;
-pub type aom_rc_type_t = aom_rc_type;
-pub type aom_ext_rc_mode = core::ffi::c_uint;
-pub const AOM_RC_CQ: aom_ext_rc_mode = 2;
-pub const AOM_RC_VBR: aom_ext_rc_mode = 1;
-pub const AOM_RC_QMODE: aom_ext_rc_mode = 0;
-pub type aom_ext_rc_mode_t = aom_ext_rc_mode;
-pub type aom_rc_frame_update_type = core::ffi::c_int;
-pub const AOM_RC_INTNL_ARF_UPDATE: aom_rc_frame_update_type = 6;
-pub const AOM_RC_INTNL_OVERLAY_UPDATE: aom_rc_frame_update_type = 5;
-pub const AOM_RC_OVERLAY_UPDATE: aom_rc_frame_update_type = 4;
-pub const AOM_RC_ARF_UPDATE: aom_rc_frame_update_type = 3;
-pub const AOM_RC_GF_UPDATE: aom_rc_frame_update_type = 2;
-pub const AOM_RC_LF_UPDATE: aom_rc_frame_update_type = 1;
-pub const AOM_RC_KF_UPDATE: aom_rc_frame_update_type = 0;
-pub const AOM_RC_INVALID_UPDATE_TYPE: aom_rc_frame_update_type = -1;
-pub type aom_rc_frame_update_type_t = aom_rc_frame_update_type;
-pub type aom_rc_ref_name = core::ffi::c_int;
-pub const AOM_RC_ALTREF_FRAME: aom_rc_ref_name = 7;
-pub const AOM_RC_ALTREF2_FRAME: aom_rc_ref_name = 6;
-pub const AOM_RC_BWDREF_FRAME: aom_rc_ref_name = 5;
-pub const AOM_RC_GOLDEN_FRAME: aom_rc_ref_name = 4;
-pub const AOM_RC_LAST3_FRAME: aom_rc_ref_name = 3;
-pub const AOM_RC_LAST2_FRAME: aom_rc_ref_name = 2;
-pub const AOM_RC_LAST_FRAME: aom_rc_ref_name = 1;
-pub const AOM_RC_INTRA_FRAME: aom_rc_ref_name = 0;
-pub const AOM_RC_INVALID_REF_FRAME: aom_rc_ref_name = -1;
-pub type aom_rc_ref_name_t = aom_rc_ref_name;
-pub type aom_rc_model_t = *mut core::ffi::c_void;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_sb_parameters {
-    pub q_index: core::ffi::c_int,
-    pub rdmult: core::ffi::c_int,
-}
-pub type aom_sb_params = aom_sb_parameters;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_encodeframe_decision {
-    pub q_index: core::ffi::c_int,
-    pub rdmult: core::ffi::c_int,
-    pub use_delta_q: *mut core::ffi::c_int,
-    pub sb_params_list: *mut aom_sb_params,
-}
-pub type aom_rc_encodeframe_decision_t = aom_rc_encodeframe_decision;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_encodeframe_info {
-    pub frame_type: core::ffi::c_int,
-    pub show_index: core::ffi::c_int,
-    pub coding_index: core::ffi::c_int,
-    pub gop_index: core::ffi::c_int,
-    pub ref_frame_coding_indexes: [core::ffi::c_int; 8],
-    pub ref_frame_valid_list: [core::ffi::c_int; 8],
-    pub gop_size: core::ffi::c_int,
-    pub use_alt_ref: core::ffi::c_int,
-}
-pub type aom_rc_encodeframe_info_t = aom_rc_encodeframe_info;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_encodeframe_result {
-    pub bit_count: int64_t,
-    pub actual_encoding_qindex: core::ffi::c_int,
-}
-pub type aom_rc_encodeframe_result_t = aom_rc_encodeframe_result;
-pub type aom_rc_status = core::ffi::c_uint;
-pub const AOM_RC_ERROR: aom_rc_status = 1;
-pub const AOM_RC_OK: aom_rc_status = 0;
-pub type aom_rc_status_t = aom_rc_status;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_frame_stats {
-    pub frame: core::ffi::c_double,
-    pub weight: core::ffi::c_double,
-    pub intra_error: core::ffi::c_double,
-    pub frame_avg_wavelet_energy: core::ffi::c_double,
-    pub coded_error: core::ffi::c_double,
-    pub sr_coded_error: core::ffi::c_double,
-    pub pcnt_inter: core::ffi::c_double,
-    pub pcnt_motion: core::ffi::c_double,
-    pub pcnt_second_ref: core::ffi::c_double,
-    pub pcnt_neutral: core::ffi::c_double,
-    pub intra_skip_pct: core::ffi::c_double,
-    pub inactive_zone_rows: core::ffi::c_double,
-    pub inactive_zone_cols: core::ffi::c_double,
-    pub MVr: core::ffi::c_double,
-    pub mvr_abs: core::ffi::c_double,
-    pub MVc: core::ffi::c_double,
-    pub mvc_abs: core::ffi::c_double,
-    pub MVrv: core::ffi::c_double,
-    pub MVcv: core::ffi::c_double,
-    pub mv_in_out_count: core::ffi::c_double,
-    pub new_mv_count: core::ffi::c_double,
-    pub duration: core::ffi::c_double,
-    pub count: core::ffi::c_double,
-    pub raw_error_stdev: core::ffi::c_double,
-    pub is_flash: int64_t,
-    pub noise_var: core::ffi::c_double,
-    pub cor_coeff: core::ffi::c_double,
-    pub log_intra_error: core::ffi::c_double,
-    pub log_coded_error: core::ffi::c_double,
-}
-pub type aom_rc_frame_stats_t = aom_rc_frame_stats;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_firstpass_stats {
-    pub frame_stats: *mut aom_rc_frame_stats_t,
-    pub num_frames: core::ffi::c_int,
-}
-pub type aom_rc_firstpass_stats_t = aom_rc_firstpass_stats;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_config {
-    pub frame_width: core::ffi::c_int,
-    pub frame_height: core::ffi::c_int,
-    pub show_frame_count: core::ffi::c_int,
-    pub max_gf_interval: core::ffi::c_int,
-    pub min_gf_interval: core::ffi::c_int,
-    pub target_bitrate_kbps: core::ffi::c_int,
-    pub frame_rate_num: core::ffi::c_int,
-    pub frame_rate_den: core::ffi::c_int,
-    pub rc_mode: aom_ext_rc_mode_t,
-    pub overshoot_percent: core::ffi::c_int,
-    pub undershoot_percent: core::ffi::c_int,
-    pub min_base_q_index: core::ffi::c_int,
-    pub max_base_q_index: core::ffi::c_int,
-    pub base_qp: core::ffi::c_int,
-    pub superblock_size: core::ffi::c_int,
-}
-pub type aom_rc_config_t = aom_rc_config;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_ref_frame {
-    pub index: [core::ffi::c_int; 8],
-    pub name: [aom_rc_ref_name_t; 8],
-}
-pub type aom_rc_ref_frame_t = aom_rc_ref_frame;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_single_ref_frame {
-    pub index: core::ffi::c_int,
-    pub name: aom_rc_ref_name_t,
-}
-pub type aom_rc_single_ref_frame_t = aom_rc_single_ref_frame;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_gop_frame {
-    pub order_idx: core::ffi::c_int,
-    pub coding_idx: core::ffi::c_int,
-    pub display_idx: core::ffi::c_int,
-    pub order_hint: core::ffi::c_int,
-    pub global_order_idx: core::ffi::c_int,
-    pub global_coding_idx: core::ffi::c_int,
-    pub is_key_frame: core::ffi::c_int,
-    pub update_type: aom_rc_frame_update_type_t,
-    pub colocated_ref_idx: core::ffi::c_int,
-    pub update_ref_idx: core::ffi::c_int,
-    pub extra_refresh_frame_flags: core::ffi::c_int,
-    pub ref_frame_list: aom_rc_ref_frame_t,
-    pub layer_depth: core::ffi::c_int,
-    pub primary_ref_frame: aom_rc_single_ref_frame_t,
-}
-pub type aom_rc_gop_frame_t = aom_rc_gop_frame;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_gop_decision {
-    pub show_frame_count: core::ffi::c_int,
-    pub order_hint_offset: core::ffi::c_int,
-    pub global_order_idx_offset: core::ffi::c_int,
-    pub global_coding_idx_offset: core::ffi::c_int,
-    pub is_scene_cut: core::ffi::c_int,
-    pub base_q_ratio: core::ffi::c_double,
-    pub gop_frame_list: *mut aom_rc_gop_frame_t,
-    pub gop_frame_count: core::ffi::c_int,
-}
-pub type aom_rc_gop_decision_t = aom_rc_gop_decision;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_key_frame_decision {
-    pub key_frame_show_index: core::ffi::c_int,
-    pub key_frame_group_size: core::ffi::c_int,
-}
-pub type aom_rc_key_frame_decision_t = aom_rc_key_frame_decision;
-pub type aom_rc_create_model_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *mut core::ffi::c_void,
-        *const aom_rc_config_t,
-        *mut aom_rc_model_t,
-    ) -> aom_rc_status_t,
->;
-pub type aom_rc_send_firstpass_stats_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_rc_model_t,
-        *const aom_rc_firstpass_stats_t,
-    ) -> aom_rc_status_t,
->;
-pub type aom_rc_send_tpl_gop_stats_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(aom_rc_model_t, *const AomTplGopStats) -> aom_rc_status_t,
->;
-pub type aom_rc_get_encodeframe_decision_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_rc_model_t,
-        core::ffi::c_int,
-        *mut aom_rc_encodeframe_decision_t,
-    ) -> aom_rc_status_t,
->;
-pub type aom_rc_update_encodeframe_result_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_rc_model_t,
-        *const aom_rc_encodeframe_result_t,
-    ) -> aom_rc_status_t,
->;
-pub type aom_rc_get_key_frame_decision_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_rc_model_t,
-        *mut aom_rc_key_frame_decision_t,
-    ) -> aom_rc_status_t,
->;
-pub type aom_rc_get_gop_decision_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(aom_rc_model_t, *mut aom_rc_gop_decision_t) -> aom_rc_status_t,
->;
-pub type aom_rc_get_frame_rdmult_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        aom_rc_model_t,
-        *const aom_rc_encodeframe_info_t,
-        *mut core::ffi::c_int,
-    ) -> aom_rc_status_t,
->;
-pub type aom_rc_delete_model_cb_fn_t = Option<
-    unsafe extern "C-unwind" fn(aom_rc_model_t) -> aom_rc_status_t,
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rc_funcs {
-    pub rc_type: aom_rc_type_t,
-    pub create_model: aom_rc_create_model_cb_fn_t,
-    pub send_firstpass_stats: aom_rc_send_firstpass_stats_cb_fn_t,
-    pub send_tpl_gop_stats: aom_rc_send_tpl_gop_stats_cb_fn_t,
-    pub get_encodeframe_decision: aom_rc_get_encodeframe_decision_cb_fn_t,
-    pub update_encodeframe_result: aom_rc_update_encodeframe_result_cb_fn_t,
-    pub get_key_frame_decision: aom_rc_get_key_frame_decision_cb_fn_t,
-    pub get_gop_decision: aom_rc_get_gop_decision_cb_fn_t,
-    pub get_frame_rdmult: aom_rc_get_frame_rdmult_cb_fn_t,
-    pub delete_model: aom_rc_delete_model_cb_fn_t,
-    pub priv_0: *mut core::ffi::c_void,
-}
-pub type aom_rc_funcs_t = aom_rc_funcs;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_roi_map {
-    pub enabled: uint8_t,
-    pub roi_map: *mut core::ffi::c_uchar,
-    pub rows: core::ffi::c_uint,
-    pub cols: core::ffi::c_uint,
-    pub delta_q: [core::ffi::c_int; 8],
-    pub delta_lf: [core::ffi::c_int; 8],
-    pub skip: [core::ffi::c_int; 8],
-    pub ref_frame: [core::ffi::c_int; 8],
-    pub delta_qp_enabled: core::ffi::c_int,
-    pub reference_enabled: core::ffi::c_int,
-    pub rdmult_delta_qp: core::ffi::c_int,
-}
-pub type aom_roi_map_t = aom_roi_map;
-pub type aom_tune_content = core::ffi::c_uint;
-pub const AOM_CONTENT_INVALID: aom_tune_content = 3;
-pub const AOM_CONTENT_FILM: aom_tune_content = 2;
-pub const AOM_CONTENT_SCREEN: aom_tune_content = 1;
-pub const AOM_CONTENT_DEFAULT: aom_tune_content = 0;
-pub type aom_screen_detection_mode = core::ffi::c_uint;
-pub const AOM_SCREEN_DETECTION_ANTIALIASING_AWARE: aom_screen_detection_mode = 2;
-pub const AOM_SCREEN_DETECTION_STANDARD: aom_screen_detection_mode = 1;
-pub type aom_tune_metric = core::ffi::c_uint;
-pub const AOM_TUNE_SSIMULACRA2: aom_tune_metric = 11;
-pub const AOM_TUNE_IQ: aom_tune_metric = 10;
-pub const AOM_TUNE_VMAF_SALIENCY_MAP: aom_tune_metric = 9;
-pub const AOM_TUNE_BUTTERAUGLI: aom_tune_metric = 8;
-pub const AOM_TUNE_VMAF_NEG_MAX_GAIN: aom_tune_metric = 7;
-pub const AOM_TUNE_VMAF_MAX_GAIN: aom_tune_metric = 6;
-pub const AOM_TUNE_VMAF_WITHOUT_PREPROCESSING: aom_tune_metric = 5;
-pub const AOM_TUNE_VMAF_WITH_PREPROCESSING: aom_tune_metric = 4;
-pub const AOM_TUNE_SSIM: aom_tune_metric = 1;
-pub const AOM_TUNE_PSNR: aom_tune_metric = 0;
-pub type aom_dist_metric = core::ffi::c_uint;
-pub const AOM_DIST_METRIC_QM_PSNR: aom_dist_metric = 1;
-pub const AOM_DIST_METRIC_PSNR: aom_dist_metric = 0;
-pub type AOM_SVC_FRAME_DROP_MODE = core::ffi::c_uint;
-pub const AOM_FULL_SUPERFRAME_DROP: AOM_SVC_FRAME_DROP_MODE = 1;
-pub const AOM_LAYER_DROP: AOM_SVC_FRAME_DROP_MODE = 0;
-pub type AV1LfSync = AV1LfSyncData;
-pub type AV1LrSync = AV1LrSyncData;
-pub type AV1CdefWorkerData = AV1CdefWorker;
-pub type AV1CdefSync = AV1CdefSyncData;
-pub type MODE = uint8_t;
-pub type SEARCH_METHODS = uint8_t;
-pub type WARP_SEARCH_METHOD = uint8_t;
-pub type C2RustUnnamed_18 = core::ffi::c_uint;
-pub const PADDING_VALID: C2RustUnnamed_18 = 2;
-pub const PADDING_SAME_REPLICATE: C2RustUnnamed_18 = 1;
-pub const PADDING_SAME_ZERO: C2RustUnnamed_18 = 0;
-pub type C2RustUnnamed_19 = core::ffi::c_uint;
-pub const BRANCH_COMBINED: C2RustUnnamed_19 = 3;
-pub const BRANCH_OUTPUT: C2RustUnnamed_19 = 2;
-pub const BRANCH_INPUT: C2RustUnnamed_19 = 1;
-pub const BRANCH_NO_COPY: C2RustUnnamed_19 = 0;
-pub type C2RustUnnamed_20 = core::ffi::c_uint;
-pub const BRANCH_CAT: C2RustUnnamed_20 = 2;
-pub const BRANCH_ADD: C2RustUnnamed_20 = 1;
-pub const BRANCH_NOC: C2RustUnnamed_20 = 0;
-pub type MACROBLOCK = macroblock;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TokenExtra {
-    pub token_reserved_color_ctx: [u8; 1],
-}
-impl TokenExtra {
-    #[inline(always)]
-    pub fn token(&self) -> uint8_t {
-        self.token_reserved_color_ctx[0] & 0x07
-    }
-    #[inline(always)]
-    pub fn set_token(&mut self, val: uint8_t) {
-        self.token_reserved_color_ctx[0] = (self.token_reserved_color_ctx[0] & !0x07) | (val & 0x07);
-    }
-    #[inline(always)]
-    pub fn reserved(&self) -> uint8_t {
-        (self.token_reserved_color_ctx[0] >> 3) & 0x01
-    }
-    #[inline(always)]
-    pub fn set_reserved(&mut self, val: uint8_t) {
-        self.token_reserved_color_ctx[0] = (self.token_reserved_color_ctx[0] & !(0x01 << 3)) | ((val & 0x01) << 3);
-    }
-    #[inline(always)]
-    pub fn color_ctx(&self) -> int8_t {
-        (self.token_reserved_color_ctx[0] as int8_t) >> 4
-    }
-    #[inline(always)]
-    pub fn set_color_ctx(&mut self, val: int8_t) {
-        self.token_reserved_color_ctx[0] = (self.token_reserved_color_ctx[0] & !(0x0f << 4)) | (((val as u8) & 0x0f) << 4);
-    }
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TokenList {
-    pub start: *mut TokenExtra,
-    pub count: core::ffi::c_uint,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TokenInfo {
-    pub tokens_allocated: core::ffi::c_uint,
-    pub tile_tok: [[*mut TokenExtra; 64]; 64],
-    pub tplist: [[*mut TokenList; 64]; 64],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1_COMP {
-    pub ppi: *mut AV1_PRIMARY,
-    pub enc_quant_dequant_params: EncQuantDequantParams,
-    pub td: ThreadData,
-    pub counts: FRAME_COUNTS,
-    pub mbmi_ext_info: MBMIExtFrameBufferInfo,
-    pub coeff_buffer_base: *mut CB_COEFF_BUFFER,
-    pub coeff_buffer_pool: CoeffBufferPool,
-    pub common: AV1_COMMON,
-    pub oxcf: AV1EncoderConfig,
-    pub optimize_seg_arr: [TRELLIS_OPT_TYPE; 8],
-    pub source: *mut YV12_BUFFER_CONFIG,
-    pub last_source: *mut YV12_BUFFER_CONFIG,
-    pub unscaled_source: *mut YV12_BUFFER_CONFIG,
-    pub scaled_source: YV12_BUFFER_CONFIG,
-    pub unscaled_last_source: *mut YV12_BUFFER_CONFIG,
-    pub scaled_last_source: YV12_BUFFER_CONFIG,
-    pub unfiltered_source: *mut YV12_BUFFER_CONFIG,
-    pub orig_source: YV12_BUFFER_CONFIG,
-    pub skip_tpl_setup_stats: core::ffi::c_int,
-    pub cb_delta_rdmult_enabled: core::ffi::c_int,
-    pub tpl_rdmult_scaling_factors: *mut core::ffi::c_double,
-    pub tf_ctx: TemporalFilterCtx,
-    pub cdef_search_ctx: *mut CdefSearchCtx,
-    pub force_intpel_info: ForceIntegerMVInfo,
-    pub scaled_ref_buf: [*mut RefCntBuffer; 7],
-    pub last_show_frame_buf: *mut RefCntBuffer,
-    pub refresh_frame: RefreshFrameInfo,
-    pub rt_reduce_num_ref_buffers: core::ffi::c_int,
-    pub ext_flags: ExternalFlags,
-    pub last_frame_uf: YV12_BUFFER_CONFIG,
-    pub trial_frame_rst: YV12_BUFFER_CONFIG,
-    pub ambient_err: int64_t,
-    pub rd: RD_OPT,
-    pub coding_context: CODING_CONTEXT,
-    pub gm_info: GlobalMotionInfo,
-    pub winner_mode_params: WinnerModeParams,
-    pub time_stamps: TimeStamps,
-    pub rc: RATE_CONTROL,
-    pub framerate: core::ffi::c_double,
-    pub ref_frame_flags: core::ffi::c_int,
-    pub speed: core::ffi::c_int,
-    pub sf: SPEED_FEATURES,
-    pub mv_search_params: MotionVectorSearchParams,
-    pub all_one_sided_refs: core::ffi::c_int,
-    pub enc_seg: EncSegmentationInfo,
-    pub cyclic_refresh: *mut CYCLIC_REFRESH,
-    pub active_map: ActiveMap,
-    pub gf_frame_index: core::ffi::c_uchar,
-    pub droppable: core::ffi::c_int,
-    pub frame_info: FRAME_INFO,
-    pub frame_index_set: FRAME_INDEX_SET,
-    pub data_alloc_width: core::ffi::c_int,
-    pub data_alloc_height: core::ffi::c_int,
-    pub initial_mbs: core::ffi::c_int,
-    pub frame_size_related_setup_done: bool,
-    pub last_coded_width: core::ffi::c_int,
-    pub last_coded_height: core::ffi::c_int,
-    pub resize_pending_params: ResizePendingParams,
-    pub tile_data: *mut TileDataEnc,
-    pub allocated_tiles: core::ffi::c_int,
-    pub token_info: TokenInfo,
-    pub vaq_refresh: core::ffi::c_int,
-    pub vbp_info: VarBasedPartitionInfo,
-    pub num_frame_recode: core::ffi::c_int,
-    pub frame_new_probs: [FrameProbInfo; 10],
-    pub do_update_frame_probs_txtype: [core::ffi::c_int; 10],
-    pub do_update_frame_probs_obmc: [core::ffi::c_int; 10],
-    pub do_update_frame_probs_warp: [core::ffi::c_int; 10],
-    pub do_update_frame_probs_interpfilter: [core::ffi::c_int; 10],
-    pub new_framerate: core::ffi::c_double,
-    pub do_update_vbr_bits_off_target_fast: core::ffi::c_int,
-    pub mt_info: MultiThreadInfo,
-    pub existing_fb_idx_to_show: core::ffi::c_int,
-    pub intrabc_used: core::ffi::c_int,
-    pub prune_ref_frame_mask: core::ffi::c_int,
-    pub keep_single_ref_frame_mask: core::ffi::c_int,
-    pub keep_comp_ref_frame_mask: core::ffi::c_int,
-    pub lr_ctxt: AV1LrStruct,
-    pub pick_lr_ctxt: AV1LrPickStruct,
-    pub film_grain_table: *mut aom_film_grain_table_t,
-    pub denoise_and_model: *mut aom_denoise_and_model_t,
-    pub interp_search_flags: InterpSearchFlags,
-    pub use_screen_content_tools: core::ffi::c_int,
-    pub is_screen_content_type: core::ffi::c_int,
-    pub frame_header_count: core::ffi::c_int,
-    pub deltaq_used: core::ffi::c_int,
-    pub ref_frame_dist_info: RefFrameDistanceInfo,
-    pub ssim_rdmult_scaling_factors: *mut core::ffi::c_double,
-    pub svc: SVC,
-    pub compressor_stage: COMPRESSOR_STAGE,
-    pub last_frame_type: FRAME_TYPE,
-    pub num_tg: core::ffi::c_int,
-    pub superres_mode: aom_superres_mode,
-    pub firstpass_data: FirstPassData,
-    pub noise_estimate: NOISE_ESTIMATE,
-    pub consec_zero_mv: *mut uint8_t,
-    pub consec_zero_mv_alloc_size: core::ffi::c_int,
-    pub fp_block_size: BLOCK_SIZE,
-    pub sb_counter: core::ffi::c_int,
-    pub ext_part_controller: ExtPartController,
-    pub mv_stats: MV_STATS,
-    pub ref_refresh_index: core::ffi::c_int,
-    pub refresh_idx_available: bool,
-    pub ref_idx_to_skip: core::ffi::c_int,
-    pub do_frame_data_update: bool,
-    pub mb_weber_stats: *mut WeberStats,
-    pub prep_rate_estimates: *mut core::ffi::c_int,
-    pub ext_rate_distribution: *mut core::ffi::c_double,
-    pub ext_rate_scale: core::ffi::c_double,
-    pub weber_bsize: BLOCK_SIZE,
-    pub norm_wiener_variance: int64_t,
-    pub mb_delta_q: *mut core::ffi::c_int,
-    pub is_dropped_frame: bool,
-    pub twopass_frame: TWO_PASS_FRAME,
-    pub second_pass_log_stream: *mut FILE,
-    pub src_sad_blk_64x64: *mut uint64_t,
-    pub src_sad_blk_alloc_size: core::ffi::c_int,
-    pub rec_sse: uint64_t,
-    pub use_ducky_encode: core::ffi::c_int,
-    pub ducky_encode_info: DuckyEncodeInfo,
-    pub frames_since_last_update: core::ffi::c_int,
-    pub zeromv_skip_thresh_exit_part: [core::ffi::c_uint; 22],
-    pub alloc_pyramid: bool,
-    pub palette_pixel_num: core::ffi::c_int,
-    pub scaled_last_source_available: core::ffi::c_int,
-    pub roi: aom_roi_map_t,
-    pub ext_ratectrl: AOM_EXT_RATECTRL,
-    pub extrc_tpl_gop_stats: AomTplGopStats,
-    pub do_border_pad: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AOM_EXT_RATECTRL {
-    pub ready: core::ffi::c_int,
-    pub ext_rdmult: core::ffi::c_int,
-    pub use_delta_q: core::ffi::c_int,
-    pub model: aom_rc_model_t,
-    pub funcs: aom_rc_funcs_t,
-    pub ratectrl_config: aom_rc_config_t,
-    pub rc_firstpass_stats: aom_rc_firstpass_stats_t,
-    pub sb_params_list: *mut aom_sb_params,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DuckyEncodeInfo {
-    pub frame_info: DuckyEncodeFrameInfo,
-    pub frame_result: DuckyEncodeFrameResult,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DuckyEncodeFrameResult {
-    pub global_order_idx: core::ffi::c_int,
-    pub q_index: core::ffi::c_int,
-    pub rdmult: core::ffi::c_int,
-    pub rate: core::ffi::c_int,
-    pub dist: int64_t,
-    pub psnr: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DuckyEncodeFrameInfo {
-    pub qp_mode: DUCKY_ENCODE_FRAME_MODE,
-    pub gop_mode: DUCKY_ENCODE_GOP_MODE,
-    pub q_index: core::ffi::c_int,
-    pub rdmult: core::ffi::c_int,
-    pub superblock_encode_qindex: *mut core::ffi::c_int,
-    pub superblock_encode_rdmult: *mut core::ffi::c_int,
-    pub delta_q_enabled: core::ffi::c_int,
-}
-pub type DUCKY_ENCODE_GOP_MODE = uint8_t;
-pub type DUCKY_ENCODE_FRAME_MODE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TWO_PASS_FRAME {
-    pub stats_in: *const FIRSTPASS_STATS,
-    pub this_frame: *const FIRSTPASS_STATS,
-    pub mb_av_energy: core::ffi::c_double,
-    pub fr_content_type: FRAME_CONTENT_TYPE,
-    pub frame_avg_haar_energy: core::ffi::c_double,
-}
-pub type FRAME_CONTENT_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FIRSTPASS_STATS {
-    pub frame: core::ffi::c_double,
-    pub weight: core::ffi::c_double,
-    pub intra_error: core::ffi::c_double,
-    pub frame_avg_wavelet_energy: core::ffi::c_double,
-    pub coded_error: core::ffi::c_double,
-    pub sr_coded_error: core::ffi::c_double,
-    pub lt_coded_error: core::ffi::c_double,
-    pub pcnt_inter: core::ffi::c_double,
-    pub pcnt_motion: core::ffi::c_double,
-    pub pcnt_second_ref: core::ffi::c_double,
-    pub pcnt_neutral: core::ffi::c_double,
-    pub intra_skip_pct: core::ffi::c_double,
-    pub inactive_zone_rows: core::ffi::c_double,
-    pub inactive_zone_cols: core::ffi::c_double,
-    pub MVr: core::ffi::c_double,
-    pub mvr_abs: core::ffi::c_double,
-    pub MVc: core::ffi::c_double,
-    pub mvc_abs: core::ffi::c_double,
-    pub MVrv: core::ffi::c_double,
-    pub MVcv: core::ffi::c_double,
-    pub mv_in_out_count: core::ffi::c_double,
-    pub new_mv_count: core::ffi::c_double,
-    pub duration: core::ffi::c_double,
-    pub count: core::ffi::c_double,
-    pub raw_error_stdev: core::ffi::c_double,
-    pub is_flash: int64_t,
-    pub noise_var: core::ffi::c_double,
-    pub cor_coeff: core::ffi::c_double,
-    pub log_intra_error: core::ffi::c_double,
-    pub log_coded_error: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct WeberStats {
-    pub mb_wiener_variance: int64_t,
-    pub src_variance: int64_t,
-    pub rec_variance: int64_t,
-    pub src_pix_max: int16_t,
-    pub rec_pix_max: int16_t,
-    pub distortion: int64_t,
-    pub satd: int64_t,
-    pub max_scale: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MV_STATS {
-    pub high_prec: core::ffi::c_int,
-    pub q: core::ffi::c_int,
-    pub order: core::ffi::c_int,
-    pub inter_count: core::ffi::c_int,
-    pub intra_count: core::ffi::c_int,
-    pub default_mvs: core::ffi::c_int,
-    pub mv_joint_count: [core::ffi::c_int; 4],
-    pub last_bit_zero: core::ffi::c_int,
-    pub last_bit_nonzero: core::ffi::c_int,
-    pub total_mv_rate: core::ffi::c_int,
-    pub hp_total_mv_rate: core::ffi::c_int,
-    pub lp_total_mv_rate: core::ffi::c_int,
-    pub horz_text: core::ffi::c_int,
-    pub vert_text: core::ffi::c_int,
-    pub diag_text: core::ffi::c_int,
-    pub valid: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ExtPartController {
-    pub ready: core::ffi::c_int,
-    pub test_mode: core::ffi::c_int,
-    pub config: aom_ext_part_config_t,
-    pub model: aom_ext_part_model_t,
-    pub funcs: aom_ext_part_funcs_t,
-}
-pub type NOISE_ESTIMATE = noise_estimate;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct noise_estimate {
-    pub enabled: core::ffi::c_int,
-    pub level: NOISE_LEVEL,
-    pub value: core::ffi::c_int,
-    pub thresh: core::ffi::c_int,
-    pub adapt_thresh: core::ffi::c_int,
-    pub count: core::ffi::c_int,
-    pub last_w: core::ffi::c_int,
-    pub last_h: core::ffi::c_int,
-    pub num_frames_estimate: core::ffi::c_int,
-}
-pub type NOISE_LEVEL = noise_level;
-pub type noise_level = core::ffi::c_uint;
-pub const kHigh: noise_level = 3;
-pub const kMedium: noise_level = 2;
-pub const kLow: noise_level = 1;
-pub const kLowLow: noise_level = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FirstPassData {
-    pub mb_stats: *mut FRAME_STATS,
-    pub raw_motion_err_list: *mut core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FRAME_STATS {
-    pub intra_error: int64_t,
-    pub frame_avg_wavelet_energy: int64_t,
-    pub coded_error: int64_t,
-    pub sr_coded_error: int64_t,
-    pub lt_coded_error: int64_t,
-    pub mv_count: core::ffi::c_int,
-    pub inter_count: core::ffi::c_int,
-    pub second_ref_count: core::ffi::c_int,
-    pub neutral_count: core::ffi::c_double,
-    pub intra_skip_count: core::ffi::c_int,
-    pub image_data_start_row: core::ffi::c_int,
-    pub new_mv_count: core::ffi::c_int,
-    pub sum_in_vectors: core::ffi::c_int,
-    pub sum_mvr: core::ffi::c_int,
-    pub sum_mvc: core::ffi::c_int,
-    pub sum_mvr_abs: core::ffi::c_int,
-    pub sum_mvc_abs: core::ffi::c_int,
-    pub sum_mvrs: int64_t,
-    pub sum_mvcs: int64_t,
-    pub intra_factor: core::ffi::c_double,
-    pub brightness_factor: core::ffi::c_double,
-}
-pub type COMPRESSOR_STAGE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SVC {
-    pub spatial_layer_id: core::ffi::c_int,
-    pub temporal_layer_id: core::ffi::c_int,
-    pub number_spatial_layers: core::ffi::c_int,
-    pub number_temporal_layers: core::ffi::c_int,
-    pub prev_number_spatial_layers: core::ffi::c_int,
-    pub prev_number_temporal_layers: core::ffi::c_int,
-    pub use_flexible_mode: core::ffi::c_int,
-    pub ksvc_fixed_mode: core::ffi::c_int,
-    pub base_framerate: core::ffi::c_double,
-    pub current_superframe: core::ffi::c_uint,
-    pub skip_mvsearch_last: core::ffi::c_int,
-    pub skip_mvsearch_gf: core::ffi::c_int,
-    pub skip_mvsearch_altref: core::ffi::c_int,
-    pub spatial_layer_fb: [core::ffi::c_int; 8],
-    pub temporal_layer_fb: [core::ffi::c_int; 8],
-    pub num_encoded_top_layer: core::ffi::c_int,
-    pub first_layer_denoise: core::ffi::c_int,
-    pub source_last_TL0: YV12_BUFFER_CONFIG,
-    pub layer_context: *mut LAYER_CONTEXT,
-    pub num_allocated_layers: core::ffi::c_int,
-    pub downsample_filter_type: [InterpFilter; 4],
-    pub downsample_filter_phase: [core::ffi::c_int; 4],
-    pub force_zero_mode_spatial_ref: core::ffi::c_int,
-    pub has_lower_quality_layer: core::ffi::c_int,
-    pub framedrop_mode: AOM_SVC_FRAME_DROP_MODE,
-    pub last_layer_dropped: [bool; 4],
-    pub drop_spatial_layer: [bool; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct LAYER_CONTEXT {
-    pub rc: RATE_CONTROL,
-    pub p_rc: PRIMARY_RATE_CONTROL,
-    pub framerate_factor: core::ffi::c_int,
-    pub layer_target_bitrate: int64_t,
-    pub scaling_factor_num: core::ffi::c_int,
-    pub scaling_factor_den: core::ffi::c_int,
-    pub target_bandwidth: int64_t,
-    pub spatial_layer_target_bandwidth: int64_t,
-    pub framerate: core::ffi::c_double,
-    pub avg_frame_size: core::ffi::c_int,
-    pub max_q: core::ffi::c_int,
-    pub min_q: core::ffi::c_int,
-    pub frames_from_key_frame: core::ffi::c_int,
-    pub sb_index: core::ffi::c_int,
-    pub map: *mut int8_t,
-    pub actual_num_seg1_blocks: core::ffi::c_int,
-    pub actual_num_seg2_blocks: core::ffi::c_int,
-    pub counter_encode_maxq_scene_change: core::ffi::c_int,
-    pub speed: uint8_t,
-    pub group_index: core::ffi::c_uchar,
-    pub is_key_frame: core::ffi::c_int,
-    pub max_mv_magnitude: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PRIMARY_RATE_CONTROL {
-    pub gf_group_bits: int64_t,
-    pub kf_boost: core::ffi::c_int,
-    pub gfu_boost: core::ffi::c_int,
-    pub gfu_boost_average: core::ffi::c_int,
-    pub gf_intervals: [core::ffi::c_int; 15],
-    pub cur_gf_index: core::ffi::c_int,
-    pub num_regions: core::ffi::c_int,
-    pub regions: [REGIONS; 150],
-    pub regions_offset: core::ffi::c_int,
-    pub frames_till_regions_update: core::ffi::c_int,
-    pub baseline_gf_interval: core::ffi::c_int,
-    pub constrained_gf_group: core::ffi::c_int,
-    pub this_key_frame_forced: core::ffi::c_int,
-    pub next_key_frame_forced: core::ffi::c_int,
-    pub starting_buffer_level: int64_t,
-    pub optimal_buffer_level: int64_t,
-    pub maximum_buffer_size: int64_t,
-    pub arf_q: core::ffi::c_int,
-    pub arf_boost_factor: float_t,
-    pub base_layer_qp: core::ffi::c_int,
-    pub num_stats_used_for_kf_boost: core::ffi::c_int,
-    pub num_stats_used_for_gfu_boost: core::ffi::c_int,
-    pub num_stats_required_for_gfu_boost: core::ffi::c_int,
-    pub enable_scenecut_detection: core::ffi::c_int,
-    pub use_arf_in_this_kf_group: core::ffi::c_int,
-    pub ni_frames: core::ffi::c_int,
-    pub tot_q: core::ffi::c_double,
-    pub last_kf_qindex: core::ffi::c_int,
-    pub avg_frame_qindex: [core::ffi::c_int; 4],
-    pub active_best_quality: [core::ffi::c_int; 7],
-    pub last_boosted_qindex: core::ffi::c_int,
-    pub avg_q: core::ffi::c_double,
-    pub last_q: [core::ffi::c_int; 4],
-    pub rate_correction_factors: [core::ffi::c_double; 4],
-    pub total_actual_bits: int64_t,
-    pub total_target_bits: int64_t,
-    pub buffer_level: int64_t,
-    pub rate_error_estimate: core::ffi::c_int,
-    pub vbr_bits_off_target: int64_t,
-    pub vbr_bits_off_target_fast: int64_t,
-    pub bits_off_target: int64_t,
-    pub rolling_target_bits: core::ffi::c_int,
-    pub rolling_actual_bits: core::ffi::c_int,
-    pub q_history: [core::ffi::c_int; 1000],
-}
-pub type REGIONS = regions;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct regions {
-    pub start: core::ffi::c_int,
-    pub last: core::ffi::c_int,
-    pub avg_noise_var: core::ffi::c_double,
-    pub avg_cor_coeff: core::ffi::c_double,
-    pub avg_sr_fr_ratio: core::ffi::c_double,
-    pub avg_intra_err: core::ffi::c_double,
-    pub avg_coded_err: core::ffi::c_double,
-    pub type_0: REGION_TYPES,
-}
-pub type REGION_TYPES = region_types;
-pub type region_types = core::ffi::c_uint;
-pub const BLENDING_REGION: region_types = 3;
-pub const SCENECUT_REGION: region_types = 2;
-pub const HIGH_VAR_REGION: region_types = 1;
-pub const STABLE_REGION: region_types = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RATE_CONTROL {
-    pub base_frame_target: core::ffi::c_int,
-    pub this_frame_target: core::ffi::c_int,
-    pub projected_frame_size: core::ffi::c_int,
-    pub coefficient_size: core::ffi::c_int,
-    pub sb64_target_rate: core::ffi::c_int,
-    pub frames_since_golden: core::ffi::c_int,
-    pub frames_till_gf_update_due: core::ffi::c_int,
-    pub intervals_till_gf_calculate_due: core::ffi::c_int,
-    pub min_gf_interval: core::ffi::c_int,
-    pub max_gf_interval: core::ffi::c_int,
-    pub static_scene_max_gf_interval: core::ffi::c_int,
-    pub frames_to_key: core::ffi::c_int,
-    pub frames_since_key: core::ffi::c_int,
-    pub frames_to_fwd_kf: core::ffi::c_int,
-    pub is_src_frame_alt_ref: core::ffi::c_int,
-    pub sframe_due: core::ffi::c_int,
-    pub high_source_sad: core::ffi::c_int,
-    pub high_source_sad_lag: [core::ffi::c_int; 32],
-    pub high_motion_content_screen_rtc: core::ffi::c_int,
-    pub avg_source_sad: uint64_t,
-    pub prev_avg_source_sad: uint64_t,
-    pub frame_source_sad: uint64_t,
-    pub frame_source_sad_lag: [uint64_t; 32],
-    pub last_frame_low_source_sad: core::ffi::c_uint,
-    pub frame_spatial_variance: uint64_t,
-    pub static_since_last_scene_change: core::ffi::c_int,
-    pub last_encoded_size_keyframe: core::ffi::c_int,
-    pub last_target_size_keyframe: core::ffi::c_int,
-    pub frames_since_scene_change: core::ffi::c_int,
-    pub perc_spatial_flat_blocks: core::ffi::c_int,
-    pub num_col_blscroll_last_tl0: core::ffi::c_int,
-    pub num_row_blscroll_last_tl0: core::ffi::c_int,
-    pub avg_frame_bandwidth: core::ffi::c_int,
-    pub min_frame_bandwidth: core::ffi::c_int,
-    pub max_frame_bandwidth: core::ffi::c_int,
-    pub prev_avg_frame_bandwidth: core::ffi::c_int,
-    pub ni_av_qi: core::ffi::c_int,
-    pub ni_tot_qi: core::ffi::c_int,
-    pub decimation_factor: core::ffi::c_int,
-    pub decimation_count: core::ffi::c_int,
-    pub prev_frame_is_dropped: core::ffi::c_int,
-    pub drop_count_consec: core::ffi::c_int,
-    pub max_consec_drop: core::ffi::c_int,
-    pub force_max_q: core::ffi::c_int,
-    pub postencode_drop: core::ffi::c_int,
-    pub frame_number_encoded: core::ffi::c_uint,
-    pub worst_quality: core::ffi::c_int,
-    pub best_quality: core::ffi::c_int,
-    pub rc_1_frame: core::ffi::c_int,
-    pub rc_2_frame: core::ffi::c_int,
-    pub q_1_frame: core::ffi::c_int,
-    pub q_2_frame: core::ffi::c_int,
-    pub active_worst_quality: core::ffi::c_int,
-    pub avg_frame_low_motion: core::ffi::c_int,
-    pub cnt_zeromv: core::ffi::c_int,
-    pub percent_blocks_with_motion: core::ffi::c_int,
-    pub percent_blocks_inactive: core::ffi::c_int,
-    pub max_block_source_sad: uint64_t,
-    pub resize_state: RESIZE_STATE,
-    pub resize_avg_qp: core::ffi::c_int,
-    pub resize_buffer_underflow: core::ffi::c_int,
-    pub resize_count: core::ffi::c_int,
-    pub rtc_external_ratectrl: core::ffi::c_int,
-    pub frame_level_fast_extra_bits: core::ffi::c_int,
-    pub frame_level_rate_correction_factors: [core::ffi::c_double; 4],
-    pub frame_num_last_gf_refresh: core::ffi::c_int,
-    pub prev_coded_width: core::ffi::c_int,
-    pub prev_coded_height: core::ffi::c_int,
-    pub bit_est_ratio: core::ffi::c_int,
-    pub use_external_qp_one_pass: core::ffi::c_int,
-}
-pub type RESIZE_STATE = core::ffi::c_uint;
-pub const ONE_HALF: RESIZE_STATE = 2;
-pub const THREE_QUARTER: RESIZE_STATE = 1;
-pub const ORIG: RESIZE_STATE = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RefFrameDistanceInfo {
-    pub ref_relative_dist: [core::ffi::c_int; 7],
-    pub nearest_past_ref: int8_t,
-    pub nearest_future_ref: int8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct InterpSearchFlags {
-    pub default_interp_skip_flags: core::ffi::c_int,
-    pub interp_filter_search_mask: uint16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LrPickStruct {
-    pub rusi: [*mut RestUnitSearchInfo; 3],
-    pub dgd_avg: *mut int16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RestUnitSearchInfo {
-    pub wiener: WienerInfo,
-    pub sgrproj: SgrprojInfo,
-    pub best_rtype: [RestorationType; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MultiThreadInfo {
-    pub num_workers: core::ffi::c_int,
-    pub num_mod_workers: [core::ffi::c_int; 12],
-    pub workers: *mut AVxWorker,
-    pub tile_thr_data: *mut EncWorkerData,
-    pub row_mt_enabled: bool,
-    pub pack_bs_mt_enabled: bool,
-    pub enc_row_mt: AV1EncRowMultiThreadInfo,
-    pub intra_mt: AV1EncAllIntraMultiThreadInfo,
-    pub tpl_row_mt: AV1TplRowMultiThreadInfo,
-    pub lf_row_sync: AV1LfSync,
-    pub lr_row_sync: AV1LrSync,
-    pub pack_bs_sync: AV1EncPackBSSync,
-    pub gm_sync: AV1GlobalMotionSync,
-    pub tf_sync: AV1TemporalFilterSync,
-    pub cdef_sync: AV1CdefSync,
-    pub cdef_worker: *mut AV1CdefWorkerData,
-    pub restore_state_buf: RestoreStateBuffers,
-    pub pipeline_lpf_mt_with_enc: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RestoreStateBuffers {
-    pub cdef_srcbuf: *mut uint16_t,
-    pub cdef_colbuf: [*mut uint16_t; 3],
-    pub rst_tmpbuf: *mut int32_t,
-    pub rlbs: *mut RestorationLineBuffers,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1TemporalFilterSync {
-    pub mutex_: *mut pthread_mutex_t,
-    pub next_tf_row: core::ffi::c_int,
-    pub tf_mt_exit: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1GlobalMotionSync {
-    pub job_info: GlobalMotionJobInfo,
-    pub mutex_: *mut pthread_mutex_t,
-    pub gm_mt_exit: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GlobalMotionJobInfo {
-    pub thread_id_to_dir: [int8_t; 64],
-    pub early_exit: [int8_t; 2],
-    pub next_frame_to_process: [int8_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1EncPackBSSync {
-    pub mutex_: *mut pthread_mutex_t,
-    pub pack_bs_tile_order: [PackBSTileOrder; 512],
-    pub next_job_idx: core::ffi::c_int,
-    pub pack_bs_mt_exit: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PackBSTileOrder {
-    pub abs_sum_level: uint64_t,
-    pub tile_idx: uint16_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1TplRowMultiThreadInfo {
-    pub tpl_mt_exit: bool,
-    pub mutex_: *mut pthread_mutex_t,
-    pub sync_read_ptr: Option<
-        unsafe extern "C-unwind" fn(
-            *mut AV1TplRowMultiThreadSync,
-            core::ffi::c_int,
-            core::ffi::c_int,
-        ) -> (),
-    >,
-    pub sync_write_ptr: Option<
-        unsafe extern "C-unwind" fn(
-            *mut AV1TplRowMultiThreadSync,
-            core::ffi::c_int,
-            core::ffi::c_int,
-            core::ffi::c_int,
-        ) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1TplRowMultiThreadSync {
-    pub mutex_: *mut pthread_mutex_t,
-    pub cond_: *mut pthread_cond_t,
-    pub num_finished_cols: *mut core::ffi::c_int,
-    pub sync_range: core::ffi::c_int,
-    pub rows: core::ffi::c_int,
-    pub num_threads_working: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1EncAllIntraMultiThreadInfo {
-    pub mutex_: *mut pthread_mutex_t,
-    pub cond_: *mut pthread_cond_t,
-    pub intra_sync_read_ptr: Option<
-        unsafe extern "C-unwind" fn(
-            *mut AV1EncRowMultiThreadSync,
-            core::ffi::c_int,
-            core::ffi::c_int,
-        ) -> (),
-    >,
-    pub intra_sync_write_ptr: Option<
-        unsafe extern "C-unwind" fn(
-            *mut AV1EncRowMultiThreadSync,
-            core::ffi::c_int,
-            core::ffi::c_int,
-            core::ffi::c_int,
-        ) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1EncRowMultiThreadSync {
-    pub mutex_: *mut pthread_mutex_t,
-    pub cond_: *mut pthread_cond_t,
-    pub num_finished_cols: *mut core::ffi::c_int,
-    pub sync_range: core::ffi::c_int,
-    pub intrabc_extra_top_right_sb_delay: core::ffi::c_int,
-    pub rows: core::ffi::c_int,
-    pub next_mi_row: core::ffi::c_int,
-    pub num_threads_working: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1EncRowMultiThreadInfo {
-    pub allocated_tile_rows: core::ffi::c_int,
-    pub allocated_tile_cols: core::ffi::c_int,
-    pub allocated_rows: core::ffi::c_int,
-    pub allocated_cols: core::ffi::c_int,
-    pub thread_id_to_tile_id: [core::ffi::c_int; 64],
-    pub num_tile_cols_done: *mut core::ffi::c_int,
-    pub allocated_sb_rows: core::ffi::c_int,
-    pub row_mt_exit: bool,
-    pub firstpass_mt_exit: bool,
-    pub mb_wiener_mt_exit: bool,
-    pub mutex_: *mut pthread_mutex_t,
-    pub cond_: *mut pthread_cond_t,
-    pub sync_read_ptr: Option<
-        unsafe extern "C-unwind" fn(
-            *mut AV1EncRowMultiThreadSync,
-            core::ffi::c_int,
-            core::ffi::c_int,
-        ) -> (),
-    >,
-    pub sync_write_ptr: Option<
-        unsafe extern "C-unwind" fn(
-            *mut AV1EncRowMultiThreadSync,
-            core::ffi::c_int,
-            core::ffi::c_int,
-            core::ffi::c_int,
-        ) -> (),
-    >,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FrameProbInfo {
-    pub obmc_probs: [[core::ffi::c_int; 22]; 7],
-    pub warped_probs: [core::ffi::c_int; 7],
-    pub tx_type_probs: [[[core::ffi::c_int; 16]; 19]; 7],
-    pub switchable_interp_probs: [[[core::ffi::c_int; 3]; 16]; 7],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VarBasedPartitionInfo {
-    pub thresholds: [int64_t; 5],
-    pub threshold_minmax: int64_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TileDataEnc {
-    pub tile_info: TileInfo,
-    pub __aom_align_tctx: [crate::platform::Align16; 0],
-    pub tctx: FRAME_CONTEXT,
-    pub row_ctx: *mut FRAME_CONTEXT,
-    pub abs_sum_level: uint64_t,
-    pub allow_update_cdf: uint8_t,
-    pub inter_mode_rd_models: [InterModeRdModel; 22],
-    pub row_mt_sync: AV1EncRowMultiThreadSync,
-    pub firstpass_top_mv: MV,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ResizePendingParams {
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FRAME_INDEX_SET {
-    pub show_frame_count: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FRAME_INFO {
-    pub frame_width: core::ffi::c_int,
-    pub frame_height: core::ffi::c_int,
-    pub mi_rows: core::ffi::c_int,
-    pub mi_cols: core::ffi::c_int,
-    pub mb_rows: core::ffi::c_int,
-    pub mb_cols: core::ffi::c_int,
-    pub num_mbs: core::ffi::c_int,
-    pub bit_depth: aom_bit_depth_t,
-    pub subsampling_x: core::ffi::c_int,
-    pub subsampling_y: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ActiveMap {
-    pub enabled: core::ffi::c_int,
-    pub update: core::ffi::c_int,
-    pub map: *mut core::ffi::c_uchar,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CYCLIC_REFRESH {
-    pub percent_refresh: core::ffi::c_int,
-    pub percent_refresh_adjustment: core::ffi::c_int,
-    pub max_qdelta_perc: core::ffi::c_int,
-    pub sb_index: core::ffi::c_int,
-    pub last_sb_index: core::ffi::c_int,
-    pub time_for_refresh: core::ffi::c_int,
-    pub target_num_seg_blocks: core::ffi::c_int,
-    pub actual_num_seg1_blocks: core::ffi::c_int,
-    pub actual_num_seg2_blocks: core::ffi::c_int,
-    pub rdmult: core::ffi::c_int,
-    pub map: *mut int8_t,
-    pub thresh_rate_sb: int64_t,
-    pub thresh_dist_sb: int64_t,
-    pub motion_thresh: int16_t,
-    pub rate_ratio_qdelta: core::ffi::c_double,
-    pub rate_ratio_qdelta_adjustment: core::ffi::c_double,
-    pub rate_boost_fac: core::ffi::c_int,
-    pub qindex_delta: [core::ffi::c_int; 3],
-    pub apply_cyclic_refresh: core::ffi::c_int,
-    pub skip_over4x4: core::ffi::c_int,
-    pub counter_encode_maxq_scene_change: core::ffi::c_int,
-    pub use_block_sad_scene_det: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct EncSegmentationInfo {
-    pub map: *mut uint8_t,
-    pub has_lossless_segment: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MotionVectorSearchParams {
-    pub max_mv_magnitude: core::ffi::c_int,
-    pub mv_step_param: core::ffi::c_int,
-    pub find_fractional_mv_step: Option<fractional_mv_step_fp>,
-    pub search_site_cfg: [[search_site_config; 6]; 3],
-}
-pub type fractional_mv_step_fp = unsafe extern "C-unwind" fn(
-    *mut MACROBLOCKD,
-    *const AV1_COMMON,
-    *const SUBPEL_MOTION_SEARCH_PARAMS,
-    MV,
-    *const FULLPEL_MV_STATS,
-    *mut MV,
-    *mut core::ffi::c_int,
-    *mut core::ffi::c_uint,
-    *mut int_mv,
-) -> core::ffi::c_int;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FULLPEL_MV_STATS {
-    pub err_cost: core::ffi::c_int,
-    pub distortion: core::ffi::c_uint,
-    pub sse: core::ffi::c_uint,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SUBPEL_MOTION_SEARCH_PARAMS {
-    pub allow_hp: core::ffi::c_int,
-    pub cost_list: *const core::ffi::c_int,
-    pub forced_stop: SUBPEL_FORCE_STOP,
-    pub iters_per_step: core::ffi::c_int,
-    pub mv_limits: SubpelMvLimits,
-    pub mv_cost_params: MV_COST_PARAMS,
-    pub var_params: SUBPEL_SEARCH_VAR_PARAMS,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SUBPEL_SEARCH_VAR_PARAMS {
-    pub vfp: *const aom_variance_fn_ptr_t,
-    pub subpel_search_type: SUBPEL_SEARCH_TYPE,
-    pub ms_buffers: MSBuffers,
-    pub w: core::ffi::c_int,
-    pub h: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MSBuffers {
-    pub ref_0: *const buf_2d,
-    pub src: *const buf_2d,
-    pub second_pred: *const uint8_t,
-    pub mask: *const uint8_t,
-    pub mask_stride: core::ffi::c_int,
-    pub inv_mask: core::ffi::c_int,
-    pub wsrc: *const int32_t,
-    pub obmc_mask: *const int32_t,
-}
-pub type aom_variance_fn_ptr_t = aom_variance_vtable;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MV_COST_PARAMS {
-    pub ref_mv: *const MV,
-    pub full_ref_mv: FULLPEL_MV,
-    pub mv_cost_type: MV_COST_TYPE,
-    pub mvjcost: *const core::ffi::c_int,
-    pub mvcost: [*const core::ffi::c_int; 2],
-    pub error_per_bit: core::ffi::c_int,
-    pub sad_per_bit: core::ffi::c_int,
-}
-pub type MV_COST_TYPE = uint8_t;
-pub type SUBPEL_FORCE_STOP = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SPEED_FEATURES {
-    pub hl_sf: HIGH_LEVEL_SPEED_FEATURES,
-    pub fp_sf: FIRST_PASS_SPEED_FEATURES,
-    pub tpl_sf: TPL_SPEED_FEATURES,
-    pub gm_sf: GLOBAL_MOTION_SPEED_FEATURES,
-    pub part_sf: PARTITION_SPEED_FEATURES,
-    pub mv_sf: MV_SPEED_FEATURES,
-    pub inter_sf: INTER_MODE_SPEED_FEATURES,
-    pub interp_sf: INTERP_FILTER_SPEED_FEATURES,
-    pub intra_sf: INTRA_MODE_SPEED_FEATURES,
-    pub tx_sf: TX_SPEED_FEATURES,
-    pub rd_sf: RD_CALC_SPEED_FEATURES,
-    pub winner_mode_sf: WINNER_MODE_SPEED_FEATURES,
-    pub lpf_sf: LOOP_FILTER_SPEED_FEATURES,
-    pub rt_sf: REAL_TIME_SPEED_FEATURES,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct REAL_TIME_SPEED_FEATURES {
-    pub check_intra_pred_nonrd: core::ffi::c_int,
-    pub skip_intra_pred: core::ffi::c_int,
-    pub estimate_motion_for_var_based_partition: core::ffi::c_int,
-    pub nonrd_check_partition_merge_mode: core::ffi::c_int,
-    pub nonrd_check_partition_split: core::ffi::c_int,
-    pub mode_search_skip_flags: core::ffi::c_uint,
-    pub nonrd_prune_ref_frame_search: core::ffi::c_int,
-    pub use_nonrd_pick_mode: core::ffi::c_int,
-    pub discount_color_cost: core::ffi::c_int,
-    pub use_nonrd_altref_frame: core::ffi::c_int,
-    pub use_comp_ref_nonrd: core::ffi::c_int,
-    pub ref_frame_comp_nonrd: [core::ffi::c_int; 3],
-    pub use_real_time_ref_set: core::ffi::c_int,
-    pub short_circuit_low_temp_var: core::ffi::c_int,
-    pub reuse_inter_pred_nonrd: core::ffi::c_int,
-    pub num_inter_modes_for_tx_search: core::ffi::c_int,
-    pub use_nonrd_filter_search: core::ffi::c_int,
-    pub use_simple_rd_model: core::ffi::c_int,
-    pub hybrid_intra_pickmode: core::ffi::c_int,
-    pub prune_palette_search_nonrd: core::ffi::c_int,
-    pub source_metrics_sb_nonrd: core::ffi::c_int,
-    pub overshoot_detection_cbr: OVERSHOOT_DETECTION_CBR,
-    pub check_scene_detection: core::ffi::c_int,
-    pub rc_adjust_keyframe: core::ffi::c_int,
-    pub rc_compute_spatial_var_sc_kf: core::ffi::c_int,
-    pub prefer_large_partition_blocks: core::ffi::c_int,
-    pub use_temporal_noise_estimate: core::ffi::c_int,
-    pub fullpel_search_step_param: core::ffi::c_int,
-    pub intra_y_mode_bsize_mask_nrd: [core::ffi::c_int; 16],
-    pub prune_hv_pred_modes_using_src_sad: bool,
-    pub nonrd_aggressive_skip: core::ffi::c_int,
-    pub skip_cdef_sb: core::ffi::c_int,
-    pub selective_cdf_update: core::ffi::c_int,
-    pub rt_use_intrabc: core::ffi::c_int,
-    pub rt_prune_intrabc_nonrd: core::ffi::c_int,
-    pub rt_intrabc_miss_mode: core::ffi::c_int,
-    pub force_only_last_ref: core::ffi::c_int,
-    pub force_large_partition_blocks_intra: core::ffi::c_int,
-    pub use_fast_fixed_part: core::ffi::c_int,
-    pub increase_source_sad_thresh: core::ffi::c_int,
-    pub skip_tx_no_split_var_based_partition: core::ffi::c_int,
-    pub skip_newmv_mode_based_on_sse: core::ffi::c_int,
-    pub gf_length_lvl: core::ffi::c_int,
-    pub prune_inter_modes_with_golden_ref: core::ffi::c_int,
-    pub prune_inter_modes_wrt_gf_arf_based_on_sad: core::ffi::c_int,
-    pub prune_inter_modes_using_temp_var: core::ffi::c_int,
-    pub reduce_mv_pel_precision_highmotion: core::ffi::c_int,
-    pub reduce_mv_pel_precision_lowcomplex: core::ffi::c_int,
-    pub prune_intra_mode_based_on_mv_range: BLOCK_SIZE,
-    pub var_part_split_threshold_shift: core::ffi::c_int,
-    pub var_part_based_on_qidx: core::ffi::c_int,
-    pub gf_refresh_based_on_qp: core::ffi::c_int,
-    pub use_rtc_tf: core::ffi::c_int,
-    pub use_idtx_nonrd: core::ffi::c_int,
-    pub prune_idtx_nonrd: core::ffi::c_int,
-    pub dct_only_palette_nonrd: core::ffi::c_int,
-    pub skip_lf_screen: core::ffi::c_int,
-    pub thresh_active_maps_skip_lf_cdef: core::ffi::c_int,
-    pub part_early_exit_zeromv: core::ffi::c_int,
-    pub sse_early_term_inter_search: INTER_SEARCH_EARLY_TERM_IDX,
-    pub sad_based_adp_altref_lag: core::ffi::c_int,
-    pub partition_direct_merging: core::ffi::c_int,
-    pub tx_size_level_based_on_qstep: core::ffi::c_int,
-    pub vbp_prune_16x16_split_using_min_max_sub_blk_var: bool,
-    pub screen_content_cdef_filter_qindex_thresh: core::ffi::c_int,
-    pub prune_compoundmode_with_singlecompound_var: bool,
-    pub frame_level_mode_cost_update: bool,
-    pub prune_h_pred_using_best_mode_so_far: bool,
-    pub enable_intra_mode_pruning_using_neighbors: bool,
-    pub prune_intra_mode_using_best_sad_so_far: bool,
-    pub check_only_zero_zeromv_on_large_blocks: bool,
-    pub disable_cdf_update_non_reference_frame: bool,
-    pub prune_compoundmode_with_singlemode_var: bool,
-    pub skip_compound_based_on_var: bool,
-    pub set_zeromv_skip_based_on_source_sad: core::ffi::c_int,
-    pub use_adaptive_subpel_search: bool,
-    pub enable_ref_short_signaling: bool,
-    pub check_globalmv_on_single_ref: bool,
-    pub increase_color_thresh_palette: bool,
-    pub higher_thresh_scene_detection: core::ffi::c_int,
-    pub skip_newmv_flat_blocks_screen: core::ffi::c_int,
-    pub skip_encoding_non_reference_slide_change: core::ffi::c_int,
-    pub rc_faster_convergence_static: core::ffi::c_int,
-    pub skip_newmv_mode_sad_screen: core::ffi::c_int,
-}
-pub type INTER_SEARCH_EARLY_TERM_IDX = core::ffi::c_uint;
-pub const EARLY_TERM_INDICES: INTER_SEARCH_EARLY_TERM_IDX = 5;
-pub const EARLY_TERM_IDX_4: INTER_SEARCH_EARLY_TERM_IDX = 4;
-pub const EARLY_TERM_IDX_3: INTER_SEARCH_EARLY_TERM_IDX = 3;
-pub const EARLY_TERM_IDX_2: INTER_SEARCH_EARLY_TERM_IDX = 2;
-pub const EARLY_TERM_IDX_1: INTER_SEARCH_EARLY_TERM_IDX = 1;
-pub const EARLY_TERM_DISABLED: INTER_SEARCH_EARLY_TERM_IDX = 0;
-pub type OVERSHOOT_DETECTION_CBR = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct LOOP_FILTER_SPEED_FEATURES {
-    pub lpf_pick: LPF_PICK_METHOD,
-    pub use_coarse_filter_level_search: core::ffi::c_int,
-    pub adaptive_luma_loop_filter_skip: core::ffi::c_int,
-    pub skip_loop_filter_using_filt_error: core::ffi::c_int,
-    pub cdef_pick_method: CDEF_PICK_METHOD,
-    pub zero_low_cdef_strengths: bool,
-    pub adaptive_cdef_mode: core::ffi::c_int,
-    pub dual_sgr_penalty_level: core::ffi::c_int,
-    pub switchable_lr_with_bias_level: core::ffi::c_int,
-    pub enable_sgr_ep_pruning: core::ffi::c_int,
-    pub disable_loop_restoration_chroma: core::ffi::c_int,
-    pub disable_loop_restoration_luma: core::ffi::c_int,
-    pub min_lr_unit_size: core::ffi::c_int,
-    pub max_lr_unit_size: core::ffi::c_int,
-    pub prune_wiener_based_on_src_var: core::ffi::c_int,
-    pub prune_sgr_based_on_wiener: core::ffi::c_int,
-    pub reduce_wiener_window_size: core::ffi::c_int,
-    pub disable_wiener_filter: bool,
-    pub disable_sgr_filter: bool,
-    pub disable_wiener_coeff_refine_search: bool,
-    pub use_downsampled_wiener_stats: core::ffi::c_int,
-}
-pub type CDEF_PICK_METHOD = core::ffi::c_uint;
-pub const CDEF_PICK_METHODS: CDEF_PICK_METHOD = 7;
-pub const CDEF_PICK_FROM_Q: CDEF_PICK_METHOD = 6;
-pub const CDEF_FAST_SEARCH_LVL5: CDEF_PICK_METHOD = 5;
-pub const CDEF_FAST_SEARCH_LVL4: CDEF_PICK_METHOD = 4;
-pub const CDEF_FAST_SEARCH_LVL3: CDEF_PICK_METHOD = 3;
-pub const CDEF_FAST_SEARCH_LVL2: CDEF_PICK_METHOD = 2;
-pub const CDEF_FAST_SEARCH_LVL1: CDEF_PICK_METHOD = 1;
-pub const CDEF_FULL_SEARCH: CDEF_PICK_METHOD = 0;
-pub type LPF_PICK_METHOD = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct WINNER_MODE_SPEED_FEATURES {
-    pub enable_winner_mode_for_coeff_opt: core::ffi::c_int,
-    pub enable_winner_mode_for_tx_size_srch: core::ffi::c_int,
-    pub tx_size_search_level: core::ffi::c_int,
-    pub enable_winner_mode_for_use_tx_domain_dist: core::ffi::c_int,
-    pub multi_winner_mode_type: MULTI_WINNER_MODE_TYPE,
-    pub motion_mode_for_winner_cand: core::ffi::c_int,
-    pub dc_blk_pred_level: core::ffi::c_int,
-    pub winner_mode_ifs: core::ffi::c_int,
-    pub prune_winner_mode_eval_level: core::ffi::c_int,
-}
-pub type MULTI_WINNER_MODE_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RD_CALC_SPEED_FEATURES {
-    pub simple_model_rd_from_var: core::ffi::c_int,
-    pub tx_domain_dist_level: core::ffi::c_int,
-    pub tx_domain_dist_thres_level: core::ffi::c_int,
-    pub optimize_coefficients: TRELLIS_OPT_TYPE,
-    pub use_mb_rd_hash: core::ffi::c_int,
-    pub perform_coeff_opt: core::ffi::c_int,
-}
-pub type TRELLIS_OPT_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TX_SPEED_FEATURES {
-    pub inter_tx_size_search_init_depth_sqr: core::ffi::c_int,
-    pub inter_tx_size_search_init_depth_rect: core::ffi::c_int,
-    pub intra_tx_size_search_init_depth_sqr: core::ffi::c_int,
-    pub intra_tx_size_search_init_depth_rect: core::ffi::c_int,
-    pub tx_size_search_lgr_block: core::ffi::c_int,
-    pub tx_type_search: TX_TYPE_SEARCH,
-    pub txb_split_cap: core::ffi::c_int,
-    pub adaptive_txb_search_level: core::ffi::c_int,
-    pub model_based_prune_tx_search_level: core::ffi::c_int,
-    pub refine_fast_tx_search_results: core::ffi::c_int,
-    pub prune_tx_size_level: core::ffi::c_int,
-    pub prune_intra_tx_depths_using_nn: bool,
-    pub use_rd_based_breakout_for_intra_tx_search: bool,
-    pub prune_inter_tx_split_rd_eval_lvl: core::ffi::c_int,
-    pub use_chroma_trellis_rd_mult: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TX_TYPE_SEARCH {
-    pub prune_2d_txfm_mode: TX_TYPE_PRUNE_MODE,
-    pub fast_intra_tx_type_search: core::ffi::c_int,
-    pub fast_inter_tx_type_prob_thresh: core::ffi::c_int,
-    pub use_reduced_intra_txset: core::ffi::c_int,
-    pub use_skip_flag_prediction: core::ffi::c_int,
-    pub ml_tx_split_thresh: core::ffi::c_int,
-    pub skip_tx_search: core::ffi::c_int,
-    pub prune_tx_type_using_stats: core::ffi::c_int,
-    pub prune_tx_type_est_rd: core::ffi::c_int,
-    pub winner_mode_tx_type_pruning: core::ffi::c_int,
-}
-pub type TX_TYPE_PRUNE_MODE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct INTRA_MODE_SPEED_FEATURES {
-    pub intra_y_mode_mask: [core::ffi::c_int; 5],
-    pub intra_uv_mode_mask: [core::ffi::c_int; 5],
-    pub skip_intra_in_interframe: core::ffi::c_int,
-    pub intra_pruning_with_hog: core::ffi::c_int,
-    pub chroma_intra_pruning_with_hog: core::ffi::c_int,
-    pub disable_smooth_intra: core::ffi::c_int,
-    pub prune_smooth_intra_mode_for_chroma: bool,
-    pub prune_filter_intra_level: core::ffi::c_int,
-    pub prune_palette_search_level: core::ffi::c_int,
-    pub prune_luma_palette_size_search_level: core::ffi::c_int,
-    pub prune_chroma_modes_using_luma_winner: core::ffi::c_int,
-    pub dv_cost_upd_level: INTERNAL_COST_UPDATE_TYPE,
-    pub cfl_search_range: core::ffi::c_int,
-    pub top_intra_model_count_allowed: core::ffi::c_int,
-    pub adapt_top_model_rd_count_using_neighbors: core::ffi::c_int,
-    pub prune_luma_odd_delta_angles_in_intra: core::ffi::c_int,
-    pub early_term_chroma_palette_size_search: core::ffi::c_int,
-    pub skip_filter_intra_in_inter_frames: core::ffi::c_int,
-}
-pub type INTERNAL_COST_UPDATE_TYPE = core::ffi::c_uint;
-pub const INTERNAL_COST_UPD_SB: INTERNAL_COST_UPDATE_TYPE = 4;
-pub const INTERNAL_COST_UPD_SBROW: INTERNAL_COST_UPDATE_TYPE = 3;
-pub const INTERNAL_COST_UPD_SBROW_SET: INTERNAL_COST_UPDATE_TYPE = 2;
-pub const INTERNAL_COST_UPD_TILE: INTERNAL_COST_UPDATE_TYPE = 1;
-pub const INTERNAL_COST_UPD_OFF: INTERNAL_COST_UPDATE_TYPE = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct INTERP_FILTER_SPEED_FEATURES {
-    pub use_fast_interpolation_filter_search: core::ffi::c_int,
-    pub disable_dual_filter: core::ffi::c_int,
-    pub use_interp_filter: core::ffi::c_int,
-    pub skip_sharp_interp_filter_search: core::ffi::c_int,
-    pub cb_pred_filter_search: core::ffi::c_int,
-    pub adaptive_interp_filter_search: core::ffi::c_int,
-    pub skip_interp_filter_search: core::ffi::c_int,
-    pub use_more_sharp_interp: core::ffi::c_int,
-    pub skip_model_rd_uv: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct INTER_MODE_SPEED_FEATURES {
-    pub inter_mode_rd_model_estimation: core::ffi::c_int,
-    pub txfm_rd_gate_level: [core::ffi::c_int; 3],
-    pub reduce_inter_modes: core::ffi::c_int,
-    pub adaptive_rd_thresh: core::ffi::c_int,
-    pub prune_inter_modes_if_skippable: core::ffi::c_int,
-    pub selective_ref_frame: core::ffi::c_int,
-    pub prune_ref_frame_for_rect_partitions: core::ffi::c_int,
-    pub alt_ref_search_fp: core::ffi::c_int,
-    pub prune_single_ref: core::ffi::c_int,
-    pub prune_comp_ref_frames: core::ffi::c_int,
-    pub skip_newmv_in_drl: core::ffi::c_int,
-    pub skip_repeated_ref_mv: core::ffi::c_int,
-    pub perform_best_rd_based_gating_for_chroma: core::ffi::c_int,
-    pub reuse_inter_intra_mode: core::ffi::c_int,
-    pub prune_comp_type_by_model_rd: core::ffi::c_int,
-    pub prune_comp_type_by_comp_avg: core::ffi::c_int,
-    pub prune_comp_search_by_single_result: core::ffi::c_int,
-    pub prune_mode_search_simple_translation: core::ffi::c_int,
-    pub prune_compound_using_single_ref: core::ffi::c_int,
-    pub prune_ext_comp_using_neighbors: core::ffi::c_int,
-    pub skip_ext_comp_nearmv_mode: core::ffi::c_int,
-    pub prune_comp_using_best_single_mode_ref: core::ffi::c_int,
-    pub prune_nearest_near_mv_using_refmv_weight: core::ffi::c_int,
-    pub prune_ref_mv_idx_search: core::ffi::c_int,
-    pub disable_onesided_comp: core::ffi::c_int,
-    pub prune_obmc_prob_thresh: core::ffi::c_int,
-    pub prune_warped_prob_thresh: core::ffi::c_int,
-    pub disable_interintra_wedge_var_thresh: core::ffi::c_uint,
-    pub disable_interinter_wedge_var_thresh: core::ffi::c_uint,
-    pub fast_interintra_wedge_search: core::ffi::c_int,
-    pub fast_wedge_sign_estimate: core::ffi::c_int,
-    pub disable_interinter_wedge_newmv_search: core::ffi::c_int,
-    pub use_dist_wtd_comp_flag: DIST_WTD_COMP_FLAG,
-    pub mv_cost_upd_level: INTERNAL_COST_UPDATE_TYPE,
-    pub coeff_cost_upd_level: INTERNAL_COST_UPDATE_TYPE,
-    pub mode_cost_upd_level: INTERNAL_COST_UPDATE_TYPE,
-    pub prune_inter_modes_based_on_tpl: core::ffi::c_int,
-    pub prune_nearmv_using_neighbors: PRUNE_NEARMV_LEVEL,
-    pub model_based_post_interp_filter_breakout: core::ffi::c_int,
-    pub reuse_compound_type_decision: core::ffi::c_int,
-    pub disable_masked_comp: core::ffi::c_int,
-    pub enable_fast_compound_mode_search: core::ffi::c_int,
-    pub reuse_mask_search_results: core::ffi::c_int,
-    pub enable_fast_wedge_mask_search: core::ffi::c_int,
-    pub inter_mode_txfm_breakout: core::ffi::c_int,
-    pub limit_inter_mode_cands: core::ffi::c_int,
-    pub limit_txfm_eval_per_mode: core::ffi::c_int,
-    pub extra_prune_warped: core::ffi::c_int,
-    pub skip_arf_compound: core::ffi::c_int,
-    pub bias_warp_mode_rd_scale_pct: core::ffi::c_float,
-    pub bias_obmc_mode_rd_scale_pct: core::ffi::c_float,
-    pub bias_gm_mode_rd_scale_pct: core::ffi::c_float,
-    pub skip_cmp_using_top_cmp_avg_est_rd_lvl: core::ffi::c_int,
-    pub skip_interinter_wedge_search_based_on_mse: core::ffi::c_int,
-    pub enable_comp_wedge_search_using_model_rd: core::ffi::c_int,
-}
-pub type PRUNE_NEARMV_LEVEL = uint8_t;
-pub type DIST_WTD_COMP_FLAG = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MV_SPEED_FEATURES {
-    pub search_method: SEARCH_METHODS,
-    pub use_bsize_dependent_search_method: core::ffi::c_int,
-    pub auto_mv_step_size: core::ffi::c_int,
-    pub subpel_search_method: SUBPEL_SEARCH_METHOD,
-    pub subpel_iters_per_step: core::ffi::c_int,
-    pub subpel_force_stop: SUBPEL_FORCE_STOP,
-    pub simple_motion_subpel_force_stop: SUBPEL_FORCE_STOP,
-    pub use_accurate_subpel_search: SUBPEL_SEARCH_TYPE,
-    pub exhaustive_searches_thresh: core::ffi::c_int,
-    pub mesh_patterns: [MESH_PATTERN; 4],
-    pub intrabc_mesh_patterns: [MESH_PATTERN; 4],
-    pub reduce_search_range: core::ffi::c_int,
-    pub prune_mesh_search: PRUNE_MESH_SEARCH_LEVEL,
-    pub use_fullpel_costlist: core::ffi::c_int,
-    pub obmc_full_pixel_search_level: core::ffi::c_int,
-    pub full_pixel_search_level: core::ffi::c_int,
-    pub use_intrabc: core::ffi::c_int,
-    pub prune_intrabc_candidate_block_hash_search: core::ffi::c_int,
-    pub intrabc_search_level: core::ffi::c_int,
-    pub hash_max_8x8_intrabc_blocks: core::ffi::c_int,
-    pub use_downsampled_sad: core::ffi::c_int,
-    pub disable_extensive_joint_motion_search: core::ffi::c_int,
-    pub disable_second_mv: core::ffi::c_int,
-    pub skip_fullpel_search_using_startmv_refmv: core::ffi::c_int,
-    pub warp_search_method: WARP_SEARCH_METHOD,
-    pub warp_search_iters: core::ffi::c_int,
-}
-pub type PRUNE_MESH_SEARCH_LEVEL = core::ffi::c_uint;
-pub const PRUNE_MESH_SEARCH_LVL_2: PRUNE_MESH_SEARCH_LEVEL = 2;
-pub const PRUNE_MESH_SEARCH_LVL_1: PRUNE_MESH_SEARCH_LEVEL = 1;
-pub const PRUNE_MESH_SEARCH_DISABLED: PRUNE_MESH_SEARCH_LEVEL = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MESH_PATTERN {
-    pub range: core::ffi::c_int,
-    pub interval: core::ffi::c_int,
-}
-pub type SUBPEL_SEARCH_METHOD = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PARTITION_SPEED_FEATURES {
-    pub partition_search_type: PARTITION_SEARCH_TYPE,
-    pub fixed_partition_size: BLOCK_SIZE,
-    pub prune_ext_partition_types_search_level: core::ffi::c_int,
-    pub prune_part4_search: core::ffi::c_int,
-    pub ml_prune_partition: core::ffi::c_int,
-    pub ml_early_term_after_part_split_level: core::ffi::c_int,
-    pub less_rectangular_check_level: core::ffi::c_int,
-    pub use_square_partition_only_threshold: BLOCK_SIZE,
-    pub auto_max_partition_based_on_simple_motion: MAX_PART_PRED_MODE,
-    pub default_min_partition_size: BLOCK_SIZE,
-    pub default_max_partition_size: BLOCK_SIZE,
-    pub adjust_var_based_rd_partitioning: core::ffi::c_int,
-    pub partition_search_breakout_dist_thr: int64_t,
-    pub partition_search_breakout_rate_thr: core::ffi::c_int,
-    pub ml_partition_search_breakout_thresh: [core::ffi::c_float; 5],
-    pub ml_partition_search_breakout_model_index: core::ffi::c_int,
-    pub ml_4_partition_search_level_index: core::ffi::c_int,
-    pub simple_motion_search_prune_agg: core::ffi::c_int,
-    pub simple_motion_search_prune_rect: core::ffi::c_int,
-    pub simple_motion_search_split: core::ffi::c_int,
-    pub simple_motion_search_early_term_none: core::ffi::c_int,
-    pub simple_motion_search_reduce_search_steps: core::ffi::c_int,
-    pub max_intra_bsize: BLOCK_SIZE,
-    pub intra_cnn_based_part_prune_level: core::ffi::c_int,
-    pub ext_partition_eval_thresh: BLOCK_SIZE,
-    pub ext_part_eval_based_on_cur_best: core::ffi::c_int,
-    pub rect_partition_eval_thresh: core::ffi::c_int,
-    pub prune_ext_part_using_split_info: core::ffi::c_int,
-    pub prune_rectangular_split_based_on_qidx: core::ffi::c_int,
-    pub prune_rect_part_using_4x4_var_deviation: bool,
-    pub prune_rect_part_using_none_pred_mode: bool,
-    pub early_term_after_none_split: core::ffi::c_int,
-    pub ml_predict_breakout_level: core::ffi::c_int,
-    pub prune_sub_8x8_partition_level: core::ffi::c_int,
-    pub simple_motion_search_rect_split: core::ffi::c_int,
-    pub reuse_prev_rd_results_for_part_ab: core::ffi::c_int,
-    pub reuse_best_prediction_for_part_ab: core::ffi::c_int,
-    pub use_best_rd_for_pruning: core::ffi::c_int,
-    pub skip_non_sq_part_based_on_none: core::ffi::c_int,
-    pub disable_8x8_part_based_on_qidx: core::ffi::c_int,
-    pub prune_h_or_v_4part_using_sms_info: bool,
-    pub split_partition_penalty_level: core::ffi::c_int,
-}
-pub type MAX_PART_PRED_MODE = uint8_t;
-pub type PARTITION_SEARCH_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GLOBAL_MOTION_SPEED_FEATURES {
-    pub gm_search_type: GM_SEARCH_TYPE,
-    pub prune_ref_frame_for_gm_search: core::ffi::c_int,
-    pub prune_zero_mv_with_sse: core::ffi::c_int,
-    pub disable_gm_search_based_on_stats: core::ffi::c_int,
-    pub downsample_level: core::ffi::c_int,
-    pub num_refinement_steps: core::ffi::c_int,
-    pub gm_erroradv_tr_level: core::ffi::c_int,
-}
-pub type GM_SEARCH_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TPL_SPEED_FEATURES {
-    pub gop_length_decision_method: core::ffi::c_int,
-    pub prune_intra_modes: core::ffi::c_int,
-    pub reduce_first_step_size: core::ffi::c_int,
-    pub skip_alike_starting_mv: core::ffi::c_int,
-    pub subpel_force_stop: SUBPEL_FORCE_STOP,
-    pub search_method: SEARCH_METHODS,
-    pub prune_starting_mv: core::ffi::c_int,
-    pub prune_ref_frames_in_tpl: core::ffi::c_int,
-    pub allow_compound_pred: core::ffi::c_int,
-    pub use_y_only_rate_distortion: core::ffi::c_int,
-    pub use_sad_for_mode_decision: core::ffi::c_int,
-    pub reduce_num_frames: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FIRST_PASS_SPEED_FEATURES {
-    pub reduce_mv_step_param: core::ffi::c_int,
-    pub skip_motion_search_threshold: core::ffi::c_int,
-    pub disable_recon: core::ffi::c_int,
-    pub skip_zeromv_motion_search: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct HIGH_LEVEL_SPEED_FEATURES {
-    pub frame_parameter_update: core::ffi::c_int,
-    pub recode_loop: RECODE_LOOP_TYPE,
-    pub recode_tolerance: core::ffi::c_int,
-    pub high_precision_mv_usage: MV_PREC_LOGIC,
-    pub static_segmentation: core::ffi::c_int,
-    pub superres_auto_search_type: SUPERRES_AUTO_SEARCH_TYPE,
-    pub disable_extra_sc_testing: core::ffi::c_int,
-    pub second_alt_ref_filtering: core::ffi::c_int,
-    pub adjust_num_frames_for_arf_filtering: core::ffi::c_int,
-    pub accurate_bit_estimate: core::ffi::c_int,
-    pub weight_calc_level_in_tf: core::ffi::c_int,
-    pub allow_sub_blk_me_in_tf: core::ffi::c_int,
-    pub ref_frame_mvs_lvl: core::ffi::c_int,
-    pub screen_detection_mode2_fast_detection: core::ffi::c_int,
-    pub weighted_chroma_distortion: core::ffi::c_int,
-}
-pub type SUPERRES_AUTO_SEARCH_TYPE = uint8_t;
-pub type MV_PREC_LOGIC = uint8_t;
-pub type RECODE_LOOP_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TimeStamps {
-    pub prev_ts_start: int64_t,
-    pub prev_ts_end: int64_t,
-    pub first_ts_start: int64_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct WinnerModeParams {
-    pub coeff_opt_thresholds: [[core::ffi::c_uint; 2]; 3],
-    pub tx_size_search_methods: [TX_SIZE_SEARCH_METHOD; 3],
-    pub use_transform_domain_distortion: [core::ffi::c_uint; 3],
-    pub tx_domain_dist_threshold: [core::ffi::c_uint; 3],
-    pub skip_txfm_level: [core::ffi::c_uint; 3],
-    pub predict_dc_level: [core::ffi::c_uint; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GlobalMotionInfo {
-    pub search_done: bool,
-    pub ref_buf: [*mut YV12_BUFFER_CONFIG; 8],
-    pub num_ref_frames: [core::ffi::c_int; 2],
-    pub reference_frames: [[FrameDistPair; 7]; 2],
-    pub segment_map_w: core::ffi::c_int,
-    pub segment_map_h: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FrameDistPair {
-    pub distance: core::ffi::c_int,
-    pub frame: MV_REFERENCE_FRAME,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CODING_CONTEXT {
-    pub lf: loopfilter,
-    pub cdef_info: CdefInfo,
-    pub copy_buffer: YV12_BUFFER_CONFIG,
-    pub rc: RATE_CONTROL,
-    pub mv_stats: MV_STATS,
-    pub frame_number: core::ffi::c_uint,
-    pub frame_index_set: FRAME_INDEX_SET,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RD_OPT {
-    pub thresh_mult: [core::ffi::c_int; 169],
-    pub threshes: [[[core::ffi::c_int; 169]; 22]; 8],
-    pub RDMULT: core::ffi::c_int,
-    pub r0: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ExternalFlags {
-    pub ref_frame_flags: core::ffi::c_int,
-    pub refresh_frame: ExtRefreshFrameFlagsInfo,
-    pub refresh_frame_context: bool,
-    pub refresh_frame_context_pending: bool,
-    pub use_ref_frame_mvs: bool,
-    pub use_error_resilient: bool,
-    pub use_s_frame: bool,
-    pub use_primary_ref_none: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ExtRefreshFrameFlagsInfo {
-    pub last_frame: bool,
-    pub golden_frame: bool,
-    pub bwd_ref_frame: bool,
-    pub alt2_ref_frame: bool,
-    pub alt_ref_frame: bool,
-    pub update_pending: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RefreshFrameInfo {
-    pub golden_frame: bool,
-    pub bwd_ref_frame: bool,
-    pub alt_ref_frame: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ForceIntegerMVInfo {
-    pub cs_rate_array: [core::ffi::c_double; 32],
-    pub rate_index: core::ffi::c_int,
-    pub rate_size: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CdefSearchCtx {
-    pub ref_0: *const YV12_BUFFER_CONFIG,
-    pub mi_params: *mut CommonModeInfoParams,
-    pub plane: [macroblockd_plane; 3],
-    pub copy_fn: copy_fn_t,
-    pub compute_cdef_dist_fn: compute_cdef_dist_t,
-    pub total_strengths: core::ffi::c_int,
-    pub coeff_shift: core::ffi::c_int,
-    pub damping: core::ffi::c_int,
-    pub pick_method: core::ffi::c_int,
-    pub num_planes: core::ffi::c_int,
-    pub mi_wide_l2: [core::ffi::c_int; 3],
-    pub mi_high_l2: [core::ffi::c_int; 3],
-    pub xdec: [core::ffi::c_int; 3],
-    pub ydec: [core::ffi::c_int; 3],
-    pub bsize: [core::ffi::c_int; 3],
-    pub nvfb: core::ffi::c_int,
-    pub nhfb: core::ffi::c_int,
-    pub mse: [*mut [uint64_t; 64]; 2],
-    pub sb_index: *mut core::ffi::c_int,
-    pub sb_count: core::ffi::c_int,
-    pub use_highbitdepth: bool,
-}
-pub type compute_cdef_dist_t = Option<
-    unsafe extern "C-unwind" fn(
-        *mut core::ffi::c_void,
-        core::ffi::c_int,
-        *mut uint16_t,
-        *mut cdef_list,
-        core::ffi::c_int,
-        BLOCK_SIZE,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> uint64_t,
->;
-pub type copy_fn_t = Option<
-    unsafe extern "C-unwind" fn(
-        *mut uint16_t,
-        core::ffi::c_int,
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TemporalFilterCtx {
-    pub frames: [*mut YV12_BUFFER_CONFIG; 48],
-    pub num_frames: core::ffi::c_int,
-    pub output_frame: *mut YV12_BUFFER_CONFIG,
-    pub filter_frame_idx: core::ffi::c_int,
-    pub compute_frame_diff: core::ffi::c_int,
-    pub sf: scale_factors,
-    pub noise_levels: [core::ffi::c_double; 3],
-    pub num_pels: core::ffi::c_int,
-    pub mb_rows: core::ffi::c_int,
-    pub mb_cols: core::ffi::c_int,
-    pub is_highbitdepth: core::ffi::c_int,
-    pub q_factor: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1EncoderConfig {
-    pub input_cfg: InputCfg,
-    pub frm_dim_cfg: FrameDimensionCfg,
-    pub algo_cfg: AlgoCfg,
-    pub kf_cfg: KeyFrameCfg,
-    pub rc_cfg: RateControlCfg,
-    pub q_cfg: QuantizationCfg,
-    pub resize_cfg: ResizeCfg,
-    pub superres_cfg: SuperResCfg,
-    pub twopass_stats_in: aom_fixed_buf_t,
-    pub tool_cfg: ToolCfg,
-    pub gf_cfg: GFConfig,
-    pub tile_cfg: TileConfig,
-    pub tune_cfg: TuneCfg,
-    pub color_cfg: ColorCfg,
-    pub dec_model_cfg: DecoderModelCfg,
-    pub ref_frm_cfg: RefFrameCfg,
-    pub unit_test_cfg: UnitTestCfg,
-    pub motion_mode_cfg: MotionModeCfg,
-    pub intra_mode_cfg: IntraModeCfg,
-    pub txfm_cfg: TxfmSizeTypeCfg,
-    pub comp_type_cfg: CompoundTypeCfg,
-    pub part_cfg: PartitionCfg,
-    pub cost_upd_freq: CostUpdateFreq,
-    pub noise_level: core::ffi::c_float,
-    pub noise_block_size: core::ffi::c_int,
-    pub enable_dnl_denoising: core::ffi::c_int,
-    pub tier_mask: core::ffi::c_uint,
-    pub border_in_pixels: core::ffi::c_int,
-    pub max_threads: core::ffi::c_int,
-    pub speed: core::ffi::c_int,
-    pub enable_low_complexity_decode: core::ffi::c_uint,
-    pub target_seq_level_idx: [AV1_LEVEL; 32],
-    pub profile: BITSTREAM_PROFILE,
-    pub pass: aom_enc_pass,
-    pub passes: core::ffi::c_int,
-    pub two_pass_output: *const core::ffi::c_char,
-    pub second_pass_log: *const core::ffi::c_char,
-    pub mode: MODE,
-    pub row_mt: bool,
-    pub fp_mt: bool,
-    pub use_highbitdepth: bool,
-    pub save_as_annexb: bool,
-    pub partition_info_path: *const core::ffi::c_char,
-    pub enable_rate_guide_deltaq: core::ffi::c_uint,
-    pub rate_distribution_info: *const core::ffi::c_char,
-    pub strict_level_conformance: core::ffi::c_int,
-    pub kf_max_pyr_height: core::ffi::c_int,
-    pub sb_qp_sweep: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CostUpdateFreq {
-    pub coeff: COST_UPDATE_TYPE,
-    pub mode: COST_UPDATE_TYPE,
-    pub mv: COST_UPDATE_TYPE,
-    pub dv: COST_UPDATE_TYPE,
-}
-pub type COST_UPDATE_TYPE = core::ffi::c_uint;
-pub const NUM_COST_UPDATE_TYPES: COST_UPDATE_TYPE = 4;
-pub const COST_UPD_OFF: COST_UPDATE_TYPE = 3;
-pub const COST_UPD_TILE: COST_UPDATE_TYPE = 2;
-pub const COST_UPD_SBROW: COST_UPDATE_TYPE = 1;
-pub const COST_UPD_SB: COST_UPDATE_TYPE = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PartitionCfg {
-    pub enable_rect_partitions: bool,
-    pub enable_ab_partitions: bool,
-    pub enable_1to4_partitions: bool,
-    pub min_partition_size: BLOCK_SIZE,
-    pub max_partition_size: BLOCK_SIZE,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CompoundTypeCfg {
-    pub enable_dist_wtd_comp: bool,
-    pub enable_masked_comp: bool,
-    pub enable_smooth_interintra: bool,
-    pub enable_diff_wtd_comp: bool,
-    pub enable_interinter_wedge: bool,
-    pub enable_interintra_wedge: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TxfmSizeTypeCfg {
-    pub enable_tx64: bool,
-    pub enable_flip_idtx: bool,
-    pub enable_rect_tx: bool,
-    pub reduced_tx_type_set: bool,
-    pub use_intra_dct_only: bool,
-    pub use_inter_dct_only: bool,
-    pub use_intra_default_tx_only: bool,
-    pub enable_tx_size_search: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct IntraModeCfg {
-    pub enable_intra_edge_filter: bool,
-    pub enable_filter_intra: bool,
-    pub enable_smooth_intra: bool,
-    pub enable_paeth_intra: bool,
-    pub enable_cfl_intra: bool,
-    pub enable_directional_intra: bool,
-    pub enable_diagonal_intra: bool,
-    pub enable_angle_delta: bool,
-    pub auto_intra_tools_off: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MotionModeCfg {
-    pub enable_warped_motion: bool,
-    pub allow_warped_motion: bool,
-    pub enable_obmc: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct UnitTestCfg {
-    pub motion_vector_unit_test: core::ffi::c_uint,
-    pub sb_multipass_unit_test: core::ffi::c_uint,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RefFrameCfg {
-    pub max_reference_frames: core::ffi::c_uint,
-    pub enable_reduced_reference_set: bool,
-    pub enable_onesided_comp: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DecoderModelCfg {
-    pub timing_info: aom_timing_info_t,
-    pub num_units_in_decoding_tick: uint32_t,
-    pub decoder_model_info_present_flag: bool,
-    pub display_model_info_present_flag: bool,
-    pub timing_info_present: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ColorCfg {
-    pub color_primaries: aom_color_primaries_t,
-    pub transfer_characteristics: aom_transfer_characteristics_t,
-    pub matrix_coefficients: aom_matrix_coefficients_t,
-    pub chroma_sample_position: aom_chroma_sample_position_t,
-    pub color_range: aom_color_range_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TuneCfg {
-    pub vmaf_model_path: *const core::ffi::c_char,
-    pub film_grain_table_filename: *const core::ffi::c_char,
-    pub tuning: aom_tune_metric,
-    pub content: aom_tune_content,
-    pub film_grain_test_vector: core::ffi::c_int,
-    pub dist_metric: aom_dist_metric,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TileConfig {
-    pub num_tile_groups: core::ffi::c_uint,
-    pub mtu: core::ffi::c_uint,
-    pub tile_columns: core::ffi::c_int,
-    pub tile_rows: core::ffi::c_int,
-    pub tile_width_count: core::ffi::c_int,
-    pub tile_height_count: core::ffi::c_int,
-    pub tile_widths: [core::ffi::c_int; 64],
-    pub tile_heights: [core::ffi::c_int; 64],
-    pub enable_large_scale_tile: bool,
-    pub enable_single_tile_decoding: bool,
-    pub enable_ext_tile_debug: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GFConfig {
-    pub lag_in_frames: core::ffi::c_int,
-    pub min_gf_interval: core::ffi::c_int,
-    pub max_gf_interval: core::ffi::c_int,
-    pub gf_min_pyr_height: core::ffi::c_int,
-    pub gf_max_pyr_height: core::ffi::c_int,
-    pub enable_auto_arf: bool,
-    pub enable_auto_brf: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ToolCfg {
-    pub bit_depth: aom_bit_depth_t,
-    pub superblock_size: aom_superblock_size_t,
-    pub enable_deltalf_mode: bool,
-    pub cdef_control: CDEF_CONTROL,
-    pub enable_restoration: bool,
-    pub force_video_mode: bool,
-    pub error_resilient_mode: bool,
-    pub frame_parallel_decoding_mode: bool,
-    pub enable_monochrome: bool,
-    pub full_still_picture_hdr: bool,
-    pub enable_dual_filter: bool,
-    pub enable_order_hint: bool,
-    pub ref_frame_mvs_present: bool,
-    pub enable_ref_frame_mvs: bool,
-    pub enable_interintra_comp: bool,
-    pub enable_global_motion: bool,
-    pub enable_palette: bool,
-}
-pub type CDEF_CONTROL = core::ffi::c_uint;
-pub const CDEF_ADAPTIVE: CDEF_CONTROL = 3;
-pub const CDEF_REFERENCE: CDEF_CONTROL = 2;
-pub const CDEF_ALL: CDEF_CONTROL = 1;
-pub const CDEF_NONE: CDEF_CONTROL = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SuperResCfg {
-    pub superres_qthresh: core::ffi::c_int,
-    pub superres_kf_qthresh: core::ffi::c_int,
-    pub superres_scale_denominator: uint8_t,
-    pub superres_kf_scale_denominator: uint8_t,
-    pub superres_mode: aom_superres_mode,
-    pub enable_superres: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ResizeCfg {
-    pub resize_mode: RESIZE_MODE,
-    pub resize_scale_denominator: uint8_t,
-    pub resize_kf_scale_denominator: uint8_t,
-}
-pub type RESIZE_MODE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct QuantizationCfg {
-    pub use_fixed_qp_offsets: core::ffi::c_int,
-    pub qm_minlevel: core::ffi::c_int,
-    pub qm_maxlevel: core::ffi::c_int,
-    pub quant_b_adapt: core::ffi::c_int,
-    pub aq_mode: AQ_MODE,
-    pub deltaq_mode: DELTAQ_MODE,
-    pub deltaq_strength: core::ffi::c_uint,
-    pub enable_chroma_deltaq: bool,
-    pub enable_hdr_deltaq: bool,
-    pub using_qm: bool,
-}
-pub type DELTAQ_MODE = uint8_t;
-pub type AQ_MODE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RateControlCfg {
-    pub starting_buffer_level_ms: int64_t,
-    pub optimal_buffer_level_ms: int64_t,
-    pub maximum_buffer_size_ms: int64_t,
-    pub target_bandwidth: int64_t,
-    pub vbr_corpus_complexity_lap: core::ffi::c_uint,
-    pub max_intra_bitrate_pct: core::ffi::c_uint,
-    pub max_inter_bitrate_pct: core::ffi::c_uint,
-    pub gf_cbr_boost_pct: core::ffi::c_uint,
-    pub min_cr: core::ffi::c_uint,
-    pub drop_frames_water_mark: core::ffi::c_int,
-    pub under_shoot_pct: core::ffi::c_int,
-    pub over_shoot_pct: core::ffi::c_int,
-    pub worst_allowed_q: core::ffi::c_int,
-    pub best_allowed_q: core::ffi::c_int,
-    pub cq_level: core::ffi::c_int,
-    pub mode: aom_rc_mode,
-    pub vbrbias: core::ffi::c_int,
-    pub vbrmin_section: core::ffi::c_int,
-    pub vbrmax_section: core::ffi::c_int,
-    pub max_consec_drop_ms: core::ffi::c_int,
-    pub force_max_q: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct KeyFrameCfg {
-    pub key_freq_min: core::ffi::c_int,
-    pub key_freq_max: core::ffi::c_int,
-    pub enable_keyframe_filtering: core::ffi::c_int,
-    pub sframe_dist: core::ffi::c_int,
-    pub sframe_mode: core::ffi::c_int,
-    pub auto_key: bool,
-    pub fwd_kf_dist: core::ffi::c_int,
-    pub fwd_kf_enabled: bool,
-    pub enable_sframe: bool,
-    pub enable_intrabc: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AlgoCfg {
-    pub sharpness: core::ffi::c_int,
-    pub enable_adaptive_sharpness: bool,
-    pub disable_trellis_quant: core::ffi::c_int,
-    pub arnr_max_frames: core::ffi::c_int,
-    pub arnr_strength: core::ffi::c_int,
-    pub cdf_update_mode: uint8_t,
-    pub enable_tpl_model: bool,
-    pub enable_overlay: bool,
-    pub loopfilter_control: LOOPFILTER_CONTROL,
-    pub skip_postproc_filtering: bool,
-    pub mode_ref_delta_enabled: core::ffi::c_int,
-    pub screen_detection_mode: aom_screen_detection_mode,
-}
-pub type LOOPFILTER_CONTROL = core::ffi::c_uint;
-pub const LOOPFILTER_SELECTIVELY: LOOPFILTER_CONTROL = 3;
-pub const LOOPFILTER_REFERENCE: LOOPFILTER_CONTROL = 2;
-pub const LOOPFILTER_ALL: LOOPFILTER_CONTROL = 1;
-pub const LOOPFILTER_NONE: LOOPFILTER_CONTROL = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FrameDimensionCfg {
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-    pub forced_max_frame_width: core::ffi::c_int,
-    pub forced_max_frame_height: core::ffi::c_int,
-    pub render_width: core::ffi::c_int,
-    pub render_height: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct InputCfg {
-    pub init_framerate: core::ffi::c_double,
-    pub input_bit_depth: core::ffi::c_uint,
-    pub limit: core::ffi::c_uint,
-    pub chroma_subsampling_x: core::ffi::c_uint,
-    pub chroma_subsampling_y: core::ffi::c_uint,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct CoeffBufferPool {
-    pub tcoeff: *mut tran_low_t,
-    pub eobs: *mut uint16_t,
-    pub entropy_ctx: *mut uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct MBMIExtFrameBufferInfo {
-    pub frame_base: *mut MB_MODE_INFO_EXT_FRAME,
-    pub alloc_size: core::ffi::c_int,
-    pub stride: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct ThreadData {
-    pub mb: MACROBLOCK,
-    pub mv_costs_alloc: *mut MvCosts,
-    pub dv_costs_alloc: *mut IntraBCMVCosts,
-    pub rd_counts: RD_COUNTS,
-    pub counts: *mut FRAME_COUNTS,
-    pub shared_coeff_buf: PC_TREE_SHARED_BUFFERS,
-    pub sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    pub sms_root: *mut SIMPLE_MOTION_DATA_TREE,
-    pub hash_value_buffer: [*mut uint32_t; 2],
-    pub obmc_buffer: OBMCBuffer,
-    pub palette_buffer: *mut PALETTE_BUFFER,
-    pub comp_rd_buffer: CompoundTypeRdBuffers,
-    pub tmp_conv_dst: *mut CONV_BUF_TYPE,
-    pub abs_sum_level: uint64_t,
-    pub tmp_pred_bufs: [*mut uint8_t; 2],
-    pub upsample_pred: *mut uint8_t,
-    pub wiener_tmp_pred_buf: *mut uint8_t,
-    pub intrabc_used: core::ffi::c_int,
-    pub deltaq_used: core::ffi::c_int,
-    pub coefficient_size: core::ffi::c_int,
-    pub max_mv_magnitude: core::ffi::c_int,
-    pub interp_filter_selected: [core::ffi::c_int; 4],
-    pub tctx: *mut FRAME_CONTEXT,
-    pub vt64x64: *mut VP64x64,
-    pub num_64x64_blocks: int32_t,
-    pub firstpass_ctx: *mut PICK_MODE_CONTEXT,
-    pub tf_data: TemporalFilterData,
-    pub tpl_tmp_buffers: TplBuffers,
-    pub tpl_txfm_stats: TplTxfmStats,
-    pub gm_data: GlobalMotionData,
-    pub pixel_gradient_info: *mut PixelLevelGradientInfo,
-    pub src_var_info_of_4x4_sub_blocks: *mut Block4x4VarInfo,
-    pub pc_root: *mut PC_TREE,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PC_TREE {
-    pub partitioning: PARTITION_TYPE,
-    pub block_size: BLOCK_SIZE,
-    pub none: *mut PICK_MODE_CONTEXT,
-    pub horizontal: [*mut PICK_MODE_CONTEXT; 2],
-    pub vertical: [*mut PICK_MODE_CONTEXT; 2],
-    pub horizontala: [*mut PICK_MODE_CONTEXT; 3],
-    pub horizontalb: [*mut PICK_MODE_CONTEXT; 3],
-    pub verticala: [*mut PICK_MODE_CONTEXT; 3],
-    pub verticalb: [*mut PICK_MODE_CONTEXT; 3],
-    pub horizontal4: [*mut PICK_MODE_CONTEXT; 4],
-    pub vertical4: [*mut PICK_MODE_CONTEXT; 4],
-    pub split: [*mut PC_TREE; 4],
-    pub index: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PICK_MODE_CONTEXT {
-    pub mic: MB_MODE_INFO,
-    pub mbmi_ext_best: MB_MODE_INFO_EXT_FRAME,
-    pub color_index_map: [*mut uint8_t; 2],
-    pub coeff: [*mut tran_low_t; 3],
-    pub qcoeff: [*mut tran_low_t; 3],
-    pub dqcoeff: [*mut tran_low_t; 3],
-    pub eobs: [*mut uint16_t; 3],
-    pub txb_entropy_ctx: [*mut uint8_t; 3],
-    pub tx_type_map: *mut uint8_t,
-    pub num_4x4_blk: core::ffi::c_int,
-    pub skippable: core::ffi::c_int,
-    pub rd_stats: RD_STATS,
-    pub rd_mode_is_ready: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GlobalMotionData {
-    pub motion_models: [MotionModel; 1],
-    pub segment_map: *mut uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TplTxfmStats {
-    pub ready: core::ffi::c_int,
-    pub abs_coeff_sum: [core::ffi::c_double; 256],
-    pub abs_coeff_mean: [core::ffi::c_double; 256],
-    pub txfm_block_count: core::ffi::c_int,
-    pub coeff_num: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TplBuffers {
-    pub predictor8: *mut uint8_t,
-    pub src_diff: *mut int16_t,
-    pub coeff: *mut tran_low_t,
-    pub qcoeff: *mut tran_low_t,
-    pub dqcoeff: *mut tran_low_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TemporalFilterData {
-    pub diff: FRAME_DIFF,
-    pub tmp_mbmi: *mut MB_MODE_INFO,
-    pub accum: *mut uint32_t,
-    pub count: *mut uint16_t,
-    pub pred: *mut uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FRAME_DIFF {
-    pub sum: int64_t,
-    pub sse: int64_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VP64x64 {
-    pub part_variances: VPVariance,
-    pub split: [VP32x32; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VP32x32 {
-    pub part_variances: VPVariance,
-    pub split: [VP16x16; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VP16x16 {
-    pub part_variances: VPVariance,
-    pub split: [VP8x8; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VP8x8 {
-    pub part_variances: VPVariance,
-    pub split: [VP4x4; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VP4x4 {
-    pub part_variances: VPVariance,
-    pub split: [VPartVar; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VPartVar {
-    pub sum_square_error: uint32_t,
-    pub sum_error: int32_t,
-    pub log2_count: core::ffi::c_int,
-    pub variance: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct VPVariance {
-    pub none: VPartVar,
-    pub horz: [VPartVar; 2],
-    pub vert: [VPartVar; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct SIMPLE_MOTION_DATA_TREE {
-    pub block_size: BLOCK_SIZE,
-    pub partitioning: PARTITION_TYPE,
-    pub split: [*mut SIMPLE_MOTION_DATA_TREE; 4],
-    pub start_mvs: [FULLPEL_MV; 8],
-    pub sms_none_feat: [core::ffi::c_uint; 2],
-    pub sms_rect_feat: [core::ffi::c_uint; 8],
-    pub sms_none_valid: core::ffi::c_int,
-    pub sms_rect_valid: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PC_TREE_SHARED_BUFFERS {
-    pub coeff_buf: [*mut tran_low_t; 3],
-    pub qcoeff_buf: [*mut tran_low_t; 3],
-    pub dqcoeff_buf: [*mut tran_low_t; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct EncQuantDequantParams {
-    pub quants: QUANTS,
-    pub dequants: Dequants,
-    pub prev_deltaq_params: DeltaQuantParams,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DeltaQuantParams {
-    pub y_dc_delta_q: core::ffi::c_int,
-    pub u_dc_delta_q: core::ffi::c_int,
-    pub u_ac_delta_q: core::ffi::c_int,
-    pub v_dc_delta_q: core::ffi::c_int,
-    pub v_ac_delta_q: core::ffi::c_int,
-    pub sharpness: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dequants {
-    pub __aom_align_y_dequant_QTX: [crate::platform::Align16; 0],
-
-    pub y_dequant_QTX: [[int16_t; 8]; 256],
-    pub __aom_align_u_dequant_QTX: [crate::platform::Align16; 0],
-    pub u_dequant_QTX: [[int16_t; 8]; 256],
-    pub __aom_align_v_dequant_QTX: [crate::platform::Align16; 0],
-    pub v_dequant_QTX: [[int16_t; 8]; 256],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct QUANTS {
-    pub __aom_align_y_quant: [crate::platform::Align16; 0],
-
-    pub y_quant: [[int16_t; 8]; 256],
-    pub __aom_align_y_quant_shift: [crate::platform::Align16; 0],
-    pub y_quant_shift: [[int16_t; 8]; 256],
-    pub __aom_align_y_zbin: [crate::platform::Align16; 0],
-    pub y_zbin: [[int16_t; 8]; 256],
-    pub __aom_align_y_round: [crate::platform::Align16; 0],
-    pub y_round: [[int16_t; 8]; 256],
-    pub __aom_align_y_quant_fp: [crate::platform::Align16; 0],
-    pub y_quant_fp: [[int16_t; 8]; 256],
-    pub __aom_align_u_quant_fp: [crate::platform::Align16; 0],
-    pub u_quant_fp: [[int16_t; 8]; 256],
-    pub __aom_align_v_quant_fp: [crate::platform::Align16; 0],
-    pub v_quant_fp: [[int16_t; 8]; 256],
-    pub __aom_align_y_round_fp: [crate::platform::Align16; 0],
-    pub y_round_fp: [[int16_t; 8]; 256],
-    pub __aom_align_u_round_fp: [crate::platform::Align16; 0],
-    pub u_round_fp: [[int16_t; 8]; 256],
-    pub __aom_align_v_round_fp: [crate::platform::Align16; 0],
-    pub v_round_fp: [[int16_t; 8]; 256],
-    pub __aom_align_u_quant: [crate::platform::Align16; 0],
-    pub u_quant: [[int16_t; 8]; 256],
-    pub __aom_align_v_quant: [crate::platform::Align16; 0],
-    pub v_quant: [[int16_t; 8]; 256],
-    pub __aom_align_u_quant_shift: [crate::platform::Align16; 0],
-    pub u_quant_shift: [[int16_t; 8]; 256],
-    pub __aom_align_v_quant_shift: [crate::platform::Align16; 0],
-    pub v_quant_shift: [[int16_t; 8]; 256],
-    pub __aom_align_u_zbin: [crate::platform::Align16; 0],
-    pub u_zbin: [[int16_t; 8]; 256],
-    pub __aom_align_v_zbin: [crate::platform::Align16; 0],
-    pub v_zbin: [[int16_t; 8]; 256],
-    pub __aom_align_u_round: [crate::platform::Align16; 0],
-    pub u_round: [[int16_t; 8]; 256],
-    pub __aom_align_v_round: [crate::platform::Align16; 0],
-    pub v_round: [[int16_t; 8]; 256],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1_PRIMARY {
-    pub parallel_cpi: [*mut AV1_COMP; 4],
-    pub parallel_frames_data: [AV1_COMP_DATA; 3],
-    pub ref_frame_map_copy: [*mut RefCntBuffer; 8],
-    pub ts_start_last_show_frame: int64_t,
-    pub ts_end_last_show_frame: int64_t,
-    pub num_fp_contexts: core::ffi::c_int,
-    pub filter_level: [core::ffi::c_int; 2],
-    pub filter_level_u: core::ffi::c_int,
-    pub filter_level_v: core::ffi::c_int,
-    pub cpi: *mut AV1_COMP,
-    pub cpi_lap: *mut AV1_COMP,
-    pub lookahead: *mut lookahead_ctx,
-    pub seq_params_locked: core::ffi::c_int,
-    pub output_pkt_list: *mut aom_codec_pkt_list,
-    pub internal_altref_allowed: core::ffi::c_int,
-    pub show_existing_alt_ref: core::ffi::c_int,
-    pub gf_group: GF_GROUP,
-    pub gf_state: GF_STATE,
-    pub lap_enabled: core::ffi::c_int,
-    pub level_params: AV1LevelParams,
-    pub b_calculate_psnr: core::ffi::c_int,
-    pub frames_left: core::ffi::c_int,
-    pub twopass: TWO_PASS,
-    pub p_rc: PRIMARY_RATE_CONTROL,
-    pub tf_info: TEMPORAL_FILTER_INFO,
-    pub seq_params: SequenceHeader,
-    pub use_svc: core::ffi::c_int,
-    pub buffer_removal_time_present: bool,
-    pub number_temporal_layers: core::ffi::c_uint,
-    pub number_spatial_layers: core::ffi::c_uint,
-    pub error: aom_internal_error_info,
-    pub fn_ptr: [aom_variance_fn_ptr_t; 22],
-    pub tpl_sb_rdmult_scaling_factors: *mut core::ffi::c_double,
-    pub tpl_data: TplParams,
-    pub mv_stats: MV_STATS,
-    pub fb_of_context_type: [core::ffi::c_int; 8],
-    pub p_mt_info: PrimaryMultiThreadInfo,
-    pub frame_probs: FrameProbInfo,
-    pub valid_gm_model_found: [core::ffi::c_int; 7],
-    pub rtc_ref: RTC_REF,
-    pub intra_row_mt_sync: AV1EncRowMultiThreadSync,
-    pub b_freeze_internal_state: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RTC_REF {
-    pub reference: [core::ffi::c_int; 7],
-    pub ref_idx: [core::ffi::c_int; 7],
-    pub refresh: [core::ffi::c_int; 8],
-    pub set_ref_frame_config: core::ffi::c_int,
-    pub non_reference_frame: core::ffi::c_int,
-    pub ref_frame_comp: [core::ffi::c_int; 3],
-    pub gld_idx_1layer: core::ffi::c_int,
-    pub buffer_time_index: [core::ffi::c_uint; 8],
-    pub buffer_spatial_layer: [core::ffi::c_uchar; 8],
-    pub reference_was_previous_frame: bool,
-    pub bias_recovery_frame: bool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PrimaryMultiThreadInfo {
-    pub num_workers: core::ffi::c_int,
-    pub num_mod_workers: [core::ffi::c_int; 12],
-    pub workers: *mut AVxWorker,
-    pub tile_thr_data: *mut EncWorkerData,
-    pub cdef_worker: *mut AV1CdefWorkerData,
-    pub p_workers: [*mut AVxWorker; 4],
-    pub p_num_workers: core::ffi::c_int,
-    pub prev_num_enc_workers: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TplParams {
-    pub ready: core::ffi::c_int,
-    pub tpl_stats_block_mis_log2: uint8_t,
-    pub tpl_bsize_1d: uint8_t,
-    pub tpl_stats_buffer: [TplDepFrame; 105],
-    pub tpl_stats_pool: [*mut TplDepStats; 48],
-    pub txfm_stats_list: *mut TplTxfmStats,
-    pub tpl_rec_pool: [YV12_BUFFER_CONFIG; 48],
-    pub tpl_frame: *mut TplDepFrame,
-    pub sf: scale_factors,
-    pub frame_idx: core::ffi::c_int,
-    pub src_ref_frame: [*const YV12_BUFFER_CONFIG; 7],
-    pub ref_frame: [*const YV12_BUFFER_CONFIG; 7],
-    pub prev_gop_arf_src: YV12_BUFFER_CONFIG,
-    pub prev_gop_arf_tpl_recon: YV12_BUFFER_CONFIG,
-    pub prev_gop_arf_disp_order: int64_t,
-    pub tpl_mt_sync: AV1TplRowMultiThreadSync,
-    pub border_in_pixels: core::ffi::c_int,
-    pub r0_adjust_factor: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TplDepFrame {
-    pub is_valid: uint8_t,
-    pub tpl_stats_ptr: *mut TplDepStats,
-    pub gf_picture: *const YV12_BUFFER_CONFIG,
-    pub rec_picture: *mut YV12_BUFFER_CONFIG,
-    pub ref_map_index: [core::ffi::c_int; 8],
-    pub stride: core::ffi::c_int,
-    pub width: core::ffi::c_int,
-    pub height: core::ffi::c_int,
-    pub mi_rows: core::ffi::c_int,
-    pub mi_cols: core::ffi::c_int,
-    pub base_rdmult: core::ffi::c_int,
-    pub frame_display_index: uint32_t,
-    pub use_pred_sad: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TplDepStats {
-    pub srcrf_sse: int64_t,
-    pub srcrf_dist: int64_t,
-    pub recrf_sse: int64_t,
-    pub recrf_dist: int64_t,
-    pub intra_sse: int64_t,
-    pub intra_dist: int64_t,
-    pub cmp_recrf_dist: [int64_t; 2],
-    pub mc_dep_rate: int64_t,
-    pub mc_dep_dist: int64_t,
-    pub pred_error: [int64_t; 7],
-    pub intra_cost: int32_t,
-    pub inter_cost: int32_t,
-    pub srcrf_rate: int32_t,
-    pub recrf_rate: int32_t,
-    pub intra_rate: int32_t,
-    pub cmp_recrf_rate: [int32_t; 2],
-    pub mv: [int_mv; 7],
-    pub ref_frame_index: [int8_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TEMPORAL_FILTER_INFO {
-    pub is_temporal_filter_on: core::ffi::c_int,
-    pub tf_buf: [YV12_BUFFER_CONFIG; 2],
-    pub tf_buf_second_arf: YV12_BUFFER_CONFIG,
-    pub frame_diff: [FRAME_DIFF; 2],
-    pub tf_buf_gf_index: [core::ffi::c_int; 2],
-    pub tf_buf_display_index_offset: [core::ffi::c_int; 2],
-    pub tf_buf_valid: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TWO_PASS {
-    pub section_intra_rating: core::ffi::c_uint,
-    pub frame_stats_arr: [*mut FIRSTPASS_STATS; 49],
-    pub frame_stats_next_idx: core::ffi::c_int,
-    pub stats_buf_ctx: *mut STATS_BUFFER_CTX,
-    pub firstpass_info: FIRSTPASS_INFO,
-    pub first_pass_done: core::ffi::c_int,
-    pub bits_left: int64_t,
-    pub modified_error_min: core::ffi::c_double,
-    pub modified_error_max: core::ffi::c_double,
-    pub modified_error_left: core::ffi::c_double,
-    pub kf_group_bits: int64_t,
-    pub kf_group_error_left: core::ffi::c_double,
-    pub bpm_factor: core::ffi::c_double,
-    pub rolling_arf_group_target_bits: core::ffi::c_int,
-    pub rolling_arf_group_actual_bits: core::ffi::c_int,
-    pub sr_update_lag: core::ffi::c_int,
-    pub kf_zeromotion_pct: core::ffi::c_int,
-    pub last_kfgroup_zeromotion_pct: core::ffi::c_int,
-    pub extend_minq: core::ffi::c_int,
-    pub extend_maxq: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FIRSTPASS_INFO {
-    pub static_stats_buf: [FIRSTPASS_STATS; 49],
-    pub stats_buf: *mut FIRSTPASS_STATS,
-    pub stats_buf_size: core::ffi::c_int,
-    pub start_index: core::ffi::c_int,
-    pub stats_count: core::ffi::c_int,
-    pub cur_index: core::ffi::c_int,
-    pub future_stats_count: core::ffi::c_int,
-    pub past_stats_count: core::ffi::c_int,
-    pub total_stats: FIRSTPASS_STATS,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct STATS_BUFFER_CTX {
-    pub stats_in_start: *mut FIRSTPASS_STATS,
-    pub stats_in_end: *mut FIRSTPASS_STATS,
-    pub stats_in_buf_end: *mut FIRSTPASS_STATS,
-    pub total_stats: *mut FIRSTPASS_STATS,
-    pub total_left_stats: *mut FIRSTPASS_STATS,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LevelParams {
-    pub target_seq_level_idx: [AV1_LEVEL; 32],
-    pub keep_level_stats: uint32_t,
-    pub level_info: [*mut AV1LevelInfo; 32],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LevelInfo {
-    pub level_stats: AV1LevelStats,
-    pub level_spec: AV1LevelSpec,
-    pub frame_window_buffer: FrameWindowBuffer,
-    pub decoder_models: [DECODER_MODEL; 28],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DECODER_MODEL {
-    pub status: DECODER_MODEL_STATUS,
-    pub mode: DECODER_MODEL_MODE,
-    pub is_low_delay_mode: bool,
-    pub level: AV1_LEVEL,
-    pub encoder_buffer_delay: core::ffi::c_int,
-    pub decoder_buffer_delay: core::ffi::c_int,
-    pub num_ticks_per_picture: core::ffi::c_int,
-    pub initial_display_delay: core::ffi::c_int,
-    pub decode_rate: int64_t,
-    pub display_clock_tick: core::ffi::c_double,
-    pub current_time: core::ffi::c_double,
-    pub initial_presentation_delay: core::ffi::c_double,
-    pub bit_rate: core::ffi::c_double,
-    pub num_frame: core::ffi::c_int,
-    pub num_decoded_frame: core::ffi::c_int,
-    pub num_shown_frame: core::ffi::c_int,
-    pub vbi: [core::ffi::c_int; 8],
-    pub frame_buffer_pool: [FRAME_BUFFER; 10],
-    pub dfg_interval_queue: DFG_INTERVAL_QUEUE,
-    pub first_bit_arrival_time: core::ffi::c_double,
-    pub last_bit_arrival_time: core::ffi::c_double,
-    pub coded_bits: size_t,
-    pub removal_time: core::ffi::c_double,
-    pub presentation_time: core::ffi::c_double,
-    pub decode_samples: core::ffi::c_int,
-    pub display_samples: core::ffi::c_int,
-    pub max_display_rate: core::ffi::c_double,
-    pub max_decode_rate: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DFG_INTERVAL_QUEUE {
-    pub head: core::ffi::c_int,
-    pub size: core::ffi::c_int,
-    pub total_interval: core::ffi::c_double,
-    pub buf: [DFG_INTERVAL; 64],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct DFG_INTERVAL {
-    pub first_bit_arrival_time: core::ffi::c_double,
-    pub last_bit_arrival_time: core::ffi::c_double,
-    pub removal_time: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FRAME_BUFFER {
-    pub decoder_ref_count: core::ffi::c_int,
-    pub player_ref_count: core::ffi::c_int,
-    pub display_index: core::ffi::c_int,
-    pub frame_type: FRAME_TYPE,
-    pub presentation_time: core::ffi::c_double,
-}
-pub type DECODER_MODEL_MODE = uint8_t;
-pub type DECODER_MODEL_STATUS = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FrameWindowBuffer {
-    pub buf: [FrameRecord; 256],
-    pub num: core::ffi::c_int,
-    pub start: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct FrameRecord {
-    pub ts_start: int64_t,
-    pub ts_end: int64_t,
-    pub encoded_size_in_bytes: size_t,
-    pub pic_size: core::ffi::c_int,
-    pub frame_header_count: core::ffi::c_int,
-    pub tiles: core::ffi::c_int,
-    pub show_frame: core::ffi::c_int,
-    pub show_existing_frame: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LevelSpec {
-    pub level: AV1_LEVEL,
-    pub max_picture_size: core::ffi::c_int,
-    pub max_h_size: core::ffi::c_int,
-    pub max_v_size: core::ffi::c_int,
-    pub max_header_rate: core::ffi::c_int,
-    pub max_tile_rate: core::ffi::c_int,
-    pub max_tiles: core::ffi::c_int,
-    pub max_tile_cols: core::ffi::c_int,
-    pub max_display_rate: int64_t,
-    pub max_decode_rate: int64_t,
-    pub main_mbps: core::ffi::c_double,
-    pub high_mbps: core::ffi::c_double,
-    pub main_cr: core::ffi::c_double,
-    pub high_cr: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1LevelStats {
-    pub max_bitrate: core::ffi::c_int,
-    pub max_tile_size: core::ffi::c_int,
-    pub max_superres_tile_width: core::ffi::c_int,
-    pub min_cropped_tile_width: core::ffi::c_int,
-    pub min_cropped_tile_height: core::ffi::c_int,
-    pub tile_width_is_valid: core::ffi::c_int,
-    pub min_frame_width: core::ffi::c_int,
-    pub min_frame_height: core::ffi::c_int,
-    pub total_compressed_size: core::ffi::c_double,
-    pub total_time_encoded: core::ffi::c_double,
-    pub min_cr: core::ffi::c_double,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GF_STATE {
-    pub arf_gf_boost_lst: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct GF_GROUP {
-    pub update_type: [FRAME_UPDATE_TYPE; 250],
-    pub arf_src_offset: [core::ffi::c_uchar; 250],
-    pub cur_frame_idx: [core::ffi::c_uchar; 250],
-    pub layer_depth: [core::ffi::c_int; 250],
-    pub arf_boost: [core::ffi::c_int; 250],
-    pub max_layer_depth: core::ffi::c_int,
-    pub max_layer_depth_allowed: core::ffi::c_int,
-    pub q_val: [core::ffi::c_int; 250],
-    pub rdmult_val: [core::ffi::c_int; 250],
-    pub bit_allocation: [core::ffi::c_int; 250],
-    pub frame_type: [FRAME_TYPE; 250],
-    pub refbuf_state: [REFBUF_STATE; 250],
-    pub arf_index: core::ffi::c_int,
-    pub size: core::ffi::c_int,
-    pub src_offset: [core::ffi::c_int; 250],
-    pub display_idx: [core::ffi::c_int; 250],
-    pub ref_frame_list: [[int8_t; 8]; 250],
-    pub update_ref_idx: [core::ffi::c_int; 250],
-    pub primary_ref_idx: [core::ffi::c_int; 250],
-    pub frame_parallel_level: [core::ffi::c_int; 250],
-    pub is_frame_non_ref: [bool; 250],
-    pub is_frame_dropped: [bool; 250],
-    pub skip_frame_refresh: [[core::ffi::c_int; 8]; 250],
-    pub skip_frame_as_ref: [core::ffi::c_int; 250],
-    pub is_sframe_due: bool,
-    pub use_ext_ref_frame_map: [core::ffi::c_int; 250],
-}
-pub type REFBUF_STATE = uint8_t;
-pub type FRAME_UPDATE_TYPE = uint8_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct lookahead_ctx {
-    pub max_sz: core::ffi::c_int,
-    pub write_idx: core::ffi::c_int,
-    pub read_ctxs: [read_ctx; 2],
-    pub buf: *mut lookahead_entry,
-    pub push_frame_count: core::ffi::c_int,
-    pub max_pre_frames: uint8_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct lookahead_entry {
-    pub img: YV12_BUFFER_CONFIG,
-    pub ts_start: int64_t,
-    pub ts_end: int64_t,
-    pub display_idx: core::ffi::c_int,
-    pub flags: aom_enc_frame_flags_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct read_ctx {
-    pub sz: core::ffi::c_int,
-    pub read_idx: core::ffi::c_int,
-    pub pop_sz: core::ffi::c_int,
-    pub valid: core::ffi::c_int,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AV1_COMP_DATA {
-    pub cx_data: *mut core::ffi::c_uchar,
-    pub cx_data_sz: size_t,
-    pub frame_size: size_t,
-    pub lib_flags: core::ffi::c_uint,
-    pub ts_frame_start: int64_t,
-    pub ts_frame_end: int64_t,
-    pub flush: core::ffi::c_int,
-    pub timestamp_ratio: *const aom_rational64_t,
-    pub pop_lookahead: core::ffi::c_int,
-}
-pub type aom_rational64_t = aom_rational64;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_rational64 {
-    pub num: int64_t,
-    pub den: core::ffi::c_int,
-}
-pub type C2RustUnnamed_21 = core::ffi::c_uint;
-pub const MAX_STAGES: C2RustUnnamed_21 = 2;
-pub const LAP_STAGE: C2RustUnnamed_21 = 1;
-pub const ENCODE_STAGE: C2RustUnnamed_21 = 0;
-pub type C2RustUnnamed_22 = core::ffi::c_uint;
-pub const ADAPT_PRED: C2RustUnnamed_22 = 3;
-pub const RELAXED_PRED: C2RustUnnamed_22 = 2;
-pub const DIRECT_PRED: C2RustUnnamed_22 = 1;
-pub const NOT_IN_USE: C2RustUnnamed_22 = 0;
-pub type C2RustUnnamed_23 = core::ffi::c_int;
-pub const TOTAL_AGG_LVLS: C2RustUnnamed_23 = 7;
-pub const TOTAL_QINDEX_BASED_AGG_LVLS: C2RustUnnamed_23 = 1;
-pub const TOTAL_SIMPLE_AGG_LVLS: C2RustUnnamed_23 = 6;
-pub const QIDX_BASED_AGG_LVL1: C2RustUnnamed_23 = 6;
-pub const SIMPLE_AGG_LVL5: C2RustUnnamed_23 = 5;
-pub const SIMPLE_AGG_LVL4: C2RustUnnamed_23 = 4;
-pub const SIMPLE_AGG_LVL3: C2RustUnnamed_23 = 3;
-pub const SIMPLE_AGG_LVL2: C2RustUnnamed_23 = 2;
-pub const SIMPLE_AGG_LVL1: C2RustUnnamed_23 = 1;
-pub const SIMPLE_AGG_LVL0: C2RustUnnamed_23 = 0;
-pub const NO_PRUNING: C2RustUnnamed_23 = -1;
-pub type C2RustUnnamed_24 = core::ffi::c_uint;
-pub const NUM_PART4_TYPES: C2RustUnnamed_24 = 2;
-pub const VERT4: C2RustUnnamed_24 = 1;
-pub const HORZ4: C2RustUnnamed_24 = 0;
-pub type C2RustUnnamed_25 = core::ffi::c_uint;
-pub const NUM_AB_PARTS: C2RustUnnamed_25 = 4;
-pub const VERT_B: C2RustUnnamed_25 = 3;
-pub const VERT_A: C2RustUnnamed_25 = 2;
-pub const HORZ_B: C2RustUnnamed_25 = 1;
-pub const HORZ_A: C2RustUnnamed_25 = 0;
-pub type C2RustUnnamed_26 = core::ffi::c_uint;
-pub const NUM_RECT_PARTS: C2RustUnnamed_26 = 2;
-pub const VERT: C2RustUnnamed_26 = 1;
-pub const HORZ: C2RustUnnamed_26 = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct RD_RECT_PART_WIN_INFO {
-    pub rect_part_win: [core::ffi::c_int; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PartitionBlkParams {
-    pub mi_step: core::ffi::c_int,
-    pub mi_row: core::ffi::c_int,
-    pub mi_col: core::ffi::c_int,
-    pub mi_row_edge: core::ffi::c_int,
-    pub mi_col_edge: core::ffi::c_int,
-    pub width: core::ffi::c_int,
-    pub min_partition_size_1d: core::ffi::c_int,
-    pub bsize_at_least_8x8: core::ffi::c_int,
-    pub has_rows: core::ffi::c_int,
-    pub has_cols: core::ffi::c_int,
-    pub bsize: BLOCK_SIZE,
-    pub subsize: BLOCK_SIZE,
-    pub split_bsize2: BLOCK_SIZE,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct PartitionSearchState {
-    pub intra_part_info: *mut PartitionSearchInfo,
-    pub part_blk_params: PartitionBlkParams,
-    pub split_part_rect_win: [RD_RECT_PART_WIN_INFO; 4],
-    pub this_rdc: RD_STATS,
-    pub sum_rdc: RD_STATS,
-    pub tmp_partition_cost: [core::ffi::c_int; 4],
-    pub partition_cost: *mut core::ffi::c_int,
-    pub none_rd: int64_t,
-    pub split_rd: [int64_t; 4],
-    pub rect_part_rd: [[int64_t; 2]; 2],
-    pub is_split_ctx_is_ready: [core::ffi::c_int; 2],
-    pub is_rect_ctx_is_ready: [core::ffi::c_int; 2],
-    pub terminate_partition_search: core::ffi::c_int,
-    pub partition_none_allowed: core::ffi::c_int,
-    pub partition_rect_allowed: [core::ffi::c_int; 2],
-    pub do_rectangular_split: core::ffi::c_int,
-    pub do_square_split: core::ffi::c_int,
-    pub prune_rect_part: [core::ffi::c_int; 2],
-    pub ss_x: core::ffi::c_int,
-    pub ss_y: core::ffi::c_int,
-    pub pl_ctx_idx: core::ffi::c_int,
-    pub found_best_partition: bool,
-}
-pub const true_0: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const false_0: core::ffi::c_int = 0 as core::ffi::c_int;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const INT64_MAX: core::ffi::c_longlong = 9223372036854775807
-    as core::ffi::c_longlong;
-pub const INT_MAX: core::ffi::c_int = __INT_MAX__;
 #[inline]
-unsafe extern "C-unwind" fn get_msb(mut n: core::ffi::c_uint) -> core::ffi::c_int {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(n != 0 as core::ffi::c_uint)
-    {
+unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
         crate::platform::ferrisma_assert_fail(
             b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8
-                as *const core::ffi::c_char,
-            43 as core::ffi::c_uint,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0"))
-                .as_ptr(),
+            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
+            43 as u32,
+            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
         );
-    } else {};
-    return 31 as core::ffi::c_int ^ n.leading_zeros() as i32;
+    } else {
+    };
+    return 31 ^ n.leading_zeros() as i32;
 }
-pub const AOM_PLANE_Y: core::ffi::c_int = 0 as core::ffi::c_int;
-pub const MAX_SB_SIZE_LOG2: core::ffi::c_int = 7 as core::ffi::c_int;
-pub const MI_SIZE_LOG2: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const MI_SIZE: core::ffi::c_int = (1 as core::ffi::c_int) << MI_SIZE_LOG2;
-pub const SQR_BLOCK_SIZES: core::ffi::c_int = 6 as core::ffi::c_int;
-pub const AOM_INTERP_EXTEND: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const YV12_FLAG_HIGHBITDEPTH: core::ffi::c_int = 8 as core::ffi::c_int;
-static mut mi_size_wide_log2: [uint8_t; 22] = [
-    0 as core::ffi::c_int as uint8_t,
-    0 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    0 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
+static mi_size_wide_log2: [u8; 22] = [
+    0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4,
 ];
-static mut mi_size_high_log2: [uint8_t; 22] = [
-    0 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    0 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    0 as core::ffi::c_int as uint8_t,
-    3 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
+static mi_size_high_log2: [u8; 22] = [
+    0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2,
 ];
-static mut mi_size_wide: [uint8_t; 22] = [
-    1 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
+static mi_size_wide: [u8; 22] = [
+    1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16,
 ];
-static mut mi_size_high: [uint8_t; 22] = [
-    1 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    1 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    2 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
+static mi_size_high: [u8; 22] = [
+    1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4,
 ];
-static mut block_size_wide: [uint8_t; 22] = [
-    4 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    128 as core::ffi::c_int as uint8_t,
-    128 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
+static block_size_wide: [u8; 22] = [
+    4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64, 128, 128, 4, 16, 8, 32, 16, 64,
 ];
-static mut block_size_high: [uint8_t; 22] = [
-    4 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    128 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    128 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
-    4 as core::ffi::c_int as uint8_t,
-    32 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    64 as core::ffi::c_int as uint8_t,
-    16 as core::ffi::c_int as uint8_t,
+static block_size_high: [u8; 22] = [
+    4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 64, 32, 64, 128, 64, 128, 16, 4, 32, 8, 64, 16,
 ];
-static mut num_pels_log2_lookup: [uint8_t; 22] = [
-    4 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    5 as core::ffi::c_int as uint8_t,
-    6 as core::ffi::c_int as uint8_t,
-    7 as core::ffi::c_int as uint8_t,
-    7 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    9 as core::ffi::c_int as uint8_t,
-    9 as core::ffi::c_int as uint8_t,
-    10 as core::ffi::c_int as uint8_t,
-    11 as core::ffi::c_int as uint8_t,
-    11 as core::ffi::c_int as uint8_t,
-    12 as core::ffi::c_int as uint8_t,
-    13 as core::ffi::c_int as uint8_t,
-    13 as core::ffi::c_int as uint8_t,
-    14 as core::ffi::c_int as uint8_t,
-    6 as core::ffi::c_int as uint8_t,
-    6 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    8 as core::ffi::c_int as uint8_t,
-    10 as core::ffi::c_int as uint8_t,
-    10 as core::ffi::c_int as uint8_t,
+static num_pels_log2_lookup: [u8; 22] = [
+    4, 5, 5, 6, 7, 7, 8, 9, 9, 10, 11, 11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10,
 ];
-static mut subsize_lookup: [[BLOCK_SIZE; 6]; 10] = [
-    [BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64, BLOCK_128X128],
-    [BLOCK_INVALID, BLOCK_8X4, BLOCK_16X8, BLOCK_32X16, BLOCK_64X32, BLOCK_128X64],
-    [BLOCK_INVALID, BLOCK_4X8, BLOCK_8X16, BLOCK_16X32, BLOCK_32X64, BLOCK_64X128],
-    [BLOCK_INVALID, BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64],
-    [BLOCK_INVALID, BLOCK_INVALID, BLOCK_16X8, BLOCK_32X16, BLOCK_64X32, BLOCK_128X64],
-    [BLOCK_INVALID, BLOCK_INVALID, BLOCK_16X8, BLOCK_32X16, BLOCK_64X32, BLOCK_128X64],
-    [BLOCK_INVALID, BLOCK_INVALID, BLOCK_8X16, BLOCK_16X32, BLOCK_32X64, BLOCK_64X128],
-    [BLOCK_INVALID, BLOCK_INVALID, BLOCK_8X16, BLOCK_16X32, BLOCK_32X64, BLOCK_64X128],
-    [BLOCK_INVALID, BLOCK_INVALID, BLOCK_16X4, BLOCK_32X8, BLOCK_64X16, BLOCK_INVALID],
-    [BLOCK_INVALID, BLOCK_INVALID, BLOCK_4X16, BLOCK_8X32, BLOCK_16X64, BLOCK_INVALID],
+static subsize_lookup: [[BLOCK_SIZE; 6]; 10] = [
+    [
+        BLOCK_4X4,
+        BLOCK_8X8,
+        BLOCK_16X16,
+        BLOCK_32X32,
+        BLOCK_64X64,
+        BLOCK_128X128,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_8X4,
+        BLOCK_16X8,
+        BLOCK_32X16,
+        BLOCK_64X32,
+        BLOCK_128X64,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_4X8,
+        BLOCK_8X16,
+        BLOCK_16X32,
+        BLOCK_32X64,
+        BLOCK_64X128,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_4X4,
+        BLOCK_8X8,
+        BLOCK_16X16,
+        BLOCK_32X32,
+        BLOCK_64X64,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_INVALID,
+        BLOCK_16X8,
+        BLOCK_32X16,
+        BLOCK_64X32,
+        BLOCK_128X64,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_INVALID,
+        BLOCK_16X8,
+        BLOCK_32X16,
+        BLOCK_64X32,
+        BLOCK_128X64,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_INVALID,
+        BLOCK_8X16,
+        BLOCK_16X32,
+        BLOCK_32X64,
+        BLOCK_64X128,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_INVALID,
+        BLOCK_8X16,
+        BLOCK_16X32,
+        BLOCK_32X64,
+        BLOCK_64X128,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_INVALID,
+        BLOCK_16X4,
+        BLOCK_32X8,
+        BLOCK_64X16,
+        BLOCK_INVALID,
+    ],
+    [
+        BLOCK_INVALID,
+        BLOCK_INVALID,
+        BLOCK_4X16,
+        BLOCK_8X32,
+        BLOCK_16X64,
+        BLOCK_INVALID,
+    ],
 ];
 #[inline]
-unsafe extern "C-unwind" fn get_unsigned_bits(
-    mut num_values: core::ffi::c_uint,
-) -> core::ffi::c_int {
-    return if num_values > 0 as core::ffi::c_uint {
-        get_msb(num_values) + 1 as core::ffi::c_int
+unsafe extern "C-unwind" fn get_unsigned_bits(num_values: u32) -> i32 {
+    return if num_values > 0 as u32 {
+        get_msb(num_values) + 1
     } else {
-        0 as core::ffi::c_int
+        0
     };
 }
-pub const MINQ: core::ffi::c_int = 0 as core::ffi::c_int;
-pub const MAXQ: core::ffi::c_int = 255 as core::ffi::c_int;
-pub const QINDEX_RANGE: core::ffi::c_int = MAXQ - MINQ + 1 as core::ffi::c_int;
-static mut kZeroFullMv: FULLPEL_MV = {
-    let mut init = fullpel_mv {
-        row: 0 as int16_t,
-        col: 0 as int16_t,
-    };
+static kZeroFullMv: FULLPEL_MV = {
+    let init = fullpel_mv { row: 0, col: 0 };
     init
 };
 #[inline]
-unsafe extern "C-unwind" fn get_fullmv_from_mv(mut subpel_mv: *const MV) -> FULLPEL_MV {
+unsafe extern "C-unwind" fn get_fullmv_from_mv(subpel_mv: *const MV) -> FULLPEL_MV {
     let full_mv: FULLPEL_MV = {
-        let mut init = fullpel_mv {
-            row: ((*subpel_mv).row as core::ffi::c_int + 3 as core::ffi::c_int
-                + ((*subpel_mv).row as core::ffi::c_int >= 0 as core::ffi::c_int)
-                    as core::ffi::c_int >> 3 as core::ffi::c_int) as int16_t,
-            col: ((*subpel_mv).col as core::ffi::c_int + 3 as core::ffi::c_int
-                + ((*subpel_mv).col as core::ffi::c_int >= 0 as core::ffi::c_int)
-                    as core::ffi::c_int >> 3 as core::ffi::c_int) as int16_t,
+        let init = fullpel_mv {
+            row: ((*subpel_mv).row as i32 + 3 + ((*subpel_mv).row as i32 >= 0) as i32 >> 3) as i16,
+            col: ((*subpel_mv).col as i32 + 3 + ((*subpel_mv).col as i32 >= 0) as i32 >> 3) as i16,
         };
         init
     };
     return full_mv;
 }
-pub const MAX_MB_PLANE: core::ffi::c_int = 3 as core::ffi::c_int;
 #[inline]
-unsafe extern "C-unwind" fn get_sqr_bsize_idx(mut bsize: BLOCK_SIZE) -> core::ffi::c_int {
-    match bsize as core::ffi::c_int {
-        0 => return 0 as core::ffi::c_int,
-        3 => return 1 as core::ffi::c_int,
-        6 => return 2 as core::ffi::c_int,
-        9 => return 3 as core::ffi::c_int,
-        12 => return 4 as core::ffi::c_int,
-        15 => return 5 as core::ffi::c_int,
+extern "C-unwind" fn get_sqr_bsize_idx(bsize: BLOCK_SIZE) -> i32 {
+    match bsize as i32 {
+        0 => return 0,
+        3 => return 1,
+        6 => return 2,
+        9 => return 3,
+        12 => return 4,
+        15 => return 5,
         _ => return SQR_BLOCK_SIZES,
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn get_partition_subsize(
-    mut bsize: BLOCK_SIZE,
-    mut partition: PARTITION_TYPE,
+extern "C-unwind" fn get_partition_subsize(
+    bsize: BLOCK_SIZE,
+    partition: PARTITION_TYPE,
 ) -> BLOCK_SIZE {
-    if partition as core::ffi::c_int == PARTITION_INVALID as core::ffi::c_int {
-        return BLOCK_INVALID
+    if partition as i32 == PARTITION_INVALID as i32 {
+        return BLOCK_INVALID;
     } else {
-        let sqr_bsize_idx: core::ffi::c_int = get_sqr_bsize_idx(bsize)
-            as core::ffi::c_int;
+        let sqr_bsize_idx: i32 = get_sqr_bsize_idx(bsize) as i32;
         return (if sqr_bsize_idx >= SQR_BLOCK_SIZES {
-            BLOCK_INVALID as core::ffi::c_int
+            BLOCK_INVALID as i32
         } else {
-            subsize_lookup[partition as usize][sqr_bsize_idx as usize]
-                as core::ffi::c_int
+            subsize_lookup[partition as usize][sqr_bsize_idx as usize] as i32
         }) as BLOCK_SIZE;
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> core::ffi::c_int {
-    return ((*cm).current_frame.frame_type as core::ffi::c_int
-        == KEY_FRAME as core::ffi::c_int
-        || (*cm).current_frame.frame_type as core::ffi::c_int
-            == INTRA_ONLY_FRAME as core::ffi::c_int) as core::ffi::c_int;
+unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
+    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
+        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_num_planes(mut cm: *const AV1_COMMON) -> core::ffi::c_int {
-    return if (*(*cm).seq_params).monochrome as core::ffi::c_int != 0 {
-        1 as core::ffi::c_int
+unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
+    return if (*(*cm).seq_params).monochrome as i32 != 0 {
+        1
     } else {
         MAX_MB_PLANE
     };
 }
 #[inline]
-unsafe extern "C-unwind" fn set_plane_n4(
-    xd: *mut MACROBLOCKD,
-    mut bw: core::ffi::c_int,
-    mut bh: core::ffi::c_int,
-    num_planes: core::ffi::c_int,
-) {
-    let mut i: core::ffi::c_int = 0;
-    i = 0 as core::ffi::c_int;
+unsafe extern "C-unwind" fn set_plane_n4(xd: *mut MACROBLOCKD, bw: i32, bh: i32, num_planes: i32) {
+    let mut i: i32 = 0;
+    i = 0;
     while i < num_planes {
-        (*xd).plane[i as usize].width = (bw * MI_SIZE
-            >> (*xd).plane[i as usize].subsampling_x) as uint8_t;
-        (*xd).plane[i as usize].height = (bh * MI_SIZE
-            >> (*xd).plane[i as usize].subsampling_y) as uint8_t;
-        (*xd).plane[i as usize].width = (if (*xd).plane[i as usize].width
-            as core::ffi::c_int > 4 as core::ffi::c_int
-        {
-            (*xd).plane[i as usize].width as core::ffi::c_int
+        (*xd).plane[i as usize].width =
+            (bw * MI_SIZE >> (*xd).plane[i as usize].subsampling_x) as u8;
+        (*xd).plane[i as usize].height =
+            (bh * MI_SIZE >> (*xd).plane[i as usize].subsampling_y) as u8;
+        (*xd).plane[i as usize].width = (if (*xd).plane[i as usize].width as i32 > 4 {
+            (*xd).plane[i as usize].width as i32
         } else {
-            4 as core::ffi::c_int
-        }) as uint8_t;
-        (*xd).plane[i as usize].height = (if (*xd).plane[i as usize].height
-            as core::ffi::c_int > 4 as core::ffi::c_int
-        {
-            (*xd).plane[i as usize].height as core::ffi::c_int
+            4
+        }) as u8;
+        (*xd).plane[i as usize].height = (if (*xd).plane[i as usize].height as i32 > 4 {
+            (*xd).plane[i as usize].height as i32
         } else {
-            4 as core::ffi::c_int
-        }) as uint8_t;
+            4
+        }) as u8;
         i += 1;
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn get_mi_grid_idx(
     mi_params: *const CommonModeInfoParams,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
-) -> core::ffi::c_int {
+    mi_row: i32,
+    mi_col: i32,
+) -> i32 {
     return mi_row * (*mi_params).mi_stride + mi_col;
 }
 #[inline]
 unsafe extern "C-unwind" fn get_alloc_mi_idx(
     mi_params: *const CommonModeInfoParams,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
-) -> core::ffi::c_int {
-    let mi_alloc_size_1d: core::ffi::c_int = mi_size_wide[(*mi_params).mi_alloc_bsize
-        as usize] as core::ffi::c_int;
-    let mi_alloc_row: core::ffi::c_int = mi_row / mi_alloc_size_1d;
-    let mi_alloc_col: core::ffi::c_int = mi_col / mi_alloc_size_1d;
+    mi_row: i32,
+    mi_col: i32,
+) -> i32 {
+    let mi_alloc_size_1d: i32 = mi_size_wide[(*mi_params).mi_alloc_bsize as usize] as i32;
+    let mi_alloc_row: i32 = mi_row / mi_alloc_size_1d;
+    let mi_alloc_col: i32 = mi_col / mi_alloc_size_1d;
     return mi_alloc_row * (*mi_params).mi_alloc_stride + mi_alloc_col;
 }
 #[inline]
 unsafe extern "C-unwind" fn set_mi_offsets(
     mi_params: *const CommonModeInfoParams,
     xd: *mut MACROBLOCKD,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
+    mi_row: i32,
+    mi_col: i32,
 ) {
-    let mi_grid_idx: core::ffi::c_int = get_mi_grid_idx(mi_params, mi_row, mi_col)
-        as core::ffi::c_int;
-    let mi_alloc_idx: core::ffi::c_int = get_alloc_mi_idx(mi_params, mi_row, mi_col)
-        as core::ffi::c_int;
+    let mi_grid_idx: i32 = get_mi_grid_idx(mi_params, mi_row, mi_col) as i32;
+    let mi_alloc_idx: i32 = get_alloc_mi_idx(mi_params, mi_row, mi_col) as i32;
     let fresh0 = &raw mut *((*mi_params).mi_grid_base).offset(mi_grid_idx as isize);
-    *fresh0 = &raw mut *((*mi_params).mi_alloc).offset(mi_alloc_idx as isize)
-        as *mut MB_MODE_INFO;
+    *fresh0 = &raw mut *((*mi_params).mi_alloc).offset(mi_alloc_idx as isize) as *mut MB_MODE_INFO;
     (*xd).mi = ((*mi_params).mi_grid_base).offset(mi_grid_idx as isize);
-    (*xd).tx_type_map = ((*mi_params).tx_type_map).offset(mi_grid_idx as isize)
-        as *mut uint8_t;
+    (*xd).tx_type_map = ((*mi_params).tx_type_map).offset(mi_grid_idx as isize) as *mut u8;
     (*xd).tx_type_map_stride = (*mi_params).mi_stride;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_superres_scaled(mut cm: *const AV1_COMMON) -> core::ffi::c_int {
-    return ((*cm).width != (*cm).superres_upscaled_width) as core::ffi::c_int;
+unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON) -> i32 {
+    return ((*cm).width != (*cm).superres_upscaled_width) as i32;
 }
-pub const CNN_BRANCH_0_OUT_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_BRANCH_1_OUT_CH: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const CNN_BRANCH_2_OUT_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_BRANCH_3_OUT_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_BRANCH_0_OUT_SIZE: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_BRANCH_1_OUT_SIZE: core::ffi::c_int = 4 as core::ffi::c_int
-    * 2 as core::ffi::c_int * 2 as core::ffi::c_int;
-pub const CNN_BRANCH_2_OUT_SIZE: core::ffi::c_int = 20 as core::ffi::c_int
-    * 4 as core::ffi::c_int * 4 as core::ffi::c_int;
-pub const NUM_CNN_LAYERS: core::ffi::c_int = 5 as core::ffi::c_int;
-pub const BRANCH_0_NUM_DNN_LAYERS: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const BRANCH_1_NUM_DNN_LAYERS: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const BRANCH_2_NUM_DNN_LAYERS: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const BRANCH_3_NUM_DNN_LAYERS: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_0_WIDTH: core::ffi::c_int = 5 as core::ffi::c_int;
-pub const CNN_LAYER_0_IN_CH: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const CNN_LAYER_0_OUT_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_LAYER_0_HORZ_STRIDE: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const CNN_LAYER_0_VERT_STRIDE: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const CNN_LAYER_1_WIDTH: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_1_IN_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_LAYER_1_OUT_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_LAYER_1_HORZ_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_1_VERT_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_2_WIDTH: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_2_IN_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_LAYER_2_OUT_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_LAYER_2_HORZ_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_2_VERT_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_3_WIDTH: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_3_IN_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_LAYER_3_OUT_CH: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const CNN_LAYER_3_HORZ_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_3_VERT_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_4_WIDTH: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_4_IN_CH: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const CNN_LAYER_4_OUT_CH: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const CNN_LAYER_4_HORZ_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const CNN_LAYER_4_VERT_STRIDE: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const BRANCH_0_NUM_DNN_FEATURES: core::ffi::c_int = 37 as core::ffi::c_int;
-pub const BRANCH_0_NUM_DNN_LAYER_0_UNITS: core::ffi::c_int = 16 as core::ffi::c_int;
-pub const BRANCH_0_NUM_DNN_LAYER_1_UNITS: core::ffi::c_int = 24 as core::ffi::c_int;
-pub const BRANCH_0_NUM_LOGITS: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const BRANCH_1_NUM_DNN_FEATURES: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const BRANCH_1_NUM_DNN_LAYER_0_UNITS: core::ffi::c_int = 16 as core::ffi::c_int;
-pub const BRANCH_1_NUM_DNN_LAYER_1_UNITS: core::ffi::c_int = 24 as core::ffi::c_int;
-pub const BRANCH_1_NUM_LOGITS: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const BRANCH_2_NUM_DNN_FEATURES: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const BRANCH_2_NUM_DNN_LAYER_0_UNITS: core::ffi::c_int = 16 as core::ffi::c_int;
-pub const BRANCH_2_NUM_DNN_LAYER_1_UNITS: core::ffi::c_int = 24 as core::ffi::c_int;
-pub const BRANCH_2_NUM_LOGITS: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const BRANCH_3_NUM_DNN_FEATURES: core::ffi::c_int = 41 as core::ffi::c_int;
-pub const BRANCH_3_NUM_DNN_LAYER_0_UNITS: core::ffi::c_int = 16 as core::ffi::c_int;
-pub const BRANCH_3_NUM_DNN_LAYER_1_UNITS: core::ffi::c_int = 24 as core::ffi::c_int;
-pub const BRANCH_3_NUM_LOGITS: core::ffi::c_int = 1 as core::ffi::c_int;
-static mut av1_intra_mode_cnn_partition_cnn_layer_0_kernel: [core::ffi::c_float; 500] = [
+static av1_intra_mode_cnn_partition_cnn_layer_0_kernel: [f32; 500] = [
     0.131894f32,
     -0.593536f32,
     -0.212935f32,
@@ -6571,7 +776,7 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_0_kernel: [core::ffi::c_float;
     -0.258342f32,
     0.59269f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_0_bias: [core::ffi::c_float; 20] = [
+static av1_intra_mode_cnn_partition_cnn_layer_0_bias: [f32; 20] = [
     0.00475215f32,
     -0.00362332f32,
     -0.00317542f32,
@@ -6593,7 +798,7 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_0_bias: [core::ffi::c_float; 2
     0.00226553f32,
     -0.000638344f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_1_kernel: [core::ffi::c_float; 1600] = [
+static av1_intra_mode_cnn_partition_cnn_layer_1_kernel: [f32; 1600] = [
     0.228403f32,
     0.241933f32,
     0.181079f32,
@@ -8195,7 +2400,7 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_1_kernel: [core::ffi::c_float;
     0.0411971f32,
     0.139388f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_1_bias: [core::ffi::c_float; 20] = [
+static av1_intra_mode_cnn_partition_cnn_layer_1_bias: [f32; 20] = [
     0.00447951f32,
     0.0202534f32,
     0.00970833f32,
@@ -8217,7 +2422,7 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_1_bias: [core::ffi::c_float; 2
     -0.000206604f32,
     0.0302221f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_2_kernel: [core::ffi::c_float; 1600] = [
+static av1_intra_mode_cnn_partition_cnn_layer_2_kernel: [f32; 1600] = [
     0.153048f32,
     0.0725422f32,
     0.068901f32,
@@ -9819,7 +4024,7 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_2_kernel: [core::ffi::c_float;
     0.024511f32,
     -0.184891f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_2_bias: [core::ffi::c_float; 20] = [
+static av1_intra_mode_cnn_partition_cnn_layer_2_bias: [f32; 20] = [
     0.182474f32,
     0.0223202f32,
     0.204111f32,
@@ -9841,7 +4046,7 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_2_bias: [core::ffi::c_float; 2
     0.405829f32,
     -0.0972567f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_3_kernel: [core::ffi::c_float; 320] = [
+static av1_intra_mode_cnn_partition_cnn_layer_3_kernel: [f32; 320] = [
     -0.0393876f32,
     -0.269924f32,
     -0.0703231f32,
@@ -10163,13 +4368,9 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_3_kernel: [core::ffi::c_float;
     -0.0554777f32,
     -0.0750048f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_3_bias: [core::ffi::c_float; 4] = [
-    0.0106809f32,
-    0.136699f32,
-    0.285316f32,
-    0.395746f32,
-];
-static mut av1_intra_mode_cnn_partition_cnn_layer_4_kernel: [core::ffi::c_float; 320] = [
+static av1_intra_mode_cnn_partition_cnn_layer_3_bias: [f32; 4] =
+    [0.0106809f32, 0.136699f32, 0.285316f32, 0.395746f32];
+static av1_intra_mode_cnn_partition_cnn_layer_4_kernel: [f32; 320] = [
     -0.0161019f32,
     -0.088871f32,
     0.0463358f32,
@@ -10491,7 +4692,7 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_4_kernel: [core::ffi::c_float;
     0.517269f32,
     -0.293573f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_layer_4_bias: [core::ffi::c_float; 20] = [
+static av1_intra_mode_cnn_partition_cnn_layer_4_bias: [f32; 20] = [
     -0.290371f32,
     -0.0560272f32,
     -0.118144f32,
@@ -10513,1961 +4714,1959 @@ static mut av1_intra_mode_cnn_partition_cnn_layer_4_bias: [core::ffi::c_float; 2
     -0.0263379f32,
     -0.171702f32,
 ];
-static mut av1_intra_mode_cnn_partition_cnn_config: CNN_CONFIG = unsafe {
-    {
-        let mut init = CNN_CONFIG {
-            num_layers: NUM_CNN_LAYERS,
-            is_residue: 0 as core::ffi::c_int,
-            ext_width: 0 as core::ffi::c_int,
-            ext_height: 0 as core::ffi::c_int,
-            strict_bounds: 0 as core::ffi::c_int,
-            layer_config: [
-                {
-                    let mut init = CNN_LAYER_CONFIG {
-                        in_channels: CNN_LAYER_0_IN_CH,
-                        filter_width: CNN_LAYER_0_WIDTH,
-                        filter_height: CNN_LAYER_0_WIDTH,
-                        out_channels: CNN_LAYER_0_OUT_CH,
-                        skip_width: CNN_LAYER_0_HORZ_STRIDE,
-                        skip_height: CNN_LAYER_0_VERT_STRIDE,
-                        maxpool: 0 as core::ffi::c_int,
-                        weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_0_kernel).cast::<core::ffi::c_float>(),
-                        bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_0_bias).cast::<core::ffi::c_float>(),
-                        pad: PADDING_VALID as core::ffi::c_int as PADDING_TYPE,
-                        activation: RELU as core::ffi::c_int as ACTIVATION,
-                        deconvolve: 0 as core::ffi::c_int,
-                        branch: 0 as core::ffi::c_int,
-                        branch_copy_type: BRANCH_NO_COPY as core::ffi::c_int
-                            as BRANCH_COPY,
-                        branch_combine_type: BRANCH_NOC as core::ffi::c_int
-                            as BRANCH_COMBINE,
-                        branch_config: {
-                            let mut init = CNN_BRANCH_CONFIG {
-                                input_to_branches: 0 as core::ffi::c_int,
-                                channels_to_copy: 0 as core::ffi::c_int,
-                                branches_to_combine: 0 as core::ffi::c_int,
-                            };
-                            init
-                        },
-                        bn_params: {
-                            let mut init = CNN_BATCHNORM_PARAMS {
-                                bn_gamma: 0 as *const core::ffi::c_float,
-                                bn_beta: 0 as *const core::ffi::c_float,
-                                bn_mean: 0 as *const core::ffi::c_float,
-                                bn_std: 0 as *const core::ffi::c_float,
-                            };
-                            init
-                        },
-                        output_num: -(1 as core::ffi::c_int),
-                    };
-                    init
-                },
-                {
-                    let mut init = CNN_LAYER_CONFIG {
-                        in_channels: CNN_LAYER_1_IN_CH,
-                        filter_width: CNN_LAYER_1_WIDTH,
-                        filter_height: CNN_LAYER_1_WIDTH,
-                        out_channels: CNN_LAYER_1_OUT_CH,
-                        skip_width: CNN_LAYER_1_HORZ_STRIDE,
-                        skip_height: CNN_LAYER_1_VERT_STRIDE,
-                        maxpool: 0 as core::ffi::c_int,
-                        weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_1_kernel).cast::<core::ffi::c_float>(),
-                        bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_1_bias).cast::<core::ffi::c_float>(),
-                        pad: PADDING_VALID as core::ffi::c_int as PADDING_TYPE,
-                        activation: RELU as core::ffi::c_int as ACTIVATION,
-                        deconvolve: 0 as core::ffi::c_int,
-                        branch: 0 as core::ffi::c_int,
-                        branch_copy_type: BRANCH_NO_COPY as core::ffi::c_int
-                            as BRANCH_COPY,
-                        branch_combine_type: BRANCH_NOC as core::ffi::c_int
-                            as BRANCH_COMBINE,
-                        branch_config: {
-                            let mut init = CNN_BRANCH_CONFIG {
-                                input_to_branches: 0 as core::ffi::c_int,
-                                channels_to_copy: 0 as core::ffi::c_int,
-                                branches_to_combine: 0 as core::ffi::c_int,
-                            };
-                            init
-                        },
-                        bn_params: {
-                            let mut init = CNN_BATCHNORM_PARAMS {
-                                bn_gamma: 0 as *const core::ffi::c_float,
-                                bn_beta: 0 as *const core::ffi::c_float,
-                                bn_mean: 0 as *const core::ffi::c_float,
-                                bn_std: 0 as *const core::ffi::c_float,
-                            };
-                            init
-                        },
-                        output_num: 3 as core::ffi::c_int,
-                    };
-                    init
-                },
-                {
-                    let mut init = CNN_LAYER_CONFIG {
-                        in_channels: CNN_LAYER_2_IN_CH,
-                        filter_width: CNN_LAYER_2_WIDTH,
-                        filter_height: CNN_LAYER_2_WIDTH,
-                        out_channels: CNN_LAYER_2_OUT_CH,
-                        skip_width: CNN_LAYER_2_HORZ_STRIDE,
-                        skip_height: CNN_LAYER_2_VERT_STRIDE,
-                        maxpool: 0 as core::ffi::c_int,
-                        weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_2_kernel).cast::<core::ffi::c_float>(),
-                        bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_2_bias).cast::<core::ffi::c_float>(),
-                        pad: PADDING_VALID as core::ffi::c_int as PADDING_TYPE,
-                        activation: RELU as core::ffi::c_int as ACTIVATION,
-                        deconvolve: 0 as core::ffi::c_int,
-                        branch: 0 as core::ffi::c_int,
-                        branch_copy_type: BRANCH_NO_COPY as core::ffi::c_int
-                            as BRANCH_COPY,
-                        branch_combine_type: BRANCH_NOC as core::ffi::c_int
-                            as BRANCH_COMBINE,
-                        branch_config: {
-                            let mut init = CNN_BRANCH_CONFIG {
-                                input_to_branches: 0 as core::ffi::c_int,
-                                channels_to_copy: 0 as core::ffi::c_int,
-                                branches_to_combine: 0 as core::ffi::c_int,
-                            };
-                            init
-                        },
-                        bn_params: {
-                            let mut init = CNN_BATCHNORM_PARAMS {
-                                bn_gamma: 0 as *const core::ffi::c_float,
-                                bn_beta: 0 as *const core::ffi::c_float,
-                                bn_mean: 0 as *const core::ffi::c_float,
-                                bn_std: 0 as *const core::ffi::c_float,
-                            };
-                            init
-                        },
-                        output_num: 2 as core::ffi::c_int,
-                    };
-                    init
-                },
-                {
-                    let mut init = CNN_LAYER_CONFIG {
-                        in_channels: CNN_LAYER_3_IN_CH,
-                        filter_width: CNN_LAYER_3_WIDTH,
-                        filter_height: CNN_LAYER_3_WIDTH,
-                        out_channels: CNN_LAYER_3_OUT_CH,
-                        skip_width: CNN_LAYER_3_HORZ_STRIDE,
-                        skip_height: CNN_LAYER_3_VERT_STRIDE,
-                        maxpool: 0 as core::ffi::c_int,
-                        weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_3_kernel).cast::<core::ffi::c_float>(),
-                        bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_3_bias).cast::<core::ffi::c_float>(),
-                        pad: PADDING_VALID as core::ffi::c_int as PADDING_TYPE,
-                        activation: RELU as core::ffi::c_int as ACTIVATION,
-                        deconvolve: 0 as core::ffi::c_int,
-                        branch: 0 as core::ffi::c_int,
-                        branch_copy_type: BRANCH_NO_COPY as core::ffi::c_int
-                            as BRANCH_COPY,
-                        branch_combine_type: BRANCH_NOC as core::ffi::c_int
-                            as BRANCH_COMBINE,
-                        branch_config: {
-                            let mut init = CNN_BRANCH_CONFIG {
-                                input_to_branches: 0 as core::ffi::c_int,
-                                channels_to_copy: 0 as core::ffi::c_int,
-                                branches_to_combine: 0 as core::ffi::c_int,
-                            };
-                            init
-                        },
-                        bn_params: {
-                            let mut init = CNN_BATCHNORM_PARAMS {
-                                bn_gamma: 0 as *const core::ffi::c_float,
-                                bn_beta: 0 as *const core::ffi::c_float,
-                                bn_mean: 0 as *const core::ffi::c_float,
-                                bn_std: 0 as *const core::ffi::c_float,
-                            };
-                            init
-                        },
-                        output_num: 1 as core::ffi::c_int,
-                    };
-                    init
-                },
-                {
-                    let mut init = CNN_LAYER_CONFIG {
-                        in_channels: CNN_LAYER_4_IN_CH,
-                        filter_width: CNN_LAYER_4_WIDTH,
-                        filter_height: CNN_LAYER_4_WIDTH,
-                        out_channels: CNN_LAYER_4_OUT_CH,
-                        skip_width: CNN_LAYER_4_HORZ_STRIDE,
-                        skip_height: CNN_LAYER_4_VERT_STRIDE,
-                        maxpool: 0 as core::ffi::c_int,
-                        weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_4_kernel).cast::<core::ffi::c_float>(),
-                        bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_4_bias).cast::<core::ffi::c_float>(),
-                        pad: PADDING_VALID as core::ffi::c_int as PADDING_TYPE,
-                        activation: RELU as core::ffi::c_int as ACTIVATION,
-                        deconvolve: 0 as core::ffi::c_int,
-                        branch: 0 as core::ffi::c_int,
-                        branch_copy_type: BRANCH_NO_COPY as core::ffi::c_int
-                            as BRANCH_COPY,
-                        branch_combine_type: BRANCH_NOC as core::ffi::c_int
-                            as BRANCH_COMBINE,
-                        branch_config: {
-                            let mut init = CNN_BRANCH_CONFIG {
-                                input_to_branches: 0 as core::ffi::c_int,
-                                channels_to_copy: 0 as core::ffi::c_int,
-                                branches_to_combine: 0 as core::ffi::c_int,
-                            };
-                            init
-                        },
-                        bn_params: {
-                            let mut init = CNN_BATCHNORM_PARAMS {
-                                bn_gamma: 0 as *const core::ffi::c_float,
-                                bn_beta: 0 as *const core::ffi::c_float,
-                                bn_mean: 0 as *const core::ffi::c_float,
-                                bn_std: 0 as *const core::ffi::c_float,
-                            };
-                            init
-                        },
-                        output_num: 0 as core::ffi::c_int,
-                    };
-                    init
-                },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
+static mut av1_intra_mode_cnn_partition_cnn_config: CNN_CONFIG = {
+    let init = CNN_CONFIG {
+        num_layers: NUM_CNN_LAYERS,
+        is_residue: 0,
+        ext_width: 0,
+        ext_height: 0,
+        strict_bounds: 0,
+        layer_config: [
+            {
+                let init = CNN_LAYER_CONFIG {
+                    in_channels: CNN_LAYER_0_IN_CH,
+                    filter_width: CNN_LAYER_0_WIDTH,
+                    filter_height: CNN_LAYER_0_WIDTH,
+                    out_channels: CNN_LAYER_0_OUT_CH,
+                    skip_width: CNN_LAYER_0_HORZ_STRIDE,
+                    skip_height: CNN_LAYER_0_VERT_STRIDE,
                     maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
+                    weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_0_kernel)
+                        .cast::<f32>(),
+                    bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_0_bias)
+                        .cast::<f32>(),
+                    pad: PADDING_VALID as i32 as PADDING_TYPE,
+                    activation: RELU as i32 as ACTIVATION,
                     deconvolve: 0,
                     branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
+                    branch_copy_type: BRANCH_NO_COPY as i32 as BRANCH_COPY,
+                    branch_combine_type: BRANCH_NOC as i32 as BRANCH_COMBINE,
+                    branch_config: {
+                        let init = CNN_BRANCH_CONFIG {
+                            input_to_branches: 0,
+                            channels_to_copy: 0,
+                            branches_to_combine: 0,
+                        };
+                        init
                     },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
+                    bn_params: {
+                        let init = CNN_BATCHNORM_PARAMS {
+                            bn_gamma: 0 as *const f32,
+                            bn_beta: 0 as *const f32,
+                            bn_mean: 0 as *const f32,
+                            bn_std: 0 as *const f32,
+                        };
+                        init
                     },
-                    output_num: 0,
-                },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
+                    output_num: -1,
+                };
+                init
+            },
+            {
+                let init = CNN_LAYER_CONFIG {
+                    in_channels: CNN_LAYER_1_IN_CH,
+                    filter_width: CNN_LAYER_1_WIDTH,
+                    filter_height: CNN_LAYER_1_WIDTH,
+                    out_channels: CNN_LAYER_1_OUT_CH,
+                    skip_width: CNN_LAYER_1_HORZ_STRIDE,
+                    skip_height: CNN_LAYER_1_VERT_STRIDE,
                     maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
+                    weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_1_kernel)
+                        .cast::<f32>(),
+                    bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_1_bias)
+                        .cast::<f32>(),
+                    pad: PADDING_VALID as i32 as PADDING_TYPE,
+                    activation: RELU as i32 as ACTIVATION,
                     deconvolve: 0,
                     branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
+                    branch_copy_type: BRANCH_NO_COPY as i32 as BRANCH_COPY,
+                    branch_combine_type: BRANCH_NOC as i32 as BRANCH_COMBINE,
+                    branch_config: {
+                        let init = CNN_BRANCH_CONFIG {
+                            input_to_branches: 0,
+                            channels_to_copy: 0,
+                            branches_to_combine: 0,
+                        };
+                        init
                     },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
+                    bn_params: {
+                        let init = CNN_BATCHNORM_PARAMS {
+                            bn_gamma: 0 as *const f32,
+                            bn_beta: 0 as *const f32,
+                            bn_mean: 0 as *const f32,
+                            bn_std: 0 as *const f32,
+                        };
+                        init
                     },
-                    output_num: 0,
-                },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
+                    output_num: 3,
+                };
+                init
+            },
+            {
+                let init = CNN_LAYER_CONFIG {
+                    in_channels: CNN_LAYER_2_IN_CH,
+                    filter_width: CNN_LAYER_2_WIDTH,
+                    filter_height: CNN_LAYER_2_WIDTH,
+                    out_channels: CNN_LAYER_2_OUT_CH,
+                    skip_width: CNN_LAYER_2_HORZ_STRIDE,
+                    skip_height: CNN_LAYER_2_VERT_STRIDE,
                     maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
+                    weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_2_kernel)
+                        .cast::<f32>(),
+                    bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_2_bias)
+                        .cast::<f32>(),
+                    pad: PADDING_VALID as i32 as PADDING_TYPE,
+                    activation: RELU as i32 as ACTIVATION,
                     deconvolve: 0,
                     branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
+                    branch_copy_type: BRANCH_NO_COPY as i32 as BRANCH_COPY,
+                    branch_combine_type: BRANCH_NOC as i32 as BRANCH_COMBINE,
+                    branch_config: {
+                        let init = CNN_BRANCH_CONFIG {
+                            input_to_branches: 0,
+                            channels_to_copy: 0,
+                            branches_to_combine: 0,
+                        };
+                        init
                     },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
+                    bn_params: {
+                        let init = CNN_BATCHNORM_PARAMS {
+                            bn_gamma: 0 as *const f32,
+                            bn_beta: 0 as *const f32,
+                            bn_mean: 0 as *const f32,
+                            bn_std: 0 as *const f32,
+                        };
+                        init
                     },
-                    output_num: 0,
-                },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
+                    output_num: 2,
+                };
+                init
+            },
+            {
+                let init = CNN_LAYER_CONFIG {
+                    in_channels: CNN_LAYER_3_IN_CH,
+                    filter_width: CNN_LAYER_3_WIDTH,
+                    filter_height: CNN_LAYER_3_WIDTH,
+                    out_channels: CNN_LAYER_3_OUT_CH,
+                    skip_width: CNN_LAYER_3_HORZ_STRIDE,
+                    skip_height: CNN_LAYER_3_VERT_STRIDE,
                     maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
+                    weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_3_kernel)
+                        .cast::<f32>(),
+                    bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_3_bias)
+                        .cast::<f32>(),
+                    pad: PADDING_VALID as i32 as PADDING_TYPE,
+                    activation: RELU as i32 as ACTIVATION,
                     deconvolve: 0,
                     branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
+                    branch_copy_type: BRANCH_NO_COPY as i32 as BRANCH_COPY,
+                    branch_combine_type: BRANCH_NOC as i32 as BRANCH_COMBINE,
+                    branch_config: {
+                        let init = CNN_BRANCH_CONFIG {
+                            input_to_branches: 0,
+                            channels_to_copy: 0,
+                            branches_to_combine: 0,
+                        };
+                        init
                     },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
+                    bn_params: {
+                        let init = CNN_BATCHNORM_PARAMS {
+                            bn_gamma: 0 as *const f32,
+                            bn_beta: 0 as *const f32,
+                            bn_mean: 0 as *const f32,
+                            bn_std: 0 as *const f32,
+                        };
+                        init
                     },
-                    output_num: 0,
-                },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
+                    output_num: 1,
+                };
+                init
+            },
+            {
+                let init = CNN_LAYER_CONFIG {
+                    in_channels: CNN_LAYER_4_IN_CH,
+                    filter_width: CNN_LAYER_4_WIDTH,
+                    filter_height: CNN_LAYER_4_WIDTH,
+                    out_channels: CNN_LAYER_4_OUT_CH,
+                    skip_width: CNN_LAYER_4_HORZ_STRIDE,
+                    skip_height: CNN_LAYER_4_VERT_STRIDE,
                     maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
+                    weights: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_4_kernel)
+                        .cast::<f32>(),
+                    bias: core::ptr::addr_of!(av1_intra_mode_cnn_partition_cnn_layer_4_bias)
+                        .cast::<f32>(),
+                    pad: PADDING_VALID as i32 as PADDING_TYPE,
+                    activation: RELU as i32 as ACTIVATION,
                     deconvolve: 0,
                     branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
+                    branch_copy_type: BRANCH_NO_COPY as i32 as BRANCH_COPY,
+                    branch_combine_type: BRANCH_NOC as i32 as BRANCH_COMBINE,
+                    branch_config: {
+                        let init = CNN_BRANCH_CONFIG {
+                            input_to_branches: 0,
+                            channels_to_copy: 0,
+                            branches_to_combine: 0,
+                        };
+                        init
                     },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
-                },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
+                    bn_params: {
+                        let init = CNN_BATCHNORM_PARAMS {
+                            bn_gamma: 0 as *const f32,
+                            bn_beta: 0 as *const f32,
+                            bn_mean: 0 as *const f32,
+                            bn_std: 0 as *const f32,
+                        };
+                        init
                     },
                     output_num: 0,
+                };
+                init
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
                 },
-                CNN_LAYER_CONFIG {
-                    in_channels: 0,
-                    filter_width: 0,
-                    filter_height: 0,
-                    out_channels: 0,
-                    skip_width: 0,
-                    skip_height: 0,
-                    maxpool: 0,
-                    weights: 0 as *const core::ffi::c_float,
-                    bias: 0 as *const core::ffi::c_float,
-                    pad: 0,
-                    activation: 0,
-                    deconvolve: 0,
-                    branch: 0,
-                    branch_copy_type: 0,
-                    branch_combine_type: 0,
-                    branch_config: CNN_BRANCH_CONFIG {
-                        input_to_branches: 0,
-                        channels_to_copy: 0,
-                        branches_to_combine: 0,
-                    },
-                    bn_params: CNN_BATCHNORM_PARAMS {
-                        bn_gamma: 0 as *const core::ffi::c_float,
-                        bn_beta: 0 as *const core::ffi::c_float,
-                        bn_mean: 0 as *const core::ffi::c_float,
-                        bn_std: 0 as *const core::ffi::c_float,
-                    },
-                    output_num: 0,
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
                 },
-            ],
-        };
-        init
-    }
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+            CNN_LAYER_CONFIG {
+                in_channels: 0,
+                filter_width: 0,
+                filter_height: 0,
+                out_channels: 0,
+                skip_width: 0,
+                skip_height: 0,
+                maxpool: 0,
+                weights: 0 as *const f32,
+                bias: 0 as *const f32,
+                pad: 0,
+                activation: 0,
+                deconvolve: 0,
+                branch: 0,
+                branch_copy_type: 0,
+                branch_combine_type: 0,
+                branch_config: CNN_BRANCH_CONFIG {
+                    input_to_branches: 0,
+                    channels_to_copy: 0,
+                    branches_to_combine: 0,
+                },
+                bn_params: CNN_BATCHNORM_PARAMS {
+                    bn_gamma: 0 as *const f32,
+                    bn_beta: 0 as *const f32,
+                    bn_mean: 0 as *const f32,
+                    bn_std: 0 as *const f32,
+                },
+                output_num: 0,
+            },
+        ],
+    };
+    init
 };
-static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_kernel: [core::ffi::c_float; 592] = [
+static av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_kernel: [f32; 592] = [
     0.604356f32,
     -0.236007f32,
     0.342172f32,
@@ -13061,7 +7260,7 @@ static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_kernel: [core::ffi:
     0.0146821f32,
     0.475679f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_bias: [core::ffi::c_float; 16] = [
+static av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_bias: [f32; 16] = [
     0.477356f32,
     0.385222f32,
     0.389122f32,
@@ -13079,7 +7278,7 @@ static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_bias: [core::ffi::c
     0.543411f32,
     -0.626599f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_kernel: [core::ffi::c_float; 384] = [
+static av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_kernel: [f32; 384] = [
     0.195436f32,
     -0.623354f32,
     1.27907f32,
@@ -13465,7 +7664,7 @@ static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_kernel: [core::ffi:
     0.0676459f32,
     -0.230008f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_bias: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_bias: [f32; 24] = [
     -0.48603f32,
     -0.578556f32,
     0.257639f32,
@@ -13491,7 +7690,7 @@ static mut av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_bias: [core::ffi::c
     0.413134f32,
     0.769947f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_0_logits_kernel: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_0_logits_kernel: [f32; 24] = [
     0.67244f32,
     -2.59179f32,
     0.50425f32,
@@ -13517,10 +7716,8 @@ static mut av1_intra_mode_cnn_partition_branch_0_logits_kernel: [core::ffi::c_fl
     1.15839f32,
     0.35345f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_0_logits_bias: [core::ffi::c_float; 1] = [
-    1.14463f32,
-];
-static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_kernel: [core::ffi::c_float; 400] = [
+static av1_intra_mode_cnn_partition_branch_0_logits_bias: [f32; 1] = [1.14463f32];
+static av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_kernel: [f32; 400] = [
     0.364612f32,
     0.237868f32,
     -0.192821f32,
@@ -13922,7 +8119,7 @@ static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_kernel: [core::ffi:
     0.684904f32,
     -0.572331f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_bias: [core::ffi::c_float; 16] = [
+static av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_bias: [f32; 16] = [
     0.583367f32,
     -0.202004f32,
     -0.207626f32,
@@ -13940,7 +8137,7 @@ static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_bias: [core::ffi::c
     0.15345f32,
     -0.0109896f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_kernel: [core::ffi::c_float; 384] = [
+static av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_kernel: [f32; 384] = [
     0.0214882f32,
     -0.934339f32,
     -0.173335f32,
@@ -14326,7 +8523,7 @@ static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_kernel: [core::ffi:
     0.253794f32,
     0.432799f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_bias: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_bias: [f32; 24] = [
     -0.152159f32,
     0.552347f32,
     -0.806068f32,
@@ -14352,7 +8549,7 @@ static mut av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_bias: [core::ffi::c
     -0.136952f32,
     -0.71258f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_1_logits_kernel: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_1_logits_kernel: [f32; 24] = [
     -0.632145f32,
     0.738727f32,
     -0.750737f32,
@@ -14378,10 +8575,8 @@ static mut av1_intra_mode_cnn_partition_branch_1_logits_kernel: [core::ffi::c_fl
     -3.02536f32,
     -2.92186f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_1_logits_bias: [core::ffi::c_float; 1] = [
-    1.33207f32,
-];
-static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_kernel: [core::ffi::c_float; 400] = [
+static av1_intra_mode_cnn_partition_branch_1_logits_bias: [f32; 1] = [1.33207f32];
+static av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_kernel: [f32; 400] = [
     0.0419551f32,
     0.0924078f32,
     -0.153084f32,
@@ -14783,7 +8978,7 @@ static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_kernel: [core::ffi:
     -0.689545f32,
     0.152799f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_bias: [core::ffi::c_float; 16] = [
+static av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_bias: [f32; 16] = [
     -0.296575f32,
     0.101072f32,
     -0.208429f32,
@@ -14801,7 +8996,7 @@ static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_bias: [core::ffi::c
     -0.634243f32,
     0.0829737f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_kernel: [core::ffi::c_float; 384] = [
+static av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_kernel: [f32; 384] = [
     0.27511f32,
     -2.14172f32,
     1.25755f32,
@@ -15187,7 +9382,7 @@ static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_kernel: [core::ffi:
     -0.278151f32,
     1.86233f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_bias: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_bias: [f32; 24] = [
     -0.103218f32,
     -0.359587f32,
     0.619666f32,
@@ -15213,7 +9408,7 @@ static mut av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_bias: [core::ffi::c
     0.694134f32,
     0.393632f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_2_logits_kernel: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_2_logits_kernel: [f32; 24] = [
     -2.42496f32,
     -1.239f32,
     0.832673f32,
@@ -15239,10 +9434,8 @@ static mut av1_intra_mode_cnn_partition_branch_2_logits_kernel: [core::ffi::c_fl
     1.19506f32,
     1.07022f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_2_logits_bias: [core::ffi::c_float; 1] = [
-    0.953424f32,
-];
-static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_kernel: [core::ffi::c_float; 656] = [
+static av1_intra_mode_cnn_partition_branch_2_logits_bias: [f32; 1] = [0.953424f32];
+static av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_kernel: [f32; 656] = [
     0.0485154f32,
     0.0496279f32,
     0.0268229f32,
@@ -15900,7 +10093,7 @@ static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_kernel: [core::ffi:
     -0.964593f32,
     0.511906f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_bias: [core::ffi::c_float; 16] = [
+static av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_bias: [f32; 16] = [
     -0.485545f32,
     0.131552f32,
     0.796833f32,
@@ -15918,7 +10111,7 @@ static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_bias: [core::ffi::c
     0.19748f32,
     0.404145f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_kernel: [core::ffi::c_float; 384] = [
+static av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_kernel: [f32; 384] = [
     1.30172f32,
     0.720189f32,
     0.261675f32,
@@ -16304,7 +10497,7 @@ static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_kernel: [core::ffi:
     0.219033f32,
     -4.91105f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_bias: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_bias: [f32; 24] = [
     -0.40114f32,
     -0.372342f32,
     -0.216186f32,
@@ -16330,7 +10523,7 @@ static mut av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_bias: [core::ffi::c
     0.445641f32,
     -0.125136f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_3_logits_kernel: [core::ffi::c_float; 24] = [
+static av1_intra_mode_cnn_partition_branch_3_logits_kernel: [f32; 24] = [
     -1.57431f32,
     -1.09069f32,
     1.67996f32,
@@ -16356,387 +10549,304 @@ static mut av1_intra_mode_cnn_partition_branch_3_logits_kernel: [core::ffi::c_fl
     2.09574f32,
     0.469386f32,
 ];
-static mut av1_intra_mode_cnn_partition_branch_3_logits_bias: [core::ffi::c_float; 1] = [
-    -0.022787f32,
-];
-static mut av1_intra_mode_cnn_partition_branch_0_dnn_config: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: BRANCH_0_NUM_DNN_FEATURES,
-            num_outputs: BRANCH_0_NUM_LOGITS,
-            num_hidden_layers: BRANCH_0_NUM_DNN_LAYERS,
-            num_hidden_nodes: [
-                BRANCH_0_NUM_DNN_LAYER_0_UNITS,
-                BRANCH_0_NUM_DNN_LAYER_1_UNITS,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-            weights: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_logits_kernel).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_logits_bias).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_intra_mode_cnn_partition_branch_3_logits_bias: [f32; 1] = [-0.022787f32];
+static mut av1_intra_mode_cnn_partition_branch_0_dnn_config: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: BRANCH_0_NUM_DNN_FEATURES,
+        num_outputs: BRANCH_0_NUM_LOGITS,
+        num_hidden_layers: BRANCH_0_NUM_DNN_LAYERS,
+        num_hidden_nodes: [
+            BRANCH_0_NUM_DNN_LAYER_0_UNITS,
+            BRANCH_0_NUM_DNN_LAYER_1_UNITS,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+        weights: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_logits_kernel).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_0_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_dnn_layer_1_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_0_logits_bias).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_intra_mode_cnn_partition_branch_1_dnn_config: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: BRANCH_1_NUM_DNN_FEATURES,
-            num_outputs: BRANCH_1_NUM_LOGITS,
-            num_hidden_layers: BRANCH_1_NUM_DNN_LAYERS,
-            num_hidden_nodes: [
-                BRANCH_1_NUM_DNN_LAYER_0_UNITS,
-                BRANCH_1_NUM_DNN_LAYER_1_UNITS,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-            weights: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_logits_kernel).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_logits_bias).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_intra_mode_cnn_partition_branch_1_dnn_config: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: BRANCH_1_NUM_DNN_FEATURES,
+        num_outputs: BRANCH_1_NUM_LOGITS,
+        num_hidden_layers: BRANCH_1_NUM_DNN_LAYERS,
+        num_hidden_nodes: [
+            BRANCH_1_NUM_DNN_LAYER_0_UNITS,
+            BRANCH_1_NUM_DNN_LAYER_1_UNITS,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+        weights: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_logits_kernel).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_0_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_dnn_layer_1_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_1_logits_bias).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_intra_mode_cnn_partition_branch_2_dnn_config: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: BRANCH_2_NUM_DNN_FEATURES,
-            num_outputs: BRANCH_2_NUM_LOGITS,
-            num_hidden_layers: BRANCH_2_NUM_DNN_LAYERS,
-            num_hidden_nodes: [
-                BRANCH_2_NUM_DNN_LAYER_0_UNITS,
-                BRANCH_2_NUM_DNN_LAYER_1_UNITS,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-            weights: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_logits_kernel).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_logits_bias).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_intra_mode_cnn_partition_branch_2_dnn_config: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: BRANCH_2_NUM_DNN_FEATURES,
+        num_outputs: BRANCH_2_NUM_LOGITS,
+        num_hidden_layers: BRANCH_2_NUM_DNN_LAYERS,
+        num_hidden_nodes: [
+            BRANCH_2_NUM_DNN_LAYER_0_UNITS,
+            BRANCH_2_NUM_DNN_LAYER_1_UNITS,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+        weights: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_logits_kernel).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_0_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_dnn_layer_1_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_2_logits_bias).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_intra_mode_cnn_partition_branch_3_dnn_config: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: BRANCH_3_NUM_DNN_FEATURES,
-            num_outputs: BRANCH_3_NUM_LOGITS,
-            num_hidden_layers: BRANCH_3_NUM_DNN_LAYERS,
-            num_hidden_nodes: [
-                BRANCH_3_NUM_DNN_LAYER_0_UNITS,
-                BRANCH_3_NUM_DNN_LAYER_1_UNITS,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ],
-            weights: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_logits_kernel).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_logits_bias).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_intra_mode_cnn_partition_branch_3_dnn_config: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: BRANCH_3_NUM_DNN_FEATURES,
+        num_outputs: BRANCH_3_NUM_LOGITS,
+        num_hidden_layers: BRANCH_3_NUM_DNN_LAYERS,
+        num_hidden_nodes: [
+            BRANCH_3_NUM_DNN_LAYER_0_UNITS,
+            BRANCH_3_NUM_DNN_LAYER_1_UNITS,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ],
+        weights: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_kernel)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_logits_kernel).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_0_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_dnn_layer_1_bias)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_intra_mode_cnn_partition_branch_3_logits_bias).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_intra_mode_cnn_partition_split_thresh_hdres: [core::ffi::c_float; 5] = [
+static av1_intra_mode_cnn_partition_split_thresh_hdres: [f32; 5] = [
     100.000000f32,
     4.750139f32,
     1.655964f32,
     3.711212f32,
     0.963839f32,
 ];
-static mut av1_intra_mode_cnn_partition_no_split_thresh_hdres: [core::ffi::c_float; 5] = [
+static av1_intra_mode_cnn_partition_no_split_thresh_hdres: [f32; 5] = [
     -100.000000f32,
     -2.404842f32,
     -3.858223f32,
     -2.041206f32,
     -1.573735f32,
 ];
-static mut av1_intra_mode_cnn_partition_split_thresh_midres: [core::ffi::c_float; 5] = [
+static av1_intra_mode_cnn_partition_split_thresh_midres: [f32; 5] = [
     100.000000f32,
     3.218737f32,
     2.657764f32,
     0.868458f32,
     2.454447f32,
 ];
-static mut av1_intra_mode_cnn_partition_no_split_thresh_midres: [core::ffi::c_float; 5] = [
+static av1_intra_mode_cnn_partition_no_split_thresh_midres: [f32; 5] = [
     -100.000000f32,
     -3.842426f32,
     -4.005076f32,
     -3.642994f32,
     -2.467197f32,
 ];
-static mut av1_intra_mode_cnn_partition_split_thresh_lowres: [core::ffi::c_float; 5] = [
+static av1_intra_mode_cnn_partition_split_thresh_lowres: [f32; 5] = [
     100.000000f32,
     1.890757f32,
     2.658417f32,
     1.450626f32,
     1.833180f32,
 ];
-static mut av1_intra_mode_cnn_partition_no_split_thresh_lowres: [core::ffi::c_float; 5] = [
+static av1_intra_mode_cnn_partition_no_split_thresh_lowres: [f32; 5] = [
     -100.000000f32,
     -4.100921f32,
     -4.564202f32,
     -5.695176f32,
     -1.483546f32,
 ];
-static mut av1_intra_mode_cnn_partition_mean: [core::ffi::c_float; 1] = [1.191922f32];
-static mut av1_intra_mode_cnn_partition_std: [core::ffi::c_float; 1] = [1.730044f32];
-static mut quad_to_linear_1: [core::ffi::c_int; 4] = [
-    0 as core::ffi::c_int,
-    1 as core::ffi::c_int,
-    2 as core::ffi::c_int,
-    3 as core::ffi::c_int,
-];
-static mut quad_to_linear_2: [core::ffi::c_int; 16] = [
-    0 as core::ffi::c_int,
-    1 as core::ffi::c_int,
-    4 as core::ffi::c_int,
-    5 as core::ffi::c_int,
-    2 as core::ffi::c_int,
-    3 as core::ffi::c_int,
-    6 as core::ffi::c_int,
-    7 as core::ffi::c_int,
-    8 as core::ffi::c_int,
-    9 as core::ffi::c_int,
-    12 as core::ffi::c_int,
-    13 as core::ffi::c_int,
-    10 as core::ffi::c_int,
-    11 as core::ffi::c_int,
-    14 as core::ffi::c_int,
-    15 as core::ffi::c_int,
-];
-static mut quad_to_linear_3: [core::ffi::c_int; 64] = [
-    0 as core::ffi::c_int,
-    1 as core::ffi::c_int,
-    8 as core::ffi::c_int,
-    9 as core::ffi::c_int,
-    2 as core::ffi::c_int,
-    3 as core::ffi::c_int,
-    10 as core::ffi::c_int,
-    11 as core::ffi::c_int,
-    16 as core::ffi::c_int,
-    17 as core::ffi::c_int,
-    24 as core::ffi::c_int,
-    25 as core::ffi::c_int,
-    18 as core::ffi::c_int,
-    19 as core::ffi::c_int,
-    26 as core::ffi::c_int,
-    27 as core::ffi::c_int,
-    4 as core::ffi::c_int,
-    5 as core::ffi::c_int,
-    12 as core::ffi::c_int,
-    13 as core::ffi::c_int,
-    6 as core::ffi::c_int,
-    7 as core::ffi::c_int,
-    14 as core::ffi::c_int,
-    15 as core::ffi::c_int,
-    20 as core::ffi::c_int,
-    21 as core::ffi::c_int,
-    28 as core::ffi::c_int,
-    29 as core::ffi::c_int,
-    22 as core::ffi::c_int,
-    23 as core::ffi::c_int,
-    30 as core::ffi::c_int,
-    31 as core::ffi::c_int,
-    32 as core::ffi::c_int,
-    33 as core::ffi::c_int,
-    40 as core::ffi::c_int,
-    41 as core::ffi::c_int,
-    34 as core::ffi::c_int,
-    35 as core::ffi::c_int,
-    42 as core::ffi::c_int,
-    43 as core::ffi::c_int,
-    48 as core::ffi::c_int,
-    49 as core::ffi::c_int,
-    56 as core::ffi::c_int,
-    57 as core::ffi::c_int,
-    50 as core::ffi::c_int,
-    51 as core::ffi::c_int,
-    58 as core::ffi::c_int,
-    59 as core::ffi::c_int,
-    36 as core::ffi::c_int,
-    37 as core::ffi::c_int,
-    44 as core::ffi::c_int,
-    45 as core::ffi::c_int,
-    38 as core::ffi::c_int,
-    39 as core::ffi::c_int,
-    46 as core::ffi::c_int,
-    47 as core::ffi::c_int,
-    52 as core::ffi::c_int,
-    53 as core::ffi::c_int,
-    60 as core::ffi::c_int,
-    61 as core::ffi::c_int,
-    54 as core::ffi::c_int,
-    55 as core::ffi::c_int,
-    62 as core::ffi::c_int,
-    63 as core::ffi::c_int,
+static av1_intra_mode_cnn_partition_mean: [f32; 1] = [1.191922f32];
+static av1_intra_mode_cnn_partition_std: [f32; 1] = [1.730044f32];
+static quad_to_linear_1: [i32; 4] = [0, 1, 2, 3];
+static quad_to_linear_2: [i32; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
+static quad_to_linear_3: [i32; 64] = [
+    0, 1, 8, 9, 2, 3, 10, 11, 16, 17, 24, 25, 18, 19, 26, 27, 4, 5, 12, 13, 6, 7, 14, 15, 20, 21,
+    28, 29, 22, 23, 30, 31, 32, 33, 40, 41, 34, 35, 42, 43, 48, 49, 56, 57, 50, 51, 58, 59, 36, 37,
+    44, 45, 38, 39, 46, 47, 52, 53, 60, 61, 54, 55, 62, 63,
 ];
 #[inline]
 unsafe extern "C-unwind" fn av1_set_mv_row_limits(
     mi_params: *const CommonModeInfoParams,
-    mut mv_limits: *mut FullMvLimits,
-    mut mi_row: core::ffi::c_int,
-    mut mi_height: core::ffi::c_int,
-    mut border: core::ffi::c_int,
+    mv_limits: *mut FullMvLimits,
+    mi_row: i32,
+    mi_height: i32,
+    border: i32,
 ) {
-    let min1: core::ffi::c_int = -(mi_row * MI_SIZE + border
-        - 2 as core::ffi::c_int * AOM_INTERP_EXTEND);
-    let min2: core::ffi::c_int = -((mi_row + mi_height) * MI_SIZE
-        + 2 as core::ffi::c_int * AOM_INTERP_EXTEND);
+    let min1: i32 = -(mi_row * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
+    let min2: i32 = -((mi_row + mi_height) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
     (*mv_limits).row_min = if min1 > min2 { min1 } else { min2 };
-    let max1: core::ffi::c_int = ((*mi_params).mi_rows - mi_row - mi_height) * MI_SIZE
-        + border - 2 as core::ffi::c_int * AOM_INTERP_EXTEND;
-    let max2: core::ffi::c_int = ((*mi_params).mi_rows - mi_row) * MI_SIZE
-        + 2 as core::ffi::c_int * AOM_INTERP_EXTEND;
+    let max1: i32 =
+        ((*mi_params).mi_rows - mi_row - mi_height) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
+    let max2: i32 = ((*mi_params).mi_rows - mi_row) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
     (*mv_limits).row_max = if max1 < max2 { max1 } else { max2 };
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_set_mv_col_limits(
     mi_params: *const CommonModeInfoParams,
-    mut mv_limits: *mut FullMvLimits,
-    mut mi_col: core::ffi::c_int,
-    mut mi_width: core::ffi::c_int,
-    mut border: core::ffi::c_int,
+    mv_limits: *mut FullMvLimits,
+    mi_col: i32,
+    mi_width: i32,
+    border: i32,
 ) {
-    let min1: core::ffi::c_int = -(mi_col * MI_SIZE + border
-        - 2 as core::ffi::c_int * AOM_INTERP_EXTEND);
-    let min2: core::ffi::c_int = -((mi_col + mi_width) * MI_SIZE
-        + 2 as core::ffi::c_int * AOM_INTERP_EXTEND);
+    let min1: i32 = -(mi_col * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
+    let min2: i32 = -((mi_col + mi_width) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
     (*mv_limits).col_min = if min1 > min2 { min1 } else { min2 };
-    let max1: core::ffi::c_int = ((*mi_params).mi_cols - mi_col - mi_width) * MI_SIZE
-        + border - 2 as core::ffi::c_int * AOM_INTERP_EXTEND;
-    let max2: core::ffi::c_int = ((*mi_params).mi_cols - mi_col) * MI_SIZE
-        + 2 as core::ffi::c_int * AOM_INTERP_EXTEND;
+    let max1: i32 =
+        ((*mi_params).mi_cols - mi_col - mi_width) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
+    let max2: i32 = ((*mi_params).mi_cols - mi_col) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
     (*mv_limits).col_max = if max1 < max2 { max1 } else { max2 };
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_set_mv_limits(
     mi_params: *const CommonModeInfoParams,
-    mut mv_limits: *mut FullMvLimits,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
-    mut mi_height: core::ffi::c_int,
-    mut mi_width: core::ffi::c_int,
-    mut border: core::ffi::c_int,
+    mv_limits: *mut FullMvLimits,
+    mi_row: i32,
+    mi_col: i32,
+    mi_height: i32,
+    mi_width: i32,
+    border: i32,
 ) {
     av1_set_mv_row_limits(mi_params, mv_limits, mi_row, mi_height, border);
     av1_set_mv_col_limits(mi_params, mv_limits, mi_col, mi_width, border);
 }
-static mut square: [BLOCK_SIZE; 6] = [
+static square: [BLOCK_SIZE; 6] = [
     BLOCK_4X4,
     BLOCK_8X8,
     BLOCK_16X16,
@@ -16745,30 +10855,20 @@ static mut square: [BLOCK_SIZE; 6] = [
     BLOCK_128X128,
 ];
 #[inline]
-unsafe extern "C-unwind" fn av1_get_pc_tree_nodes(
-    is_sb_size_128: core::ffi::c_int,
-    mut stat_generation_stage: core::ffi::c_int,
-) -> core::ffi::c_int {
-    let tree_nodes_inc: core::ffi::c_int = if is_sb_size_128 != 0 {
-        1024 as core::ffi::c_int
+extern "C-unwind" fn av1_get_pc_tree_nodes(is_sb_size_128: i32, stat_generation_stage: i32) -> i32 {
+    let tree_nodes_inc: i32 = if is_sb_size_128 != 0 { 1024 } else { 0 };
+    let tree_nodes: i32 = if stat_generation_stage != 0 {
+        1
     } else {
-        0 as core::ffi::c_int
-    };
-    let tree_nodes: core::ffi::c_int = if stat_generation_stage != 0 {
-        1 as core::ffi::c_int
-    } else {
-        tree_nodes_inc + 256 as core::ffi::c_int + 64 as core::ffi::c_int
-            + 16 as core::ffi::c_int + 4 as core::ffi::c_int + 1 as core::ffi::c_int
+        tree_nodes_inc + 256 + 64 + 16 + 4 + 1
     };
     return tree_nodes;
 }
 #[inline]
-unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> core::ffi::c_int {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(!((*cpi).compressor_stage as core::ffi::c_int
-            == LAP_STAGE as core::ffi::c_int)
-            || (*cpi).oxcf.pass as core::ffi::c_uint
-                == AOM_RC_ONE_PASS as core::ffi::c_int as core::ffi::c_uint
+unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0
+        && !(!((*cpi).compressor_stage as i32 == LAP_STAGE as i32)
+            || (*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
                 && (*(*cpi).ppi).lap_enabled != 0)
     {
         crate::platform::ferrisma_assert_fail(
@@ -16776,30 +10876,28 @@ unsafe extern "C-unwind" fn is_stat_generation_stage(cpi: *const AV1_COMP) -> co
                 as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/encoder.h\0" as *const u8
                 as *const core::ffi::c_char,
-            4142 as core::ffi::c_uint,
+            4142 as u32,
             (::core::mem::transmute::<
                 [u8; 25],
                 [core::ffi::c_char; 25],
             >(*b"is_stat_generation_stage\0"))
                 .as_ptr(),
         );
-    } else {};
-    return ((*cpi).oxcf.pass as core::ffi::c_uint
-        == AOM_RC_FIRST_PASS as core::ffi::c_int as core::ffi::c_uint
-        || (*cpi).compressor_stage as core::ffi::c_int == LAP_STAGE as core::ffi::c_int)
-        as core::ffi::c_int;
+    } else {
+    };
+    return ((*cpi).oxcf.pass as u32 == AOM_RC_FIRST_PASS as i32 as u32
+        || (*cpi).compressor_stage as i32 == LAP_STAGE as i32) as i32;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_mi_ext_idx(
-    mi_row: core::ffi::c_int,
-    mi_col: core::ffi::c_int,
+extern "C-unwind" fn get_mi_ext_idx(
+    mi_row: i32,
+    mi_col: i32,
     mi_alloc_bsize: BLOCK_SIZE,
-    mbmi_ext_stride: core::ffi::c_int,
-) -> core::ffi::c_int {
-    let mi_ext_size_1d: core::ffi::c_int = mi_size_wide[mi_alloc_bsize as usize]
-        as core::ffi::c_int;
-    let mi_ext_row: core::ffi::c_int = mi_row / mi_ext_size_1d;
-    let mi_ext_col: core::ffi::c_int = mi_col / mi_ext_size_1d;
+    mbmi_ext_stride: i32,
+) -> i32 {
+    let mi_ext_size_1d: i32 = mi_size_wide[mi_alloc_bsize as usize] as i32;
+    let mi_ext_row: i32 = mi_row / mi_ext_size_1d;
+    let mi_ext_col: i32 = mi_col / mi_ext_size_1d;
     return mi_ext_row * mbmi_ext_stride + mi_ext_col;
 }
 #[inline]
@@ -16808,96 +10906,69 @@ unsafe extern "C-unwind" fn set_mode_info_offsets(
     mbmi_ext_info: *const MBMIExtFrameBufferInfo,
     x: *mut MACROBLOCK,
     xd: *mut MACROBLOCKD,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
+    mi_row: i32,
+    mi_col: i32,
 ) {
     set_mi_offsets(mi_params, xd, mi_row, mi_col);
-    let ext_idx: core::ffi::c_int = get_mi_ext_idx(
+    let ext_idx: i32 = get_mi_ext_idx(
         mi_row,
         mi_col,
         (*mi_params).mi_alloc_bsize,
         (*mbmi_ext_info).stride,
-    ) as core::ffi::c_int;
+    ) as i32;
     (*x).mbmi_ext_frame = ((*mbmi_ext_info).frame_base).offset(ext_idx as isize);
 }
-static mut av1_ref_frame_flag_list: [uint8_t; 8] = [
-    0 as core::ffi::c_int as uint8_t,
-    AOM_LAST_FLAG as core::ffi::c_int as uint8_t,
-    AOM_LAST2_FLAG as core::ffi::c_int as uint8_t,
-    AOM_LAST3_FLAG as core::ffi::c_int as uint8_t,
-    AOM_GOLD_FLAG as core::ffi::c_int as uint8_t,
-    AOM_BWD_FLAG as core::ffi::c_int as uint8_t,
-    AOM_ALT2_FLAG as core::ffi::c_int as uint8_t,
-    AOM_ALT_FLAG as core::ffi::c_int as uint8_t,
+static av1_ref_frame_flag_list: [u8; 8] = [
+    0,
+    AOM_LAST_FLAG as i32 as u8,
+    AOM_LAST2_FLAG as i32 as u8,
+    AOM_LAST3_FLAG as i32 as u8,
+    AOM_GOLD_FLAG as i32 as u8,
+    AOM_BWD_FLAG as i32 as u8,
+    AOM_ALT2_FLAG as i32 as u8,
+    AOM_ALT_FLAG as i32 as u8,
 ];
-pub const WRITE_FEATURE_TO_FILE: core::ffi::c_int = 0 as core::ffi::c_int;
-pub const FEATURE_SIZE_SMS_SPLIT: core::ffi::c_int = 17 as core::ffi::c_int;
-pub const FEATURE_SIZE_SMS_PRUNE_PART: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const FEATURE_SIZE_SMS_TERM_NONE: core::ffi::c_int = 28 as core::ffi::c_int;
-pub const MAX_NUM_CLASSES_MAX_MIN_PART_PRED: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const FEATURE_SMS_NONE_FLAG: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const FEATURE_SMS_SPLIT_FLAG: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 1 as core::ffi::c_int;
-pub const FEATURE_SMS_RECT_FLAG: core::ffi::c_int = (1 as core::ffi::c_int)
-    << 2 as core::ffi::c_int;
-pub const FEATURE_SMS_PRUNE_PART_FLAG: core::ffi::c_int = FEATURE_SMS_NONE_FLAG
-    | FEATURE_SMS_SPLIT_FLAG | FEATURE_SMS_RECT_FLAG;
-pub const FEATURE_SMS_SPLIT_MODEL_FLAG: core::ffi::c_int = FEATURE_SMS_NONE_FLAG
-    | FEATURE_SMS_SPLIT_FLAG;
-pub const SUB_PARTITIONS_RECT: core::ffi::c_int = 2 as core::ffi::c_int;
-pub const SUB_PARTITIONS_SPLIT: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const SUB_PARTITIONS_PART4: core::ffi::c_int = 4 as core::ffi::c_int;
 #[inline]
 unsafe extern "C-unwind" fn av1_disable_square_split_partition(
-    mut part_state: *mut PartitionSearchState,
+    part_state: *mut PartitionSearchState,
 ) {
-    (*part_state).do_square_split = 0 as core::ffi::c_int;
+    (*part_state).do_square_split = 0;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_disable_rect_partitions(
-    mut part_state: *mut PartitionSearchState,
-) {
-    (*part_state).do_rectangular_split = 0 as core::ffi::c_int;
-    (*part_state).partition_rect_allowed[HORZ as core::ffi::c_int as usize] = 0
-        as core::ffi::c_int;
-    (*part_state).partition_rect_allowed[VERT as core::ffi::c_int as usize] = 0
-        as core::ffi::c_int;
+unsafe extern "C-unwind" fn av1_disable_rect_partitions(part_state: *mut PartitionSearchState) {
+    (*part_state).do_rectangular_split = 0;
+    (*part_state).partition_rect_allowed[HORZ as i32 as usize] = 0;
+    (*part_state).partition_rect_allowed[VERT as i32 as usize] = 0;
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_disable_all_splits(mut part_state: *mut PartitionSearchState) {
+unsafe extern "C-unwind" fn av1_disable_all_splits(part_state: *mut PartitionSearchState) {
     av1_disable_square_split_partition(part_state);
     av1_disable_rect_partitions(part_state);
 }
 #[inline]
-unsafe extern "C-unwind" fn av1_set_square_split_only(
-    mut part_state: *mut PartitionSearchState,
-) {
-    (*part_state).partition_none_allowed = 0 as core::ffi::c_int;
-    (*part_state).do_square_split = 1 as core::ffi::c_int;
+unsafe extern "C-unwind" fn av1_set_square_split_only(part_state: *mut PartitionSearchState) {
+    (*part_state).partition_none_allowed = 0;
+    (*part_state).do_square_split = 1;
     av1_disable_rect_partitions(part_state);
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_blk_has_rows_and_cols(
-    mut blk_params: *const PartitionBlkParams,
+    blk_params: *const PartitionBlkParams,
 ) -> bool {
     return (*blk_params).has_rows != 0 && (*blk_params).has_cols != 0;
 }
 #[inline]
 unsafe extern "C-unwind" fn av1_is_whole_blk_in_frame(
-    mut blk_params: *const PartitionBlkParams,
-    mut mi_params: *const CommonModeInfoParams,
+    blk_params: *const PartitionBlkParams,
+    mi_params: *const CommonModeInfoParams,
 ) -> bool {
-    let mi_row: core::ffi::c_int = (*blk_params).mi_row;
-    let mi_col: core::ffi::c_int = (*blk_params).mi_col;
+    let mi_row: i32 = (*blk_params).mi_row;
+    let mi_col: i32 = (*blk_params).mi_col;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    return mi_row + mi_size_high[bsize as usize] as core::ffi::c_int
-        <= (*mi_params).mi_rows
-        && mi_col + mi_size_wide[bsize as usize] as core::ffi::c_int
-            <= (*mi_params).mi_cols;
+    return mi_row + mi_size_high[bsize as usize] as i32 <= (*mi_params).mi_rows
+        && mi_col + mi_size_wide[bsize as usize] as i32 <= (*mi_params).mi_cols;
 }
-pub const FEATURE_SIZE: core::ffi::c_int = 10 as core::ffi::c_int;
-pub const LABEL_SIZE: core::ffi::c_int = 16 as core::ffi::c_int;
-static mut av1_ab_partition_nn_weights_128_layer0: [core::ffi::c_float; 640] = [
+static av1_ab_partition_nn_weights_128_layer0: [f32; 640] = [
     -0.715251f32,
     -0.015767f32,
     -0.667353f32,
@@ -17539,7 +11610,7 @@ static mut av1_ab_partition_nn_weights_128_layer0: [core::ffi::c_float; 640] = [
     -0.006404f32,
     0.171680f32,
 ];
-static mut av1_ab_partition_nn_bias_128_layer0: [core::ffi::c_float; 64] = [
+static av1_ab_partition_nn_bias_128_layer0: [f32; 64] = [
     0.643147f32,
     -1.348826f32,
     0.431627f32,
@@ -17605,7 +11676,7 @@ static mut av1_ab_partition_nn_bias_128_layer0: [core::ffi::c_float; 64] = [
     -0.190403f32,
     0.452050f32,
 ];
-static mut av1_ab_partition_nn_weights_128_layer1: [core::ffi::c_float; 1024] = [
+static av1_ab_partition_nn_weights_128_layer1: [f32; 1024] = [
     0.179769f32,
     1.499417f32,
     -0.445135f32,
@@ -18631,7 +12702,7 @@ static mut av1_ab_partition_nn_weights_128_layer1: [core::ffi::c_float; 1024] = 
     -0.098359f32,
     0.093119f32,
 ];
-static mut av1_ab_partition_nn_bias_128_layer1: [core::ffi::c_float; 16] = [
+static av1_ab_partition_nn_bias_128_layer1: [f32; 16] = [
     -0.433195f32,
     -0.120488f32,
     -0.116721f32,
@@ -18649,44 +12720,42 @@ static mut av1_ab_partition_nn_bias_128_layer1: [core::ffi::c_float; 16] = [
     0.591049f32,
     0.358744f32,
 ];
-static mut av1_ab_partition_nnconfig_128: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE,
-            num_outputs: LABEL_SIZE,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [64 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_128_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_128_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_128_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_128_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_ab_partition_nnconfig_128: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE,
+        num_outputs: LABEL_SIZE,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_128_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_128_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_128_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_128_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_ab_partition_nn_weights_64_layer0: [core::ffi::c_float; 640] = [
+static av1_ab_partition_nn_weights_64_layer0: [f32; 640] = [
     -0.495347f32,
     -0.049498f32,
     -0.026804f32,
@@ -19328,7 +13397,7 @@ static mut av1_ab_partition_nn_weights_64_layer0: [core::ffi::c_float; 640] = [
     -0.022687f32,
     -0.047090f32,
 ];
-static mut av1_ab_partition_nn_bias_64_layer0: [core::ffi::c_float; 64] = [
+static av1_ab_partition_nn_bias_64_layer0: [f32; 64] = [
     -0.212182f32,
     -0.233725f32,
     -0.758846f32,
@@ -19394,7 +13463,7 @@ static mut av1_ab_partition_nn_bias_64_layer0: [core::ffi::c_float; 64] = [
     -0.212169f32,
     -0.047463f32,
 ];
-static mut av1_ab_partition_nn_weights_64_layer1: [core::ffi::c_float; 1024] = [
+static av1_ab_partition_nn_weights_64_layer1: [f32; 1024] = [
     -0.036800f32,
     0.528721f32,
     0.490767f32,
@@ -20420,7 +14489,7 @@ static mut av1_ab_partition_nn_weights_64_layer1: [core::ffi::c_float; 1024] = [
     -0.025759f32,
     0.263183f32,
 ];
-static mut av1_ab_partition_nn_bias_64_layer1: [core::ffi::c_float; 16] = [
+static av1_ab_partition_nn_bias_64_layer1: [f32; 16] = [
     -0.343508f32,
     -0.706936f32,
     -0.160676f32,
@@ -20438,44 +14507,42 @@ static mut av1_ab_partition_nn_bias_64_layer1: [core::ffi::c_float; 16] = [
     0.703398f32,
     2.560015f32,
 ];
-static mut av1_ab_partition_nnconfig_64: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE,
-            num_outputs: LABEL_SIZE,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [64 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_64_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_64_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_64_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_64_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_ab_partition_nnconfig_64: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE,
+        num_outputs: LABEL_SIZE,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_64_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_64_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_64_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_64_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_ab_partition_nn_weights_32_layer0: [core::ffi::c_float; 640] = [
+static av1_ab_partition_nn_weights_32_layer0: [f32; 640] = [
     -0.323723f32,
     -0.214013f32,
     -0.007772f32,
@@ -21117,7 +15184,7 @@ static mut av1_ab_partition_nn_weights_32_layer0: [core::ffi::c_float; 640] = [
     0.275800f32,
     1.696635f32,
 ];
-static mut av1_ab_partition_nn_bias_32_layer0: [core::ffi::c_float; 64] = [
+static av1_ab_partition_nn_bias_32_layer0: [f32; 64] = [
     -0.176206f32,
     0.660189f32,
     -0.186156f32,
@@ -21183,7 +15250,7 @@ static mut av1_ab_partition_nn_bias_32_layer0: [core::ffi::c_float; 64] = [
     -0.271948f32,
     0.372351f32,
 ];
-static mut av1_ab_partition_nn_weights_32_layer1: [core::ffi::c_float; 1024] = [
+static av1_ab_partition_nn_weights_32_layer1: [f32; 1024] = [
     -0.037828f32,
     1.529029f32,
     0.004927f32,
@@ -22209,7 +16276,7 @@ static mut av1_ab_partition_nn_weights_32_layer1: [core::ffi::c_float; 1024] = [
     -0.304009f32,
     -0.153376f32,
 ];
-static mut av1_ab_partition_nn_bias_32_layer1: [core::ffi::c_float; 16] = [
+static av1_ab_partition_nn_bias_32_layer1: [f32; 16] = [
     -0.521497f32,
     -1.061572f32,
     -0.078756f32,
@@ -22227,44 +16294,42 @@ static mut av1_ab_partition_nn_bias_32_layer1: [core::ffi::c_float; 16] = [
     1.276752f32,
     2.028188f32,
 ];
-static mut av1_ab_partition_nnconfig_32: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE,
-            num_outputs: LABEL_SIZE,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [64 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_32_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_32_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_32_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_32_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_ab_partition_nnconfig_32: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE,
+        num_outputs: LABEL_SIZE,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_32_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_32_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_32_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_32_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_ab_partition_nn_weights_16_layer0: [core::ffi::c_float; 640] = [
+static av1_ab_partition_nn_weights_16_layer0: [f32; 640] = [
     0.151902f32,
     0.007947f32,
     -1.788454f32,
@@ -22906,7 +16971,7 @@ static mut av1_ab_partition_nn_weights_16_layer0: [core::ffi::c_float; 640] = [
     -0.128671f32,
     0.044219f32,
 ];
-static mut av1_ab_partition_nn_bias_16_layer0: [core::ffi::c_float; 64] = [
+static av1_ab_partition_nn_bias_16_layer0: [f32; 64] = [
     2.936406f32,
     -0.396539f32,
     -0.110456f32,
@@ -22972,7 +17037,7 @@ static mut av1_ab_partition_nn_bias_16_layer0: [core::ffi::c_float; 64] = [
     0.200510f32,
     -0.147542f32,
 ];
-static mut av1_ab_partition_nn_weights_16_layer1: [core::ffi::c_float; 1024] = [
+static av1_ab_partition_nn_weights_16_layer1: [f32; 1024] = [
     -6.823716f32,
     1.406568f32,
     -0.144009f32,
@@ -23998,7 +18063,7 @@ static mut av1_ab_partition_nn_weights_16_layer1: [core::ffi::c_float; 1024] = [
     0.041258f32,
     -0.299379f32,
 ];
-static mut av1_ab_partition_nn_bias_16_layer1: [core::ffi::c_float; 16] = [
+static av1_ab_partition_nn_bias_16_layer1: [f32; 16] = [
     -0.053805f32,
     -1.248639f32,
     0.520965f32,
@@ -24016,47 +18081,44 @@ static mut av1_ab_partition_nn_bias_16_layer1: [core::ffi::c_float; 16] = [
     0.544264f32,
     1.035225f32,
 ];
-static mut av1_ab_partition_nnconfig_16: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE,
-            num_outputs: LABEL_SIZE,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [64 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_16_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_weights_16_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_16_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_ab_partition_nn_bias_16_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_ab_partition_nnconfig_16: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE,
+        num_outputs: LABEL_SIZE,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_16_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_weights_16_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_16_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_ab_partition_nn_bias_16_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-pub const FEATURE_SIZE_0: core::ffi::c_int = 18 as core::ffi::c_int;
-pub const LABEL_SIZE_0: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const NEW_LABEL_SIZE: core::ffi::c_int = 3 as core::ffi::c_int;
-static mut av1_partition4_search_thresh: [[[core::ffi::c_float; 5]; 3]; 6] = [
+pub const FEATURE_SIZE_0: i32 = 18;
+pub const LABEL_SIZE_0: i32 = 4;
+static av1_partition4_search_thresh: [[[f32; 5]; 3]; 6] = [
     [
         [
             1.0f32,
@@ -24142,7 +18204,7 @@ static mut av1_partition4_search_thresh: [[[core::ffi::c_float; 5]; 3]; 6] = [
         [1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32],
     ],
 ];
-static mut av1_partition4_not_search_thresh: [[[core::ffi::c_float; 5]; 3]; 6] = [
+static av1_partition4_not_search_thresh: [[[f32; 5]; 3]; 6] = [
     [
         [
             0.0f32,
@@ -24228,7 +18290,7 @@ static mut av1_partition4_not_search_thresh: [[[core::ffi::c_float; 5]; 3]; 6] =
         [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32],
     ],
 ];
-static mut av1_partition4_nn_mean_64: [core::ffi::c_float; 18] = [
+static av1_partition4_nn_mean_64: [f32; 18] = [
     1.3752231712399923f32,
     7.8818296620238755f32,
     0.70302558915341073f32,
@@ -24248,7 +18310,7 @@ static mut av1_partition4_nn_mean_64: [core::ffi::c_float; 18] = [
     0.703606514382454f32,
     0.812416459726476f32,
 ];
-static mut av1_partition4_nn_std_64: [core::ffi::c_float; 18] = [
+static av1_partition4_nn_std_64: [f32; 18] = [
     1.5210330851172169f32,
     3.2502345451890569f32,
     0.31526449400836393f32,
@@ -24268,7 +18330,7 @@ static mut av1_partition4_nn_std_64: [core::ffi::c_float; 18] = [
     0.43352660981855345f32,
     0.6044169876719907f32,
 ];
-static mut av1_partition4_nn_mean_32: [core::ffi::c_float; 18] = [
+static av1_partition4_nn_mean_32: [f32; 18] = [
     1.2246859239905685f32,
     8.2993701373465054f32,
     0.766659262212363f32,
@@ -24288,7 +18350,7 @@ static mut av1_partition4_nn_mean_32: [core::ffi::c_float; 18] = [
     0.75488102829056769f32,
     0.84759980602684326f32,
 ];
-static mut av1_partition4_nn_std_32: [core::ffi::c_float; 18] = [
+static av1_partition4_nn_std_32: [f32; 18] = [
     1.6075309663410215f32,
     2.5730348757929398f32,
     0.26321073080207291f32,
@@ -24308,7 +18370,7 @@ static mut av1_partition4_nn_std_32: [core::ffi::c_float; 18] = [
     0.3975763070782759f32,
     0.56159171003404f32,
 ];
-static mut av1_partition4_nn_mean_16: [core::ffi::c_float; 18] = [
+static av1_partition4_nn_mean_16: [f32; 18] = [
     1.0045835791325202f32,
     8.4894105104733484f32,
     0.662368560626388f32,
@@ -24328,7 +18390,7 @@ static mut av1_partition4_nn_mean_16: [core::ffi::c_float; 18] = [
     0.75873775601873783f32,
     0.8466653756621495f32,
 ];
-static mut av1_partition4_nn_std_16: [core::ffi::c_float; 18] = [
+static av1_partition4_nn_std_16: [f32; 18] = [
     1.6427502751165233f32,
     2.3099057132670047f32,
     0.24533039885709371f32,
@@ -24348,25 +18410,21 @@ static mut av1_partition4_nn_std_16: [core::ffi::c_float; 18] = [
     0.397536461220648f32,
     0.55655009687449353f32,
 ];
-static mut av1_partition4_nn_mean: [*const core::ffi::c_float; 5] = unsafe {
-    [
-        0 as *const core::ffi::c_float,
-        core::ptr::addr_of!(av1_partition4_nn_mean_64).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_partition4_nn_mean_32).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_partition4_nn_mean_16).cast::<core::ffi::c_float>(),
-        0 as *const core::ffi::c_float,
-    ]
-};
-static mut av1_partition4_nn_std: [*const core::ffi::c_float; 5] = unsafe {
-    [
-        0 as *const core::ffi::c_float,
-        core::ptr::addr_of!(av1_partition4_nn_std_64).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_partition4_nn_std_32).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_partition4_nn_std_16).cast::<core::ffi::c_float>(),
-        0 as *const core::ffi::c_float,
-    ]
-};
-static mut av1_hd_4_partition_nn_weights_64_layer0: [core::ffi::c_float; 432] = [
+static mut av1_partition4_nn_mean: [*const f32; 5] = [
+    0 as *const f32,
+    core::ptr::addr_of!(av1_partition4_nn_mean_64).cast::<f32>(),
+    core::ptr::addr_of!(av1_partition4_nn_mean_32).cast::<f32>(),
+    core::ptr::addr_of!(av1_partition4_nn_mean_16).cast::<f32>(),
+    0 as *const f32,
+];
+static mut av1_partition4_nn_std: [*const f32; 5] = [
+    0 as *const f32,
+    core::ptr::addr_of!(av1_partition4_nn_std_64).cast::<f32>(),
+    core::ptr::addr_of!(av1_partition4_nn_std_32).cast::<f32>(),
+    core::ptr::addr_of!(av1_partition4_nn_std_16).cast::<f32>(),
+    0 as *const f32,
+];
+static av1_hd_4_partition_nn_weights_64_layer0: [f32; 432] = [
     0.187540665268898f32,
     0.008867358788847923f32,
     1.3245491981506348f32,
@@ -24800,7 +18858,7 @@ static mut av1_hd_4_partition_nn_weights_64_layer0: [core::ffi::c_float; 432] = 
     0.2743484377861023f32,
     -0.12694808840751648f32,
 ];
-static mut av1_hd_4_partition_nn_bias_64_layer0: [core::ffi::c_float; 24] = [
+static av1_hd_4_partition_nn_bias_64_layer0: [f32; 24] = [
     -0.017236731946468353f32,
     1.2984086275100708f32,
     -0.5433139204978943f32,
@@ -24826,7 +18884,7 @@ static mut av1_hd_4_partition_nn_bias_64_layer0: [core::ffi::c_float; 24] = [
     0.4452385902404785f32,
     -0.19120316207408905f32,
 ];
-static mut av1_hd_4_partition_nn_weights_64_layer1: [core::ffi::c_float; 72] = [
+static av1_hd_4_partition_nn_weights_64_layer1: [f32; 72] = [
     -0.13316302001476288f32,
     0.3058302104473114f32,
     0.1070905551314354f32,
@@ -24900,12 +18958,12 @@ static mut av1_hd_4_partition_nn_weights_64_layer1: [core::ffi::c_float; 72] = [
     -0.6555780172348022f32,
     -0.1539755016565323f32,
 ];
-static mut av1_hd_4_partition_nn_bias_64_layer1: [core::ffi::c_float; 3] = [
+static av1_hd_4_partition_nn_bias_64_layer1: [f32; 3] = [
     0.9356993436813354f32,
     -0.9818968772888184f32,
     -0.5307729244232178f32,
 ];
-static mut av1_hd_4_partition_nn_weights_32_layer0: [core::ffi::c_float; 576] = [
+static av1_hd_4_partition_nn_weights_32_layer0: [f32; 576] = [
     -1.0885568857192993f32,
     0.7276804447174072f32,
     0.3899334967136383f32,
@@ -25483,7 +19541,7 @@ static mut av1_hd_4_partition_nn_weights_32_layer0: [core::ffi::c_float; 576] = 
     0.29626473784446716f32,
     -0.21319039165973663f32,
 ];
-static mut av1_hd_4_partition_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
+static av1_hd_4_partition_nn_bias_32_layer0: [f32; 32] = [
     0.2225671112537384f32,
     -1.488280177116394f32,
     -1.25272536277771f32,
@@ -25517,7 +19575,7 @@ static mut av1_hd_4_partition_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
     1.6934525966644287f32,
     0.06706780195236206f32,
 ];
-static mut av1_hd_4_partition_nn_weights_32_layer1: [core::ffi::c_float; 96] = [
+static av1_hd_4_partition_nn_weights_32_layer1: [f32; 96] = [
     0.16060389578342438f32,
     -0.21775491535663605f32,
     0.19317272305488586f32,
@@ -25615,12 +19673,12 @@ static mut av1_hd_4_partition_nn_weights_32_layer1: [core::ffi::c_float; 96] = [
     -0.6720242500305176f32,
     0.28009140491485596f32,
 ];
-static mut av1_hd_4_partition_nn_bias_32_layer1: [core::ffi::c_float; 3] = [
+static av1_hd_4_partition_nn_bias_32_layer1: [f32; 3] = [
     0.2621873617172241f32,
     -0.3843003511428833f32,
     0.061671461910009384f32,
 ];
-static mut av1_hd_4_partition_nn_weights_16_layer0: [core::ffi::c_float; 432] = [
+static av1_hd_4_partition_nn_weights_16_layer0: [f32; 432] = [
     0.016253290697932243f32,
     -1.297595500946045f32,
     -0.27500706911087036f32,
@@ -26054,7 +20112,7 @@ static mut av1_hd_4_partition_nn_weights_16_layer0: [core::ffi::c_float; 432] = 
     0.09058798104524612f32,
     0.06223088502883911f32,
 ];
-static mut av1_hd_4_partition_nn_bias_16_layer0: [core::ffi::c_float; 24] = [
+static av1_hd_4_partition_nn_bias_16_layer0: [f32; 24] = [
     0.17428483068943024f32,
     -0.18228434026241302f32,
     -0.22544708847999573f32,
@@ -26080,7 +20138,7 @@ static mut av1_hd_4_partition_nn_bias_16_layer0: [core::ffi::c_float; 24] = [
     -0.7040714621543884f32,
     1.1720298528671265f32,
 ];
-static mut av1_hd_4_partition_nn_weights_16_layer1: [core::ffi::c_float; 72] = [
+static av1_hd_4_partition_nn_weights_16_layer1: [f32; 72] = [
     -0.0328470803797245f32,
     0.23792479932308197f32,
     0.25561416149139404f32,
@@ -26154,12 +20212,12 @@ static mut av1_hd_4_partition_nn_weights_16_layer1: [core::ffi::c_float; 72] = [
     -0.2788706123828888f32,
     0.5158282518386841f32,
 ];
-static mut av1_hd_4_partition_nn_bias_16_layer1: [core::ffi::c_float; 3] = [
+static av1_hd_4_partition_nn_bias_16_layer1: [f32; 3] = [
     0.8354771137237549f32,
     -0.7445926666259766f32,
     -0.5160333514213562f32,
 ];
-static mut av1_4_partition_nn_weights_16_layer0: [core::ffi::c_float; 432] = [
+static av1_4_partition_nn_weights_16_layer0: [f32; 432] = [
     -2.032866f32,
     0.056691f32,
     0.495960f32,
@@ -26593,7 +20651,7 @@ static mut av1_4_partition_nn_weights_16_layer0: [core::ffi::c_float; 432] = [
     0.197660f32,
     0.194764f32,
 ];
-static mut av1_4_partition_nn_bias_16_layer0: [core::ffi::c_float; 24] = [
+static av1_4_partition_nn_bias_16_layer0: [f32; 24] = [
     0.614063f32,
     -0.384872f32,
     0.084884f32,
@@ -26619,7 +20677,7 @@ static mut av1_4_partition_nn_bias_16_layer0: [core::ffi::c_float; 24] = [
     0.026834f32,
     0.257472f32,
 ];
-static mut av1_4_partition_nn_weights_16_layer1: [core::ffi::c_float; 96] = [
+static av1_4_partition_nn_weights_16_layer1: [f32; 96] = [
     -0.985391f32,
     0.587616f32,
     0.740683f32,
@@ -26717,87 +20775,83 @@ static mut av1_4_partition_nn_weights_16_layer1: [core::ffi::c_float; 96] = [
     1.126012f32,
     -1.504446f32,
 ];
-static mut av1_4_partition_nn_bias_16_layer1: [core::ffi::c_float; 4] = [
-    -0.462133f32,
-    0.465060f32,
-    0.062211f32,
-    0.401786f32,
-];
-static mut av1_4_partition_nnconfig_16: [NN_CONFIG; 2] = unsafe {
+static av1_4_partition_nn_bias_16_layer1: [f32; 4] =
+    [-0.462133f32, 0.465060f32, 0.062211f32, 0.401786f32];
+static mut av1_4_partition_nnconfig_16: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_0,
                 num_outputs: LABEL_SIZE_0,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [24 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_hidden_layers: 1,
+                num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_4_partition_nn_weights_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_4_partition_nn_weights_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_4_partition_nn_weights_16_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_4_partition_nn_weights_16_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_4_partition_nn_bias_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_4_partition_nn_bias_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_4_partition_nn_bias_16_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_4_partition_nn_bias_16_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_0,
                 num_outputs: NEW_LABEL_SIZE,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [24 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_hidden_layers: 1,
+                num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_16_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_16_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_16_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_16_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-static mut av1_4_partition_nn_weights_32_layer0: [core::ffi::c_float; 576] = [
+static av1_4_partition_nn_weights_32_layer0: [f32; 576] = [
     -0.219494f32,
     -0.428273f32,
     0.471006f32,
@@ -27375,7 +21429,7 @@ static mut av1_4_partition_nn_weights_32_layer0: [core::ffi::c_float; 576] = [
     -0.356311f32,
     0.507752f32,
 ];
-static mut av1_4_partition_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
+static av1_4_partition_nn_bias_32_layer0: [f32; 32] = [
     0.421645f32,
     -0.620548f32,
     -0.187819f32,
@@ -27409,7 +21463,7 @@ static mut av1_4_partition_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
     0.109579f32,
     -0.082685f32,
 ];
-static mut av1_4_partition_nn_weights_32_layer1: [core::ffi::c_float; 128] = [
+static av1_4_partition_nn_weights_32_layer1: [f32; 128] = [
     0.255012f32,
     0.658860f32,
     0.216907f32,
@@ -27539,87 +21593,83 @@ static mut av1_4_partition_nn_weights_32_layer1: [core::ffi::c_float; 128] = [
     -0.800926f32,
     -0.134132f32,
 ];
-static mut av1_4_partition_nn_bias_32_layer1: [core::ffi::c_float; 4] = [
-    -0.019518f32,
-    0.198546f32,
-    0.339015f32,
-    -0.261961f32,
-];
-static mut av1_4_partition_nnconfig_32: [NN_CONFIG; 2] = unsafe {
+static av1_4_partition_nn_bias_32_layer1: [f32; 4] =
+    [-0.019518f32, 0.198546f32, 0.339015f32, -0.261961f32];
+static mut av1_4_partition_nnconfig_32: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_0,
                 num_outputs: LABEL_SIZE_0,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_4_partition_nn_weights_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_4_partition_nn_weights_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_4_partition_nn_weights_32_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_4_partition_nn_weights_32_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_4_partition_nn_bias_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_4_partition_nn_bias_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_4_partition_nn_bias_32_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_4_partition_nn_bias_32_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_0,
                 num_outputs: NEW_LABEL_SIZE,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_32_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_32_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_32_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_32_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-static mut av1_4_partition_nn_weights_64_layer0: [core::ffi::c_float; 432] = [
+static av1_4_partition_nn_weights_64_layer0: [f32; 432] = [
     -0.152649f32,
     0.074509f32,
     1.000136f32,
@@ -28053,7 +22103,7 @@ static mut av1_4_partition_nn_weights_64_layer0: [core::ffi::c_float; 432] = [
     -0.091826f32,
     0.391031f32,
 ];
-static mut av1_4_partition_nn_bias_64_layer0: [core::ffi::c_float; 24] = [
+static av1_4_partition_nn_bias_64_layer0: [f32; 24] = [
     0.580225f32,
     -0.191304f32,
     1.091767f32,
@@ -28079,7 +22129,7 @@ static mut av1_4_partition_nn_bias_64_layer0: [core::ffi::c_float; 24] = [
     -0.175606f32,
     -0.868306f32,
 ];
-static mut av1_4_partition_nn_weights_64_layer1: [core::ffi::c_float; 96] = [
+static av1_4_partition_nn_weights_64_layer1: [f32; 96] = [
     -0.851937f32,
     -0.211148f32,
     -2.289513f32,
@@ -28177,166 +22227,158 @@ static mut av1_4_partition_nn_weights_64_layer1: [core::ffi::c_float; 96] = [
     -0.407197f32,
     -0.441849f32,
 ];
-static mut av1_4_partition_nn_bias_64_layer1: [core::ffi::c_float; 4] = [
-    -0.478735f32,
-    0.292948f32,
-    0.293172f32,
-    0.040013f32,
-];
-static mut av1_4_partition_nnconfig_64: [NN_CONFIG; 2] = unsafe {
+static av1_4_partition_nn_bias_64_layer1: [f32; 4] =
+    [-0.478735f32, 0.292948f32, 0.293172f32, 0.040013f32];
+static mut av1_4_partition_nnconfig_64: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_0,
                 num_outputs: LABEL_SIZE_0,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [24 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_hidden_layers: 1,
+                num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_4_partition_nn_weights_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_4_partition_nn_weights_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_4_partition_nn_weights_64_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_4_partition_nn_weights_64_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_4_partition_nn_bias_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_4_partition_nn_bias_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_4_partition_nn_bias_64_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_4_partition_nn_bias_64_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_0,
                 num_outputs: NEW_LABEL_SIZE,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [24 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_hidden_layers: 1,
+                num_hidden_nodes: [24, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_64_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_weights_64_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_64_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_4_partition_nn_bias_64_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-pub const FEATURE_SIZE_1: core::ffi::c_int = 4 as core::ffi::c_int;
-static mut av1_hd_partition_breakout_nn_mean_128: [core::ffi::c_float; 4] = [
+pub const FEATURE_SIZE_1: i32 = 4;
+static av1_hd_partition_breakout_nn_mean_128: [f32; 4] = [
     1.7569518370024242f32,
     5.5324198861333107f32,
     5.5260479508123526f32,
     7.1913091289363038f32,
 ];
-static mut av1_hd_partition_breakout_nn_std_128: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_std_128: [f32; 4] = [
     1.3286579037156365f32,
     1.4302357105525316f32,
     1.947275803679912f32,
     1.4856880036033451f32,
 ];
-static mut av1_hd_partition_breakout_nn_mean_64: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_mean_64: [f32; 4] = [
     2.5083185600034166f32,
     5.5459875545856132f32,
     5.4419578738009537f32,
     6.3575563591302293f32,
 ];
-static mut av1_hd_partition_breakout_nn_std_64: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_std_64: [f32; 4] = [
     1.5327874427371651f32,
     1.4413133143150851f32,
     1.852577618179309f32,
     1.7441221691208793f32,
 ];
-static mut av1_hd_partition_breakout_nn_mean_32: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_mean_32: [f32; 4] = [
     3.2925380941946631f32,
     5.6592503897046313f32,
     5.2656875189877344f32,
     5.88623228906336f32,
 ];
-static mut av1_hd_partition_breakout_nn_std_32: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_std_32: [f32; 4] = [
     1.6894083970930263f32,
     1.4685304613224999f32,
     1.8598497961630693f32,
     1.7648307635114531f32,
 ];
-static mut av1_hd_partition_breakout_nn_mean_16: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_mean_16: [f32; 4] = [
     4.334899946924148f32,
     5.8802354638427667f32,
     5.2098555971571239f32,
     5.5808807097219715f32,
 ];
-static mut av1_hd_partition_breakout_nn_std_16: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_std_16: [f32; 4] = [
     1.7269713123782717f32,
     1.5227226730026808f32,
     1.9255508380289716f32,
     1.6959046024771494f32,
 ];
-static mut av1_hd_partition_breakout_nn_mean_8: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_mean_8: [f32; 4] = [
     5.17688933331104f32,
     6.0068390263641165f32,
     4.9884361306237377f32,
     5.0973575838899237f32,
 ];
-static mut av1_hd_partition_breakout_nn_std_8: [core::ffi::c_float; 4] = [
+static av1_hd_partition_breakout_nn_std_8: [f32; 4] = [
     1.693000978888298f32,
     1.4741850818874491f32,
     1.8398258859567682f32,
     1.6434668808089992f32,
 ];
-static mut av1_hd_partition_breakout_nn_mean: [*const core::ffi::c_float; 5] = unsafe {
-    [
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_128).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_64).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_32).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_16).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_8).cast::<core::ffi::c_float>(),
-    ]
-};
-static mut av1_hd_partition_breakout_nn_std: [*const core::ffi::c_float; 5] = unsafe {
-    [
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_128).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_64).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_32).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_16).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_8).cast::<core::ffi::c_float>(),
-    ]
-};
-static mut av1_hd_partition_breakout_nn_weights_128_layer0: [core::ffi::c_float; 128] = [
+static mut av1_hd_partition_breakout_nn_mean: [*const f32; 5] = [
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_128).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_64).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_32).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_16).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_mean_8).cast::<f32>(),
+];
+static mut av1_hd_partition_breakout_nn_std: [*const f32; 5] = [
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_128).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_64).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_32).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_16).cast::<f32>(),
+    core::ptr::addr_of!(av1_hd_partition_breakout_nn_std_8).cast::<f32>(),
+];
+static av1_hd_partition_breakout_nn_weights_128_layer0: [f32; 128] = [
     -0.24421754479408264f32,
     0.5826895833015442f32,
     -0.468494713306427f32,
@@ -28466,7 +22508,7 @@ static mut av1_hd_partition_breakout_nn_weights_128_layer0: [core::ffi::c_float;
     0.11563636362552643f32,
     -0.017263229936361313f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_128_layer0: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_bias_128_layer0: [f32; 32] = [
     0.2676561176776886f32,
     -0.29510897397994995f32,
     -1.1071470975875854f32,
@@ -28500,7 +22542,7 @@ static mut av1_hd_partition_breakout_nn_bias_128_layer0: [core::ffi::c_float; 32
     -0.6461104154586792f32,
     0.16326004266738892f32,
 ];
-static mut av1_hd_partition_breakout_nn_weights_128_layer1: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_weights_128_layer1: [f32; 32] = [
     -0.31587469577789307f32,
     0.2444663941860199f32,
     1.1686184406280518f32,
@@ -28534,10 +22576,8 @@ static mut av1_hd_partition_breakout_nn_weights_128_layer1: [core::ffi::c_float;
     0.8999216556549072f32,
     -0.529272735118866f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_128_layer1: [core::ffi::c_float; 1] = [
-    -0.22755585610866547f32,
-];
-static mut av1_hd_partition_breakout_nn_weights_64_layer0: [core::ffi::c_float; 128] = [
+static av1_hd_partition_breakout_nn_bias_128_layer1: [f32; 1] = [-0.22755585610866547f32];
+static av1_hd_partition_breakout_nn_weights_64_layer0: [f32; 128] = [
     0.4476310610771179f32,
     -0.8712111711502075f32,
     0.1288183629512787f32,
@@ -28667,7 +22707,7 @@ static mut av1_hd_partition_breakout_nn_weights_64_layer0: [core::ffi::c_float; 
     0.20234838128089905f32,
     -0.25414201617240906f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_64_layer0: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_bias_64_layer0: [f32; 32] = [
     -0.34709370136260986f32,
     -0.009843609295785427f32,
     -1.6221565008163452f32,
@@ -28701,7 +22741,7 @@ static mut av1_hd_partition_breakout_nn_bias_64_layer0: [core::ffi::c_float; 32]
     0.789713442325592f32,
     0.26867425441741943f32,
 ];
-static mut av1_hd_partition_breakout_nn_weights_64_layer1: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_weights_64_layer1: [f32; 32] = [
     0.7450170516967773f32,
     0.1674197018146515f32,
     8.603666305541992f32,
@@ -28735,10 +22775,8 @@ static mut av1_hd_partition_breakout_nn_weights_64_layer1: [core::ffi::c_float; 
     -0.3028396964073181f32,
     -0.020081687718629837f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_64_layer1: [core::ffi::c_float; 1] = [
-    -0.35164690017700195f32,
-];
-static mut av1_hd_partition_breakout_nn_weights_32_layer0: [core::ffi::c_float; 128] = [
+static av1_hd_partition_breakout_nn_bias_64_layer1: [f32; 1] = [-0.35164690017700195f32];
+static av1_hd_partition_breakout_nn_weights_32_layer0: [f32; 128] = [
     -0.8952129483222961f32,
     -0.23612700402736664f32,
     -0.022868705913424492f32,
@@ -28868,7 +22906,7 @@ static mut av1_hd_partition_breakout_nn_weights_32_layer0: [core::ffi::c_float; 
     0.3724263310432434f32,
     -0.7798140645027161f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_bias_32_layer0: [f32; 32] = [
     0.5906000733375549f32,
     0.8543934226036072f32,
     0.43217557668685913f32,
@@ -28902,7 +22940,7 @@ static mut av1_hd_partition_breakout_nn_bias_32_layer0: [core::ffi::c_float; 32]
     0.6218398213386536f32,
     0.7764495015144348f32,
 ];
-static mut av1_hd_partition_breakout_nn_weights_32_layer1: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_weights_32_layer1: [f32; 32] = [
     0.6254786252975464f32,
     -0.724627673625946f32,
     0.5428725481033325f32,
@@ -28936,10 +22974,8 @@ static mut av1_hd_partition_breakout_nn_weights_32_layer1: [core::ffi::c_float; 
     -0.608720064163208f32,
     -0.7513124942779541f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_32_layer1: [core::ffi::c_float; 1] = [
-    0.1117519736289978f32,
-];
-static mut av1_hd_partition_breakout_nn_weights_16_layer0: [core::ffi::c_float; 128] = [
+static av1_hd_partition_breakout_nn_bias_32_layer1: [f32; 1] = [0.1117519736289978f32];
+static av1_hd_partition_breakout_nn_weights_16_layer0: [f32; 128] = [
     0.3427221179008484f32,
     0.06073892489075661f32,
     -0.06882427632808685f32,
@@ -29069,7 +23105,7 @@ static mut av1_hd_partition_breakout_nn_weights_16_layer0: [core::ffi::c_float; 
     0.015168293379247189f32,
     -0.22260211408138275f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_16_layer0: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_bias_16_layer0: [f32; 32] = [
     0.3051907420158386f32,
     -0.7940329313278198f32,
     0.37281763553619385f32,
@@ -29103,7 +23139,7 @@ static mut av1_hd_partition_breakout_nn_bias_16_layer0: [core::ffi::c_float; 32]
     0.6758500337600708f32,
     0.4055664539337158f32,
 ];
-static mut av1_hd_partition_breakout_nn_weights_16_layer1: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_weights_16_layer1: [f32; 32] = [
     0.4050608277320862f32,
     -0.41333451867103577f32,
     0.17236362397670746f32,
@@ -29137,10 +23173,8 @@ static mut av1_hd_partition_breakout_nn_weights_16_layer1: [core::ffi::c_float; 
     0.653854250907898f32,
     -0.26972928643226624f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_16_layer1: [core::ffi::c_float; 1] = [
-    0.35929590463638306f32,
-];
-static mut av1_hd_partition_breakout_nn_weights_8_layer0: [core::ffi::c_float; 128] = [
+static av1_hd_partition_breakout_nn_bias_16_layer1: [f32; 1] = [0.35929590463638306f32];
+static av1_hd_partition_breakout_nn_weights_8_layer0: [f32; 128] = [
     -1.1174798011779785f32,
     -0.02540789172053337f32,
     -0.024517325684428215f32,
@@ -29270,7 +23304,7 @@ static mut av1_hd_partition_breakout_nn_weights_8_layer0: [core::ffi::c_float; 1
     -0.41929101943969727f32,
     -0.28803330659866333f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_8_layer0: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_bias_8_layer0: [f32; 32] = [
     0.9311190843582153f32,
     -0.04600553959608078f32,
     0.4736453592777252f32,
@@ -29304,7 +23338,7 @@ static mut av1_hd_partition_breakout_nn_bias_8_layer0: [core::ffi::c_float; 32] 
     1.1271780729293823f32,
     0.26889708638191223f32,
 ];
-static mut av1_hd_partition_breakout_nn_weights_8_layer1: [core::ffi::c_float; 32] = [
+static av1_hd_partition_breakout_nn_weights_8_layer1: [f32; 32] = [
     2.6572957038879395f32,
     0.17708347737789154f32,
     0.09978588670492172f32,
@@ -29338,10 +23372,8 @@ static mut av1_hd_partition_breakout_nn_weights_8_layer1: [core::ffi::c_float; 3
     0.4963497519493103f32,
     -0.596142053604126f32,
 ];
-static mut av1_hd_partition_breakout_nn_bias_8_layer1: [core::ffi::c_float; 1] = [
-    0.8022159934043884f32,
-];
-static mut av1_sd_partition_breakout_nn_weights_128_layer0: [core::ffi::c_float; 128] = [
+static av1_hd_partition_breakout_nn_bias_8_layer1: [f32; 1] = [0.8022159934043884f32];
+static av1_sd_partition_breakout_nn_weights_128_layer0: [f32; 128] = [
     -0.331785f32,
     0.068675f32,
     -0.323814f32,
@@ -29471,7 +23503,7 @@ static mut av1_sd_partition_breakout_nn_weights_128_layer0: [core::ffi::c_float;
     -0.007193f32,
     -0.257836f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_128_layer0: [core::ffi::c_float; 32] = [
+static av1_sd_partition_breakout_nn_bias_128_layer0: [f32; 32] = [
     0.115591f32,
     -0.100178f32,
     -0.165523f32,
@@ -29505,7 +23537,7 @@ static mut av1_sd_partition_breakout_nn_bias_128_layer0: [core::ffi::c_float; 32
     0.429660f32,
     -8.439470f32,
 ];
-static mut av1_sd_partition_breakout_nn_weights_128_layer1: [core::ffi::c_float; 32] = [
+static av1_sd_partition_breakout_nn_weights_128_layer1: [f32; 32] = [
     -0.013738f32,
     0.022052f32,
     -0.074437f32,
@@ -29539,10 +23571,8 @@ static mut av1_sd_partition_breakout_nn_weights_128_layer1: [core::ffi::c_float;
     -0.039662f32,
     0.131499f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_128_layer1: [core::ffi::c_float; 1] = [
-    0.86678213f32,
-];
-static mut av1_sd_partition_breakout_nn_weights_64_layer0: [core::ffi::c_float; 64] = [
+static av1_sd_partition_breakout_nn_bias_128_layer1: [f32; 1] = [0.86678213f32];
+static av1_sd_partition_breakout_nn_weights_64_layer0: [f32; 64] = [
     0.872892f32,
     -0.235539f32,
     -0.412159f32,
@@ -29608,7 +23638,7 @@ static mut av1_sd_partition_breakout_nn_weights_64_layer0: [core::ffi::c_float; 
     0.000874f32,
     0.108786f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_64_layer0: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_bias_64_layer0: [f32; 16] = [
     0.081425f32,
     -14.404084f32,
     11.511393f32,
@@ -29626,7 +23656,7 @@ static mut av1_sd_partition_breakout_nn_bias_64_layer0: [core::ffi::c_float; 16]
     0.000000f32,
     17.043072f32,
 ];
-static mut av1_sd_partition_breakout_nn_weights_64_layer1: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_weights_64_layer1: [f32; 16] = [
     -0.465338f32,
     -0.103023f32,
     -0.174808f32,
@@ -29644,10 +23674,8 @@ static mut av1_sd_partition_breakout_nn_weights_64_layer1: [core::ffi::c_float; 
     -0.294283f32,
     0.118323f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_64_layer1: [core::ffi::c_float; 1] = [
-    -1.33438122f32,
-];
-static mut av1_sd_partition_breakout_nn_weights_32_layer0: [core::ffi::c_float; 64] = [
+static av1_sd_partition_breakout_nn_bias_64_layer1: [f32; 1] = [-1.33438122f32];
+static av1_sd_partition_breakout_nn_weights_32_layer0: [f32; 64] = [
     -4.825528f32,
     -0.145737f32,
     0.001907f32,
@@ -29713,7 +23741,7 @@ static mut av1_sd_partition_breakout_nn_weights_32_layer0: [core::ffi::c_float; 
     -0.443123f32,
     -0.484209f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_32_layer0: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_bias_32_layer0: [f32; 16] = [
     11.747026f32,
     -9.337718f32,
     0.341648f32,
@@ -29731,7 +23759,7 @@ static mut av1_sd_partition_breakout_nn_bias_32_layer0: [core::ffi::c_float; 16]
     6.352258f32,
     -0.155787f32,
 ];
-static mut av1_sd_partition_breakout_nn_weights_32_layer1: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_weights_32_layer1: [f32; 16] = [
     0.168561f32,
     -0.122519f32,
     0.524667f32,
@@ -29749,10 +23777,8 @@ static mut av1_sd_partition_breakout_nn_weights_32_layer1: [core::ffi::c_float; 
     0.117845f32,
     0.272115f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_32_layer1: [core::ffi::c_float; 1] = [
-    0.09049262f32,
-];
-static mut av1_sd_partition_breakout_nn_weights_16_layer0: [core::ffi::c_float; 64] = [
+static av1_sd_partition_breakout_nn_bias_32_layer1: [f32; 1] = [0.09049262f32];
+static av1_sd_partition_breakout_nn_weights_16_layer0: [f32; 64] = [
     0.209371f32,
     0.028758f32,
     0.005764f32,
@@ -29818,7 +23844,7 @@ static mut av1_sd_partition_breakout_nn_weights_16_layer0: [core::ffi::c_float; 
     -0.001512f32,
     0.077086f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_16_layer0: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_bias_16_layer0: [f32; 16] = [
     16.421495f32,
     4.012273f32,
     -1.828571f32,
@@ -29836,7 +23862,7 @@ static mut av1_sd_partition_breakout_nn_bias_16_layer0: [core::ffi::c_float; 16]
     0.040057f32,
     16.668884f32,
 ];
-static mut av1_sd_partition_breakout_nn_weights_16_layer1: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_weights_16_layer1: [f32; 16] = [
     -0.096440f32,
     0.184316f32,
     -0.021148f32,
@@ -29854,10 +23880,8 @@ static mut av1_sd_partition_breakout_nn_weights_16_layer1: [core::ffi::c_float; 
     -0.146698f32,
     0.188764f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_16_layer1: [core::ffi::c_float; 1] = [
-    1.60751927f32,
-];
-static mut av1_sd_partition_breakout_nn_weights_8_layer0: [core::ffi::c_float; 64] = [
+static av1_sd_partition_breakout_nn_bias_16_layer1: [f32; 1] = [1.60751927f32];
+static av1_sd_partition_breakout_nn_weights_8_layer0: [f32; 64] = [
     -0.255885f32,
     0.109548f32,
     -0.111054f32,
@@ -29923,7 +23947,7 @@ static mut av1_sd_partition_breakout_nn_weights_8_layer0: [core::ffi::c_float; 6
     -0.005765f32,
     0.173652f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_8_layer0: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_bias_8_layer0: [f32; 16] = [
     0.194141f32,
     -0.111223f32,
     2.503733f32,
@@ -29941,7 +23965,7 @@ static mut av1_sd_partition_breakout_nn_bias_8_layer0: [core::ffi::c_float; 16] 
     0.231905f32,
     7.954366f32,
 ];
-static mut av1_sd_partition_breakout_nn_weights_8_layer1: [core::ffi::c_float; 16] = [
+static av1_sd_partition_breakout_nn_weights_8_layer1: [f32; 16] = [
     -0.014439f32,
     0.010171f32,
     0.048116f32,
@@ -29959,383 +23983,400 @@ static mut av1_sd_partition_breakout_nn_weights_8_layer1: [core::ffi::c_float; 1
     -0.056466f32,
     0.119780f32,
 ];
-static mut av1_sd_partition_breakout_nn_bias_8_layer1: [core::ffi::c_float; 1] = [
-    1.27784479f32,
-];
-static mut av1_partition_breakout_nnconfig_128: [NN_CONFIG; 2] = unsafe {
+static av1_sd_partition_breakout_nn_bias_8_layer1: [f32; 1] = [1.27784479f32];
+static mut av1_partition_breakout_nnconfig_128: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_128_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_128_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_128_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_128_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_128_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_128_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_128_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_128_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_128_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_128_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_128_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_128_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_128_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_128_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_128_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_128_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-static mut av1_partition_breakout_nnconfig_64: [NN_CONFIG; 2] = unsafe {
+static mut av1_partition_breakout_nnconfig_64: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [16 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_64_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_64_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_64_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_64_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_64_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_64_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_64_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_64_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_64_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_64_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-static mut av1_partition_breakout_nnconfig_32: [NN_CONFIG; 2] = unsafe {
+static mut av1_partition_breakout_nnconfig_32: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [16 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_32_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_32_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_32_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_32_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_32_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_32_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_32_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_32_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_32_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_32_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-static mut av1_partition_breakout_nnconfig_16: [NN_CONFIG; 2] = unsafe {
+static mut av1_partition_breakout_nnconfig_16: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [16 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_16_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_16_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_16_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_16_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_16_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_16_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_16_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_16_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_16_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_16_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-static mut av1_partition_breakout_nnconfig_8: [NN_CONFIG; 2] = unsafe {
+static mut av1_partition_breakout_nnconfig_8: [NN_CONFIG; 2] = {
     [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [16 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_8_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_8_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_8_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_weights_8_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_8_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_8_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_8_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_sd_partition_breakout_nn_bias_8_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: FEATURE_SIZE_1,
-                num_outputs: 1 as core::ffi::c_int,
-                num_hidden_layers: 1 as core::ffi::c_int,
-                num_hidden_nodes: [32 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                num_outputs: 1,
+                num_hidden_layers: 1,
+                num_hidden_nodes: [32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_8_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_8_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_8_layer0)
+                        .cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_weights_8_layer1)
+                        .cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_8_layer0).cast::<core::ffi::c_float>(),
-                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_8_layer1).cast::<core::ffi::c_float>(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_8_layer0).cast::<f32>(),
+                    core::ptr::addr_of!(av1_hd_partition_breakout_nn_bias_8_layer1).cast::<f32>(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
     ]
 };
-pub const FEATURE_SIZE_2: core::ffi::c_int = 9 as core::ffi::c_int;
-pub const NUM_NODES: core::ffi::c_int = 32 as core::ffi::c_int;
-pub const LABEL_SIZE_1: core::ffi::c_int = 3 as core::ffi::c_int;
-static mut av1_rect_partition_nn_weights_8_layer0: [core::ffi::c_float; 288] = [
+pub const FEATURE_SIZE_2: i32 = 9;
+pub const LABEL_SIZE_1: i32 = 3;
+static av1_rect_partition_nn_weights_8_layer0: [f32; 288] = [
     0.22151f32,
     0.99424f32,
     0.23415f32,
@@ -30625,7 +24666,7 @@ static mut av1_rect_partition_nn_weights_8_layer0: [core::ffi::c_float; 288] = [
     0.87411f32,
     -1.08228f32,
 ];
-static mut av1_rect_partition_nn_bias_8_layer0: [core::ffi::c_float; 32] = [
+static av1_rect_partition_nn_bias_8_layer0: [f32; 32] = [
     0.33919f32,
     -0.03003f32,
     0.79073f32,
@@ -30659,7 +24700,7 @@ static mut av1_rect_partition_nn_bias_8_layer0: [core::ffi::c_float; 32] = [
     -0.09309f32,
     0.05828f32,
 ];
-static mut av1_rect_partition_nn_weights_8_layer1: [core::ffi::c_float; 96] = [
+static av1_rect_partition_nn_weights_8_layer1: [f32; 96] = [
     0.09209f32,
     0.26236f32,
     0.62136f32,
@@ -30757,49 +24798,43 @@ static mut av1_rect_partition_nn_weights_8_layer1: [core::ffi::c_float; 96] = [
     0.07489f32,
     -0.28224f32,
 ];
-static mut av1_rect_partition_nn_bias_8_layer1: [core::ffi::c_float; 3] = [
-    1.70665f32,
-    -0.77954f32,
-    -0.92709f32,
-];
-static mut av1_rect_partition_nnconfig_8: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE_2,
-            num_outputs: LABEL_SIZE_1,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_8_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_8_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_8_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_8_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_rect_partition_nn_bias_8_layer1: [f32; 3] = [1.70665f32, -0.77954f32, -0.92709f32];
+static mut av1_rect_partition_nnconfig_8: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE_2,
+        num_outputs: LABEL_SIZE_1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_8_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_8_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_8_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_8_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_rect_partition_nn_weights_16_layer0: [core::ffi::c_float; 288] = [
+static av1_rect_partition_nn_weights_16_layer0: [f32; 288] = [
     -0.18480f32,
     -0.05410f32,
     -0.18957f32,
@@ -31089,7 +25124,7 @@ static mut av1_rect_partition_nn_weights_16_layer0: [core::ffi::c_float; 288] = 
     0.15201f32,
     -0.05573f32,
 ];
-static mut av1_rect_partition_nn_bias_16_layer0: [core::ffi::c_float; 32] = [
+static av1_rect_partition_nn_bias_16_layer0: [f32; 32] = [
     -0.16783f32,
     -0.16023f32,
     0.52215f32,
@@ -31123,7 +25158,7 @@ static mut av1_rect_partition_nn_bias_16_layer0: [core::ffi::c_float; 32] = [
     -0.75153f32,
     1.18441f32,
 ];
-static mut av1_rect_partition_nn_weights_16_layer1: [core::ffi::c_float; 96] = [
+static av1_rect_partition_nn_weights_16_layer1: [f32; 96] = [
     -0.26407f32,
     0.06322f32,
     0.87932f32,
@@ -31221,49 +25256,43 @@ static mut av1_rect_partition_nn_weights_16_layer1: [core::ffi::c_float; 96] = [
     0.57871f32,
     1.57794f32,
 ];
-static mut av1_rect_partition_nn_bias_16_layer1: [core::ffi::c_float; 3] = [
-    2.68750f32,
-    -1.31894f32,
-    -1.36768f32,
-];
-static mut av1_rect_partition_nnconfig_16: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE_2,
-            num_outputs: LABEL_SIZE_1,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_16_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_16_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_16_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_16_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_rect_partition_nn_bias_16_layer1: [f32; 3] = [2.68750f32, -1.31894f32, -1.36768f32];
+static mut av1_rect_partition_nnconfig_16: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE_2,
+        num_outputs: LABEL_SIZE_1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_16_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_16_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_16_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_16_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_rect_partition_nn_weights_32_layer0: [core::ffi::c_float; 288] = [
+static av1_rect_partition_nn_weights_32_layer0: [f32; 288] = [
     -0.54654f32,
     -0.43537f32,
     -0.10620f32,
@@ -31553,7 +25582,7 @@ static mut av1_rect_partition_nn_weights_32_layer0: [core::ffi::c_float; 288] = 
     -0.40890f32,
     0.33984f32,
 ];
-static mut av1_rect_partition_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
+static av1_rect_partition_nn_bias_32_layer0: [f32; 32] = [
     -0.17482f32,
     0.39042f32,
     0.00000f32,
@@ -31587,7 +25616,7 @@ static mut av1_rect_partition_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
     0.20816f32,
     -0.01315f32,
 ];
-static mut av1_rect_partition_nn_weights_32_layer1: [core::ffi::c_float; 96] = [
+static av1_rect_partition_nn_weights_32_layer1: [f32; 96] = [
     0.02827f32,
     1.02560f32,
     -0.07137f32,
@@ -31685,49 +25714,43 @@ static mut av1_rect_partition_nn_weights_32_layer1: [core::ffi::c_float; 96] = [
     2.18792f32,
     0.04271f32,
 ];
-static mut av1_rect_partition_nn_bias_32_layer1: [core::ffi::c_float; 3] = [
-    2.47332f32,
-    -1.65756f32,
-    -0.81573f32,
-];
-static mut av1_rect_partition_nnconfig_32: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE_2,
-            num_outputs: LABEL_SIZE_1,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_32_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_32_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_32_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_32_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_rect_partition_nn_bias_32_layer1: [f32; 3] = [2.47332f32, -1.65756f32, -0.81573f32];
+static mut av1_rect_partition_nnconfig_32: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE_2,
+        num_outputs: LABEL_SIZE_1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_32_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_32_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_32_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_32_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_rect_partition_nn_weights_64_layer0: [core::ffi::c_float; 288] = [
+static av1_rect_partition_nn_weights_64_layer0: [f32; 288] = [
     0.08972f32,
     4.09095f32,
     -0.31398f32,
@@ -32017,7 +26040,7 @@ static mut av1_rect_partition_nn_weights_64_layer0: [core::ffi::c_float; 288] = 
     -0.50886f32,
     0.09101f32,
 ];
-static mut av1_rect_partition_nn_bias_64_layer0: [core::ffi::c_float; 32] = [
+static av1_rect_partition_nn_bias_64_layer0: [f32; 32] = [
     0.91706f32,
     -1.31328f32,
     -5.16196f32,
@@ -32051,7 +26074,7 @@ static mut av1_rect_partition_nn_bias_64_layer0: [core::ffi::c_float; 32] = [
     -0.30585f32,
     -1.66212f32,
 ];
-static mut av1_rect_partition_nn_weights_64_layer1: [core::ffi::c_float; 96] = [
+static av1_rect_partition_nn_weights_64_layer1: [f32; 96] = [
     0.58963f32,
     4.20320f32,
     -8.62465f32,
@@ -32149,49 +26172,43 @@ static mut av1_rect_partition_nn_weights_64_layer1: [core::ffi::c_float; 96] = [
     -1.84946f32,
     -0.48909f32,
 ];
-static mut av1_rect_partition_nn_bias_64_layer1: [core::ffi::c_float; 3] = [
-    0.32215f32,
-    -0.57522f32,
-    0.25314f32,
-];
-static mut av1_rect_partition_nnconfig_64: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE_2,
-            num_outputs: LABEL_SIZE_1,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_64_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_64_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_64_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_64_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_rect_partition_nn_bias_64_layer1: [f32; 3] = [0.32215f32, -0.57522f32, 0.25314f32];
+static mut av1_rect_partition_nnconfig_64: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE_2,
+        num_outputs: LABEL_SIZE_1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_64_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_64_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_64_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_64_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_rect_partition_nn_weights_128_layer0: [core::ffi::c_float; 288] = [
+static av1_rect_partition_nn_weights_128_layer0: [f32; 288] = [
     -0.70901f32,
     -3.03481f32,
     3.30604f32,
@@ -32481,7 +26498,7 @@ static mut av1_rect_partition_nn_weights_128_layer0: [core::ffi::c_float; 288] =
     -0.07852f32,
     2.02519f32,
 ];
-static mut av1_rect_partition_nn_bias_128_layer0: [core::ffi::c_float; 32] = [
+static av1_rect_partition_nn_bias_128_layer0: [f32; 32] = [
     2.53427f32,
     1.66678f32,
     -0.84914f32,
@@ -32515,7 +26532,7 @@ static mut av1_rect_partition_nn_bias_128_layer0: [core::ffi::c_float; 32] = [
     -1.42293f32,
     0.32676f32,
 ];
-static mut av1_rect_partition_nn_weights_128_layer1: [core::ffi::c_float; 96] = [
+static av1_rect_partition_nn_weights_128_layer1: [f32; 96] = [
     1.53453f32,
     -0.23707f32,
     7.88368f32,
@@ -32613,49 +26630,43 @@ static mut av1_rect_partition_nn_weights_128_layer1: [core::ffi::c_float; 96] = 
     -2.87465f32,
     3.18736f32,
 ];
-static mut av1_rect_partition_nn_bias_128_layer1: [core::ffi::c_float; 3] = [
-    1.09014f32,
-    -0.53317f32,
-    -0.55668f32,
-];
-static mut av1_rect_partition_nnconfig_128: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURE_SIZE_2,
-            num_outputs: LABEL_SIZE_1,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_128_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_weights_128_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_128_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_rect_partition_nn_bias_128_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_rect_partition_nn_bias_128_layer1: [f32; 3] = [1.09014f32, -0.53317f32, -0.55668f32];
+static mut av1_rect_partition_nnconfig_128: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURE_SIZE_2,
+        num_outputs: LABEL_SIZE_1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [NUM_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_128_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_weights_128_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_128_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_rect_partition_nn_bias_128_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_simple_motion_search_split_thresh: [[[core::ffi::c_float; 5]; 3]; 6] = [
+static av1_simple_motion_search_split_thresh: [[[f32; 5]; 3]; 6] = [
     [
         [
             1.40402595879f32,
@@ -32664,28 +26675,112 @@ static mut av1_simple_motion_search_split_thresh: [[[core::ffi::c_float; 5]; 3];
             1.58715223005f32,
             7.22695596987f32,
         ],
-        [5.839480f32, 1.877167f32, 3.073499f32, 1.405601f32, 2.555636f32],
-        [5.839480f32, 1.877167f32, 3.073499f32, 1.405601f32, 2.555636f32],
+        [
+            5.839480f32,
+            1.877167f32,
+            3.073499f32,
+            1.405601f32,
+            2.555636f32,
+        ],
+        [
+            5.839480f32,
+            1.877167f32,
+            3.073499f32,
+            1.405601f32,
+            2.555636f32,
+        ],
     ],
     [
-        [1.587045f32, 1.982054f32, 2.150334f32, 2.093809f32, 2.428837f32],
-        [2.044592f32, 1.961544f32, 2.940236f32, 2.301486f32, 2.265745f32],
-        [2.312415f32, 1.848067f32, 2.708050f32, 1.567311f32, 3.167687f32],
+        [
+            1.587045f32,
+            1.982054f32,
+            2.150334f32,
+            2.093809f32,
+            2.428837f32,
+        ],
+        [
+            2.044592f32,
+            1.961544f32,
+            2.940236f32,
+            2.301486f32,
+            2.265745f32,
+        ],
+        [
+            2.312415f32,
+            1.848067f32,
+            2.708050f32,
+            1.567311f32,
+            3.167687f32,
+        ],
     ],
     [
-        [1.390049f32, 1.784893f32, 3.199090f32, 2.119666f32, 2.026000f32],
-        [1.587045f32, 1.982054f32, 2.150334f32, 2.093809f32, 2.428837f32],
-        [2.312415f32, 1.848067f32, 2.708050f32, 1.567311f32, 3.167687f32],
+        [
+            1.390049f32,
+            1.784893f32,
+            3.199090f32,
+            2.119666f32,
+            2.026000f32,
+        ],
+        [
+            1.587045f32,
+            1.982054f32,
+            2.150334f32,
+            2.093809f32,
+            2.428837f32,
+        ],
+        [
+            2.312415f32,
+            1.848067f32,
+            2.708050f32,
+            1.567311f32,
+            3.167687f32,
+        ],
     ],
     [
-        [100.0000f32, 4.952535f32, 1.720880f32, 1.426233f32, 1.491905f32],
-        [100.0000f32, 3.137263f32, 2.703262f32, 1.877166f32, 2.221149f32],
-        [4.417680f32, 3.086898f32, 3.966704f32, 1.532565f32, 3.449975f32],
+        [
+            100.0000f32,
+            4.952535f32,
+            1.720880f32,
+            1.426233f32,
+            1.491905f32,
+        ],
+        [
+            100.0000f32,
+            3.137263f32,
+            2.703262f32,
+            1.877166f32,
+            2.221149f32,
+        ],
+        [
+            4.417680f32,
+            3.086898f32,
+            3.966704f32,
+            1.532565f32,
+            3.449975f32,
+        ],
     ],
     [
-        [100.000000f32, 1.484020f32, 1.866781f32, 1.706711f32, 2.080369f32],
-        [100.000000f32, 3.265763f32, 2.024598f32, 1.846446f32, 2.240962f32],
-        [3.133026f32, 2.940954f32, 2.484544f32, 1.702972f32, 1.655562f32],
+        [
+            100.000000f32,
+            1.484020f32,
+            1.866781f32,
+            1.706711f32,
+            2.080369f32,
+        ],
+        [
+            100.000000f32,
+            3.265763f32,
+            2.024598f32,
+            1.846446f32,
+            2.240962f32,
+        ],
+        [
+            3.133026f32,
+            2.940954f32,
+            2.484544f32,
+            1.702972f32,
+            1.655562f32,
+        ],
     ],
     [
         [
@@ -32711,31 +26806,115 @@ static mut av1_simple_motion_search_split_thresh: [[[core::ffi::c_float; 5]; 3];
         ],
     ],
 ];
-static mut av1_simple_motion_search_no_split_thresh: [[[core::ffi::c_float; 5]; 3]; 6] = [
+static av1_simple_motion_search_no_split_thresh: [[[f32; 5]; 3]; 6] = [
     [
         [-100.0f32, -100.0f32, -100.0f32, -100.0f32, -100.0f32],
-        [-3.38168078f32, -4.08610739f32, -1.78302370f32, -100.000000f32, -100.000000f32],
-        [-100.000000f32, -100.000000f32, -2.98718897f32, -100.000000f32, -3.33229488f32],
+        [
+            -3.38168078f32,
+            -4.08610739f32,
+            -1.78302370f32,
+            -100.000000f32,
+            -100.000000f32,
+        ],
+        [
+            -100.000000f32,
+            -100.000000f32,
+            -2.98718897f32,
+            -100.000000f32,
+            -3.33229488f32,
+        ],
     ],
     [
-        [-2.758650f32, -4.385780f32, -4.230259f32, -6.455747f32, -8.541803f32],
-        [-4.881569f32, -4.656635f32, -3.037505f32, -6.679364f32, -5.944256f32],
-        [-2.197225f32, -5.289093f32, -2.522730f32, -7.174085f32, -6.316499f32],
+        [
+            -2.758650f32,
+            -4.385780f32,
+            -4.230259f32,
+            -6.455747f32,
+            -8.541803f32,
+        ],
+        [
+            -4.881569f32,
+            -4.656635f32,
+            -3.037505f32,
+            -6.679364f32,
+            -5.944256f32,
+        ],
+        [
+            -2.197225f32,
+            -5.289093f32,
+            -2.522730f32,
+            -7.174085f32,
+            -6.316499f32,
+        ],
     ],
     [
-        [-4.381672f32, -4.034317f32, -3.986288f32, -7.325495f32, -7.908147f32],
-        [-2.758650f32, -4.385780f32, -4.230259f32, -6.455747f32, -8.541803f32],
-        [-2.197225f32, -5.289093f32, -2.522730f32, -7.174085f32, -6.316499f32],
+        [
+            -4.381672f32,
+            -4.034317f32,
+            -3.986288f32,
+            -7.325495f32,
+            -7.908147f32,
+        ],
+        [
+            -2.758650f32,
+            -4.385780f32,
+            -4.230259f32,
+            -6.455747f32,
+            -8.541803f32,
+        ],
+        [
+            -2.197225f32,
+            -5.289093f32,
+            -2.522730f32,
+            -7.174085f32,
+            -6.316499f32,
+        ],
     ],
     [
-        [-100.0000f32, -4.893793f32, -3.387766f32, -2.982806f32, -2.330372f32],
-        [-100.0000f32, -6.131853f32, -2.346579f32, -2.712849f32, -3.195430f32],
-        [-3.491416f32, -2.192853f32, -3.620180f32, -2.030855f32, -2.797586f32],
+        [
+            -100.0000f32,
+            -4.893793f32,
+            -3.387766f32,
+            -2.982806f32,
+            -2.330372f32,
+        ],
+        [
+            -100.0000f32,
+            -6.131853f32,
+            -2.346579f32,
+            -2.712849f32,
+            -3.195430f32,
+        ],
+        [
+            -3.491416f32,
+            -2.192853f32,
+            -3.620180f32,
+            -2.030855f32,
+            -2.797586f32,
+        ],
     ],
     [
-        [-100.0000f32, -3.617350f32, -5.902503f32, -4.677840f32, -2.168378f32],
-        [-100.0000f32, -3.204195f32, -2.354128f32, -2.523326f32, -3.112328f32],
-        [-5.047760f32, -3.414994f32, -5.628090f32, -2.122691f32, -1.972387f32],
+        [
+            -100.0000f32,
+            -3.617350f32,
+            -5.902503f32,
+            -4.677840f32,
+            -2.168378f32,
+        ],
+        [
+            -100.0000f32,
+            -3.204195f32,
+            -2.354128f32,
+            -2.523326f32,
+            -3.112328f32,
+        ],
+        [
+            -5.047760f32,
+            -3.414994f32,
+            -5.628090f32,
+            -2.122691f32,
+            -1.972387f32,
+        ],
     ],
     [
         [
@@ -32761,7 +26940,7 @@ static mut av1_simple_motion_search_no_split_thresh: [[[core::ffi::c_float; 5]; 
         ],
     ],
 ];
-static mut av1_simple_motion_search_split_mean_128: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_mean_128: [[f32; 17]; 2] = [
     [
         14.119120f32,
         14.087010f32,
@@ -32801,7 +26980,7 @@ static mut av1_simple_motion_search_split_mean_128: [[core::ffi::c_float; 17]; 2
         3.8223569034142204f32,
     ],
 ];
-static mut av1_simple_motion_search_split_std_128: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_std_128: [[f32; 17]; 2] = [
     [
         1.832420f32,
         1.835338f32,
@@ -32841,7 +27020,7 @@ static mut av1_simple_motion_search_split_std_128: [[core::ffi::c_float; 17]; 2]
         1.2426186779750492f32,
     ],
 ];
-static mut av1_simple_motion_search_split_mean_64: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_mean_64: [[f32; 17]; 2] = [
     [
         12.363721f32,
         12.314348f32,
@@ -32881,7 +27060,7 @@ static mut av1_simple_motion_search_split_mean_64: [[core::ffi::c_float; 17]; 2]
         3.50274963759343f32,
     ],
 ];
-static mut av1_simple_motion_search_split_std_64: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_std_64: [[f32; 17]; 2] = [
     [
         1.878920f32,
         1.882255f32,
@@ -32921,7 +27100,7 @@ static mut av1_simple_motion_search_split_std_64: [[core::ffi::c_float; 17]; 2] 
         1.1313747281751834f32,
     ],
 ];
-static mut av1_simple_motion_search_split_mean_32: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_mean_32: [[f32; 17]; 2] = [
     [
         10.750278f32,
         10.679627f32,
@@ -32961,7 +27140,7 @@ static mut av1_simple_motion_search_split_mean_32: [[core::ffi::c_float; 17]; 2]
         3.0928123103981995f32,
     ],
 ];
-static mut av1_simple_motion_search_split_std_32: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_std_32: [[f32; 17]; 2] = [
     [
         1.879269f32,
         1.883531f32,
@@ -33001,7 +27180,7 @@ static mut av1_simple_motion_search_split_std_32: [[core::ffi::c_float; 17]; 2] 
         1.0190591458070957f32,
     ],
 ];
-static mut av1_simple_motion_search_split_mean_16: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_mean_16: [[f32; 17]; 2] = [
     [
         9.076768f32,
         8.974986f32,
@@ -33041,7 +27220,7 @@ static mut av1_simple_motion_search_split_mean_16: [[core::ffi::c_float; 17]; 2]
         2.5174513797670226f32,
     ],
 ];
-static mut av1_simple_motion_search_split_std_16: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_std_16: [[f32; 17]; 2] = [
     [
         1.922965f32,
         1.925609f32,
@@ -33081,7 +27260,7 @@ static mut av1_simple_motion_search_split_std_16: [[core::ffi::c_float; 17]; 2] 
         0.9614847897355678f32,
     ],
 ];
-static mut av1_simple_motion_search_split_mean_8: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_mean_8: [[f32; 17]; 2] = [
     [
         7.120238f32,
         6.957731f32,
@@ -33121,7 +27300,7 @@ static mut av1_simple_motion_search_split_mean_8: [[core::ffi::c_float; 17]; 2] 
         1.8006344899116551f32,
     ],
 ];
-static mut av1_simple_motion_search_split_std_8: [[core::ffi::c_float; 17]; 2] = [
+static av1_simple_motion_search_split_std_8: [[f32; 17]; 2] = [
     [
         1.698498f32,
         1.696000f32,
@@ -33161,15 +27340,9 @@ static mut av1_simple_motion_search_split_std_8: [[core::ffi::c_float; 17]; 2] =
         0.989563442383745f32,
     ],
 ];
-static mut av1_simple_motion_search_split_mean: [[*const core::ffi::c_float; 5]; 2] = [[0
-    as *const core::ffi::c_float; 5]; 2];
-static mut av1_simple_motion_search_split_std: [[*const core::ffi::c_float; 5]; 2] = [[0
-    as *const core::ffi::c_float; 5]; 2];
-pub const NUM_HIDDEN_LAYERS_128: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_128: core::ffi::c_int = 17 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_128: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const NUM_LOGITS_128: core::ffi::c_int = 1 as core::ffi::c_int;
-static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_128: [[core::ffi::c_float; 340]; 2] = [
+static mut av1_simple_motion_search_split_mean: [[*const f32; 5]; 2] = [[0 as *const f32; 5]; 2];
+static mut av1_simple_motion_search_split_std: [[*const f32; 5]; 2] = [[0 as *const f32; 5]; 2];
+static av1_simple_motion_search_split_hiddenlayer_0_kernel_128: [[f32; 340]; 2] = [
     [
         0.24095f32,
         -0.397761f32,
@@ -33855,7 +28028,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_128: [[core::ffi:
         1.1107537f32,
     ],
 ];
-static mut av1_simple_motion_search_split_hiddenlayer_0_bias_128: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_bias_128: [[f32; 20]; 2] = [
     [
         0.821344f32,
         1.11542f32,
@@ -33901,7 +28074,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_bias_128: [[core::ffi::c
         0.88009274f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_kernel_128: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_logits_kernel_128: [[f32; 20]; 2] = [
     [
         0.3565753f32,
         0.5490161f32,
@@ -33947,23 +28120,17 @@ static mut av1_simple_motion_search_split_logits_kernel_128: [[core::ffi::c_floa
         -0.57248175f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_bias_128: [[core::ffi::c_float; 1]; 2] = [
-    [1.819351f32],
-    [1.907105f32],
-];
+static av1_simple_motion_search_split_logits_bias_128: [[f32; 1]; 2] =
+    [[1.819351f32], [1.907105f32]];
 static mut av1_simple_motion_search_split_nn_config_128: [NN_CONFIG; 2] = [NN_CONFIG {
     num_inputs: 0,
     num_outputs: 0,
     num_hidden_layers: 0,
     num_hidden_nodes: [0; 10],
-    weights: [0 as *const core::ffi::c_float; 11],
-    bias: [0 as *const core::ffi::c_float; 11],
+    weights: [0 as *const f32; 11],
+    bias: [0 as *const f32; 11],
 }; 2];
-pub const NUM_HIDDEN_LAYERS_64: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_64: core::ffi::c_int = 17 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_64: core::ffi::c_int = 24 as core::ffi::c_int;
-pub const NUM_LOGITS_64: core::ffi::c_int = 1 as core::ffi::c_int;
-static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_64: [[core::ffi::c_float; 408]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_kernel_64: [[f32; 408]; 2] = [
     [
         -1.40663f32,
         -0.851503f32,
@@ -34785,7 +28952,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_64: [[core::ffi::
         -3.74834687e-02f32,
     ],
 ];
-static mut av1_simple_motion_search_split_hiddenlayer_0_bias_64: [[core::ffi::c_float; 24]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_bias_64: [[f32; 24]; 2] = [
     [
         -1.19333f32,
         1.01834f32,
@@ -34839,7 +29006,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_bias_64: [[core::ffi::c_
         -0.09184201f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_kernel_64: [[core::ffi::c_float; 24]; 2] = [
+static av1_simple_motion_search_split_logits_kernel_64: [[f32; 24]; 2] = [
     [
         -3.32501f32,
         0.43082f32,
@@ -34893,23 +29060,17 @@ static mut av1_simple_motion_search_split_logits_kernel_64: [[core::ffi::c_float
         0.31319803f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_bias_64: [[core::ffi::c_float; 1]; 2] = [
-    [0.699037f32],
-    [-0.73549134f32],
-];
+static av1_simple_motion_search_split_logits_bias_64: [[f32; 1]; 2] =
+    [[0.699037f32], [-0.73549134f32]];
 static mut av1_simple_motion_search_split_nn_config_64: [NN_CONFIG; 2] = [NN_CONFIG {
     num_inputs: 0,
     num_outputs: 0,
     num_hidden_layers: 0,
     num_hidden_nodes: [0; 10],
-    weights: [0 as *const core::ffi::c_float; 11],
-    bias: [0 as *const core::ffi::c_float; 11],
+    weights: [0 as *const f32; 11],
+    bias: [0 as *const f32; 11],
 }; 2];
-pub const NUM_HIDDEN_LAYERS_32: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_32: core::ffi::c_int = 17 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_32: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const NUM_LOGITS_32: core::ffi::c_int = 1 as core::ffi::c_int;
-static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_32: [[core::ffi::c_float; 340]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_kernel_32: [[f32; 340]; 2] = [
     [
         -0.980626f32,
         -0.946611f32,
@@ -35595,7 +29756,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_32: [[core::ffi::
         -2.25560926e-02f32,
     ],
 ];
-static mut av1_simple_motion_search_split_hiddenlayer_0_bias_32: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_bias_32: [[f32; 20]; 2] = [
     [
         0.160011f32,
         0.903856f32,
@@ -35641,7 +29802,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_bias_32: [[core::ffi::c_
         0.00787057f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_kernel_32: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_logits_kernel_32: [[f32; 20]; 2] = [
     [
         -0.2745374f32,
         0.333548f32,
@@ -35687,23 +29848,17 @@ static mut av1_simple_motion_search_split_logits_kernel_32: [[core::ffi::c_float
         -1.2538719f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_bias_32: [[core::ffi::c_float; 1]; 2] = [
-    [0.208473f32],
-    [-0.4940396f32],
-];
+static av1_simple_motion_search_split_logits_bias_32: [[f32; 1]; 2] =
+    [[0.208473f32], [-0.4940396f32]];
 static mut av1_simple_motion_search_split_nn_config_32: [NN_CONFIG; 2] = [NN_CONFIG {
     num_inputs: 0,
     num_outputs: 0,
     num_hidden_layers: 0,
     num_hidden_nodes: [0; 10],
-    weights: [0 as *const core::ffi::c_float; 11],
-    bias: [0 as *const core::ffi::c_float; 11],
+    weights: [0 as *const f32; 11],
+    bias: [0 as *const f32; 11],
 }; 2];
-pub const NUM_HIDDEN_LAYERS_16: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_16: core::ffi::c_int = 17 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_16: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const NUM_LOGITS_16: core::ffi::c_int = 1 as core::ffi::c_int;
-static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_16: [[core::ffi::c_float; 340]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_kernel_16: [[f32; 340]; 2] = [
     [
         0.0136957f32,
         0.182135f32,
@@ -36389,7 +30544,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_16: [[core::ffi::
         -6.1578482e-01f32,
     ],
 ];
-static mut av1_simple_motion_search_split_hiddenlayer_0_bias_16: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_bias_16: [[f32; 20]; 2] = [
     [
         0.0535976f32,
         -0.0130279f32,
@@ -36435,7 +30590,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_bias_16: [[core::ffi::c_
         2.8459516f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_kernel_16: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_logits_kernel_16: [[f32; 20]; 2] = [
     [
         0.343153f32,
         -0.2110482f32,
@@ -36481,23 +30636,17 @@ static mut av1_simple_motion_search_split_logits_kernel_16: [[core::ffi::c_float
         -0.3961469f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_bias_16: [[core::ffi::c_float; 1]; 2] = [
-    [-0.783658f32],
-    [-2.0339224f32],
-];
+static av1_simple_motion_search_split_logits_bias_16: [[f32; 1]; 2] =
+    [[-0.783658f32], [-2.0339224f32]];
 static mut av1_simple_motion_search_split_nn_config_16: [NN_CONFIG; 2] = [NN_CONFIG {
     num_inputs: 0,
     num_outputs: 0,
     num_hidden_layers: 0,
     num_hidden_nodes: [0; 10],
-    weights: [0 as *const core::ffi::c_float; 11],
-    bias: [0 as *const core::ffi::c_float; 11],
+    weights: [0 as *const f32; 11],
+    bias: [0 as *const f32; 11],
 }; 2];
-pub const NUM_HIDDEN_LAYERS_8: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_8: core::ffi::c_int = 17 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_8: core::ffi::c_int = 20 as core::ffi::c_int;
-pub const NUM_LOGITS_8: core::ffi::c_int = 1 as core::ffi::c_int;
-static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_8: [[core::ffi::c_float; 340]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_kernel_8: [[f32; 340]; 2] = [
     [
         0.079443f32,
         -1.04068f32,
@@ -37183,7 +31332,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_kernel_8: [[core::ffi::c
         2.58540735e-02f32,
     ],
 ];
-static mut av1_simple_motion_search_split_hiddenlayer_0_bias_8: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_hiddenlayer_0_bias_8: [[f32; 20]; 2] = [
     [
         1.63441f32,
         -0.616459f32,
@@ -37229,7 +31378,7 @@ static mut av1_simple_motion_search_split_hiddenlayer_0_bias_8: [[core::ffi::c_f
         -2.9706023f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_kernel_8: [[core::ffi::c_float; 20]; 2] = [
+static av1_simple_motion_search_split_logits_kernel_8: [[f32; 20]; 2] = [
     [
         -0.463187f32,
         0.2936127f32,
@@ -37275,21 +31424,19 @@ static mut av1_simple_motion_search_split_logits_kernel_8: [[core::ffi::c_float;
         0.68445987f32,
     ],
 ];
-static mut av1_simple_motion_search_split_logits_bias_8: [[core::ffi::c_float; 1]; 2] = [
-    [-1.739754f32],
-    [-1.1056212f32],
-];
+static av1_simple_motion_search_split_logits_bias_8: [[f32; 1]; 2] =
+    [[-1.739754f32], [-1.1056212f32]];
 static mut av1_simple_motion_search_split_nn_config_8: [NN_CONFIG; 2] = [NN_CONFIG {
     num_inputs: 0,
     num_outputs: 0,
     num_hidden_layers: 0,
     num_hidden_nodes: [0; 10],
-    weights: [0 as *const core::ffi::c_float; 11],
-    bias: [0 as *const core::ffi::c_float; 11],
+    weights: [0 as *const f32; 11],
+    bias: [0 as *const f32; 11],
 }; 2];
-static mut av1_simple_motion_search_split_nn_config: [[*const NN_CONFIG; 5]; 2] = [[0
-    as *const NN_CONFIG; 5]; 2];
-static mut av1_simple_motion_search_prune_rect_thresh: [[[core::ffi::c_float; 5]; 3]; 6] = [
+static mut av1_simple_motion_search_split_nn_config: [[*const NN_CONFIG; 5]; 2] =
+    [[0 as *const NN_CONFIG; 5]; 2];
+static av1_simple_motion_search_prune_rect_thresh: [[[f32; 5]; 3]; 6] = [
     [
         [
             0.0288721601835f32,
@@ -37321,8 +31468,20 @@ static mut av1_simple_motion_search_prune_rect_thresh: [[[core::ffi::c_float; 5]
             0.000961189195907f32,
             0.0f32,
         ],
-        [0.002659f32, 0.00004324f32, 0.03644f32, 0.0000118f32, 0.00001212f32],
-        [0.002659f32, 0.00004324f32, 0.03644f32, 0.0000118f32, 0.00001212f32],
+        [
+            0.002659f32,
+            0.00004324f32,
+            0.03644f32,
+            0.0000118f32,
+            0.00001212f32,
+        ],
+        [
+            0.002659f32,
+            0.00004324f32,
+            0.03644f32,
+            0.0000118f32,
+            0.00001212f32,
+        ],
     ],
     [
         [
@@ -37332,18 +31491,66 @@ static mut av1_simple_motion_search_prune_rect_thresh: [[[core::ffi::c_float; 5]
             0.000961189195907f32,
             0.0f32,
         ],
-        [0.002659f32, 0.00004324f32, 0.03644f32, 0.0000118f32, 0.00001212f32],
-        [0.002659f32, 0.00004324f32, 0.03644f32, 0.0000118f32, 0.00001212f32],
+        [
+            0.002659f32,
+            0.00004324f32,
+            0.03644f32,
+            0.0000118f32,
+            0.00001212f32,
+        ],
+        [
+            0.002659f32,
+            0.00004324f32,
+            0.03644f32,
+            0.0000118f32,
+            0.00001212f32,
+        ],
     ],
     [
-        [0.000000f32, 0.116076f32, 0.049759f32, 0.057747f32, 0.006001f32],
-        [0.000000f32, 0.017380f32, 0.026077f32, 0.078111f32, 0.064477f32],
-        [0.002994f32, 0.103093f32, 0.076408f32, 0.010456f32, 0.187211f32],
+        [
+            0.000000f32,
+            0.116076f32,
+            0.049759f32,
+            0.057747f32,
+            0.006001f32,
+        ],
+        [
+            0.000000f32,
+            0.017380f32,
+            0.026077f32,
+            0.078111f32,
+            0.064477f32,
+        ],
+        [
+            0.002994f32,
+            0.103093f32,
+            0.076408f32,
+            0.010456f32,
+            0.187211f32,
+        ],
     ],
     [
-        [0.000000f32, 0.003111f32, 0.144294f32, 0.144884f32, 0.069924f32],
-        [0.000000f32, 0.013696f32, 0.055203f32, 0.152271f32, 0.078886f32],
-        [0.030577f32, 0.082486f32, 0.040690f32, 0.140924f32, 0.067608f32],
+        [
+            0.000000f32,
+            0.003111f32,
+            0.144294f32,
+            0.144884f32,
+            0.069924f32,
+        ],
+        [
+            0.000000f32,
+            0.013696f32,
+            0.055203f32,
+            0.152271f32,
+            0.078886f32,
+        ],
+        [
+            0.030577f32,
+            0.082486f32,
+            0.040690f32,
+            0.140924f32,
+            0.067608f32,
+        ],
     ],
     [
         [
@@ -37369,7 +31576,7 @@ static mut av1_simple_motion_search_prune_rect_thresh: [[[core::ffi::c_float; 5]
         ],
     ],
 ];
-static mut av1_simple_motion_search_prune_rect_mean_128: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_mean_128: [f32; 25] = [
     13.292176f32,
     13.231236f32,
     11.098058f32,
@@ -37396,7 +31603,7 @@ static mut av1_simple_motion_search_prune_rect_mean_128: [core::ffi::c_float; 25
     3.954503f32,
     3.944135f32,
 ];
-static mut av1_simple_motion_search_prune_rect_std_128: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_std_128: [f32; 25] = [
     2.589217f32,
     2.559396f32,
     2.268402f32,
@@ -37423,7 +31630,7 @@ static mut av1_simple_motion_search_prune_rect_std_128: [core::ffi::c_float; 25]
     1.228122f32,
     1.211777f32,
 ];
-static mut av1_simple_motion_search_prune_rect_mean_64: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_mean_64: [f32; 25] = [
     11.439831f32,
     11.382639f32,
     9.647134f32,
@@ -37450,7 +31657,7 @@ static mut av1_simple_motion_search_prune_rect_mean_64: [core::ffi::c_float; 25]
     3.319739f32,
     3.287726f32,
 ];
-static mut av1_simple_motion_search_prune_rect_std_64: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_std_64: [f32; 25] = [
     2.033404f32,
     2.050657f32,
     2.064671f32,
@@ -37477,7 +31684,7 @@ static mut av1_simple_motion_search_prune_rect_std_64: [core::ffi::c_float; 25] 
     1.112510f32,
     1.089404f32,
 ];
-static mut av1_simple_motion_search_prune_rect_mean_32: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_mean_32: [f32; 25] = [
     9.862349f32,
     9.793658f32,
     8.043962f32,
@@ -37504,7 +31711,7 @@ static mut av1_simple_motion_search_prune_rect_mean_32: [core::ffi::c_float; 25]
     2.716584f32,
     2.709725f32,
 ];
-static mut av1_simple_motion_search_prune_rect_std_32: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_std_32: [f32; 25] = [
     1.971555f32,
     1.985517f32,
     1.935986f32,
@@ -37531,7 +31738,7 @@ static mut av1_simple_motion_search_prune_rect_std_32: [core::ffi::c_float; 25] 
     0.985295f32,
     0.946228f32,
 ];
-static mut av1_simple_motion_search_prune_rect_mean_16: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_mean_16: [f32; 25] = [
     8.391692f32,
     8.303431f32,
     6.590342f32,
@@ -37558,7 +31765,7 @@ static mut av1_simple_motion_search_prune_rect_mean_16: [core::ffi::c_float; 25]
     2.110868f32,
     2.106539f32,
 ];
-static mut av1_simple_motion_search_prune_rect_std_16: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_std_16: [f32; 25] = [
     1.865867f32,
     1.870012f32,
     1.773885f32,
@@ -37585,7 +31792,7 @@ static mut av1_simple_motion_search_prune_rect_std_16: [core::ffi::c_float; 25] 
     0.828972f32,
     0.808563f32,
 ];
-static mut av1_simple_motion_search_prune_rect_mean_8: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_mean_8: [f32; 25] = [
     6.997798f32,
     6.867032f32,
     5.134819f32,
@@ -37612,7 +31819,7 @@ static mut av1_simple_motion_search_prune_rect_mean_8: [core::ffi::c_float; 25] 
     1.496581f32,
     1.484139f32,
 ];
-static mut av1_simple_motion_search_prune_rect_std_8: [core::ffi::c_float; 25] = [
+static av1_simple_motion_search_prune_rect_std_8: [f32; 25] = [
     1.727562f32,
     1.725050f32,
     1.633396f32,
@@ -37639,29 +31846,25 @@ static mut av1_simple_motion_search_prune_rect_std_8: [core::ffi::c_float; 25] =
     0.738239f32,
     0.729455f32,
 ];
-static mut av1_simple_motion_search_prune_rect_mean: [*const core::ffi::c_float; 5] = unsafe {
-    [
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_128).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_64).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_32).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_16).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_8).cast::<core::ffi::c_float>(),
-    ]
-};
-static mut av1_simple_motion_search_prune_rect_std: [*const core::ffi::c_float; 5] = unsafe {
-    [
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_128).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_64).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_32).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_16).cast::<core::ffi::c_float>(),
-        core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_8).cast::<core::ffi::c_float>(),
-    ]
-};
-pub const NUM_HIDDEN_LAYERS_128_0: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_128_0: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_128_0: core::ffi::c_int = 8 as core::ffi::c_int;
-pub const NUM_LOGITS_128_0: core::ffi::c_int = 4 as core::ffi::c_int;
-static mut av1_simple_motion_search_prune_rect_logits_kernel_128: [core::ffi::c_float; 32] = [
+static mut av1_simple_motion_search_prune_rect_mean: [*const f32; 5] = [
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_128).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_64).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_32).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_16).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_mean_8).cast::<f32>(),
+];
+static mut av1_simple_motion_search_prune_rect_std: [*const f32; 5] = [
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_128).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_64).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_32).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_16).cast::<f32>(),
+    core::ptr::addr_of!(av1_simple_motion_search_prune_rect_std_8).cast::<f32>(),
+];
+pub const NUM_HIDDEN_LAYERS_128_0: i32 = 1;
+pub const NUM_FEATURES_128_0: i32 = 25;
+pub const NUM_LAYER_0_UNITS_128_0: i32 = 8;
+pub const NUM_LOGITS_128_0: i32 = 4;
+static av1_simple_motion_search_prune_rect_logits_kernel_128: [f32; 32] = [
     -0.129103f32,
     0.457758f32,
     -0.489986f32,
@@ -37695,7 +31898,7 @@ static mut av1_simple_motion_search_prune_rect_logits_kernel_128: [core::ffi::c_
     0.398452f32,
     0.696949f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_bias_128: [core::ffi::c_float; 8] = [
+static av1_simple_motion_search_prune_rect_layer_0_bias_128: [f32; 8] = [
     1.22789f32,
     -1.34527f32,
     0.759048f32,
@@ -37705,7 +31908,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_bias_128: [core::ffi::c_f
     -0.465158f32,
     1.20716f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_kernel_128: [core::ffi::c_float; 200] = [
+static av1_simple_motion_search_prune_rect_layer_0_kernel_128: [f32; 200] = [
     -0.668677f32,
     0.58694f32,
     -0.417094f32,
@@ -37907,54 +32110,50 @@ static mut av1_simple_motion_search_prune_rect_layer_0_kernel_128: [core::ffi::c
     -0.0373991f32,
     -0.0717973f32,
 ];
-static mut av1_simple_motion_search_prune_rect_logits_bias_128: [core::ffi::c_float; 4] = [
-    1.58571f32,
-    -4.6314f32,
-    -2.00273f32,
-    0.543699f32,
-];
-static mut av1_simple_motion_search_prune_rect_nn_config_128: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: NUM_FEATURES_128_0,
-            num_outputs: NUM_LOGITS_128_0,
-            num_hidden_layers: NUM_HIDDEN_LAYERS_128_0,
-            num_hidden_nodes: [NUM_LAYER_0_UNITS_128_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_128).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_128).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_128).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_128).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_simple_motion_search_prune_rect_logits_bias_128: [f32; 4] =
+    [1.58571f32, -4.6314f32, -2.00273f32, 0.543699f32];
+static mut av1_simple_motion_search_prune_rect_nn_config_128: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: NUM_FEATURES_128_0,
+        num_outputs: NUM_LOGITS_128_0,
+        num_hidden_layers: NUM_HIDDEN_LAYERS_128_0,
+        num_hidden_nodes: [NUM_LAYER_0_UNITS_128_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_128)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_128)
+                .cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_128).cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_128).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-pub const NUM_HIDDEN_LAYERS_64_0: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_64_0: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_64_0: core::ffi::c_int = 32 as core::ffi::c_int;
-pub const NUM_LOGITS_64_0: core::ffi::c_int = 10 as core::ffi::c_int;
-static mut av1_simple_motion_search_prune_rect_logits_kernel_64: [core::ffi::c_float; 320] = [
+pub const NUM_HIDDEN_LAYERS_64_0: i32 = 1;
+pub const NUM_FEATURES_64_0: i32 = 25;
+pub const NUM_LAYER_0_UNITS_64_0: i32 = 32;
+pub const NUM_LOGITS_64_0: i32 = 10;
+static av1_simple_motion_search_prune_rect_logits_kernel_64: [f32; 320] = [
     0.10424f32,
     -0.346025f32,
     0.534547f32,
@@ -38276,7 +32475,7 @@ static mut av1_simple_motion_search_prune_rect_logits_kernel_64: [core::ffi::c_f
     -0.359633f32,
     0.668108f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_bias_64: [core::ffi::c_float; 32] = [
+static av1_simple_motion_search_prune_rect_layer_0_bias_64: [f32; 32] = [
     0.0735592f32,
     -0.045064f32,
     -0.0114103f32,
@@ -38310,7 +32509,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_bias_64: [core::ffi::c_fl
     0.656818f32,
     0.0169274f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_kernel_64: [core::ffi::c_float; 800] = [
+static av1_simple_motion_search_prune_rect_layer_0_kernel_64: [f32; 800] = [
     -0.310947f32,
     -0.232675f32,
     0.0171092f32,
@@ -39112,7 +33311,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_kernel_64: [core::ffi::c_
     -0.109854f32,
     0.36738f32,
 ];
-static mut av1_simple_motion_search_prune_rect_logits_bias_64: [core::ffi::c_float; 10] = [
+static av1_simple_motion_search_prune_rect_logits_bias_64: [f32; 10] = [
     0.346819f32,
     0.442965f32,
     -0.0216032f32,
@@ -39124,48 +33323,47 @@ static mut av1_simple_motion_search_prune_rect_logits_bias_64: [core::ffi::c_flo
     -0.595511f32,
     -0.845667f32,
 ];
-static mut av1_simple_motion_search_prune_rect_nn_config_64: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: NUM_FEATURES_64_0,
-            num_outputs: NUM_LOGITS_64_0,
-            num_hidden_layers: NUM_HIDDEN_LAYERS_64_0,
-            num_hidden_nodes: [NUM_LAYER_0_UNITS_64_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_64).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_64).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_64).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_64).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_simple_motion_search_prune_rect_nn_config_64: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: NUM_FEATURES_64_0,
+        num_outputs: NUM_LOGITS_64_0,
+        num_hidden_layers: NUM_HIDDEN_LAYERS_64_0,
+        num_hidden_nodes: [NUM_LAYER_0_UNITS_64_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_64)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_64).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_64).cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_64).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-pub const NUM_HIDDEN_LAYERS_32_0: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_32_0: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_32_0: core::ffi::c_int = 28 as core::ffi::c_int;
-pub const NUM_LOGITS_32_0: core::ffi::c_int = 10 as core::ffi::c_int;
-static mut av1_simple_motion_search_prune_rect_logits_kernel_32: [core::ffi::c_float; 280] = [
+pub const NUM_HIDDEN_LAYERS_32_0: i32 = 1;
+pub const NUM_FEATURES_32_0: i32 = 25;
+pub const NUM_LAYER_0_UNITS_32_0: i32 = 28;
+pub const NUM_LOGITS_32_0: i32 = 10;
+static av1_simple_motion_search_prune_rect_logits_kernel_32: [f32; 280] = [
     0.486581f32,
     0.340847f32,
     -0.109226f32,
@@ -39447,7 +33645,7 @@ static mut av1_simple_motion_search_prune_rect_logits_kernel_32: [core::ffi::c_f
     0.0358675f32,
     -0.192591f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_bias_32: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_prune_rect_layer_0_bias_32: [f32; 28] = [
     0.940498f32,
     0.15602f32,
     -0.234831f32,
@@ -39477,7 +33675,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_bias_32: [core::ffi::c_fl
     0.0969218f32,
     -0.250624f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_kernel_32: [core::ffi::c_float; 700] = [
+static av1_simple_motion_search_prune_rect_layer_0_kernel_32: [f32; 700] = [
     0.355607f32,
     0.126701f32,
     -0.0825159f32,
@@ -40179,7 +34377,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_kernel_32: [core::ffi::c_
     -0.00636006f32,
     0.0334169f32,
 ];
-static mut av1_simple_motion_search_prune_rect_logits_bias_32: [core::ffi::c_float; 10] = [
+static av1_simple_motion_search_prune_rect_logits_bias_32: [f32; 10] = [
     0.176459f32,
     0.154405f32,
     0.281821f32,
@@ -40191,48 +34389,47 @@ static mut av1_simple_motion_search_prune_rect_logits_bias_32: [core::ffi::c_flo
     -0.743836f32,
     -0.317511f32,
 ];
-static mut av1_simple_motion_search_prune_rect_nn_config_32: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: NUM_FEATURES_32_0,
-            num_outputs: NUM_LOGITS_32_0,
-            num_hidden_layers: NUM_HIDDEN_LAYERS_32_0,
-            num_hidden_nodes: [NUM_LAYER_0_UNITS_32_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_32).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_32).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_32).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_32).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_simple_motion_search_prune_rect_nn_config_32: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: NUM_FEATURES_32_0,
+        num_outputs: NUM_LOGITS_32_0,
+        num_hidden_layers: NUM_HIDDEN_LAYERS_32_0,
+        num_hidden_nodes: [NUM_LAYER_0_UNITS_32_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_32)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_32).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_32).cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_32).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-pub const NUM_HIDDEN_LAYERS_16_0: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_16_0: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_16_0: core::ffi::c_int = 32 as core::ffi::c_int;
-pub const NUM_LOGITS_16_0: core::ffi::c_int = 10 as core::ffi::c_int;
-static mut av1_simple_motion_search_prune_rect_logits_kernel_16: [core::ffi::c_float; 320] = [
+pub const NUM_HIDDEN_LAYERS_16_0: i32 = 1;
+pub const NUM_FEATURES_16_0: i32 = 25;
+pub const NUM_LAYER_0_UNITS_16_0: i32 = 32;
+pub const NUM_LOGITS_16_0: i32 = 10;
+static av1_simple_motion_search_prune_rect_logits_kernel_16: [f32; 320] = [
     -0.520913f32,
     0.395611f32,
     0.0369091f32,
@@ -40554,7 +34751,7 @@ static mut av1_simple_motion_search_prune_rect_logits_kernel_16: [core::ffi::c_f
     -0.0734234f32,
     -0.838088f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_bias_16: [core::ffi::c_float; 32] = [
+static av1_simple_motion_search_prune_rect_layer_0_bias_16: [f32; 32] = [
     -0.0616197f32,
     0.939947f32,
     0.521161f32,
@@ -40588,7 +34785,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_bias_16: [core::ffi::c_fl
     0.661496f32,
     0.95533f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_kernel_16: [core::ffi::c_float; 800] = [
+static av1_simple_motion_search_prune_rect_layer_0_kernel_16: [f32; 800] = [
     -0.203489f32,
     0.00686229f32,
     -0.161414f32,
@@ -41390,7 +35587,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_kernel_16: [core::ffi::c_
     -0.0041251f32,
     -0.209054f32,
 ];
-static mut av1_simple_motion_search_prune_rect_logits_bias_16: [core::ffi::c_float; 10] = [
+static av1_simple_motion_search_prune_rect_logits_bias_16: [f32; 10] = [
     0.304025f32,
     0.131887f32,
     0.259279f32,
@@ -41402,48 +35599,47 @@ static mut av1_simple_motion_search_prune_rect_logits_bias_16: [core::ffi::c_flo
     -1.42311f32,
     -0.708305f32,
 ];
-static mut av1_simple_motion_search_prune_rect_nn_config_16: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: NUM_FEATURES_16_0,
-            num_outputs: NUM_LOGITS_16_0,
-            num_hidden_layers: NUM_HIDDEN_LAYERS_16_0,
-            num_hidden_nodes: [NUM_LAYER_0_UNITS_16_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_16).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_16).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_16).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_16).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_simple_motion_search_prune_rect_nn_config_16: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: NUM_FEATURES_16_0,
+        num_outputs: NUM_LOGITS_16_0,
+        num_hidden_layers: NUM_HIDDEN_LAYERS_16_0,
+        num_hidden_nodes: [NUM_LAYER_0_UNITS_16_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_16)
+                .cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_16).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_16).cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_16).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-pub const NUM_HIDDEN_LAYERS_8_0: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES_8_0: core::ffi::c_int = 25 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS_8_0: core::ffi::c_int = 32 as core::ffi::c_int;
-pub const NUM_LOGITS_8_0: core::ffi::c_int = 4 as core::ffi::c_int;
-static mut av1_simple_motion_search_prune_rect_logits_kernel_8: [core::ffi::c_float; 128] = [
+pub const NUM_HIDDEN_LAYERS_8_0: i32 = 1;
+pub const NUM_FEATURES_8_0: i32 = 25;
+pub const NUM_LAYER_0_UNITS_8_0: i32 = 32;
+pub const NUM_LOGITS_8_0: i32 = 4;
+static av1_simple_motion_search_prune_rect_logits_kernel_8: [f32; 128] = [
     -0.266303f32,
     -0.387676f32,
     0.204501f32,
@@ -41573,7 +35769,7 @@ static mut av1_simple_motion_search_prune_rect_logits_kernel_8: [core::ffi::c_fl
     -0.112242f32,
     0.295184f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_bias_8: [core::ffi::c_float; 32] = [
+static av1_simple_motion_search_prune_rect_layer_0_bias_8: [f32; 32] = [
     -2.16023f32,
     -3.12831f32,
     -0.213206f32,
@@ -41607,7 +35803,7 @@ static mut av1_simple_motion_search_prune_rect_layer_0_bias_8: [core::ffi::c_flo
     -0.490783f32,
     -0.415782f32,
 ];
-static mut av1_simple_motion_search_prune_rect_layer_0_kernel_8: [core::ffi::c_float; 800] = [
+static av1_simple_motion_search_prune_rect_layer_0_kernel_8: [f32; 800] = [
     -0.702198f32,
     -0.102148f32,
     0.0564545f32,
@@ -42409,63 +36605,52 @@ static mut av1_simple_motion_search_prune_rect_layer_0_kernel_8: [core::ffi::c_f
     0.0665473f32,
     0.134413f32,
 ];
-static mut av1_simple_motion_search_prune_rect_logits_bias_8: [core::ffi::c_float; 4] = [
-    1.63404f32,
-    -0.715866f32,
-    -1.0132f32,
-    -2.08745f32,
+static av1_simple_motion_search_prune_rect_logits_bias_8: [f32; 4] =
+    [1.63404f32, -0.715866f32, -1.0132f32, -2.08745f32];
+static mut av1_simple_motion_search_prune_rect_nn_config_8: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: NUM_FEATURES_8_0,
+        num_outputs: NUM_LOGITS_8_0,
+        num_hidden_layers: NUM_HIDDEN_LAYERS_8_0,
+        num_hidden_nodes: [NUM_LAYER_0_UNITS_8_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_8).cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_8).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_8).cast::<f32>(),
+            core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_8).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
+};
+static mut av1_simple_motion_search_prune_rect_nn_config: [*const NN_CONFIG; 5] = [
+    &raw const av1_simple_motion_search_prune_rect_nn_config_128 as *const NN_CONFIG,
+    &raw const av1_simple_motion_search_prune_rect_nn_config_64 as *const NN_CONFIG,
+    &raw const av1_simple_motion_search_prune_rect_nn_config_32 as *const NN_CONFIG,
+    &raw const av1_simple_motion_search_prune_rect_nn_config_16 as *const NN_CONFIG,
+    &raw const av1_simple_motion_search_prune_rect_nn_config_8 as *const NN_CONFIG,
 ];
-static mut av1_simple_motion_search_prune_rect_nn_config_8: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: NUM_FEATURES_8_0,
-            num_outputs: NUM_LOGITS_8_0,
-            num_hidden_layers: NUM_HIDDEN_LAYERS_8_0,
-            num_hidden_nodes: [NUM_LAYER_0_UNITS_8_0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_kernel_8).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_kernel_8).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_layer_0_bias_8).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_simple_motion_search_prune_rect_logits_bias_8).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
-};
-static mut av1_simple_motion_search_prune_rect_nn_config: [*const NN_CONFIG; 5] = unsafe {
-    [
-        &raw const av1_simple_motion_search_prune_rect_nn_config_128 as *const NN_CONFIG,
-        &raw const av1_simple_motion_search_prune_rect_nn_config_64 as *const NN_CONFIG,
-        &raw const av1_simple_motion_search_prune_rect_nn_config_32 as *const NN_CONFIG,
-        &raw const av1_simple_motion_search_prune_rect_nn_config_16 as *const NN_CONFIG,
-        &raw const av1_simple_motion_search_prune_rect_nn_config_8 as *const NN_CONFIG,
-    ]
-};
-pub const NUM_HIDDEN_LAYERS: core::ffi::c_int = 1 as core::ffi::c_int;
-pub const NUM_FEATURES: core::ffi::c_int = 13 as core::ffi::c_int;
-pub const NUM_LAYER_0_UNITS: core::ffi::c_int = 48 as core::ffi::c_int;
-pub const NUM_LOGITS: core::ffi::c_int = 4 as core::ffi::c_int;
-static mut av1_max_part_pred_logits_kernel: [core::ffi::c_float; 192] = [
+pub const NUM_LOGITS: i32 = 4;
+static av1_max_part_pred_logits_kernel: [f32; 192] = [
     -0.304561f32,
     0.0885596f32,
     -0.988539f32,
@@ -42659,7 +36844,7 @@ static mut av1_max_part_pred_logits_kernel: [core::ffi::c_float; 192] = [
     0.208747f32,
     0.448697f32,
 ];
-static mut av1_max_part_pred_layer_0_bias: [core::ffi::c_float; 48] = [
+static av1_max_part_pred_layer_0_bias: [f32; 48] = [
     -0.776544f32,
     -2.0022f32,
     -0.330294f32,
@@ -42709,13 +36894,9 @@ static mut av1_max_part_pred_layer_0_bias: [core::ffi::c_float; 48] = [
     -0.997785f32,
     5.43064f32,
 ];
-static mut av1_max_part_pred_logits_bias: [core::ffi::c_float; 4] = [
-    -4.25432f32,
-    0.144758f32,
-    1.96217f32,
-    0.728905f32,
-];
-static mut av1_max_part_pred_layer_0_kernel: [core::ffi::c_float; 624] = [
+static av1_max_part_pred_logits_bias: [f32; 4] =
+    [-4.25432f32, 0.144758f32, 1.96217f32, 0.728905f32];
+static av1_max_part_pred_layer_0_kernel: [f32; 624] = [
     0.992471f32,
     0.533006f32,
     0.143743f32,
@@ -43341,44 +37522,42 @@ static mut av1_max_part_pred_layer_0_kernel: [core::ffi::c_float; 624] = [
     -0.0302774f32,
     -0.0537556f32,
 ];
-static mut av1_max_part_pred_nn_config: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: NUM_FEATURES,
-            num_outputs: NUM_LOGITS,
-            num_hidden_layers: NUM_HIDDEN_LAYERS,
-            num_hidden_nodes: [NUM_LAYER_0_UNITS, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_max_part_pred_layer_0_kernel).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_max_part_pred_logits_kernel).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_max_part_pred_layer_0_bias).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_max_part_pred_logits_bias).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static mut av1_max_part_pred_nn_config: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: NUM_FEATURES,
+        num_outputs: NUM_LOGITS,
+        num_hidden_layers: NUM_HIDDEN_LAYERS,
+        num_hidden_nodes: [NUM_LAYER_0_UNITS, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_max_part_pred_layer_0_kernel).cast::<f32>(),
+            core::ptr::addr_of!(av1_max_part_pred_logits_kernel).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_max_part_pred_layer_0_bias).cast::<f32>(),
+            core::ptr::addr_of!(av1_max_part_pred_logits_bias).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_simple_motion_search_term_none_mean_128: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_mean_128: [f32; 28] = [
     12.661922f32,
     12.638062f32,
     10.896497f32,
@@ -43408,7 +37587,7 @@ static mut av1_simple_motion_search_term_none_mean_128: [core::ffi::c_float; 28]
     14.911736f32,
     19.825352f32,
 ];
-static mut av1_simple_motion_search_term_none_std_128: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_std_128: [f32; 28] = [
     1.796731f32,
     1.797056f32,
     1.898383f32,
@@ -43438,7 +37617,7 @@ static mut av1_simple_motion_search_term_none_std_128: [core::ffi::c_float; 28] 
     1.577009f32,
     1.574711f32,
 ];
-static mut av1_simple_motion_search_term_none_mean_64: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_mean_64: [f32; 28] = [
     10.904455f32,
     10.853546f32,
     9.247903f32,
@@ -43468,7 +37647,7 @@ static mut av1_simple_motion_search_term_none_mean_64: [core::ffi::c_float; 28] 
     13.348477f32,
     18.269117f32,
 ];
-static mut av1_simple_motion_search_term_none_std_64: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_std_64: [f32; 28] = [
     1.789300f32,
     1.787061f32,
     1.823519f32,
@@ -43498,7 +37677,7 @@ static mut av1_simple_motion_search_term_none_std_64: [core::ffi::c_float; 28] =
     1.603411f32,
     1.589296f32,
 ];
-static mut av1_simple_motion_search_term_none_mean_32: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_mean_32: [f32; 28] = [
     9.818970f32,
     9.751199f32,
     8.015079f32,
@@ -43528,7 +37707,7 @@ static mut av1_simple_motion_search_term_none_mean_32: [core::ffi::c_float; 28] 
     11.922798f32,
     16.942251f32,
 ];
-static mut av1_simple_motion_search_term_none_std_32: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_std_32: [f32; 28] = [
     1.737107f32,
     1.734327f32,
     1.727923f32,
@@ -43558,7 +37737,7 @@ static mut av1_simple_motion_search_term_none_std_32: [core::ffi::c_float; 28] =
     1.412085f32,
     1.453153f32,
 ];
-static mut av1_simple_motion_search_term_none_mean_16: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_mean_16: [f32; 28] = [
     8.998877f32,
     8.912468f32,
     7.085255f32,
@@ -43588,7 +37767,7 @@ static mut av1_simple_motion_search_term_none_mean_16: [core::ffi::c_float; 28] 
     10.735227f32,
     15.949769f32,
 ];
-static mut av1_simple_motion_search_term_none_std_16: [core::ffi::c_float; 28] = [
+static av1_simple_motion_search_term_none_std_16: [f32; 28] = [
     1.641193f32,
     1.640172f32,
     1.614794f32,
@@ -43618,7 +37797,7 @@ static mut av1_simple_motion_search_term_none_std_16: [core::ffi::c_float; 28] =
     1.258794f32,
     1.294309f32,
 ];
-static mut av1_simple_motion_search_term_none_model_128: [core::ffi::c_float; 29] = [
+static av1_simple_motion_search_term_none_model_128: [f32; 29] = [
     -0.6106842357f32,
     -1.0402954455f32,
     0.6054417656f32,
@@ -43649,7 +37828,7 @@ static mut av1_simple_motion_search_term_none_model_128: [core::ffi::c_float; 29
     0.3175247786f32,
     -0.5493146094f32,
 ];
-static mut av1_simple_motion_search_term_none_model_64: [core::ffi::c_float; 29] = [
+static av1_simple_motion_search_term_none_model_64: [f32; 29] = [
     -0.4150046575f32,
     -0.3954358561f32,
     0.1997997444f32,
@@ -43680,7 +37859,7 @@ static mut av1_simple_motion_search_term_none_model_64: [core::ffi::c_float; 29]
     0.1893942436f32,
     -0.4337360901f32,
 ];
-static mut av1_simple_motion_search_term_none_model_32: [core::ffi::c_float; 29] = [
+static av1_simple_motion_search_term_none_model_32: [f32; 29] = [
     -0.4667392852f32,
     -0.3893302767f32,
     0.1603498635f32,
@@ -43711,7 +37890,7 @@ static mut av1_simple_motion_search_term_none_model_32: [core::ffi::c_float; 29]
     -0.4798397348f32,
     -0.6609679881f32,
 ];
-static mut av1_simple_motion_search_term_none_model_16: [core::ffi::c_float; 29] = [
+static av1_simple_motion_search_term_none_model_16: [f32; 29] = [
     -0.3021081992f32,
     -0.4620153673f32,
     0.0448577479f32,
@@ -43742,9 +37921,7 @@ static mut av1_simple_motion_search_term_none_model_16: [core::ffi::c_float; 29]
     -0.2555515792f32,
     -0.5396254205f32,
 ];
-pub const FEATURES: core::ffi::c_int = 31 as core::ffi::c_int;
-pub const HIDDEN_NODES: core::ffi::c_int = 32 as core::ffi::c_int;
-static mut av1_early_term_after_split_nn_weights_64_layer0: [core::ffi::c_float; 992] = [
+static av1_early_term_after_split_nn_weights_64_layer0: [f32; 992] = [
     -0.306296f32,
     -0.691664f32,
     0.335148f32,
@@ -44738,7 +38915,7 @@ static mut av1_early_term_after_split_nn_weights_64_layer0: [core::ffi::c_float;
     -0.279423f32,
     -0.270683f32,
 ];
-static mut av1_early_term_after_split_nn_bias_64_layer0: [core::ffi::c_float; 32] = [
+static av1_early_term_after_split_nn_bias_64_layer0: [f32; 32] = [
     -0.491455f32,
     0.464538f32,
     -0.005742f32,
@@ -44772,7 +38949,7 @@ static mut av1_early_term_after_split_nn_bias_64_layer0: [core::ffi::c_float; 32
     -0.109614f32,
     -0.164492f32,
 ];
-static mut av1_early_term_after_split_nn_weights_64_layer1: [core::ffi::c_float; 32] = [
+static av1_early_term_after_split_nn_weights_64_layer1: [f32; 32] = [
     -0.373195f32,
     -0.283141f32,
     0.416113f32,
@@ -44806,47 +38983,43 @@ static mut av1_early_term_after_split_nn_weights_64_layer1: [core::ffi::c_float;
     -0.230698f32,
     -0.011437f32,
 ];
-static mut av1_early_term_after_split_nn_bias_64_layer1: [core::ffi::c_float; 1] = [
-    -0.55403697f32,
-];
-static mut av1_early_term_after_split_nnconfig_64: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURES,
-            num_outputs: 1 as core::ffi::c_int,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_64_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_64_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_64_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_64_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_early_term_after_split_nn_bias_64_layer1: [f32; 1] = [-0.55403697f32];
+static mut av1_early_term_after_split_nnconfig_64: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURES,
+        num_outputs: 1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_64_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_64_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_64_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_64_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_early_term_after_split_nn_weights_32_layer0: [core::ffi::c_float; 992] = [
+static av1_early_term_after_split_nn_weights_32_layer0: [f32; 992] = [
     0.026050f32,
     -0.226531f32,
     0.308107f32,
@@ -45840,7 +40013,7 @@ static mut av1_early_term_after_split_nn_weights_32_layer0: [core::ffi::c_float;
     0.129726f32,
     -0.038396f32,
 ];
-static mut av1_early_term_after_split_nn_bias_32_layer0: [core::ffi::c_float; 32] = [
+static av1_early_term_after_split_nn_bias_32_layer0: [f32; 32] = [
     -0.107171f32,
     0.060848f32,
     -0.069480f32,
@@ -45874,7 +40047,7 @@ static mut av1_early_term_after_split_nn_bias_32_layer0: [core::ffi::c_float; 32
     -0.078358f32,
     -0.007740f32,
 ];
-static mut av1_early_term_after_split_nn_weights_32_layer1: [core::ffi::c_float; 32] = [
+static av1_early_term_after_split_nn_weights_32_layer1: [f32; 32] = [
     0.047869f32,
     -0.231773f32,
     -0.185663f32,
@@ -45908,47 +40081,43 @@ static mut av1_early_term_after_split_nn_weights_32_layer1: [core::ffi::c_float;
     0.260045f32,
     -0.223243f32,
 ];
-static mut av1_early_term_after_split_nn_bias_32_layer1: [core::ffi::c_float; 1] = [
-    -0.07571174f32,
-];
-static mut av1_early_term_after_split_nnconfig_32: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURES,
-            num_outputs: 1 as core::ffi::c_int,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_32_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_32_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_32_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_32_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_early_term_after_split_nn_bias_32_layer1: [f32; 1] = [-0.07571174f32];
+static mut av1_early_term_after_split_nnconfig_32: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURES,
+        num_outputs: 1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_32_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_32_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_32_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_32_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_early_term_after_split_nn_weights_16_layer0: [core::ffi::c_float; 992] = [
+static av1_early_term_after_split_nn_weights_16_layer0: [f32; 992] = [
     -0.113798f32,
     0.053357f32,
     -0.037947f32,
@@ -46942,7 +41111,7 @@ static mut av1_early_term_after_split_nn_weights_16_layer0: [core::ffi::c_float;
     0.154372f32,
     -0.483994f32,
 ];
-static mut av1_early_term_after_split_nn_bias_16_layer0: [core::ffi::c_float; 32] = [
+static av1_early_term_after_split_nn_bias_16_layer0: [f32; 32] = [
     -0.173976f32,
     0.305495f32,
     0.250981f32,
@@ -46976,7 +41145,7 @@ static mut av1_early_term_after_split_nn_bias_16_layer0: [core::ffi::c_float; 32
     -0.110874f32,
     -0.111671f32,
 ];
-static mut av1_early_term_after_split_nn_weights_16_layer1: [core::ffi::c_float; 32] = [
+static av1_early_term_after_split_nn_weights_16_layer1: [f32; 32] = [
     -0.338573f32,
     0.398159f32,
     0.314774f32,
@@ -47010,47 +41179,43 @@ static mut av1_early_term_after_split_nn_weights_16_layer1: [core::ffi::c_float;
     0.313278f32,
     -0.555802f32,
 ];
-static mut av1_early_term_after_split_nn_bias_16_layer1: [core::ffi::c_float; 1] = [
-    0.16553f32,
-];
-static mut av1_early_term_after_split_nnconfig_16: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURES,
-            num_outputs: 1 as core::ffi::c_int,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_16_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_16_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_16_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_16_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_early_term_after_split_nn_bias_16_layer1: [f32; 1] = [0.16553f32];
+static mut av1_early_term_after_split_nnconfig_16: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURES,
+        num_outputs: 1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [HIDDEN_NODES, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_16_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_16_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_16_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_16_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
-static mut av1_early_term_after_split_nn_weights_8_layer0: [core::ffi::c_float; 496] = [
+static av1_early_term_after_split_nn_weights_8_layer0: [f32; 496] = [
     -0.719472f32,
     0.305806f32,
     0.855829f32,
@@ -47548,7 +41713,7 @@ static mut av1_early_term_after_split_nn_weights_8_layer0: [core::ffi::c_float; 
     -0.124873f32,
     -0.334014f32,
 ];
-static mut av1_early_term_after_split_nn_bias_8_layer0: [core::ffi::c_float; 16] = [
+static av1_early_term_after_split_nn_bias_8_layer0: [f32; 16] = [
     1.202379f32,
     -0.117005f32,
     -0.135527f32,
@@ -47566,7 +41731,7 @@ static mut av1_early_term_after_split_nn_bias_8_layer0: [core::ffi::c_float; 16]
     -0.214821f32,
     -0.227752f32,
 ];
-static mut av1_early_term_after_split_nn_weights_8_layer1: [core::ffi::c_float; 16] = [
+static av1_early_term_after_split_nn_weights_8_layer1: [f32; 16] = [
     0.376594f32,
     0.266703f32,
     -0.039847f32,
@@ -47584,60 +41749,56 @@ static mut av1_early_term_after_split_nn_weights_8_layer1: [core::ffi::c_float; 
     0.011180f32,
     -0.019262f32,
 ];
-static mut av1_early_term_after_split_nn_bias_8_layer1: [core::ffi::c_float; 1] = [
-    -1.29585564f32,
-];
-static mut av1_early_term_after_split_nnconfig_8: NN_CONFIG = unsafe {
-    {
-        let mut init = NN_CONFIG {
-            num_inputs: FEATURES,
-            num_outputs: 1 as core::ffi::c_int,
-            num_hidden_layers: 1 as core::ffi::c_int,
-            num_hidden_nodes: [16 as core::ffi::c_int, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            weights: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_8_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_weights_8_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-            bias: [
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_8_layer0).cast::<core::ffi::c_float>(),
-                core::ptr::addr_of!(av1_early_term_after_split_nn_bias_8_layer1).cast::<core::ffi::c_float>(),
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-                0 as *const core::ffi::c_float,
-            ],
-        };
-        init
-    }
+static av1_early_term_after_split_nn_bias_8_layer1: [f32; 1] = [-1.29585564f32];
+static mut av1_early_term_after_split_nnconfig_8: NN_CONFIG = {
+    let init = NN_CONFIG {
+        num_inputs: FEATURES,
+        num_outputs: 1,
+        num_hidden_layers: 1,
+        num_hidden_nodes: [16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        weights: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_8_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_weights_8_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+        bias: [
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_8_layer0).cast::<f32>(),
+            core::ptr::addr_of!(av1_early_term_after_split_nn_bias_8_layer1).cast::<f32>(),
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+            0 as *const f32,
+        ],
+    };
+    init
 };
 #[inline]
 unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
-    mut bsize: BLOCK_SIZE,
+    mi_row: i32,
+    mi_col: i32,
+    bsize: BLOCK_SIZE,
 ) {
     let cm: *const AV1_COMMON = &(*cpi).common;
     let mi_params: *const CommonModeInfoParams = &(*cm).mi_params;
-    let num_planes: core::ffi::c_int = av1_num_planes(cm) as core::ffi::c_int;
+    let num_planes: i32 = av1_num_planes(cm) as i32;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let mi_width: core::ffi::c_int = mi_size_wide[bsize as usize] as core::ffi::c_int;
-    let mi_height: core::ffi::c_int = mi_size_high[bsize as usize] as core::ffi::c_int;
+    let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
+    let mi_height: i32 = mi_size_high[bsize as usize] as i32;
     set_mode_info_offsets(
         &(*cpi).common.mi_params,
         &(*cpi).mbmi_ext_info,
@@ -47652,7 +41813,7 @@ unsafe extern "C-unwind" fn set_offsets_for_motion_search(
         &raw mut (*(*cm).cur_frame).buf,
         mi_row,
         mi_col,
-        0 as core::ffi::c_int,
+        0,
         num_planes,
     );
     av1_set_mv_limits(
@@ -47667,31 +41828,26 @@ unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     set_plane_n4(xd, mi_width, mi_height, num_planes);
     (*xd).mi_row = mi_row;
     (*xd).mi_col = mi_col;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(mi_col & mi_width - 1 as core::ffi::c_int == 0
-            && mi_row & mi_height - 1 as core::ffi::c_int == 0)
+    if cfg!(debug_assertions) as i32 != 0
+        && !(mi_col & mi_width - 1 == 0 && mi_row & mi_height - 1 == 0)
     {
         crate::platform::ferrisma_assert_fail(
             b"!(mi_col & (mi_width - 1)) && !(mi_row & (mi_height - 1))\0" as *const u8
                 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.h\0" as *const u8
                 as *const core::ffi::c_char,
-            154 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"set_offsets_for_motion_search\0"))
-                .as_ptr(),
+            154 as u32,
+            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
+                *b"set_offsets_for_motion_search\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    (*xd).mb_to_top_edge = -(mi_row * ((1 as core::ffi::c_int) << 2 as core::ffi::c_int)
-        * 8 as core::ffi::c_int);
-    (*xd).mb_to_bottom_edge = ((*mi_params).mi_rows - mi_height - mi_row)
-        * ((1 as core::ffi::c_int) << 2 as core::ffi::c_int) * 8 as core::ffi::c_int;
-    (*xd).mb_to_left_edge = -(mi_col * ((1 as core::ffi::c_int) << 2 as core::ffi::c_int)
-        * 8 as core::ffi::c_int);
-    (*xd).mb_to_right_edge = ((*mi_params).mi_cols - mi_width - mi_col)
-        * ((1 as core::ffi::c_int) << 2 as core::ffi::c_int) * 8 as core::ffi::c_int;
+    } else {
+    };
+    (*xd).mb_to_top_edge = -(mi_row * (1 << 2) * 8);
+    (*xd).mb_to_bottom_edge = ((*mi_params).mi_rows - mi_height - mi_row) * (1 << 2) * 8;
+    (*xd).mb_to_left_edge = -(mi_col * (1 << 2) * 8);
+    (*xd).mb_to_right_edge = ((*mi_params).mi_cols - mi_width - mi_col) * (1 << 2) * 8;
     av1_setup_src_planes(
         x as *mut macroblock,
         (*cpi).source,
@@ -47702,51 +41858,45 @@ unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     );
 }
 #[inline]
-unsafe extern "C-unwind" fn convert_bsize_to_idx(mut bsize: BLOCK_SIZE) -> core::ffi::c_int {
-    match bsize as core::ffi::c_int {
-        15 => return 0 as core::ffi::c_int,
-        12 => return 1 as core::ffi::c_int,
-        9 => return 2 as core::ffi::c_int,
-        6 => return 3 as core::ffi::c_int,
-        3 => return 4 as core::ffi::c_int,
+unsafe extern "C-unwind" fn convert_bsize_to_idx(bsize: BLOCK_SIZE) -> i32 {
+    match bsize as i32 {
+        15 => return 0,
+        12 => return 1,
+        9 => return 2,
+        6 => return 3,
+        3 => return 4,
         _ => {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(0 as core::ffi::c_int != 0
-                    && !(b"Invalid bsize\0" as *const u8 as *const core::ffi::c_char)
-                        .is_null())
-            {
+            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
                 crate::platform::ferrisma_assert_fail(
                     b"0 && \"Invalid bsize\"\0" as *const u8 as *const core::ffi::c_char,
                     b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                         as *const core::ffi::c_char,
-                    92 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 21],
-                        [core::ffi::c_char; 21],
-                    >(*b"convert_bsize_to_idx\0"))
-                        .as_ptr(),
+                    92 as u32,
+                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
+                        *b"convert_bsize_to_idx\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            return -(1 as core::ffi::c_int);
+            } else {
+            };
+            return -1;
         }
     };
 }
-unsafe extern "C-unwind" fn get_feature_file_name(
-    mut id: core::ffi::c_int,
-) -> *mut core::ffi::c_char {
+unsafe extern "C-unwind" fn get_feature_file_name(id: i32) -> *mut core::ffi::c_char {
     static mut feature_file_names: [*mut core::ffi::c_char; 8] = [
         b"feature_before_partition_none\0" as *const u8 as *const core::ffi::c_char
             as *mut core::ffi::c_char,
-        b"feature_before_partition_none_prune_rect\0" as *const u8
-            as *const core::ffi::c_char as *mut core::ffi::c_char,
+        b"feature_before_partition_none_prune_rect\0" as *const u8 as *const core::ffi::c_char
+            as *mut core::ffi::c_char,
         b"feature_after_partition_none_prune\0" as *const u8 as *const core::ffi::c_char
             as *mut core::ffi::c_char,
-        b"feature_after_partition_none_terminate\0" as *const u8
-            as *const core::ffi::c_char as *mut core::ffi::c_char,
-        b"feature_after_partition_split_terminate\0" as *const u8
-            as *const core::ffi::c_char as *mut core::ffi::c_char,
-        b"feature_after_partition_split_prune_rect\0" as *const u8
-            as *const core::ffi::c_char as *mut core::ffi::c_char,
+        b"feature_after_partition_none_terminate\0" as *const u8 as *const core::ffi::c_char
+            as *mut core::ffi::c_char,
+        b"feature_after_partition_split_terminate\0" as *const u8 as *const core::ffi::c_char
+            as *mut core::ffi::c_char,
+        b"feature_after_partition_split_prune_rect\0" as *const u8 as *const core::ffi::c_char
+            as *mut core::ffi::c_char,
         b"feature_after_partition_rect\0" as *const u8 as *const core::ffi::c_char
             as *mut core::ffi::c_char,
         b"feature_after_partition_ab\0" as *const u8 as *const core::ffi::c_char
@@ -47757,12 +41907,12 @@ unsafe extern "C-unwind" fn get_feature_file_name(
 unsafe extern "C-unwind" fn write_features_to_file(
     path: *const core::ffi::c_char,
     is_test_mode: bool,
-    mut features: *const core::ffi::c_float,
-    feature_size: core::ffi::c_int,
-    id: core::ffi::c_int,
+    features: *const f32,
+    feature_size: i32,
+    id: i32,
     bsize: BLOCK_SIZE,
-    mi_row: core::ffi::c_int,
-    mi_col: core::ffi::c_int,
+    mi_row: i32,
+    mi_col: i32,
 ) {
     if WRITE_FEATURE_TO_FILE == 0 && !is_test_mode {
         return;
@@ -47770,12 +41920,12 @@ unsafe extern "C-unwind" fn write_features_to_file(
     let mut filename: [core::ffi::c_char; 256] = [0; 256];
     snprintf(
         filename.as_mut_ptr(),
-        ::core::mem::size_of::<[core::ffi::c_char; 256]>() as size_t,
+        ::core::mem::size_of::<[core::ffi::c_char; 256]>() as usize,
         b"%s/%s\0" as *const u8 as *const core::ffi::c_char,
         path,
         get_feature_file_name(id),
     );
-    let mut pfile: *mut FILE = fopen(
+    let pfile: *mut FILE = fopen(
         filename.as_mut_ptr(),
         b"a\0" as *const u8 as *const core::ffi::c_char,
     ) as *mut FILE;
@@ -47787,20 +41937,20 @@ unsafe extern "C-unwind" fn write_features_to_file(
             pfile,
             b"%d,%d,%d,%d,%d\n\0" as *const u8 as *const core::ffi::c_char,
             id,
-            bsize as core::ffi::c_int,
+            bsize as i32,
             mi_row,
             mi_col,
             feature_size,
         );
     }
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
     while i < feature_size {
         fprintf(
             pfile,
             b"%.6f\0" as *const u8 as *const core::ffi::c_char,
-            *features.offset(i as isize) as core::ffi::c_double,
+            *features.offset(i as isize) as f64,
         );
-        if i < feature_size - 1 as core::ffi::c_int {
+        if i < feature_size - 1 {
             fprintf(pfile, b",\0" as *const u8 as *const core::ffi::c_char);
         }
         i += 1;
@@ -47810,74 +41960,59 @@ unsafe extern "C-unwind" fn write_features_to_file(
 }
 unsafe extern "C-unwind" fn intra_mode_cnn_partition(
     cm: *const AV1_COMMON,
-    mut x: *mut MACROBLOCK,
-    mut quad_tree_idx: core::ffi::c_int,
-    mut intra_cnn_based_part_prune_level: core::ffi::c_int,
-    mut part_state: *mut PartitionSearchState,
+    x: *mut MACROBLOCK,
+    quad_tree_idx: i32,
+    intra_cnn_based_part_prune_level: i32,
+    part_state: *mut PartitionSearchState,
 ) {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*(*cm).seq_params).sb_size as core::ffi::c_int
-            >= BLOCK_64X64 as core::ffi::c_int
-            && !(b"Invalid sb_size for intra_cnn!\0" as *const u8
-                as *const core::ffi::c_char)
-                .is_null())
+    if cfg!(debug_assertions) as i32 != 0
+        && !((*(*cm).seq_params).sb_size as i32 >= BLOCK_64X64 as i32)
     {
         crate::platform::ferrisma_assert_fail(
             b"cm->seq_params->sb_size >= BLOCK_64X64 && \"Invalid sb_size for intra_cnn!\"\0"
                 as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            147 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"intra_mode_cnn_partition\0"))
-                .as_ptr(),
+            147 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"intra_mode_cnn_partition\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    } else {
+    };
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    let bsize_idx: core::ffi::c_int = convert_bsize_to_idx(bsize) as core::ffi::c_int;
-    if bsize as core::ffi::c_int == BLOCK_128X128 as core::ffi::c_int {
+    let bsize_idx: i32 = convert_bsize_to_idx(bsize) as i32;
+    if bsize as i32 == BLOCK_128X128 as i32 {
         return;
     }
-    let mut part_info: *mut PartitionSearchInfo = &raw mut (*x).part_search_info;
-    if bsize as core::ffi::c_int == BLOCK_64X64 as core::ffi::c_int
-        && (*part_info).cnn_output_valid == 0
-    {
-        let mut cnn_config: *const CNN_CONFIG = &raw const av1_intra_mode_cnn_partition_cnn_config;
+    let part_info: *mut PartitionSearchInfo = &raw mut (*x).part_search_info;
+    if bsize as i32 == BLOCK_64X64 as i32 && (*part_info).cnn_output_valid == 0 {
+        let cnn_config: *const CNN_CONFIG = &raw const av1_intra_mode_cnn_partition_cnn_config;
         let thread_data: CNN_THREAD_DATA = {
-            let mut init = CNN_THREAD_DATA {
-                num_workers: 1 as core::ffi::c_int,
+            let init = CNN_THREAD_DATA {
+                num_workers: 1,
                 workers: 0 as *mut AVxWorker,
             };
             init
         };
-        let num_outputs: core::ffi::c_int = 4 as core::ffi::c_int;
-        let output_dims: [core::ffi::c_int; 4] = [
-            1 as core::ffi::c_int,
-            2 as core::ffi::c_int,
-            4 as core::ffi::c_int,
-            8 as core::ffi::c_int,
-        ];
-        let out_chs: [core::ffi::c_int; 4] = [
+        let num_outputs: i32 = 4;
+        let output_dims: [i32; 4] = [1, 2, 4, 8];
+        let out_chs: [i32; 4] = [
             CNN_BRANCH_0_OUT_CH,
             CNN_BRANCH_1_OUT_CH,
             CNN_BRANCH_2_OUT_CH,
             CNN_BRANCH_3_OUT_CH,
         ];
-        let mut output_buffer: [*mut core::ffi::c_float; 64] = [0
-            as *mut core::ffi::c_float; 64];
-        let mut cur_output_buf: *mut *mut core::ffi::c_float = output_buffer
-            .as_mut_ptr();
-        let mut curr_buf_ptr: *mut core::ffi::c_float = ((*part_info).cnn_buffer)
-            .as_mut_ptr();
-        let mut output_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut output_buffer: [*mut f32; 64] = [0 as *mut f32; 64];
+        let mut cur_output_buf: *mut *mut f32 = output_buffer.as_mut_ptr();
+        let mut curr_buf_ptr: *mut f32 = ((*part_info).cnn_buffer).as_mut_ptr();
+        let mut output_idx: i32 = 0;
         while output_idx < num_outputs {
-            let num_chs: core::ffi::c_int = out_chs[output_idx as usize];
-            let ch_size: core::ffi::c_int = output_dims[output_idx as usize]
-                * output_dims[output_idx as usize];
-            let mut ch: core::ffi::c_int = 0 as core::ffi::c_int;
+            let num_chs: i32 = out_chs[output_idx as usize];
+            let ch_size: i32 = output_dims[output_idx as usize] * output_dims[output_idx as usize];
+            let mut ch: i32 = 0;
             while ch < num_chs {
                 let fresh57 = &raw mut *cur_output_buf.offset(ch as isize);
                 *fresh57 = curr_buf_ptr;
@@ -47888,35 +42023,28 @@ unsafe extern "C-unwind" fn intra_mode_cnn_partition(
             output_idx += 1;
         }
         let mut output: CNN_MULTI_OUT = {
-            let mut init = CNN_MULTI_OUT {
-                num_outputs: 4 as core::ffi::c_int,
+            let init = CNN_MULTI_OUT {
+                num_outputs: 4,
                 output_channels: out_chs.as_ptr(),
                 output_strides: output_dims.as_ptr(),
                 output_buffer: output_buffer.as_mut_ptr(),
             };
             init
         };
-        let mut xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
-        let bit_depth: core::ffi::c_int = (*xd).bd;
-        let dc_q: core::ffi::c_int = av1_dc_quant_QTX(
-            (*x).qindex,
-            0 as core::ffi::c_int,
-            bit_depth as aom_bit_depth_t,
-        ) as core::ffi::c_int >> bit_depth - 8 as core::ffi::c_int;
-        (*part_info).log_q = log1pf((dc_q * dc_q) as core::ffi::c_float / 256.0f32);
-        (*part_info).log_q = ((*part_info).log_q
-            - av1_intra_mode_cnn_partition_mean[0 as core::ffi::c_int as usize])
-            / av1_intra_mode_cnn_partition_std[0 as core::ffi::c_int as usize];
-        let width: core::ffi::c_int = 65 as core::ffi::c_int;
-        let height: core::ffi::c_int = 65 as core::ffi::c_int;
-        let stride: core::ffi::c_int = (*x).plane[AOM_PLANE_Y as usize].src.stride;
+        let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
+        let bit_depth: i32 = (*xd).bd;
+        let dc_q: i32 =
+            av1_dc_quant_QTX((*x).qindex, 0, bit_depth as aom_bit_depth_t) as i32 >> bit_depth - 8;
+        (*part_info).log_q = log1pf((dc_q * dc_q) as f32 / 256.0f32);
+        (*part_info).log_q = ((*part_info).log_q - av1_intra_mode_cnn_partition_mean[0])
+            / av1_intra_mode_cnn_partition_std[0];
+        let width: i32 = 65;
+        let height: i32 = 65;
+        let stride: i32 = (*x).plane[AOM_PLANE_Y as usize].src.stride;
         if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-            let mut image: [*mut uint16_t; 1] = [
-                ((((*x).plane[0 as core::ffi::c_int as usize].src.buf as uintptr_t)
-                    << 1 as core::ffi::c_int) as *mut uint16_t)
-                    .offset(-(stride as isize))
-                    .offset(-(1 as core::ffi::c_int as isize)),
-            ];
+            let mut image: [*mut u16; 1] = [((((*x).plane[0].src.buf as usize) << 1) as *mut u16)
+                .offset(-(stride as isize))
+                .offset(-(1 as isize))];
             if !av1_cnn_predict_img_multi_out_highbd(
                 image.as_mut_ptr(),
                 width,
@@ -47930,16 +42058,13 @@ unsafe extern "C-unwind" fn intra_mode_cnn_partition(
                 aom_internal_error(
                     (*xd).error_info as *mut aom_internal_error_info,
                     AOM_CODEC_MEM_ERROR,
-                    b"Error allocating CNN data\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Error allocating CNN data\0" as *const u8 as *const core::ffi::c_char,
                 );
             }
         } else {
-            let mut image_0: [*mut uint8_t; 1] = [
-                ((*x).plane[AOM_PLANE_Y as usize].src.buf)
-                    .offset(-(stride as isize))
-                    .offset(-(1 as core::ffi::c_int as isize)),
-            ];
+            let mut image_0: [*mut u8; 1] = [((*x).plane[AOM_PLANE_Y as usize].src.buf)
+                .offset(-(stride as isize))
+                .offset(-(1 as isize))];
             if !av1_cnn_predict_img_multi_out(
                 image_0.as_mut_ptr(),
                 width,
@@ -47952,51 +42077,47 @@ unsafe extern "C-unwind" fn intra_mode_cnn_partition(
                 aom_internal_error(
                     (*xd).error_info as *mut aom_internal_error_info,
                     AOM_CODEC_MEM_ERROR,
-                    b"Error allocating CNN data\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Error allocating CNN data\0" as *const u8 as *const core::ffi::c_char,
                 );
             }
         }
-        (*part_info).cnn_output_valid = 1 as core::ffi::c_int;
+        (*part_info).cnn_output_valid = 1;
     }
     if (*part_info).cnn_output_valid == 0 {
         return;
     }
-    let mut dnn_configs: [*const NN_CONFIG; 5] = [
+    let dnn_configs: [*const NN_CONFIG; 5] = [
         0 as *const NN_CONFIG,
         &raw const av1_intra_mode_cnn_partition_branch_0_dnn_config,
         &raw const av1_intra_mode_cnn_partition_branch_1_dnn_config,
         &raw const av1_intra_mode_cnn_partition_branch_2_dnn_config,
         &raw const av1_intra_mode_cnn_partition_branch_3_dnn_config,
     ];
-    let mut dnn_config: *const NN_CONFIG = dnn_configs[bsize_idx as usize];
-    let mut dnn_features: [core::ffi::c_float; 100] = [0.; 100];
-    let mut logits: [core::ffi::c_float; 4] = [0.0f32, 0., 0., 0.];
-    let mut branch_0: *const core::ffi::c_float = ((*part_info).cnn_buffer).as_mut_ptr();
-    let mut branch_1: *const core::ffi::c_float = branch_0
-        .offset(CNN_BRANCH_0_OUT_SIZE as isize);
-    let mut branch_2: *const core::ffi::c_float = branch_1
-        .offset(CNN_BRANCH_1_OUT_SIZE as isize);
-    let mut branch_3: *const core::ffi::c_float = branch_2
-        .offset(CNN_BRANCH_2_OUT_SIZE as isize);
-    if bsize as core::ffi::c_int == BLOCK_64X64 as core::ffi::c_int {
-        let mut f_idx: core::ffi::c_int = 0 as core::ffi::c_int;
-        let mut ch_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+    let dnn_config: *const NN_CONFIG = dnn_configs[bsize_idx as usize];
+    let mut dnn_features: [f32; 100] = [0.; 100];
+    let mut logits: [f32; 4] = [0.0f32, 0., 0., 0.];
+    let branch_0: *const f32 = ((*part_info).cnn_buffer).as_mut_ptr();
+    let branch_1: *const f32 = branch_0.offset(CNN_BRANCH_0_OUT_SIZE as isize);
+    let branch_2: *const f32 = branch_1.offset(CNN_BRANCH_1_OUT_SIZE as isize);
+    let branch_3: *const f32 = branch_2.offset(CNN_BRANCH_2_OUT_SIZE as isize);
+    if bsize as i32 == BLOCK_64X64 as i32 {
+        let mut f_idx: i32 = 0;
+        let mut ch_idx: i32 = 0;
         while ch_idx < CNN_BRANCH_0_OUT_CH {
             let fresh58 = f_idx;
             f_idx = f_idx + 1;
             dnn_features[fresh58 as usize] = *branch_0.offset(ch_idx as isize);
             ch_idx += 1;
         }
-        let spa_stride: core::ffi::c_int = 2 as core::ffi::c_int * 2 as core::ffi::c_int;
-        let mut lin_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+        let spa_stride: i32 = 2 * 2;
+        let mut lin_idx: i32 = 0;
         while lin_idx < spa_stride {
-            let mut ch_idx_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut ch_idx_0: i32 = 0;
             while ch_idx_0 < CNN_BRANCH_1_OUT_CH {
                 let fresh59 = f_idx;
                 f_idx = f_idx + 1;
-                dnn_features[fresh59 as usize] = *branch_1
-                    .offset((lin_idx + ch_idx_0 * spa_stride) as isize);
+                dnn_features[fresh59 as usize] =
+                    *branch_1.offset((lin_idx + ch_idx_0 * spa_stride) as isize);
                 ch_idx_0 += 1;
             }
             lin_idx += 1;
@@ -48004,292 +42125,233 @@ unsafe extern "C-unwind" fn intra_mode_cnn_partition(
         let fresh60 = f_idx;
         f_idx = f_idx + 1;
         dnn_features[fresh60 as usize] = (*part_info).log_q;
-    } else if bsize as core::ffi::c_int == BLOCK_32X32 as core::ffi::c_int {
-        let mut f_idx_0: core::ffi::c_int = 0 as core::ffi::c_int;
-        let mut idx: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else if bsize as i32 == BLOCK_32X32 as i32 {
+        let mut f_idx_0: i32 = 0;
+        let mut idx: i32 = 0;
         while idx < CNN_BRANCH_0_OUT_CH {
             let fresh61 = f_idx_0;
             f_idx_0 = f_idx_0 + 1;
             dnn_features[fresh61 as usize] = *branch_0.offset(idx as isize);
             idx += 1;
         }
-        let curr_lin_idx: core::ffi::c_int = quad_to_linear_1[(quad_tree_idx
-            - 1 as core::ffi::c_int) as usize];
-        let spa_stride_0: core::ffi::c_int = 2 as core::ffi::c_int
-            * 2 as core::ffi::c_int;
-        let mut ch_idx_1: core::ffi::c_int = 0 as core::ffi::c_int;
+        let curr_lin_idx: i32 = quad_to_linear_1[(quad_tree_idx - 1) as usize];
+        let spa_stride_0: i32 = 2 * 2;
+        let mut ch_idx_1: i32 = 0;
         while ch_idx_1 < CNN_BRANCH_1_OUT_CH {
             let fresh62 = f_idx_0;
             f_idx_0 = f_idx_0 + 1;
-            dnn_features[fresh62 as usize] = *branch_1
-                .offset((curr_lin_idx + ch_idx_1 * spa_stride_0) as isize);
+            dnn_features[fresh62 as usize] =
+                *branch_1.offset((curr_lin_idx + ch_idx_1 * spa_stride_0) as isize);
             ch_idx_1 += 1;
         }
         let fresh63 = f_idx_0;
         f_idx_0 = f_idx_0 + 1;
         dnn_features[fresh63 as usize] = (*part_info).log_q;
-    } else if bsize as core::ffi::c_int == BLOCK_16X16 as core::ffi::c_int {
-        let mut f_idx_1: core::ffi::c_int = 0 as core::ffi::c_int;
-        let prev_quad_idx: core::ffi::c_int = (quad_tree_idx - 1 as core::ffi::c_int)
-            / 4 as core::ffi::c_int;
-        let prev_lin_idx: core::ffi::c_int = quad_to_linear_1[(prev_quad_idx
-            - 1 as core::ffi::c_int) as usize];
-        let prev_spa_stride: core::ffi::c_int = 2 as core::ffi::c_int
-            * 2 as core::ffi::c_int;
-        let mut ch_idx_2: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else if bsize as i32 == BLOCK_16X16 as i32 {
+        let mut f_idx_1: i32 = 0;
+        let prev_quad_idx: i32 = (quad_tree_idx - 1) / 4;
+        let prev_lin_idx: i32 = quad_to_linear_1[(prev_quad_idx - 1) as usize];
+        let prev_spa_stride: i32 = 2 * 2;
+        let mut ch_idx_2: i32 = 0;
         while ch_idx_2 < CNN_BRANCH_1_OUT_CH {
             let fresh64 = f_idx_1;
             f_idx_1 = f_idx_1 + 1;
-            dnn_features[fresh64 as usize] = *branch_1
-                .offset((prev_lin_idx + ch_idx_2 * prev_spa_stride) as isize);
+            dnn_features[fresh64 as usize] =
+                *branch_1.offset((prev_lin_idx + ch_idx_2 * prev_spa_stride) as isize);
             ch_idx_2 += 1;
         }
-        let curr_lin_idx_0: core::ffi::c_int = quad_to_linear_2[(quad_tree_idx
-            - 5 as core::ffi::c_int) as usize];
-        let spa_stride_1: core::ffi::c_int = 4 as core::ffi::c_int
-            * 4 as core::ffi::c_int;
-        let mut ch_idx_3: core::ffi::c_int = 0 as core::ffi::c_int;
+        let curr_lin_idx_0: i32 = quad_to_linear_2[(quad_tree_idx - 5) as usize];
+        let spa_stride_1: i32 = 4 * 4;
+        let mut ch_idx_3: i32 = 0;
         while ch_idx_3 < CNN_BRANCH_2_OUT_CH {
             let fresh65 = f_idx_1;
             f_idx_1 = f_idx_1 + 1;
-            dnn_features[fresh65 as usize] = *branch_2
-                .offset((curr_lin_idx_0 + ch_idx_3 * spa_stride_1) as isize);
+            dnn_features[fresh65 as usize] =
+                *branch_2.offset((curr_lin_idx_0 + ch_idx_3 * spa_stride_1) as isize);
             ch_idx_3 += 1;
         }
         let fresh66 = f_idx_1;
         f_idx_1 = f_idx_1 + 1;
         dnn_features[fresh66 as usize] = (*part_info).log_q;
-    } else if bsize as core::ffi::c_int == BLOCK_8X8 as core::ffi::c_int {
-        let mut f_idx_2: core::ffi::c_int = 0 as core::ffi::c_int;
-        let prev_quad_idx_0: core::ffi::c_int = (quad_tree_idx - 1 as core::ffi::c_int)
-            / 4 as core::ffi::c_int;
-        let prev_lin_idx_0: core::ffi::c_int = quad_to_linear_2[(prev_quad_idx_0
-            - 5 as core::ffi::c_int) as usize];
-        let prev_spa_stride_0: core::ffi::c_int = 4 as core::ffi::c_int
-            * 4 as core::ffi::c_int;
-        let mut ch_idx_4: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else if bsize as i32 == BLOCK_8X8 as i32 {
+        let mut f_idx_2: i32 = 0;
+        let prev_quad_idx_0: i32 = (quad_tree_idx - 1) / 4;
+        let prev_lin_idx_0: i32 = quad_to_linear_2[(prev_quad_idx_0 - 5) as usize];
+        let prev_spa_stride_0: i32 = 4 * 4;
+        let mut ch_idx_4: i32 = 0;
         while ch_idx_4 < CNN_BRANCH_2_OUT_CH {
             let fresh67 = f_idx_2;
             f_idx_2 = f_idx_2 + 1;
-            dnn_features[fresh67 as usize] = *branch_2
-                .offset((prev_lin_idx_0 + ch_idx_4 * prev_spa_stride_0) as isize);
+            dnn_features[fresh67 as usize] =
+                *branch_2.offset((prev_lin_idx_0 + ch_idx_4 * prev_spa_stride_0) as isize);
             ch_idx_4 += 1;
         }
-        let curr_lin_idx_1: core::ffi::c_int = quad_to_linear_3[(quad_tree_idx
-            - 21 as core::ffi::c_int) as usize];
-        let spa_stride_2: core::ffi::c_int = 8 as core::ffi::c_int
-            * 8 as core::ffi::c_int;
-        let mut ch_idx_5: core::ffi::c_int = 0 as core::ffi::c_int;
+        let curr_lin_idx_1: i32 = quad_to_linear_3[(quad_tree_idx - 21) as usize];
+        let spa_stride_2: i32 = 8 * 8;
+        let mut ch_idx_5: i32 = 0;
         while ch_idx_5 < CNN_BRANCH_3_OUT_CH {
             let fresh68 = f_idx_2;
             f_idx_2 = f_idx_2 + 1;
-            dnn_features[fresh68 as usize] = *branch_3
-                .offset((curr_lin_idx_1 + ch_idx_5 * spa_stride_2) as isize);
+            dnn_features[fresh68 as usize] =
+                *branch_3.offset((curr_lin_idx_1 + ch_idx_5 * spa_stride_2) as isize);
             ch_idx_5 += 1;
         }
         let fresh69 = f_idx_2;
         f_idx_2 = f_idx_2 + 1;
         dnn_features[fresh69 as usize] = (*part_info).log_q;
     } else {
-        if cfg!(debug_assertions) as core::ffi::c_int != 0
-            && !(0 as core::ffi::c_int != 0
-                && !(b"Invalid bsize in intra_cnn partition\0" as *const u8
-                    as *const core::ffi::c_char)
-                    .is_null())
-        {
+        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
             crate::platform::ferrisma_assert_fail(
                 b"0 && \"Invalid bsize in intra_cnn partition\"\0" as *const u8
                     as *const core::ffi::c_char,
                 b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                     as *const core::ffi::c_char,
-                305 as core::ffi::c_uint,
-                (::core::mem::transmute::<
-                    [u8; 25],
-                    [core::ffi::c_char; 25],
-                >(*b"intra_mode_cnn_partition\0"))
-                    .as_ptr(),
+                305 as u32,
+                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                    *b"intra_mode_cnn_partition\0",
+                ))
+                .as_ptr(),
             );
-        } else {};
+        } else {
+        };
     }
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(
+    av1_nn_predict.expect("non-null function pointer")(
         dnn_features.as_mut_ptr(),
         dnn_config,
-        1 as core::ffi::c_int,
+        1,
         logits.as_mut_ptr(),
     );
-    let is_720p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    let is_720p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 720 as core::ffi::c_int) as core::ffi::c_int;
-    let is_480p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    }) >= 720) as i32;
+    let is_480p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 480 as core::ffi::c_int) as core::ffi::c_int;
-    let mut split_only_thresh: core::ffi::c_float = 100.0f32;
-    let mut no_split_thresh: core::ffi::c_float = -100.0f32;
+    }) >= 480) as i32;
+    let mut split_only_thresh: f32 = 100.0f32;
+    let mut no_split_thresh: f32 = -100.0f32;
     if is_720p_or_larger != 0 {
-        split_only_thresh = av1_intra_mode_cnn_partition_split_thresh_hdres[bsize_idx
-            as usize];
-        no_split_thresh = av1_intra_mode_cnn_partition_no_split_thresh_hdres[bsize_idx
-            as usize];
+        split_only_thresh = av1_intra_mode_cnn_partition_split_thresh_hdres[bsize_idx as usize];
+        no_split_thresh = av1_intra_mode_cnn_partition_no_split_thresh_hdres[bsize_idx as usize];
     } else if is_480p_or_larger != 0 {
-        split_only_thresh = av1_intra_mode_cnn_partition_split_thresh_midres[bsize_idx
-            as usize];
-        no_split_thresh = av1_intra_mode_cnn_partition_no_split_thresh_midres[bsize_idx
-            as usize];
+        split_only_thresh = av1_intra_mode_cnn_partition_split_thresh_midres[bsize_idx as usize];
+        no_split_thresh = av1_intra_mode_cnn_partition_no_split_thresh_midres[bsize_idx as usize];
     } else {
-        split_only_thresh = av1_intra_mode_cnn_partition_split_thresh_lowres[bsize_idx
-            as usize];
-        no_split_thresh = av1_intra_mode_cnn_partition_no_split_thresh_lowres[bsize_idx
-            as usize];
+        split_only_thresh = av1_intra_mode_cnn_partition_split_thresh_lowres[bsize_idx as usize];
+        no_split_thresh = av1_intra_mode_cnn_partition_no_split_thresh_lowres[bsize_idx as usize];
     }
-    if logits[0 as core::ffi::c_int as usize] > split_only_thresh {
-        if intra_cnn_based_part_prune_level != 1 as core::ffi::c_int {
-            (*part_state).partition_none_allowed = 0 as core::ffi::c_int;
+    if logits[0] > split_only_thresh {
+        if intra_cnn_based_part_prune_level != 1 {
+            (*part_state).partition_none_allowed = 0;
         }
-        (*part_state).do_square_split = 1 as core::ffi::c_int;
+        (*part_state).do_square_split = 1;
         av1_disable_rect_partitions(part_state);
     }
-    if logits[0 as core::ffi::c_int as usize] < no_split_thresh {
+    if logits[0] < no_split_thresh {
         av1_disable_square_split_partition(part_state);
     }
 }
 #[inline]
 unsafe extern "C-unwind" fn get_simple_motion_search_prune_agg(
-    mut qindex: core::ffi::c_int,
-    mut prune_level: core::ffi::c_int,
-    mut is_rect_part: core::ffi::c_int,
-) -> core::ffi::c_int {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(prune_level < TOTAL_AGG_LVLS as core::ffi::c_int)
-    {
+    qindex: i32,
+    prune_level: i32,
+    is_rect_part: i32,
+) -> i32 {
+    if cfg!(debug_assertions) as i32 != 0 && !(prune_level < TOTAL_AGG_LVLS as i32) {
         crate::platform::ferrisma_assert_fail(
             b"prune_level < TOTAL_AGG_LVLS\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            349 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 35],
-                [core::ffi::c_char; 35],
-            >(*b"get_simple_motion_search_prune_agg\0"))
-                .as_ptr(),
+            349 as u32,
+            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
+                *b"get_simple_motion_search_prune_agg\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if prune_level == NO_PRUNING as core::ffi::c_int {
-        return -(1 as core::ffi::c_int);
+    } else {
+    };
+    if prune_level == NO_PRUNING as i32 {
+        return -1;
     }
-    let sms_prune_agg_levels: [core::ffi::c_int; 6] = [
-        0 as core::ffi::c_int,
-        1 as core::ffi::c_int,
-        2 as core::ffi::c_int,
-        3 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-        5 as core::ffi::c_int,
-    ];
-    if prune_level < TOTAL_SIMPLE_AGG_LVLS as core::ffi::c_int {
+    let sms_prune_agg_levels: [i32; 6] = [0, 1, 2, 3, 4, 5];
+    if prune_level < TOTAL_SIMPLE_AGG_LVLS as i32 {
         return sms_prune_agg_levels[prune_level as usize];
     }
-    let qband: core::ffi::c_int = if is_rect_part != 0 {
-        if qindex <= 90 as core::ffi::c_int {
-            1 as core::ffi::c_int
+    let qband: i32 = if is_rect_part != 0 {
+        if qindex <= 90 {
+            1
         } else {
-            0 as core::ffi::c_int
+            0
         }
     } else {
-        0 as core::ffi::c_int
+        0
     };
-    let sms_prune_agg_qindex_based: [core::ffi::c_int; 2] = [
-        3 as core::ffi::c_int,
-        4 as core::ffi::c_int,
-    ];
+    let sms_prune_agg_qindex_based: [i32; 2] = [3, 4];
     return sms_prune_agg_qindex_based[qband as usize];
 }
 unsafe extern "C-unwind" fn simple_motion_search_based_split(
     cpi: *mut AV1_COMP,
-    mut x: *mut MACROBLOCK,
-    mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut part_state: *mut PartitionSearchState,
+    x: *mut MACROBLOCK,
+    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+    part_state: *mut PartitionSearchState,
 ) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = (*blk_params).mi_row;
-    let mi_col: core::ffi::c_int = (*blk_params).mi_col;
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    let mi_row: i32 = (*blk_params).mi_row;
+    let mi_col: i32 = (*blk_params).mi_col;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    let bsize_idx: core::ffi::c_int = convert_bsize_to_idx(bsize) as core::ffi::c_int;
-    let is_720p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    let bsize_idx: i32 = convert_bsize_to_idx(bsize) as i32;
+    let is_720p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 720 as core::ffi::c_int) as core::ffi::c_int;
-    let is_480p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    }) >= 720) as i32;
+    let is_480p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 480 as core::ffi::c_int) as core::ffi::c_int;
-    let res_idx: core::ffi::c_int = is_480p_or_larger + is_720p_or_larger;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(bsize_idx >= 0 as core::ffi::c_int && bsize_idx <= 4 as core::ffi::c_int
-            && !(b"Invalid bsize in simple_motion_search_based_split\0" as *const u8
-                as *const core::ffi::c_char)
-                .is_null())
-    {
+    }) >= 480) as i32;
+    let res_idx: i32 = is_480p_or_larger + is_720p_or_larger;
+    if cfg!(debug_assertions) as i32 != 0 && !(bsize_idx >= 0 && bsize_idx <= 4) {
         crate::platform::ferrisma_assert_fail(
             b"bsize_idx >= 0 && bsize_idx <= 4 && \"Invalid bsize in simple_motion_search_based_split\"\0"
                 as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            387 as core::ffi::c_uint,
+            387 as u32,
             (::core::mem::transmute::<
                 [u8; 33],
                 [core::ffi::c_char; 33],
             >(*b"simple_motion_search_based_split\0"))
                 .as_ptr(),
         );
-    } else {};
-    let agg: core::ffi::c_int = get_simple_motion_search_prune_agg(
+    } else {
+    };
+    let agg: i32 = get_simple_motion_search_prune_agg(
         (*x).qindex,
         (*cpi).sf.part_sf.simple_motion_search_prune_agg,
-        0 as core::ffi::c_int,
-    ) as core::ffi::c_int;
-    if agg < 0 as core::ffi::c_int {
+        0,
+    ) as i32;
+    if agg < 0 {
         return;
     }
-    let mut ml_model_index: core::ffi::c_int = (agg
-        == SIMPLE_AGG_LVL1 as core::ffi::c_int
-        || agg == SIMPLE_AGG_LVL2 as core::ffi::c_int) as core::ffi::c_int;
-    let mut ml_mean: *const core::ffi::c_float = av1_simple_motion_search_split_mean[ml_model_index
-        as usize][bsize_idx as usize];
-    let mut ml_std: *const core::ffi::c_float = av1_simple_motion_search_split_std[ml_model_index
-        as usize][bsize_idx as usize];
-    let mut nn_config: *const NN_CONFIG = av1_simple_motion_search_split_nn_config[ml_model_index
-        as usize][bsize_idx as usize];
-    let split_only_thresh: core::ffi::c_float = av1_simple_motion_search_split_thresh[agg
-        as usize][res_idx as usize][bsize_idx as usize];
-    let no_split_thresh: core::ffi::c_float = av1_simple_motion_search_no_split_thresh[agg
-        as usize][res_idx as usize][bsize_idx as usize];
-    let mut features: [core::ffi::c_float; 17] = [
-        0.0f32,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
+    let ml_model_index: i32 =
+        (agg == SIMPLE_AGG_LVL1 as i32 || agg == SIMPLE_AGG_LVL2 as i32) as i32;
+    let ml_mean: *const f32 =
+        av1_simple_motion_search_split_mean[ml_model_index as usize][bsize_idx as usize];
+    let ml_std: *const f32 =
+        av1_simple_motion_search_split_std[ml_model_index as usize][bsize_idx as usize];
+    let nn_config: *const NN_CONFIG =
+        av1_simple_motion_search_split_nn_config[ml_model_index as usize][bsize_idx as usize];
+    let split_only_thresh: f32 =
+        av1_simple_motion_search_split_thresh[agg as usize][res_idx as usize][bsize_idx as usize];
+    let no_split_thresh: f32 = av1_simple_motion_search_no_split_thresh[agg as usize]
+        [res_idx as usize][bsize_idx as usize];
+    let mut features: [f32; 17] = [
+        0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
     ];
     simple_motion_search_prune_part_features(
         cpi,
@@ -48306,91 +42368,85 @@ unsafe extern "C-unwind" fn simple_motion_search_based_split(
         (*cpi).ext_part_controller.test_mode != 0,
         features.as_mut_ptr(),
         FEATURE_SIZE_SMS_SPLIT,
-        0 as core::ffi::c_int,
+        0,
         bsize,
         mi_row,
         mi_col,
     );
     if ext_ml_model_decision_before_none(
         cpi,
-        features.as_mut_ptr() as *const core::ffi::c_float,
+        features.as_mut_ptr() as *const f32,
         &raw mut (*part_state).partition_none_allowed,
         &raw mut *((*part_state).partition_rect_allowed)
             .as_mut_ptr()
-            .offset(HORZ as core::ffi::c_int as isize),
+            .offset(HORZ as i32 as isize),
         &raw mut *((*part_state).partition_rect_allowed)
             .as_mut_ptr()
-            .offset(VERT as core::ffi::c_int as isize),
+            .offset(VERT as i32 as isize),
         &raw mut (*part_state).do_rectangular_split,
         &raw mut (*part_state).do_square_split,
     ) {
         return;
     }
-    let mut idx: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut idx: i32 = 0;
     while idx < FEATURE_SIZE_SMS_SPLIT {
-        features[idx as usize] = (features[idx as usize] - *ml_mean.offset(idx as isize))
-            / *ml_std.offset(idx as isize);
+        features[idx as usize] =
+            (features[idx as usize] - *ml_mean.offset(idx as isize)) / *ml_std.offset(idx as isize);
         idx += 1;
     }
-    let mut score: core::ffi::c_float = 0.0f32;
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(features.as_mut_ptr(), nn_config, 1 as core::ffi::c_int, &raw mut score);
+    let mut score: f32 = 0.0f32;
+    av1_nn_predict.expect("non-null function pointer")(
+        features.as_mut_ptr(),
+        nn_config,
+        1,
+        &raw mut score,
+    );
     if score > split_only_thresh {
         av1_set_square_split_only(part_state);
     }
-    if (*cpi).sf.part_sf.simple_motion_search_split >= 2 as core::ffi::c_int
-        && score < no_split_thresh
-    {
+    if (*cpi).sf.part_sf.simple_motion_search_split >= 2 && score < no_split_thresh {
         av1_disable_square_split_partition(part_state);
     }
     if (*cpi).sf.part_sf.simple_motion_search_rect_split != 0 {
-        let scale: core::ffi::c_float = if res_idx >= 2 as core::ffi::c_int {
-            3.0f32
-        } else {
-            2.0f32
-        };
-        let rect_split_thresh: core::ffi::c_float = scale
-            * av1_simple_motion_search_no_split_thresh[SIMPLE_AGG_LVL3
-                as core::ffi::c_int as usize][res_idx as usize][bsize_idx as usize];
+        let scale: f32 = if res_idx >= 2 { 3.0f32 } else { 2.0f32 };
+        let rect_split_thresh: f32 = scale
+            * av1_simple_motion_search_no_split_thresh[SIMPLE_AGG_LVL3 as i32 as usize]
+                [res_idx as usize][bsize_idx as usize];
         if score < rect_split_thresh {
-            (*part_state).do_rectangular_split = 0 as core::ffi::c_int;
+            (*part_state).do_rectangular_split = 0;
         }
     }
 }
 unsafe extern "C-unwind" fn simple_motion_search_get_best_ref(
     cpi: *mut AV1_COMP,
-    mut x: *mut MACROBLOCK,
-    mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
-    mut bsize: BLOCK_SIZE,
-    refs: *const core::ffi::c_int,
-    mut num_refs: core::ffi::c_int,
-    mut use_subpixel: core::ffi::c_int,
-    mut save_mv: core::ffi::c_int,
-    mut best_sse: *mut core::ffi::c_uint,
-    mut best_var: *mut core::ffi::c_uint,
-) -> core::ffi::c_int {
+    x: *mut MACROBLOCK,
+    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+    mi_row: i32,
+    mi_col: i32,
+    bsize: BLOCK_SIZE,
+    refs: *const i32,
+    num_refs: i32,
+    use_subpixel: i32,
+    save_mv: i32,
+    best_sse: *mut u32,
+    best_var: *mut u32,
+) -> i32 {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let mut best_ref: core::ffi::c_int = -(1 as core::ffi::c_int);
+    let mut best_ref: i32 = -1;
     if mi_col >= (*cm).mi_params.mi_cols || mi_row >= (*cm).mi_params.mi_rows {
-        *best_var = 0 as core::ffi::c_uint;
-        *best_sse = 0 as core::ffi::c_uint;
+        *best_var = 0 as u32;
+        *best_sse = 0 as u32;
         return best_ref;
     }
-    let num_planes: core::ffi::c_int = 1 as core::ffi::c_int;
-    *best_sse = INT_MAX as core::ffi::c_uint;
-    let mut ref_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+    let num_planes: i32 = 1;
+    *best_sse = i32::MAX as u32;
+    let mut ref_idx: i32 = 0;
     while ref_idx < num_refs {
-        let ref_0: core::ffi::c_int = *refs.offset(ref_idx as isize);
-        if (*cpi).ref_frame_flags
-            & av1_ref_frame_flag_list[ref_0 as usize] as core::ffi::c_int != 0
-        {
-            let mut start_mvs: *const FULLPEL_MV = ((*sms_tree).start_mvs).as_mut_ptr();
-            let mut curr_sse: core::ffi::c_uint = 0 as core::ffi::c_uint;
-            let mut curr_var: core::ffi::c_uint = 0 as core::ffi::c_uint;
+        let ref_0: i32 = *refs.offset(ref_idx as isize);
+        if (*cpi).ref_frame_flags & av1_ref_frame_flag_list[ref_0 as usize] as i32 != 0 {
+            let start_mvs: *const FULLPEL_MV = ((*sms_tree).start_mvs).as_mut_ptr();
+            let mut curr_sse: u32 = 0 as u32;
+            let mut curr_var: u32 = 0 as u32;
             let best_mv: int_mv = av1_simple_motion_search_sse_var(
                 cpi as *mut AV1_COMP,
                 x,
@@ -48410,17 +42466,15 @@ unsafe extern "C-unwind" fn simple_motion_search_get_best_ref(
                 best_ref = ref_0;
             }
             if save_mv != 0 {
-                (*sms_tree).start_mvs[ref_0 as usize].row = (best_mv.as_mv.row
-                    as core::ffi::c_int / 8 as core::ffi::c_int) as int16_t;
-                (*sms_tree).start_mvs[ref_0 as usize].col = (best_mv.as_mv.col
-                    as core::ffi::c_int / 8 as core::ffi::c_int) as int16_t;
-                if bsize as core::ffi::c_int >= BLOCK_8X8 as core::ffi::c_int {
-                    let mut r_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+                (*sms_tree).start_mvs[ref_0 as usize].row = (best_mv.as_mv.row as i32 / 8) as i16;
+                (*sms_tree).start_mvs[ref_0 as usize].col = (best_mv.as_mv.col as i32 / 8) as i16;
+                if bsize as i32 >= BLOCK_8X8 as i32 {
+                    let mut r_idx: i32 = 0;
                     while r_idx < SUB_PARTITIONS_SPLIT {
-                        let mut sub_tree: *mut SIMPLE_MOTION_DATA_TREE = (*sms_tree)
-                            .split[r_idx as usize];
-                        (*sub_tree).start_mvs[ref_0 as usize] = (*sms_tree)
-                            .start_mvs[ref_0 as usize];
+                        let sub_tree: *mut SIMPLE_MOTION_DATA_TREE =
+                            (*sms_tree).split[r_idx as usize];
+                        (*sub_tree).start_mvs[ref_0 as usize] =
+                            (*sms_tree).start_mvs[ref_0 as usize];
                         r_idx += 1;
                     }
                 }
@@ -48433,78 +42487,73 @@ unsafe extern "C-unwind" fn simple_motion_search_get_best_ref(
 #[inline]
 unsafe extern "C-unwind" fn simple_motion_search_prune_part_features(
     cpi: *mut AV1_COMP,
-    mut x: *mut MACROBLOCK,
-    mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
-    mut bsize: BLOCK_SIZE,
-    mut features: *mut core::ffi::c_float,
-    mut features_to_get: core::ffi::c_int,
+    x: *mut MACROBLOCK,
+    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+    mi_row: i32,
+    mi_col: i32,
+    bsize: BLOCK_SIZE,
+    features: *mut f32,
+    features_to_get: i32,
 ) {
-    let w_mi: core::ffi::c_int = mi_size_wide[bsize as usize] as core::ffi::c_int;
-    let h_mi: core::ffi::c_int = mi_size_high[bsize as usize] as core::ffi::c_int;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(mi_size_wide[bsize as usize] as core::ffi::c_int
-            == mi_size_high[bsize as usize] as core::ffi::c_int)
+    let w_mi: i32 = mi_size_wide[bsize as usize] as i32;
+    let h_mi: i32 = mi_size_high[bsize as usize] as i32;
+    if cfg!(debug_assertions) as i32 != 0
+        && !(mi_size_wide[bsize as usize] as i32 == mi_size_high[bsize as usize] as i32)
     {
         crate::platform::ferrisma_assert_fail(
             b"mi_size_wide[bsize] == mi_size_high[bsize]\0" as *const u8
                 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            538 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 41],
-                [core::ffi::c_char; 41],
-            >(*b"simple_motion_search_prune_part_features\0"))
-                .as_ptr(),
+            538 as u32,
+            (::core::mem::transmute::<[u8; 41], [core::ffi::c_char; 41]>(
+                *b"simple_motion_search_prune_part_features\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(bsize as core::ffi::c_int >= BLOCK_8X8 as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(bsize as i32 >= BLOCK_8X8 as i32) {
         crate::platform::ferrisma_assert_fail(
             b"bsize >= BLOCK_8X8\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            539 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 41],
-                [core::ffi::c_char; 41],
-            >(*b"simple_motion_search_prune_part_features\0"))
-                .as_ptr(),
+            539 as u32,
+            (::core::mem::transmute::<[u8; 41], [core::ffi::c_char; 41]>(
+                *b"simple_motion_search_prune_part_features\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*cpi).ref_frame_flags
-            & av1_ref_frame_flag_list[LAST_FRAME as core::ffi::c_int as usize]
-                as core::ffi::c_int != 0
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((*cpi).ref_frame_flags & av1_ref_frame_flag_list[LAST_FRAME as i32 as usize] as i32
+            != 0
             || (*cpi).ref_frame_flags
-                & av1_ref_frame_flag_list[ALTREF_FRAME as core::ffi::c_int as usize]
-                    as core::ffi::c_int != 0)
+                & av1_ref_frame_flag_list[ALTREF_FRAME as i32 as usize] as i32
+                != 0)
     {
         crate::platform::ferrisma_assert_fail(
             b"cpi->ref_frame_flags & av1_ref_frame_flag_list[LAST_FRAME] || cpi->ref_frame_flags & av1_ref_frame_flag_list[ALTREF_FRAME]\0"
                 as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            541 as core::ffi::c_uint,
+            541 as u32,
             (::core::mem::transmute::<
                 [u8; 41],
                 [core::ffi::c_char; 41],
             >(*b"simple_motion_search_prune_part_features\0"))
                 .as_ptr(),
         );
-    } else {};
-    let ref_list: [core::ffi::c_int; 1] = [
-        if (*cpi).rc.is_src_frame_alt_ref != 0 {
-            ALTREF_FRAME as core::ffi::c_int
-        } else {
-            LAST_FRAME as core::ffi::c_int
-        },
-    ];
-    let num_refs: core::ffi::c_int = 1 as core::ffi::c_int;
-    let use_subpixel: core::ffi::c_int = 1 as core::ffi::c_int;
+    } else {
+    };
+    let ref_list: [i32; 1] = [if (*cpi).rc.is_src_frame_alt_ref != 0 {
+        ALTREF_FRAME as i32
+    } else {
+        LAST_FRAME as i32
+    }];
+    let num_refs: i32 = 1;
+    let use_subpixel: i32 = 1;
     if (*sms_tree).sms_none_valid == 0 && features_to_get & FEATURE_SMS_NONE_FLAG != 0 {
         simple_motion_search_get_best_ref(
             cpi,
@@ -48516,29 +42565,20 @@ unsafe extern "C-unwind" fn simple_motion_search_prune_part_features(
             ref_list.as_ptr(),
             num_refs,
             use_subpixel,
-            1 as core::ffi::c_int,
-            &raw mut *((*sms_tree).sms_none_feat)
-                .as_mut_ptr()
-                .offset(0 as core::ffi::c_int as isize),
-            &raw mut *((*sms_tree).sms_none_feat)
-                .as_mut_ptr()
-                .offset(1 as core::ffi::c_int as isize),
+            1,
+            &raw mut *((*sms_tree).sms_none_feat).as_mut_ptr().offset(0),
+            &raw mut *((*sms_tree).sms_none_feat).as_mut_ptr().offset(1),
         );
-        (*sms_tree).sms_none_valid = 1 as core::ffi::c_int;
+        (*sms_tree).sms_none_valid = 1;
     }
     if features_to_get & FEATURE_SMS_SPLIT_FLAG != 0 {
-        let subsize: BLOCK_SIZE = get_partition_subsize(
-            bsize,
-            PARTITION_SPLIT as core::ffi::c_int as PARTITION_TYPE,
-        ) as BLOCK_SIZE;
-        let mut r_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+        let subsize: BLOCK_SIZE =
+            get_partition_subsize(bsize, PARTITION_SPLIT as i32 as PARTITION_TYPE) as BLOCK_SIZE;
+        let mut r_idx: i32 = 0;
         while r_idx < SUB_PARTITIONS_SPLIT {
-            let sub_mi_col: core::ffi::c_int = mi_col
-                + (r_idx & 1 as core::ffi::c_int) * w_mi / 2 as core::ffi::c_int;
-            let sub_mi_row: core::ffi::c_int = mi_row
-                + (r_idx >> 1 as core::ffi::c_int) * h_mi / 2 as core::ffi::c_int;
-            let mut sub_tree: *mut SIMPLE_MOTION_DATA_TREE = (*sms_tree)
-                .split[r_idx as usize];
+            let sub_mi_col: i32 = mi_col + (r_idx & 1) * w_mi / 2;
+            let sub_mi_row: i32 = mi_row + (r_idx >> 1) * h_mi / 2;
+            let sub_tree: *mut SIMPLE_MOTION_DATA_TREE = (*sms_tree).split[r_idx as usize];
             if (*sub_tree).sms_none_valid == 0 {
                 simple_motion_search_get_best_ref(
                     cpi,
@@ -48550,29 +42590,22 @@ unsafe extern "C-unwind" fn simple_motion_search_prune_part_features(
                     ref_list.as_ptr(),
                     num_refs,
                     use_subpixel,
-                    1 as core::ffi::c_int,
-                    &raw mut *((*sub_tree).sms_none_feat)
-                        .as_mut_ptr()
-                        .offset(0 as core::ffi::c_int as isize),
-                    &raw mut *((*sub_tree).sms_none_feat)
-                        .as_mut_ptr()
-                        .offset(1 as core::ffi::c_int as isize),
+                    1,
+                    &raw mut *((*sub_tree).sms_none_feat).as_mut_ptr().offset(0),
+                    &raw mut *((*sub_tree).sms_none_feat).as_mut_ptr().offset(1),
                 );
-                (*sub_tree).sms_none_valid = 1 as core::ffi::c_int;
+                (*sub_tree).sms_none_valid = 1;
             }
             r_idx += 1;
         }
     }
     if (*sms_tree).sms_rect_valid == 0 && features_to_get & FEATURE_SMS_RECT_FLAG != 0 {
-        let mut subsize_0: BLOCK_SIZE = get_partition_subsize(
-            bsize,
-            PARTITION_HORZ as core::ffi::c_int as PARTITION_TYPE,
-        );
-        let mut r_idx_0: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut subsize_0: BLOCK_SIZE =
+            get_partition_subsize(bsize, PARTITION_HORZ as i32 as PARTITION_TYPE);
+        let mut r_idx_0: i32 = 0;
         while r_idx_0 < SUB_PARTITIONS_RECT {
-            let sub_mi_col_0: core::ffi::c_int = mi_col + 0 as core::ffi::c_int;
-            let sub_mi_row_0: core::ffi::c_int = mi_row
-                + r_idx_0 * h_mi / 2 as core::ffi::c_int;
+            let sub_mi_col_0: i32 = mi_col + 0;
+            let sub_mi_row_0: i32 = mi_row + r_idx_0 * h_mi / 2;
             simple_motion_search_get_best_ref(
                 cpi,
                 x,
@@ -48583,28 +42616,21 @@ unsafe extern "C-unwind" fn simple_motion_search_prune_part_features(
                 ref_list.as_ptr(),
                 num_refs,
                 use_subpixel,
-                0 as core::ffi::c_int,
+                0,
                 &raw mut *((*sms_tree).sms_rect_feat)
                     .as_mut_ptr()
-                    .offset((2 as core::ffi::c_int * r_idx_0) as isize),
+                    .offset((2 * r_idx_0) as isize),
                 &raw mut *((*sms_tree).sms_rect_feat)
                     .as_mut_ptr()
-                    .offset(
-                        (2 as core::ffi::c_int * r_idx_0 + 1 as core::ffi::c_int)
-                            as isize,
-                    ),
+                    .offset((2 * r_idx_0 + 1) as isize),
             );
             r_idx_0 += 1;
         }
-        subsize_0 = get_partition_subsize(
-            bsize,
-            PARTITION_VERT as core::ffi::c_int as PARTITION_TYPE,
-        );
-        let mut r_idx_1: core::ffi::c_int = 0 as core::ffi::c_int;
+        subsize_0 = get_partition_subsize(bsize, PARTITION_VERT as i32 as PARTITION_TYPE);
+        let mut r_idx_1: i32 = 0;
         while r_idx_1 < SUB_PARTITIONS_RECT {
-            let sub_mi_col_1: core::ffi::c_int = mi_col
-                + r_idx_1 * w_mi / 2 as core::ffi::c_int;
-            let sub_mi_row_1: core::ffi::c_int = mi_row + 0 as core::ffi::c_int;
+            let sub_mi_col_1: i32 = mi_col + r_idx_1 * w_mi / 2;
+            let sub_mi_row_1: i32 = mi_row + 0;
             simple_motion_search_get_best_ref(
                 cpi,
                 x,
@@ -48615,185 +42641,136 @@ unsafe extern "C-unwind" fn simple_motion_search_prune_part_features(
                 ref_list.as_ptr(),
                 num_refs,
                 use_subpixel,
-                0 as core::ffi::c_int,
+                0,
                 &raw mut *((*sms_tree).sms_rect_feat)
                     .as_mut_ptr()
-                    .offset(
-                        (4 as core::ffi::c_int + 2 as core::ffi::c_int * r_idx_1)
-                            as isize,
-                    ),
+                    .offset((4 + 2 * r_idx_1) as isize),
                 &raw mut *((*sms_tree).sms_rect_feat)
                     .as_mut_ptr()
-                    .offset(
-                        (4 as core::ffi::c_int + 2 as core::ffi::c_int * r_idx_1
-                            + 1 as core::ffi::c_int) as isize,
-                    ),
+                    .offset((4 + 2 * r_idx_1 + 1) as isize),
             );
             r_idx_1 += 1;
         }
-        (*sms_tree).sms_rect_valid = 1 as core::ffi::c_int;
+        (*sms_tree).sms_rect_valid = 1;
     }
     if features.is_null() {
         return;
     }
-    let mut f_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut f_idx: i32 = 0;
     if features_to_get & FEATURE_SMS_NONE_FLAG != 0 {
-        let mut sub_idx: core::ffi::c_int = 0 as core::ffi::c_int;
-        while sub_idx < 2 as core::ffi::c_int {
+        let mut sub_idx: i32 = 0;
+        while sub_idx < 2 {
             let fresh4 = f_idx;
             f_idx = f_idx + 1;
-            *features.offset(fresh4 as isize) = log1pf(
-                (*sms_tree).sms_none_feat[sub_idx as usize] as core::ffi::c_float,
-            );
+            *features.offset(fresh4 as isize) =
+                log1pf((*sms_tree).sms_none_feat[sub_idx as usize] as f32);
             sub_idx += 1;
         }
     }
     if features_to_get & FEATURE_SMS_SPLIT_FLAG != 0 {
-        let mut sub_idx_0: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut sub_idx_0: i32 = 0;
         while sub_idx_0 < SUB_PARTITIONS_SPLIT {
-            let mut sub_tree_0: *mut SIMPLE_MOTION_DATA_TREE = (*sms_tree)
-                .split[sub_idx_0 as usize];
+            let sub_tree_0: *mut SIMPLE_MOTION_DATA_TREE = (*sms_tree).split[sub_idx_0 as usize];
             let fresh5 = f_idx;
             f_idx = f_idx + 1;
-            *features.offset(fresh5 as isize) = log1pf(
-                (*sub_tree_0).sms_none_feat[0 as core::ffi::c_int as usize]
-                    as core::ffi::c_float,
-            );
+            *features.offset(fresh5 as isize) = log1pf((*sub_tree_0).sms_none_feat[0] as f32);
             let fresh6 = f_idx;
             f_idx = f_idx + 1;
-            *features.offset(fresh6 as isize) = log1pf(
-                (*sub_tree_0).sms_none_feat[1 as core::ffi::c_int as usize]
-                    as core::ffi::c_float,
-            );
+            *features.offset(fresh6 as isize) = log1pf((*sub_tree_0).sms_none_feat[1] as f32);
             sub_idx_0 += 1;
         }
     }
     if features_to_get & FEATURE_SMS_RECT_FLAG != 0 {
-        let mut sub_idx_1: core::ffi::c_int = 0 as core::ffi::c_int;
-        while sub_idx_1 < 8 as core::ffi::c_int {
+        let mut sub_idx_1: i32 = 0;
+        while sub_idx_1 < 8 {
             let fresh7 = f_idx;
             f_idx = f_idx + 1;
-            *features.offset(fresh7 as isize) = log1pf(
-                (*sms_tree).sms_rect_feat[sub_idx_1 as usize] as core::ffi::c_float,
-            );
+            *features.offset(fresh7 as isize) =
+                log1pf((*sms_tree).sms_rect_feat[sub_idx_1 as usize] as f32);
             sub_idx_1 += 1;
         }
     }
-    let mut xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
+    let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
     set_offsets_for_motion_search(cpi, x, mi_row, mi_col, bsize);
-    let dc_q: core::ffi::c_int = av1_dc_quant_QTX(
-        (*x).qindex,
-        0 as core::ffi::c_int,
-        (*xd).bd as aom_bit_depth_t,
-    ) as core::ffi::c_int >> (*xd).bd - 8 as core::ffi::c_int;
+    let dc_q: i32 =
+        av1_dc_quant_QTX((*x).qindex, 0, (*xd).bd as aom_bit_depth_t) as i32 >> (*xd).bd - 8;
     let fresh8 = f_idx;
     f_idx = f_idx + 1;
-    *features.offset(fresh8 as isize) = log1pf(
-        (dc_q * dc_q) as core::ffi::c_float / 256.0f32,
-    );
-    let has_above: core::ffi::c_int = !((*xd).above_mbmi).is_null() as core::ffi::c_int;
-    let has_left: core::ffi::c_int = !((*xd).left_mbmi).is_null() as core::ffi::c_int;
+    *features.offset(fresh8 as isize) = log1pf((dc_q * dc_q) as f32 / 256.0f32);
+    let has_above: i32 = !((*xd).above_mbmi).is_null() as i32;
+    let has_left: i32 = !((*xd).left_mbmi).is_null() as i32;
     let above_bsize: BLOCK_SIZE = (if has_above != 0 {
-        (*(*xd).above_mbmi).bsize as core::ffi::c_int
+        (*(*xd).above_mbmi).bsize as i32
     } else {
-        bsize as core::ffi::c_int
+        bsize as i32
     }) as BLOCK_SIZE;
     let left_bsize: BLOCK_SIZE = (if has_left != 0 {
-        (*(*xd).left_mbmi).bsize as core::ffi::c_int
+        (*(*xd).left_mbmi).bsize as i32
     } else {
-        bsize as core::ffi::c_int
+        bsize as i32
     }) as BLOCK_SIZE;
     let fresh9 = f_idx;
     f_idx = f_idx + 1;
-    *features.offset(fresh9 as isize) = has_above as core::ffi::c_float;
+    *features.offset(fresh9 as isize) = has_above as f32;
     let fresh10 = f_idx;
     f_idx = f_idx + 1;
-    *features.offset(fresh10 as isize) = mi_size_wide_log2[above_bsize as usize]
-        as core::ffi::c_float;
+    *features.offset(fresh10 as isize) = mi_size_wide_log2[above_bsize as usize] as f32;
     let fresh11 = f_idx;
     f_idx = f_idx + 1;
-    *features.offset(fresh11 as isize) = mi_size_high_log2[above_bsize as usize]
-        as core::ffi::c_float;
+    *features.offset(fresh11 as isize) = mi_size_high_log2[above_bsize as usize] as f32;
     let fresh12 = f_idx;
     f_idx = f_idx + 1;
-    *features.offset(fresh12 as isize) = has_left as core::ffi::c_float;
+    *features.offset(fresh12 as isize) = has_left as f32;
     let fresh13 = f_idx;
     f_idx = f_idx + 1;
-    *features.offset(fresh13 as isize) = mi_size_wide_log2[left_bsize as usize]
-        as core::ffi::c_float;
+    *features.offset(fresh13 as isize) = mi_size_wide_log2[left_bsize as usize] as f32;
     let fresh14 = f_idx;
     f_idx = f_idx + 1;
-    *features.offset(fresh14 as isize) = mi_size_high_log2[left_bsize as usize]
-        as core::ffi::c_float;
+    *features.offset(fresh14 as isize) = mi_size_high_log2[left_bsize as usize] as f32;
 }
 unsafe extern "C-unwind" fn simple_motion_search_prune_rect(
     cpi: *mut AV1_COMP,
-    mut x: *mut MACROBLOCK,
-    mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut part_state: *mut PartitionSearchState,
+    x: *mut MACROBLOCK,
+    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+    part_state: *mut PartitionSearchState,
 ) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = (*blk_params).mi_row;
-    let mi_col: core::ffi::c_int = (*blk_params).mi_col;
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    let mi_row: i32 = (*blk_params).mi_row;
+    let mi_col: i32 = (*blk_params).mi_col;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    let bsize_idx: core::ffi::c_int = convert_bsize_to_idx(bsize) as core::ffi::c_int;
-    let is_720p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    let bsize_idx: i32 = convert_bsize_to_idx(bsize) as i32;
+    let is_720p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 720 as core::ffi::c_int) as core::ffi::c_int;
-    let is_480p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    }) >= 720) as i32;
+    let is_480p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 480 as core::ffi::c_int) as core::ffi::c_int;
-    let res_idx: core::ffi::c_int = is_480p_or_larger + is_720p_or_larger;
-    let mut nn_config: *const NN_CONFIG = av1_simple_motion_search_prune_rect_nn_config[bsize_idx
-        as usize];
-    let mut ml_mean: *const core::ffi::c_float = av1_simple_motion_search_prune_rect_mean[bsize_idx
-        as usize];
-    let mut ml_std: *const core::ffi::c_float = av1_simple_motion_search_prune_rect_std[bsize_idx
-        as usize];
-    let agg: core::ffi::c_int = get_simple_motion_search_prune_agg(
+    }) >= 480) as i32;
+    let res_idx: i32 = is_480p_or_larger + is_720p_or_larger;
+    let nn_config: *const NN_CONFIG =
+        av1_simple_motion_search_prune_rect_nn_config[bsize_idx as usize];
+    let ml_mean: *const f32 = av1_simple_motion_search_prune_rect_mean[bsize_idx as usize];
+    let ml_std: *const f32 = av1_simple_motion_search_prune_rect_std[bsize_idx as usize];
+    let agg: i32 = get_simple_motion_search_prune_agg(
         (*x).qindex,
         (*cpi).sf.part_sf.simple_motion_search_prune_agg,
-        1 as core::ffi::c_int,
-    ) as core::ffi::c_int;
-    if agg < 0 as core::ffi::c_int {
+        1,
+    ) as i32;
+    if agg < 0 {
         return;
     }
-    let prune_thresh: core::ffi::c_float = av1_simple_motion_search_prune_rect_thresh[agg
-        as usize][res_idx as usize][bsize_idx as usize];
+    let prune_thresh: f32 = av1_simple_motion_search_prune_rect_thresh[agg as usize]
+        [res_idx as usize][bsize_idx as usize];
     if nn_config.is_null() || prune_thresh == 0.0f32 {
         return;
     }
-    let mut features: [core::ffi::c_float; 25] = [
-        0.0f32,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
+    let mut features: [f32; 25] = [
+        0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+        0., 0., 0.,
     ];
     simple_motion_search_prune_part_features(
         cpi,
@@ -48807,9 +42784,9 @@ unsafe extern "C-unwind" fn simple_motion_search_prune_rect(
     );
     if (*cpi).sf.part_sf.simple_motion_search_prune_rect != 0
         && frame_is_intra_only(cm) == 0
-        && ((*part_state).partition_rect_allowed[HORZ as core::ffi::c_int as usize] != 0
-            || (*part_state).partition_rect_allowed[VERT as core::ffi::c_int as usize]
-                != 0) && bsize as core::ffi::c_int >= BLOCK_8X8 as core::ffi::c_int
+        && ((*part_state).partition_rect_allowed[HORZ as i32 as usize] != 0
+            || (*part_state).partition_rect_allowed[VERT as i32 as usize] != 0)
+        && bsize as i32 >= BLOCK_8X8 as i32
         && av1_superres_scaled(cm) == 0
     {
         write_features_to_file(
@@ -48817,118 +42794,71 @@ unsafe extern "C-unwind" fn simple_motion_search_prune_rect(
             (*cpi).ext_part_controller.test_mode != 0,
             features.as_mut_ptr(),
             FEATURE_SIZE_SMS_PRUNE_PART,
-            1 as core::ffi::c_int,
+            1,
             bsize,
             mi_row,
             mi_col,
         );
         if ext_ml_model_decision_before_none_part2(
             cpi,
-            features.as_mut_ptr() as *const core::ffi::c_float,
+            features.as_mut_ptr() as *const f32,
             &raw mut *((*part_state).prune_rect_part)
                 .as_mut_ptr()
-                .offset(HORZ as core::ffi::c_int as isize),
+                .offset(HORZ as i32 as isize),
             &raw mut *((*part_state).prune_rect_part)
                 .as_mut_ptr()
-                .offset(VERT as core::ffi::c_int as isize),
+                .offset(VERT as i32 as isize),
         ) {
             return;
         }
     }
-    let mut f_idx: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut f_idx: i32 = 0;
     while f_idx < FEATURE_SIZE_SMS_PRUNE_PART {
-        features[f_idx as usize] = (features[f_idx as usize]
-            - *ml_mean.offset(f_idx as isize)) / *ml_std.offset(f_idx as isize);
+        features[f_idx as usize] = (features[f_idx as usize] - *ml_mean.offset(f_idx as isize))
+            / *ml_std.offset(f_idx as isize);
         f_idx += 1;
     }
-    let mut scores: [core::ffi::c_float; 10] = [
-        0.0f32,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-    ];
-    let mut probs: [core::ffi::c_float; 10] = [
-        0.0f32,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-    ];
-    let num_classes: core::ffi::c_int = if bsize as core::ffi::c_int
-        == BLOCK_128X128 as core::ffi::c_int
-        || bsize as core::ffi::c_int == BLOCK_8X8 as core::ffi::c_int
-    {
-        PARTITION_TYPES as core::ffi::c_int as core::ffi::c_int
-    } else {
-        EXT_PARTITION_TYPES as core::ffi::c_int as core::ffi::c_int
-    };
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(features.as_mut_ptr(), nn_config, 1 as core::ffi::c_int, scores.as_mut_ptr());
+    let mut scores: [f32; 10] = [0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0.];
+    let mut probs: [f32; 10] = [0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0.];
+    let num_classes: i32 =
+        if bsize as i32 == BLOCK_128X128 as i32 || bsize as i32 == BLOCK_8X8 as i32 {
+            PARTITION_TYPES as i32 as i32
+        } else {
+            EXT_PARTITION_TYPES as i32 as i32
+        };
+    av1_nn_predict.expect("non-null function pointer")(
+        features.as_mut_ptr(),
+        nn_config,
+        1,
+        scores.as_mut_ptr(),
+    );
     av1_nn_softmax(scores.as_mut_ptr(), probs.as_mut_ptr(), num_classes);
-    if probs[PARTITION_HORZ as core::ffi::c_int as usize] <= prune_thresh {
-        (*part_state).prune_rect_part[HORZ as core::ffi::c_int as usize] = 1
-            as core::ffi::c_int;
+    if probs[PARTITION_HORZ as i32 as usize] <= prune_thresh {
+        (*part_state).prune_rect_part[HORZ as i32 as usize] = 1;
     }
-    if probs[PARTITION_VERT as core::ffi::c_int as usize] <= prune_thresh {
-        (*part_state).prune_rect_part[VERT as core::ffi::c_int as usize] = 1
-            as core::ffi::c_int;
+    if probs[PARTITION_VERT as i32 as usize] <= prune_thresh {
+        (*part_state).prune_rect_part[VERT as i32 as usize] = 1;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_simple_motion_search_early_term_none")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_simple_motion_search_early_term_none"
+)]
 pub unsafe extern "C-unwind" fn av1_simple_motion_search_early_term_none(
     cpi: *mut AV1_COMP,
-    mut x: *mut MACROBLOCK,
-    mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut none_rdc: *const RD_STATS,
-    mut part_state: *mut PartitionSearchState,
+    x: *mut MACROBLOCK,
+    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+    none_rdc: *const RD_STATS,
+    part_state: *mut PartitionSearchState,
 ) {
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = (*blk_params).mi_row;
-    let mi_col: core::ffi::c_int = (*blk_params).mi_col;
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    let mi_row: i32 = (*blk_params).mi_row;
+    let mi_col: i32 = (*blk_params).mi_col;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    let mut features: [core::ffi::c_float; 28] = [
-        0.0f32,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
+    let mut features: [f32; 28] = [
+        0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+        0., 0., 0., 0., 0., 0.,
     ];
     simple_motion_search_prune_part_features(
         cpi,
@@ -48940,78 +42870,70 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_early_term_none(
         features.as_mut_ptr(),
         FEATURE_SMS_PRUNE_PART_FLAG,
     );
-    let mut f_idx: core::ffi::c_int = FEATURE_SIZE_SMS_PRUNE_PART;
+    let mut f_idx: i32 = FEATURE_SIZE_SMS_PRUNE_PART;
     let fresh1 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh1 as usize] = log1pf((*none_rdc).rate as core::ffi::c_float);
+    features[fresh1 as usize] = log1pf((*none_rdc).rate as f32);
     let fresh2 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh2 as usize] = log1pf((*none_rdc).dist as core::ffi::c_float);
+    features[fresh2 as usize] = log1pf((*none_rdc).dist as f32);
     let fresh3 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh3 as usize] = log1pf((*none_rdc).rdcost as core::ffi::c_float);
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(f_idx == 28 as core::ffi::c_int)
-    {
+    features[fresh3 as usize] = log1pf((*none_rdc).rdcost as f32);
+    if cfg!(debug_assertions) as i32 != 0 && !(f_idx == 28) {
         crate::platform::ferrisma_assert_fail(
-            b"f_idx == FEATURE_SIZE_SMS_TERM_NONE\0" as *const u8
-                as *const core::ffi::c_char,
+            b"f_idx == FEATURE_SIZE_SMS_TERM_NONE\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            756 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 41],
-                [core::ffi::c_char; 41],
-            >(*b"av1_simple_motion_search_early_term_none\0"))
-                .as_ptr(),
+            756 as u32,
+            (::core::mem::transmute::<[u8; 41], [core::ffi::c_char; 41]>(
+                *b"av1_simple_motion_search_early_term_none\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut ml_mean: *const core::ffi::c_float = 0 as *const core::ffi::c_float;
-    let mut ml_std: *const core::ffi::c_float = 0 as *const core::ffi::c_float;
-    let mut ml_model: *const core::ffi::c_float = 0 as *const core::ffi::c_float;
-    if bsize as core::ffi::c_int == BLOCK_128X128 as core::ffi::c_int {
-        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_128).cast::<core::ffi::c_float>();
-        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_128).cast::<core::ffi::c_float>();
-        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_128).cast::<core::ffi::c_float>();
-    } else if bsize as core::ffi::c_int == BLOCK_64X64 as core::ffi::c_int {
-        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_64).cast::<core::ffi::c_float>();
-        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_64).cast::<core::ffi::c_float>();
-        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_64).cast::<core::ffi::c_float>();
-    } else if bsize as core::ffi::c_int == BLOCK_32X32 as core::ffi::c_int {
-        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_32).cast::<core::ffi::c_float>();
-        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_32).cast::<core::ffi::c_float>();
-        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_32).cast::<core::ffi::c_float>();
-    } else if bsize as core::ffi::c_int == BLOCK_16X16 as core::ffi::c_int {
-        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_16).cast::<core::ffi::c_float>();
-        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_16).cast::<core::ffi::c_float>();
-        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_16).cast::<core::ffi::c_float>();
     } else {
-        if cfg!(debug_assertions) as core::ffi::c_int != 0
-            && !(0 as core::ffi::c_int != 0
-                && !(b"Unexpected block size in simple_motion_term_none\0" as *const u8
-                    as *const core::ffi::c_char)
-                    .is_null())
-        {
+    };
+    let mut ml_mean: *const f32 = 0 as *const f32;
+    let mut ml_std: *const f32 = 0 as *const f32;
+    let mut ml_model: *const f32 = 0 as *const f32;
+    if bsize as i32 == BLOCK_128X128 as i32 {
+        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_128).cast::<f32>();
+        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_128).cast::<f32>();
+        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_128).cast::<f32>();
+    } else if bsize as i32 == BLOCK_64X64 as i32 {
+        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_64).cast::<f32>();
+        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_64).cast::<f32>();
+        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_64).cast::<f32>();
+    } else if bsize as i32 == BLOCK_32X32 as i32 {
+        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_32).cast::<f32>();
+        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_32).cast::<f32>();
+        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_32).cast::<f32>();
+    } else if bsize as i32 == BLOCK_16X16 as i32 {
+        ml_mean = core::ptr::addr_of!(av1_simple_motion_search_term_none_mean_16).cast::<f32>();
+        ml_std = core::ptr::addr_of!(av1_simple_motion_search_term_none_std_16).cast::<f32>();
+        ml_model = core::ptr::addr_of!(av1_simple_motion_search_term_none_model_16).cast::<f32>();
+    } else {
+        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
             crate::platform::ferrisma_assert_fail(
-                b"0 && \"Unexpected block size in simple_motion_term_none\"\0"
-                    as *const u8 as *const core::ffi::c_char,
+                b"0 && \"Unexpected block size in simple_motion_term_none\"\0" as *const u8
+                    as *const core::ffi::c_char,
                 b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                     as *const core::ffi::c_char,
-                779 as core::ffi::c_uint,
-                (::core::mem::transmute::<
-                    [u8; 41],
-                    [core::ffi::c_char; 41],
-                >(*b"av1_simple_motion_search_early_term_none\0"))
-                    .as_ptr(),
+                779 as u32,
+                (::core::mem::transmute::<[u8; 41], [core::ffi::c_char; 41]>(
+                    *b"av1_simple_motion_search_early_term_none\0",
+                ))
+                .as_ptr(),
             );
-        } else {};
+        } else {
+        };
     }
     write_features_to_file(
         (*cpi).oxcf.partition_info_path,
         (*cpi).ext_part_controller.test_mode != 0,
         features.as_mut_ptr(),
         FEATURE_SIZE_SMS_TERM_NONE,
-        3 as core::ffi::c_int,
+        3,
         bsize,
         mi_row,
         mi_col,
@@ -49024,100 +42946,84 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_early_term_none(
         return;
     }
     if !ml_model.is_null() {
-        let mut score: core::ffi::c_float = 0.0f32;
-        f_idx = 0 as core::ffi::c_int;
+        let mut score: f32 = 0.0f32;
+        f_idx = 0;
         while f_idx < FEATURE_SIZE_SMS_TERM_NONE {
-            score
-                += *ml_model.offset(f_idx as isize)
-                    * (features[f_idx as usize] - *ml_mean.offset(f_idx as isize))
-                    / *ml_std.offset(f_idx as isize);
+            score += *ml_model.offset(f_idx as isize)
+                * (features[f_idx as usize] - *ml_mean.offset(f_idx as isize))
+                / *ml_std.offset(f_idx as isize);
             f_idx += 1;
         }
         score += *ml_model.offset(FEATURE_SIZE_SMS_TERM_NONE as isize);
         if score >= 0.0f32 {
-            (*part_state).terminate_partition_search = 1 as core::ffi::c_int;
+            (*part_state).terminate_partition_search = 1;
         }
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_max_min_partition_features")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_get_max_min_partition_features"
+)]
 pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
     cpi: *mut AV1_COMP,
-    mut x: *mut MACROBLOCK,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
-    mut features: *mut core::ffi::c_float,
+    x: *mut MACROBLOCK,
+    mi_row: i32,
+    mi_col: i32,
+    features: *mut f32,
 ) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let mut xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
+    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let sb_size: BLOCK_SIZE = (*(*cm).seq_params).sb_size;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(sb_size as core::ffi::c_int == BLOCK_128X128 as core::ffi::c_int)
-    {
+    if cfg!(debug_assertions) as i32 != 0 && !(sb_size as i32 == BLOCK_128X128 as i32) {
         crate::platform::ferrisma_assert_fail(
             b"sb_size == BLOCK_128X128\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            814 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 35],
-                [core::ffi::c_char; 35],
-            >(*b"av1_get_max_min_partition_features\0"))
-                .as_ptr(),
+            814 as u32,
+            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
+                *b"av1_get_max_min_partition_features\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut f_idx: core::ffi::c_int = 0 as core::ffi::c_int;
-    let dc_q: core::ffi::c_int = av1_dc_quant_QTX(
-        (*x).qindex,
-        0 as core::ffi::c_int,
-        (*xd).bd as aom_bit_depth_t,
-    ) as core::ffi::c_int >> (*xd).bd - 8 as core::ffi::c_int;
-    let log_q_sq: core::ffi::c_float = log1pf(
-        (dc_q * dc_q) as core::ffi::c_float / 256.0f32,
-    ) as core::ffi::c_float;
-    let mut sum_mv_row_sq: core::ffi::c_float = 0 as core::ffi::c_int
-        as core::ffi::c_float;
-    let mut sum_mv_row: core::ffi::c_float = 0 as core::ffi::c_int as core::ffi::c_float;
-    let mut min_abs_mv_row: core::ffi::c_float = FLT_MAX;
-    let mut max_abs_mv_row: core::ffi::c_float = 0 as core::ffi::c_int
-        as core::ffi::c_float;
-    let mut sum_mv_col_sq: core::ffi::c_float = 0 as core::ffi::c_int
-        as core::ffi::c_float;
-    let mut sum_mv_col: core::ffi::c_float = 0 as core::ffi::c_int as core::ffi::c_float;
-    let mut min_abs_mv_col: core::ffi::c_float = FLT_MAX;
-    let mut max_abs_mv_col: core::ffi::c_float = 0 as core::ffi::c_int
-        as core::ffi::c_float;
-    let mut sum_log_sse_sq: core::ffi::c_float = 0 as core::ffi::c_int
-        as core::ffi::c_float;
-    let mut sum_log_sse: core::ffi::c_float = 0 as core::ffi::c_int
-        as core::ffi::c_float;
-    let mut min_log_sse: core::ffi::c_float = FLT_MAX;
-    let mut max_log_sse: core::ffi::c_float = 0 as core::ffi::c_int
-        as core::ffi::c_float;
+    } else {
+    };
+    let mut f_idx: i32 = 0;
+    let dc_q: i32 =
+        av1_dc_quant_QTX((*x).qindex, 0, (*xd).bd as aom_bit_depth_t) as i32 >> (*xd).bd - 8;
+    let log_q_sq: f32 = log1pf((dc_q * dc_q) as f32 / 256.0f32) as f32;
+    let mut sum_mv_row_sq: f32 = 0 as f32;
+    let mut sum_mv_row: f32 = 0 as f32;
+    let mut min_abs_mv_row: f32 = FLT_MAX;
+    let mut max_abs_mv_row: f32 = 0 as f32;
+    let mut sum_mv_col_sq: f32 = 0 as f32;
+    let mut sum_mv_col: f32 = 0 as f32;
+    let mut min_abs_mv_col: f32 = FLT_MAX;
+    let mut max_abs_mv_col: f32 = 0 as f32;
+    let mut sum_log_sse_sq: f32 = 0 as f32;
+    let mut sum_log_sse: f32 = 0 as f32;
+    let mut min_log_sse: f32 = FLT_MAX;
+    let mut max_log_sse: f32 = 0 as f32;
     let mb_size: BLOCK_SIZE = BLOCK_16X16;
-    let mb_rows: core::ffi::c_int = block_size_high[sb_size as usize] as core::ffi::c_int
-        / block_size_high[mb_size as usize] as core::ffi::c_int;
-    let mb_cols: core::ffi::c_int = block_size_wide[sb_size as usize] as core::ffi::c_int
-        / block_size_wide[mb_size as usize] as core::ffi::c_int;
-    let mb_in_mi_size_high_log2: core::ffi::c_int = mi_size_high_log2[mb_size as usize]
-        as core::ffi::c_int;
-    let mb_in_mi_size_wide_log2: core::ffi::c_int = mi_size_wide_log2[mb_size as usize]
-        as core::ffi::c_int;
-    let mut mb_row: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mb_rows: i32 =
+        block_size_high[sb_size as usize] as i32 / block_size_high[mb_size as usize] as i32;
+    let mb_cols: i32 =
+        block_size_wide[sb_size as usize] as i32 / block_size_wide[mb_size as usize] as i32;
+    let mb_in_mi_size_high_log2: i32 = mi_size_high_log2[mb_size as usize] as i32;
+    let mb_in_mi_size_wide_log2: i32 = mi_size_wide_log2[mb_size as usize] as i32;
+    let mut mb_row: i32 = 0;
     while mb_row < mb_rows {
-        let mut mb_col: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut mb_col: i32 = 0;
         while mb_col < mb_cols {
-            let this_mi_row: core::ffi::c_int = mi_row
-                + (mb_row << mb_in_mi_size_high_log2);
-            let this_mi_col: core::ffi::c_int = mi_col
-                + (mb_col << mb_in_mi_size_wide_log2);
-            let mut sse: core::ffi::c_uint = 0 as core::ffi::c_uint;
-            let mut var: core::ffi::c_uint = 0 as core::ffi::c_uint;
+            let this_mi_row: i32 = mi_row + (mb_row << mb_in_mi_size_high_log2);
+            let this_mi_col: i32 = mi_col + (mb_col << mb_in_mi_size_wide_log2);
+            let mut sse: u32 = 0 as u32;
+            let mut var: u32 = 0 as u32;
             let start_mv: FULLPEL_MV = kZeroFullMv;
             let ref_0: MV_REFERENCE_FRAME = (if (*cpi).rc.is_src_frame_alt_ref != 0 {
-                ALTREF_FRAME as core::ffi::c_int
+                ALTREF_FRAME as i32
             } else {
-                LAST_FRAME as core::ffi::c_int
+                LAST_FRAME as i32
             }) as MV_REFERENCE_FRAME;
             let best_mv: int_mv = av1_simple_motion_search_sse_var(
                 cpi as *mut AV1_COMP,
@@ -49125,21 +43031,18 @@ pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
                 this_mi_row,
                 this_mi_col,
                 mb_size,
-                ref_0 as core::ffi::c_int,
+                ref_0 as i32,
                 start_mv,
-                1 as core::ffi::c_int,
-                0 as core::ffi::c_int,
+                1,
+                0,
                 &raw mut sse,
                 &raw mut var,
             ) as int_mv;
-            let mv_row: core::ffi::c_float = (best_mv.as_mv.row as core::ffi::c_int
-                / 8 as core::ffi::c_int) as core::ffi::c_float;
-            let mv_col: core::ffi::c_float = (best_mv.as_mv.col as core::ffi::c_int
-                / 8 as core::ffi::c_int) as core::ffi::c_float;
-            let log_sse: core::ffi::c_float = log1pf(sse as core::ffi::c_float)
-                as core::ffi::c_float;
-            let abs_mv_row: core::ffi::c_float = fabsf(mv_row) as core::ffi::c_float;
-            let abs_mv_col: core::ffi::c_float = fabsf(mv_col) as core::ffi::c_float;
+            let mv_row: f32 = (best_mv.as_mv.row as i32 / 8) as f32;
+            let mv_col: f32 = (best_mv.as_mv.col as i32 / 8) as f32;
+            let log_sse: f32 = log1pf(sse as f32) as f32;
+            let abs_mv_row: f32 = fabsf(mv_row) as f32;
+            let abs_mv_col: f32 = fabsf(mv_col) as f32;
             sum_mv_row_sq += mv_row * mv_row;
             sum_mv_row += mv_row;
             sum_mv_col_sq += mv_col * mv_col;
@@ -49168,16 +43071,13 @@ pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
         }
         mb_row += 1;
     }
-    let blks: core::ffi::c_int = mb_rows * mb_cols;
-    let avg_mv_row: core::ffi::c_float = sum_mv_row / blks as core::ffi::c_float;
-    let var_mv_row: core::ffi::c_float = sum_mv_row_sq / blks as core::ffi::c_float
-        - avg_mv_row * avg_mv_row;
-    let avg_mv_col: core::ffi::c_float = sum_mv_col / blks as core::ffi::c_float;
-    let var_mv_col: core::ffi::c_float = sum_mv_col_sq / blks as core::ffi::c_float
-        - avg_mv_col * avg_mv_col;
-    let avg_log_sse: core::ffi::c_float = sum_log_sse / blks as core::ffi::c_float;
-    let var_log_sse: core::ffi::c_float = sum_log_sse_sq / blks as core::ffi::c_float
-        - avg_log_sse * avg_log_sse;
+    let blks: i32 = mb_rows * mb_cols;
+    let avg_mv_row: f32 = sum_mv_row / blks as f32;
+    let var_mv_row: f32 = sum_mv_row_sq / blks as f32 - avg_mv_row * avg_mv_row;
+    let avg_mv_col: f32 = sum_mv_col / blks as f32;
+    let var_mv_col: f32 = sum_mv_col_sq / blks as f32 - avg_mv_col * avg_mv_col;
+    let avg_log_sse: f32 = sum_log_sse / blks as f32;
+    let var_log_sse: f32 = sum_log_sse_sq / blks as f32 - avg_log_sse * avg_log_sse;
     let fresh15 = f_idx;
     f_idx = f_idx + 1;
     *features.offset(fresh15 as isize) = avg_log_sse;
@@ -49217,64 +43117,58 @@ pub unsafe extern "C-unwind" fn av1_get_max_min_partition_features(
     let fresh27 = f_idx;
     f_idx = f_idx + 1;
     *features.offset(fresh27 as isize) = var_mv_row;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(f_idx == 13 as core::ffi::c_int)
-    {
+    if cfg!(debug_assertions) as i32 != 0 && !(f_idx == 13) {
         crate::platform::ferrisma_assert_fail(
-            b"f_idx == FEATURE_SIZE_MAX_MIN_PART_PRED\0" as *const u8
-                as *const core::ffi::c_char,
+            b"f_idx == FEATURE_SIZE_MAX_MIN_PART_PRED\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            904 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 35],
-                [core::ffi::c_char; 35],
-            >(*b"av1_get_max_min_partition_features\0"))
-                .as_ptr(),
+            904 as u32,
+            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
+                *b"av1_get_max_min_partition_features\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
 }
-unsafe extern "C-unwind" fn get_block_size(mut idx: core::ffi::c_int) -> BLOCK_SIZE {
-    return ((idx + 2 as core::ffi::c_int) * 3 as core::ffi::c_int) as BLOCK_SIZE;
+extern "C-unwind" fn get_block_size(idx: i32) -> BLOCK_SIZE {
+    return ((idx + 2) * 3) as BLOCK_SIZE;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_predict_max_partition")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_predict_max_partition"
+)]
 pub unsafe extern "C-unwind" fn av1_predict_max_partition(
     cpi: *const AV1_COMP,
     x: *const MACROBLOCK,
-    mut features: *const core::ffi::c_float,
+    features: *const f32,
 ) -> BLOCK_SIZE {
-    let mut scores: [core::ffi::c_float; 4] = [0.0f32, 0., 0., 0.];
-    let mut nn_config: *const NN_CONFIG = &raw const av1_max_part_pred_nn_config;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion
-            as core::ffi::c_int != NOT_IN_USE as core::ffi::c_int)
+    let mut scores: [f32; 4] = [0.0f32, 0., 0., 0.];
+    let nn_config: *const NN_CONFIG = &raw const av1_max_part_pred_nn_config;
+    if cfg!(debug_assertions) as i32 != 0
+        && !((*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion as i32
+            != NOT_IN_USE as i32)
     {
         crate::platform::ferrisma_assert_fail(
             b"cpi->sf.part_sf.auto_max_partition_based_on_simple_motion != NOT_IN_USE\0"
                 as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            924 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"av1_predict_max_partition\0"))
-                .as_ptr(),
+            924 as u32,
+            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
+                *b"av1_predict_max_partition\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(features, nn_config, 1 as core::ffi::c_int, scores.as_mut_ptr());
-    let mut result: core::ffi::c_int = MAX_NUM_CLASSES_MAX_MIN_PART_PRED
-        - 1 as core::ffi::c_int;
-    if (*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion as core::ffi::c_int
-        == DIRECT_PRED as core::ffi::c_int
-    {
-        result = 0 as core::ffi::c_int;
-        let mut max_score: core::ffi::c_float = scores[0 as core::ffi::c_int as usize];
-        let mut i: core::ffi::c_int = 1 as core::ffi::c_int;
+    } else {
+    };
+    av1_nn_predict.expect("non-null function pointer")(features, nn_config, 1, scores.as_mut_ptr());
+    let mut result: i32 = MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1;
+    if (*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion as i32 == DIRECT_PRED as i32 {
+        result = 0;
+        let mut max_score: f32 = scores[0];
+        let mut i: i32 = 1;
         while i < MAX_NUM_CLASSES_MAX_MIN_PART_PRED {
             if scores[i as usize] > max_score {
                 max_score = scores[i as usize];
@@ -49284,52 +43178,46 @@ pub unsafe extern "C-unwind" fn av1_predict_max_partition(
         }
         return get_block_size(result);
     }
-    let mut probs: [core::ffi::c_float; 4] = [0.0f32, 0., 0., 0.];
+    let mut probs: [f32; 4] = [0.0f32, 0., 0., 0.];
     av1_nn_softmax(
         scores.as_mut_ptr(),
         probs.as_mut_ptr(),
         MAX_NUM_CLASSES_MAX_MIN_PART_PRED,
     );
-    if (*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion as core::ffi::c_int
-        == RELAXED_PRED as core::ffi::c_int
-    {
-        result = MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1 as core::ffi::c_int;
-        while result >= 0 as core::ffi::c_int {
-            if result < MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1 as core::ffi::c_int {
-                probs[result as usize]
-                    += probs[(result + 1 as core::ffi::c_int) as usize];
+    if (*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion as i32 == RELAXED_PRED as i32 {
+        result = MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1;
+        while result >= 0 {
+            if result < MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1 {
+                probs[result as usize] += probs[(result + 1) as usize];
             }
-            if probs[result as usize] as core::ffi::c_double > 0.2f64 {
+            if probs[result as usize] as f64 > 0.2f64 {
                 break;
             }
             result -= 1;
         }
-    } else if (*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion
-        as core::ffi::c_int == ADAPT_PRED as core::ffi::c_int
+    } else if (*cpi).sf.part_sf.auto_max_partition_based_on_simple_motion as i32
+        == ADAPT_PRED as i32
     {
         let sb_size: BLOCK_SIZE = (*(*cpi).common.seq_params).sb_size;
-        let source_variance: core::ffi::c_uint = av1_get_perpixel_variance_facade(
+        let source_variance: u32 = av1_get_perpixel_variance_facade(
             cpi as *const AV1_COMP,
             &(*x).e_mbd,
-            &(*((*x).plane).as_ptr().offset(0 as core::ffi::c_int as isize)).src,
+            &(*((*x).plane).as_ptr().offset(0)).src,
             sb_size,
             AOM_PLANE_Y,
-        ) as core::ffi::c_uint;
-        if source_variance > 16 as core::ffi::c_uint {
-            let thresh: core::ffi::c_double = if source_variance
-                < 128 as core::ffi::c_uint
-            {
+        ) as u32;
+        if source_variance > 16 as u32 {
+            let thresh: f64 = if source_variance < 128 as u32 {
                 0.05f64
             } else {
                 0.1f64
             };
-            result = MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1 as core::ffi::c_int;
-            while result >= 0 as core::ffi::c_int {
-                if result < MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1 as core::ffi::c_int {
-                    probs[result as usize]
-                        += probs[(result + 1 as core::ffi::c_int) as usize];
+            result = MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1;
+            while result >= 0 {
+                if result < MAX_NUM_CLASSES_MAX_MIN_PART_PRED - 1 {
+                    probs[result as usize] += probs[(result + 1) as usize];
                 }
-                if probs[result as usize] as core::ffi::c_double > thresh {
+                if probs[result as usize] as f64 > thresh {
                     break;
                 }
                 result -= 1;
@@ -49340,210 +43228,194 @@ pub unsafe extern "C-unwind" fn av1_predict_max_partition(
 }
 #[inline]
 unsafe extern "C-unwind" fn get_min_bsize(
-    mut sms_tree: *const SIMPLE_MOTION_DATA_TREE,
-    mut min_bw: *mut core::ffi::c_int,
-    mut min_bh: *mut core::ffi::c_int,
+    sms_tree: *const SIMPLE_MOTION_DATA_TREE,
+    min_bw: *mut i32,
+    min_bh: *mut i32,
 ) {
     if sms_tree.is_null() {
         return;
     }
     let bsize: BLOCK_SIZE = (*sms_tree).block_size;
-    if bsize as core::ffi::c_int == BLOCK_4X4 as core::ffi::c_int {
-        *min_bw = 0 as core::ffi::c_int;
-        *min_bh = 0 as core::ffi::c_int;
+    if bsize as i32 == BLOCK_4X4 as i32 {
+        *min_bw = 0;
+        *min_bh = 0;
         return;
     }
     let mut part_type: PARTITION_TYPE = (*sms_tree).partitioning;
-    if part_type as core::ffi::c_int == PARTITION_INVALID as core::ffi::c_int {
+    if part_type as i32 == PARTITION_INVALID as i32 {
         return;
     }
-    if part_type as core::ffi::c_int == PARTITION_SPLIT as core::ffi::c_int {
-        let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    if part_type as i32 == PARTITION_SPLIT as i32 {
+        let mut i: i32 = 0;
         while i < SUB_PARTITIONS_SPLIT {
             get_min_bsize((*sms_tree).split[i as usize], min_bw, min_bh);
             i += 1;
         }
     } else {
-        if part_type as core::ffi::c_int == PARTITION_HORZ_A as core::ffi::c_int
-            || part_type as core::ffi::c_int == PARTITION_HORZ_B as core::ffi::c_int
-            || part_type as core::ffi::c_int == PARTITION_VERT_A as core::ffi::c_int
-            || part_type as core::ffi::c_int == PARTITION_VERT_B as core::ffi::c_int
+        if part_type as i32 == PARTITION_HORZ_A as i32
+            || part_type as i32 == PARTITION_HORZ_B as i32
+            || part_type as i32 == PARTITION_VERT_A as i32
+            || part_type as i32 == PARTITION_VERT_B as i32
         {
-            part_type = PARTITION_SPLIT as core::ffi::c_int as PARTITION_TYPE;
+            part_type = PARTITION_SPLIT as i32 as PARTITION_TYPE;
         }
         let subsize: BLOCK_SIZE = get_partition_subsize(bsize, part_type) as BLOCK_SIZE;
-        if subsize as core::ffi::c_int != BLOCK_INVALID as core::ffi::c_int {
-            *min_bw = if *min_bw
-                < mi_size_wide_log2[subsize as usize] as core::ffi::c_int
-            {
+        if subsize as i32 != BLOCK_INVALID as i32 {
+            *min_bw = if *min_bw < mi_size_wide_log2[subsize as usize] as i32 {
                 *min_bw
             } else {
-                mi_size_wide_log2[subsize as usize] as core::ffi::c_int
+                mi_size_wide_log2[subsize as usize] as i32
             };
-            *min_bh = if *min_bh
-                < mi_size_high_log2[subsize as usize] as core::ffi::c_int
-            {
+            *min_bh = if *min_bh < mi_size_high_log2[subsize as usize] as i32 {
                 *min_bh
             } else {
-                mi_size_high_log2[subsize as usize] as core::ffi::c_int
+                mi_size_high_log2[subsize as usize] as i32
             };
         }
     };
 }
 #[inline]
 unsafe extern "C-unwind" fn add_rd_feature(
-    mut rd: int64_t,
-    mut best_rd: int64_t,
-    mut features: *mut core::ffi::c_float,
-    mut feature_idx: *mut core::ffi::c_int,
+    rd: i64,
+    best_rd: i64,
+    features: *mut f32,
+    feature_idx: *mut i32,
 ) {
-    let rd_valid: core::ffi::c_int = (rd > 0 as int64_t && rd < INT64_MAX as int64_t)
-        as core::ffi::c_int;
-    let rd_ratio: core::ffi::c_float = if rd_valid != 0 {
-        rd as core::ffi::c_float / best_rd as core::ffi::c_float
+    let rd_valid: i32 = (rd > 0 as i64 && rd < i64::MAX as i64) as i32;
+    let rd_ratio: f32 = if rd_valid != 0 {
+        rd as f32 / best_rd as f32
     } else {
         1.0f32
     };
     let fresh41 = *feature_idx;
     *feature_idx = *feature_idx + 1;
-    *features.offset(fresh41 as isize) = rd_valid as core::ffi::c_float;
+    *features.offset(fresh41 as isize) = rd_valid as f32;
     let fresh42 = *feature_idx;
     *feature_idx = *feature_idx + 1;
     *features.offset(fresh42 as isize) = rd_ratio;
 }
-pub const FEATURES_0: core::ffi::c_int = 31 as core::ffi::c_int;
+pub const FEATURES_0: i32 = 31;
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ml_early_term_after_split")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_ml_early_term_after_split"
+)]
 pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
     sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut best_rd: int64_t,
-    mut part_none_rd: int64_t,
-    mut part_split_rd: int64_t,
-    mut split_block_rd: *mut int64_t,
-    mut part_state: *mut PartitionSearchState,
+    best_rd: i64,
+    part_none_rd: i64,
+    part_split_rd: i64,
+    split_block_rd: *mut i64,
+    part_state: *mut PartitionSearchState,
 ) {
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = (*blk_params).mi_row;
-    let mi_col: core::ffi::c_int = (*blk_params).mi_col;
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    let mi_row: i32 = (*blk_params).mi_row;
+    let mi_col: i32 = (*blk_params).mi_col;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    if best_rd <= 0 as int64_t || best_rd == INT64_MAX as int64_t
+    if best_rd <= 0 as i64
+        || best_rd == i64::MAX as i64
         || (*part_state).terminate_partition_search != 0
     {
         return;
     }
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
-    let is_480p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    let is_480p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 480 as core::ffi::c_int) as core::ffi::c_int;
+    }) >= 480) as i32;
     let mut nn_config: *const NN_CONFIG = 0 as *const NN_CONFIG;
-    let mut thresh: core::ffi::c_float = -1e6f64 as core::ffi::c_float;
-    match bsize as core::ffi::c_int {
+    let mut thresh: f32 = -1e6f64 as f32;
+    match bsize as i32 {
         15 => {
             nn_config = &raw const av1_early_term_after_split_nnconfig_64;
-            thresh = if is_480p_or_larger != 0 { -2.0f32 } else { -1.2f32 };
+            thresh = if is_480p_or_larger != 0 {
+                -2.0f32
+            } else {
+                -1.2f32
+            };
         }
         12 => {
             nn_config = &raw const av1_early_term_after_split_nnconfig_64;
-            thresh = if is_480p_or_larger != 0 { -2.0f32 } else { -1.2f32 };
+            thresh = if is_480p_or_larger != 0 {
+                -2.0f32
+            } else {
+                -1.2f32
+            };
         }
         9 => {
             nn_config = &raw const av1_early_term_after_split_nnconfig_32;
-            thresh = if is_480p_or_larger != 0 { -2.6f32 } else { -2.3f32 };
+            thresh = if is_480p_or_larger != 0 {
+                -2.6f32
+            } else {
+                -2.3f32
+            };
         }
         6 => {
             nn_config = &raw const av1_early_term_after_split_nnconfig_16;
-            thresh = if is_480p_or_larger != 0 { -2.0f32 } else { -2.4f32 };
+            thresh = if is_480p_or_larger != 0 {
+                -2.0f32
+            } else {
+                -2.4f32
+            };
         }
         3 => {
             nn_config = &raw const av1_early_term_after_split_nnconfig_8;
-            thresh = if is_480p_or_larger != 0 { -1.0f32 } else { -1.4f32 };
+            thresh = if is_480p_or_larger != 0 {
+                -1.0f32
+            } else {
+                -1.4f32
+            };
         }
         0 => {}
         _ => {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(0 as core::ffi::c_int != 0
-                    && !(b"Invalid block size in av1_ml_early_term_after_split().\0"
-                        as *const u8 as *const core::ffi::c_char)
-                        .is_null())
-            {
+            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
                 crate::platform::ferrisma_assert_fail(
                     b"0 && \"Invalid block size in av1_ml_early_term_after_split().\"\0"
                         as *const u8 as *const core::ffi::c_char,
                     b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                         as *const core::ffi::c_char,
-                    1058 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 30],
-                        [core::ffi::c_char; 30],
-                    >(*b"av1_ml_early_term_after_split\0"))
-                        .as_ptr(),
+                    1058 as u32,
+                    (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
+                        *b"av1_ml_early_term_after_split\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
+            } else {
+            };
         }
     }
     if nn_config.is_null() {
         return;
     }
-    if (*cpi).sf.part_sf.ml_early_term_after_part_split_level < 2 as core::ffi::c_int {
+    if (*cpi).sf.part_sf.ml_early_term_after_part_split_level < 2 {
         thresh -= 0.3f32;
     }
     let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
-    let dc_q: core::ffi::c_int = av1_dc_quant_QTX(
-        (*x).qindex,
-        0 as core::ffi::c_int,
-        (*xd).bd as aom_bit_depth_t,
-    ) as core::ffi::c_int >> (*xd).bd - 8 as core::ffi::c_int;
-    let bs: core::ffi::c_int = block_size_wide[bsize as usize] as core::ffi::c_int;
-    let mut f_idx: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut features: [core::ffi::c_float; 31] = [
-        0.0f32,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
+    let dc_q: i32 =
+        av1_dc_quant_QTX((*x).qindex, 0, (*xd).bd as aom_bit_depth_t) as i32 >> (*xd).bd - 8;
+    let bs: i32 = block_size_wide[bsize as usize] as i32;
+    let mut f_idx: i32 = 0;
+    let mut features: [f32; 31] = [
+        0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
+        0., 0., 0., 0., 0., 0., 0., 0., 0.,
     ];
     let fresh28 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh28 as usize] = log1pf(dc_q as core::ffi::c_float / 4.0f32);
+    features[fresh28 as usize] = log1pf(dc_q as f32 / 4.0f32);
     let fresh29 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh29 as usize] = log1pf(
-        best_rd as core::ffi::c_float / bs as core::ffi::c_float
-            / bs as core::ffi::c_float / 1024.0f32,
-    );
+    features[fresh29 as usize] = log1pf(best_rd as f32 / bs as f32 / bs as f32 / 1024.0f32);
     add_rd_feature(part_none_rd, best_rd, features.as_mut_ptr(), &raw mut f_idx);
-    add_rd_feature(part_split_rd, best_rd, features.as_mut_ptr(), &raw mut f_idx);
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    add_rd_feature(
+        part_split_rd,
+        best_rd,
+        features.as_mut_ptr(),
+        &raw mut f_idx,
+    );
+    let mut i: i32 = 0;
     while i < SUB_PARTITIONS_SPLIT {
         add_rd_feature(
             *split_block_rd.offset(i as isize),
@@ -49551,15 +43423,19 @@ pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
             features.as_mut_ptr(),
             &raw mut f_idx,
         );
-        let mut min_bw: core::ffi::c_int = MAX_SB_SIZE_LOG2;
-        let mut min_bh: core::ffi::c_int = MAX_SB_SIZE_LOG2;
-        get_min_bsize((*sms_tree).split[i as usize], &raw mut min_bw, &raw mut min_bh);
+        let mut min_bw: i32 = MAX_SB_SIZE_LOG2;
+        let mut min_bh: i32 = MAX_SB_SIZE_LOG2;
+        get_min_bsize(
+            (*sms_tree).split[i as usize],
+            &raw mut min_bw,
+            &raw mut min_bh,
+        );
         let fresh30 = f_idx;
         f_idx = f_idx + 1;
-        features[fresh30 as usize] = min_bw as core::ffi::c_float;
+        features[fresh30 as usize] = min_bw as f32;
         let fresh31 = f_idx;
         f_idx = f_idx + 1;
-        features[fresh31 as usize] = min_bh as core::ffi::c_float;
+        features[fresh31 as usize] = min_bh as f32;
         i += 1;
     }
     simple_motion_search_prune_part_features(
@@ -49569,79 +43445,55 @@ pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
         mi_row,
         mi_col,
         bsize,
-        0 as *mut core::ffi::c_float,
+        0 as *mut f32,
         FEATURE_SMS_PRUNE_PART_FLAG,
     );
     let fresh32 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh32 as usize] = log1pf(
-        (*sms_tree).sms_none_feat[1 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh32 as usize] = log1pf((*sms_tree).sms_none_feat[1] as f32);
     let fresh33 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh33 as usize] = log1pf(
-        (*(*sms_tree).split[0 as core::ffi::c_int as usize])
-            .sms_none_feat[1 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh33 as usize] = log1pf((*(*sms_tree).split[0]).sms_none_feat[1] as f32);
     let fresh34 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh34 as usize] = log1pf(
-        (*(*sms_tree).split[1 as core::ffi::c_int as usize])
-            .sms_none_feat[1 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh34 as usize] = log1pf((*(*sms_tree).split[1]).sms_none_feat[1] as f32);
     let fresh35 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh35 as usize] = log1pf(
-        (*(*sms_tree).split[2 as core::ffi::c_int as usize])
-            .sms_none_feat[1 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh35 as usize] = log1pf((*(*sms_tree).split[2]).sms_none_feat[1] as f32);
     let fresh36 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh36 as usize] = log1pf(
-        (*(*sms_tree).split[3 as core::ffi::c_int as usize])
-            .sms_none_feat[1 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh36 as usize] = log1pf((*(*sms_tree).split[3]).sms_none_feat[1] as f32);
     let fresh37 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh37 as usize] = log1pf(
-        (*sms_tree).sms_rect_feat[1 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh37 as usize] = log1pf((*sms_tree).sms_rect_feat[1] as f32);
     let fresh38 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh38 as usize] = log1pf(
-        (*sms_tree).sms_rect_feat[3 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh38 as usize] = log1pf((*sms_tree).sms_rect_feat[3] as f32);
     let fresh39 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh39 as usize] = log1pf(
-        (*sms_tree).sms_rect_feat[5 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
+    features[fresh39 as usize] = log1pf((*sms_tree).sms_rect_feat[5] as f32);
     let fresh40 = f_idx;
     f_idx = f_idx + 1;
-    features[fresh40 as usize] = log1pf(
-        (*sms_tree).sms_rect_feat[7 as core::ffi::c_int as usize] as core::ffi::c_float,
-    );
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(f_idx == 31 as core::ffi::c_int)
-    {
+    features[fresh40 as usize] = log1pf((*sms_tree).sms_rect_feat[7] as f32);
+    if cfg!(debug_assertions) as i32 != 0 && !(f_idx == 31) {
         crate::platform::ferrisma_assert_fail(
             b"f_idx == FEATURES\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1103 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"av1_ml_early_term_after_split\0"))
-                .as_ptr(),
+            1103 as u32,
+            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
+                *b"av1_ml_early_term_after_split\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     write_features_to_file(
         (*cpi).oxcf.partition_info_path,
         (*cpi).ext_part_controller.test_mode != 0,
         features.as_mut_ptr(),
         FEATURES_0,
-        4 as core::ffi::c_int,
+        4,
         bsize,
         mi_row,
         mi_col,
@@ -49653,168 +43505,152 @@ pub unsafe extern "C-unwind" fn av1_ml_early_term_after_split(
     ) {
         return;
     }
-    let mut score: core::ffi::c_float = 0.0f32;
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(features.as_mut_ptr(), nn_config, 1 as core::ffi::c_int, &raw mut score);
+    let mut score: f32 = 0.0f32;
+    av1_nn_predict.expect("non-null function pointer")(
+        features.as_mut_ptr(),
+        nn_config,
+        1,
+        &raw mut score,
+    );
     if score < thresh {
-        (*part_state).terminate_partition_search = 1 as core::ffi::c_int;
+        (*part_state).terminate_partition_search = 1;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ml_prune_rect_partition")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_ml_prune_rect_partition"
+)]
 pub unsafe extern "C-unwind" fn av1_ml_prune_rect_partition(
     cpi: *mut AV1_COMP,
     x: *const MACROBLOCK,
-    mut best_rd: int64_t,
-    mut none_rd: int64_t,
-    mut split_rd: *const int64_t,
-    mut part_state: *mut PartitionSearchState,
+    mut best_rd: i64,
+    none_rd: i64,
+    split_rd: *const i64,
+    part_state: *mut PartitionSearchState,
 ) {
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = (*blk_params).mi_row;
-    let mi_col: core::ffi::c_int = (*blk_params).mi_col;
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    let mi_row: i32 = (*blk_params).mi_row;
+    let mi_col: i32 = (*blk_params).mi_col;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    if (bsize as core::ffi::c_int) < BLOCK_8X8 as core::ffi::c_int
-        || best_rd >= 1000000000 as int64_t
-    {
+    if (bsize as i32) < BLOCK_8X8 as i32 || best_rd >= 1000000000 as i64 {
         return;
     }
-    best_rd = if best_rd > 1 as int64_t { best_rd } else { 1 as int64_t };
+    best_rd = if best_rd > 1 as i64 {
+        best_rd
+    } else {
+        1 as i64
+    };
     let mut nn_config: *const NN_CONFIG = 0 as *const NN_CONFIG;
-    let prob_thresholds: [core::ffi::c_float; 5] = [
-        0.01f32,
-        0.01f32,
-        0.004f32,
-        0.002f32,
-        0.002f32,
-    ];
-    let mut cur_thresh: core::ffi::c_float = 0.0f32;
-    match bsize as core::ffi::c_int {
+    let prob_thresholds: [f32; 5] = [0.01f32, 0.01f32, 0.004f32, 0.002f32, 0.002f32];
+    let mut cur_thresh: f32 = 0.0f32;
+    match bsize as i32 {
         3 => {
             nn_config = &raw const av1_rect_partition_nnconfig_8;
-            cur_thresh = prob_thresholds[0 as core::ffi::c_int as usize];
+            cur_thresh = prob_thresholds[0];
         }
         6 => {
             nn_config = &raw const av1_rect_partition_nnconfig_16;
-            cur_thresh = prob_thresholds[1 as core::ffi::c_int as usize];
+            cur_thresh = prob_thresholds[1];
         }
         9 => {
             nn_config = &raw const av1_rect_partition_nnconfig_32;
-            cur_thresh = prob_thresholds[2 as core::ffi::c_int as usize];
+            cur_thresh = prob_thresholds[2];
         }
         12 => {
             nn_config = &raw const av1_rect_partition_nnconfig_64;
-            cur_thresh = prob_thresholds[3 as core::ffi::c_int as usize];
+            cur_thresh = prob_thresholds[3];
         }
         15 => {
             nn_config = &raw const av1_rect_partition_nnconfig_128;
-            cur_thresh = prob_thresholds[4 as core::ffi::c_int as usize];
+            cur_thresh = prob_thresholds[4];
         }
         _ => {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(0 as core::ffi::c_int != 0
-                    && !(b"Unexpected bsize.\0" as *const u8 as *const core::ffi::c_char)
-                        .is_null())
-            {
+            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
                 crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Unexpected bsize.\"\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"0 && \"Unexpected bsize.\"\0" as *const u8 as *const core::ffi::c_char,
                     b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                         as *const core::ffi::c_char,
-                    1158 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 28],
-                        [core::ffi::c_char; 28],
-                    >(*b"av1_ml_prune_rect_partition\0"))
-                        .as_ptr(),
+                    1158 as u32,
+                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                        *b"av1_ml_prune_rect_partition\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
+            } else {
+            };
         }
     }
     if nn_config.is_null() {
         return;
     }
-    let mut features: [core::ffi::c_float; 9] = [0.; 9];
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i < 5 as core::ffi::c_int {
+    let mut features: [f32; 9] = [0.; 9];
+    let mut i: i32 = 0;
+    while i < 5 {
         features[i as usize] = 1.0f32;
         i += 1;
     }
-    if none_rd > 0 as int64_t && none_rd < 1000000000 as int64_t {
-        features[0 as core::ffi::c_int as usize] = none_rd as core::ffi::c_float
-            / best_rd as core::ffi::c_float;
+    if none_rd > 0 as i64 && none_rd < 1000000000 as i64 {
+        features[0] = none_rd as f32 / best_rd as f32;
     }
-    let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_0: i32 = 0;
     while i_0 < SUB_PARTITIONS_SPLIT {
-        if *split_rd.offset(i_0 as isize) > 0 as int64_t
-            && *split_rd.offset(i_0 as isize) < 1000000000 as int64_t
+        if *split_rd.offset(i_0 as isize) > 0 as i64
+            && *split_rd.offset(i_0 as isize) < 1000000000 as i64
         {
-            features[(1 as core::ffi::c_int + i_0) as usize] = *split_rd
-                .offset(i_0 as isize) as core::ffi::c_float
-                / best_rd as core::ffi::c_float;
+            features[(1 + i_0) as usize] = *split_rd.offset(i_0 as isize) as f32 / best_rd as f32;
         }
         i_0 += 1;
     }
     let xd: *const MACROBLOCKD = &(*x).e_mbd;
-    let mut whole_block_variance: core::ffi::c_int = 0;
+    let mut whole_block_variance: i32 = 0;
     whole_block_variance = av1_get_perpixel_variance_facade(
         cpi,
         xd,
-        &(*((*x).plane).as_ptr().offset(0 as core::ffi::c_int as isize)).src,
+        &(*((*x).plane).as_ptr().offset(0)).src,
         bsize,
         AOM_PLANE_Y,
-    ) as core::ffi::c_int;
-    whole_block_variance = if whole_block_variance > 1 as core::ffi::c_int {
+    ) as i32;
+    whole_block_variance = if whole_block_variance > 1 {
         whole_block_variance
     } else {
-        1 as core::ffi::c_int
+        1
     };
-    let mut split_variance: [core::ffi::c_int; 4] = [0; 4];
-    let subsize: BLOCK_SIZE = get_partition_subsize(
-        bsize,
-        PARTITION_SPLIT as core::ffi::c_int as PARTITION_TYPE,
-    ) as BLOCK_SIZE;
+    let mut split_variance: [i32; 4] = [0; 4];
+    let subsize: BLOCK_SIZE =
+        get_partition_subsize(bsize, PARTITION_SPLIT as i32 as PARTITION_TYPE) as BLOCK_SIZE;
     let mut buf: buf_2d = buf_2d {
-        buf: 0 as *mut uint8_t,
-        buf0: 0 as *mut uint8_t,
+        buf: 0 as *mut u8,
+        buf0: 0 as *mut u8,
         width: 0,
         height: 0,
         stride: 0,
     };
-    buf.stride = (*x).plane[0 as core::ffi::c_int as usize].src.stride;
-    let bw: core::ffi::c_int = block_size_wide[bsize as usize] as core::ffi::c_int;
-    let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+    buf.stride = (*x).plane[0].src.stride;
+    let bw: i32 = block_size_wide[bsize as usize] as i32;
+    let mut i_1: i32 = 0;
     while i_1 < SUB_PARTITIONS_SPLIT {
-        let x_idx: core::ffi::c_int = (i_1 & 1 as core::ffi::c_int) * bw
-            / 2 as core::ffi::c_int;
-        let y_idx: core::ffi::c_int = (i_1 >> 1 as core::ffi::c_int) * bw
-            / 2 as core::ffi::c_int;
-        buf.buf = ((*x).plane[0 as core::ffi::c_int as usize].src.buf)
+        let x_idx: i32 = (i_1 & 1) * bw / 2;
+        let y_idx: i32 = (i_1 >> 1) * bw / 2;
+        buf.buf = ((*x).plane[0].src.buf)
             .offset(x_idx as isize)
             .offset((y_idx * buf.stride) as isize);
-        split_variance[i_1 as usize] = av1_get_perpixel_variance_facade(
-            cpi,
-            xd,
-            &raw mut buf,
-            subsize,
-            AOM_PLANE_Y,
-        ) as core::ffi::c_int;
+        split_variance[i_1 as usize] =
+            av1_get_perpixel_variance_facade(cpi, xd, &raw mut buf, subsize, AOM_PLANE_Y) as i32;
         i_1 += 1;
     }
-    let mut i_2: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_2: i32 = 0;
     while i_2 < SUB_PARTITIONS_SPLIT {
-        features[(5 as core::ffi::c_int + i_2) as usize] = split_variance[i_2 as usize]
-            as core::ffi::c_float / whole_block_variance as core::ffi::c_float;
+        features[(5 + i_2) as usize] =
+            split_variance[i_2 as usize] as f32 / whole_block_variance as f32;
         i_2 += 1;
     }
     write_features_to_file(
         (*cpi).oxcf.partition_info_path,
         (*cpi).ext_part_controller.test_mode != 0,
         features.as_mut_ptr(),
-        9 as core::ffi::c_int,
-        5 as core::ffi::c_int,
+        9,
+        5,
         bsize,
         mi_row,
         mi_col,
@@ -49825,53 +43661,46 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_rect_partition(
         features.as_mut_ptr(),
         &raw mut *((*part_state).prune_rect_part)
             .as_mut_ptr()
-            .offset(HORZ as core::ffi::c_int as isize),
+            .offset(HORZ as i32 as isize),
         &raw mut *((*part_state).prune_rect_part)
             .as_mut_ptr()
-            .offset(VERT as core::ffi::c_int as isize),
+            .offset(VERT as i32 as isize),
     ) {
         return;
     }
-    let mut raw_scores: [core::ffi::c_float; 3] = [0.0f32, 0., 0.];
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(
+    let mut raw_scores: [f32; 3] = [0.0f32, 0., 0.];
+    av1_nn_predict.expect("non-null function pointer")(
         features.as_mut_ptr(),
         nn_config,
-        1 as core::ffi::c_int,
+        1,
         raw_scores.as_mut_ptr(),
     );
-    let mut probs: [core::ffi::c_float; 3] = [0.0f32, 0., 0.];
-    av1_nn_softmax(raw_scores.as_mut_ptr(), probs.as_mut_ptr(), 3 as core::ffi::c_int);
-    if probs[1 as core::ffi::c_int as usize] <= cur_thresh {
-        (*part_state).prune_rect_part[HORZ as core::ffi::c_int as usize] = 1
-            as core::ffi::c_int;
+    let mut probs: [f32; 3] = [0.0f32, 0., 0.];
+    av1_nn_softmax(raw_scores.as_mut_ptr(), probs.as_mut_ptr(), 3);
+    if probs[1] <= cur_thresh {
+        (*part_state).prune_rect_part[HORZ as i32 as usize] = 1;
     }
-    if probs[2 as core::ffi::c_int as usize] <= cur_thresh {
-        (*part_state).prune_rect_part[VERT as core::ffi::c_int as usize] = 1
-            as core::ffi::c_int;
+    if probs[2] <= cur_thresh {
+        (*part_state).prune_rect_part[VERT as i32 as usize] = 1;
     }
 }
 unsafe extern "C-unwind" fn ml_prune_ab_partition(
     cpi: *mut AV1_COMP,
-    mut part_ctx: core::ffi::c_int,
-    mut var_ctx: core::ffi::c_int,
-    mut best_rd: int64_t,
-    mut part_state: *mut PartitionSearchState,
-    mut ab_partitions_allowed: *mut core::ffi::c_int,
+    part_ctx: i32,
+    var_ctx: i32,
+    best_rd: i64,
+    part_state: *mut PartitionSearchState,
+    ab_partitions_allowed: *mut i32,
 ) {
     let blk_params: PartitionBlkParams = (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = blk_params.mi_row;
-    let mi_col: core::ffi::c_int = blk_params.mi_col;
+    let mi_row: i32 = blk_params.mi_row;
+    let mi_col: i32 = blk_params.mi_col;
     let bsize: BLOCK_SIZE = blk_params.bsize;
-    if (bsize as core::ffi::c_int) < BLOCK_8X8 as core::ffi::c_int
-        || best_rd >= 1000000000 as int64_t
-    {
+    if (bsize as i32) < BLOCK_8X8 as i32 || best_rd >= 1000000000 as i64 {
         return;
     }
     let mut nn_config: *const NN_CONFIG = 0 as *const NN_CONFIG;
-    match bsize as core::ffi::c_int {
+    match bsize as i32 {
         3 => {
             nn_config = 0 as *const NN_CONFIG;
         }
@@ -49888,120 +43717,102 @@ unsafe extern "C-unwind" fn ml_prune_ab_partition(
             nn_config = &raw const av1_ab_partition_nnconfig_128;
         }
         _ => {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(0 as core::ffi::c_int != 0
-                    && !(b"Unexpected bsize.\0" as *const u8 as *const core::ffi::c_char)
-                        .is_null())
-            {
+            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
                 crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Unexpected bsize.\"\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"0 && \"Unexpected bsize.\"\0" as *const u8 as *const core::ffi::c_char,
                     b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                         as *const core::ffi::c_char,
-                    1240 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 22],
-                        [core::ffi::c_char; 22],
-                    >(*b"ml_prune_ab_partition\0"))
-                        .as_ptr(),
+                    1240 as u32,
+                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
+                        *b"ml_prune_ab_partition\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
+            } else {
+            };
         }
     }
     if nn_config.is_null() {
         return;
     }
-    let mut features: [core::ffi::c_float; 10] = [0.; 10];
-    let mut feature_index: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut features: [f32; 10] = [0.; 10];
+    let mut feature_index: i32 = 0;
     let fresh70 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh70 as usize] = part_ctx as core::ffi::c_float;
+    features[fresh70 as usize] = part_ctx as f32;
     let fresh71 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh71 as usize] = var_ctx as core::ffi::c_float;
-    let rdcost: core::ffi::c_int = (if (2147483647 as int64_t) < best_rd {
-        2147483647 as int64_t
+    features[fresh71 as usize] = var_ctx as f32;
+    let rdcost: i32 = (if (2147483647 as i64) < best_rd {
+        2147483647 as i64
     } else {
         best_rd
-    }) as core::ffi::c_int;
-    let mut sub_block_rdcost: [core::ffi::c_int; 8] = [0 as core::ffi::c_int; 8];
-    let mut rd_index: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    }) as i32;
+    let mut sub_block_rdcost: [i32; 8] = [0; 8];
+    let mut rd_index: i32 = 0;
+    let mut i: i32 = 0;
     while i < SUB_PARTITIONS_RECT {
-        let mut horz_rd: *const int64_t = ((*part_state)
-            .rect_part_rd[HORZ as core::ffi::c_int as usize])
-            .as_mut_ptr();
-        if *horz_rd.offset(i as isize) > 0 as int64_t
-            && *horz_rd.offset(i as isize) < 1000000000 as int64_t
+        let horz_rd: *const i64 = ((*part_state).rect_part_rd[HORZ as i32 as usize]).as_mut_ptr();
+        if *horz_rd.offset(i as isize) > 0 as i64 && *horz_rd.offset(i as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *horz_rd.offset(i as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *horz_rd.offset(i as isize) as i32;
         }
         rd_index += 1;
         i += 1;
     }
-    let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_0: i32 = 0;
     while i_0 < SUB_PARTITIONS_RECT {
-        let mut vert_rd: *const int64_t = ((*part_state)
-            .rect_part_rd[VERT as core::ffi::c_int as usize])
-            .as_mut_ptr();
-        if *vert_rd.offset(i_0 as isize) > 0 as int64_t
-            && *vert_rd.offset(i_0 as isize) < 1000000000 as int64_t
+        let vert_rd: *const i64 = ((*part_state).rect_part_rd[VERT as i32 as usize]).as_mut_ptr();
+        if *vert_rd.offset(i_0 as isize) > 0 as i64
+            && *vert_rd.offset(i_0 as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *vert_rd.offset(i_0 as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *vert_rd.offset(i_0 as isize) as i32;
         }
         rd_index += 1;
         i_0 += 1;
     }
-    let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_1: i32 = 0;
     while i_1 < SUB_PARTITIONS_SPLIT {
-        let mut split_rd: *const int64_t = ((*part_state).split_rd).as_mut_ptr();
-        if *split_rd.offset(i_1 as isize) > 0 as int64_t
-            && *split_rd.offset(i_1 as isize) < 1000000000 as int64_t
+        let split_rd: *const i64 = ((*part_state).split_rd).as_mut_ptr();
+        if *split_rd.offset(i_1 as isize) > 0 as i64
+            && *split_rd.offset(i_1 as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *split_rd.offset(i_1 as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *split_rd.offset(i_1 as isize) as i32;
         }
         rd_index += 1;
         i_1 += 1;
     }
-    let mut i_2: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i_2 < 8 as core::ffi::c_int {
-        let mut rd_ratio: core::ffi::c_float = 1.0f32;
-        if sub_block_rdcost[i_2 as usize] > 0 as core::ffi::c_int
-            && sub_block_rdcost[i_2 as usize] < rdcost
-        {
-            rd_ratio = sub_block_rdcost[i_2 as usize] as core::ffi::c_float
-                / rdcost as core::ffi::c_float;
+    let mut i_2: i32 = 0;
+    while i_2 < 8 {
+        let mut rd_ratio: f32 = 1.0f32;
+        if sub_block_rdcost[i_2 as usize] > 0 && sub_block_rdcost[i_2 as usize] < rdcost {
+            rd_ratio = sub_block_rdcost[i_2 as usize] as f32 / rdcost as f32;
         }
         let fresh72 = feature_index;
         feature_index = feature_index + 1;
         features[fresh72 as usize] = rd_ratio;
         i_2 += 1;
     }
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(feature_index == 10 as core::ffi::c_int)
-    {
+    if cfg!(debug_assertions) as i32 != 0 && !(feature_index == 10) {
         crate::platform::ferrisma_assert_fail(
             b"feature_index == 10\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1277 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"ml_prune_ab_partition\0"))
-                .as_ptr(),
+            1277 as u32,
+            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
+                *b"ml_prune_ab_partition\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     if frame_is_intra_only(&raw mut (*cpi).common) == 0 {
         write_features_to_file(
             (*cpi).oxcf.partition_info_path,
             (*cpi).ext_part_controller.test_mode != 0,
             features.as_mut_ptr(),
-            10 as core::ffi::c_int,
-            6 as core::ffi::c_int,
+            10,
+            6,
             bsize,
             mi_row,
             mi_col,
@@ -50011,41 +43822,27 @@ unsafe extern "C-unwind" fn ml_prune_ab_partition(
         &raw mut (*cpi).ext_part_controller,
         frame_is_intra_only(&raw mut (*cpi).common),
         features.as_mut_ptr(),
-        &raw mut *ab_partitions_allowed.offset(HORZ_A as core::ffi::c_int as isize),
-        &raw mut *ab_partitions_allowed.offset(HORZ_B as core::ffi::c_int as isize),
-        &raw mut *ab_partitions_allowed.offset(VERT_A as core::ffi::c_int as isize),
-        &raw mut *ab_partitions_allowed.offset(VERT_B as core::ffi::c_int as isize),
+        &raw mut *ab_partitions_allowed.offset(HORZ_A as i32 as isize),
+        &raw mut *ab_partitions_allowed.offset(HORZ_B as i32 as isize),
+        &raw mut *ab_partitions_allowed.offset(VERT_A as i32 as isize),
+        &raw mut *ab_partitions_allowed.offset(VERT_B as i32 as isize),
     ) {
         return;
     }
-    let mut score: [core::ffi::c_float; 16] = [
-        0.0f32,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
-        0.,
+    let mut score: [f32; 16] = [
+        0.0f32, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.,
     ];
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(features.as_mut_ptr(), nn_config, 1 as core::ffi::c_int, score.as_mut_ptr());
-    let mut int_score: [core::ffi::c_int; 16] = [0; 16];
-    let mut max_score: core::ffi::c_int = -(1000 as core::ffi::c_int);
-    let mut i_3: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i_3 < 16 as core::ffi::c_int {
-        int_score[i_3 as usize] = (100 as core::ffi::c_int as core::ffi::c_float
-            * score[i_3 as usize]) as core::ffi::c_int;
+    av1_nn_predict.expect("non-null function pointer")(
+        features.as_mut_ptr(),
+        nn_config,
+        1,
+        score.as_mut_ptr(),
+    );
+    let mut int_score: [i32; 16] = [0; 16];
+    let mut max_score: i32 = -1000;
+    let mut i_3: i32 = 0;
+    while i_3 < 16 {
+        int_score[i_3 as usize] = (100 as f32 * score[i_3 as usize]) as i32;
         max_score = if int_score[i_3 as usize] > max_score {
             int_score[i_3 as usize]
         } else {
@@ -50053,266 +43850,226 @@ unsafe extern "C-unwind" fn ml_prune_ab_partition(
         };
         i_3 += 1;
     }
-    let mut thresh: core::ffi::c_int = max_score;
-    match bsize as core::ffi::c_int {
+    let mut thresh: i32 = max_score;
+    match bsize as i32 {
         6 => {
-            thresh -= 150 as core::ffi::c_int;
+            thresh -= 150;
         }
         9 => {
-            thresh -= 100 as core::ffi::c_int;
+            thresh -= 100;
         }
         _ => {}
     }
     memset(
         ab_partitions_allowed as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (NUM_AB_PARTS as core::ffi::c_int as size_t)
-            .wrapping_mul(::core::mem::size_of::<core::ffi::c_int>() as size_t),
+        0,
+        (NUM_AB_PARTS as i32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
     );
-    let mut i_4: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i_4 < 16 as core::ffi::c_int {
+    let mut i_4: i32 = 0;
+    while i_4 < 16 {
         if int_score[i_4 as usize] >= thresh {
-            if i_4 >> 0 as core::ffi::c_int & 1 as core::ffi::c_int != 0 {
-                *ab_partitions_allowed.offset(HORZ_A as core::ffi::c_int as isize) = 1
-                    as core::ffi::c_int;
+            if i_4 >> 0 & 1 != 0 {
+                *ab_partitions_allowed.offset(HORZ_A as i32 as isize) = 1;
             }
-            if i_4 >> 1 as core::ffi::c_int & 1 as core::ffi::c_int != 0 {
-                *ab_partitions_allowed.offset(HORZ_B as core::ffi::c_int as isize) = 1
-                    as core::ffi::c_int;
+            if i_4 >> 1 & 1 != 0 {
+                *ab_partitions_allowed.offset(HORZ_B as i32 as isize) = 1;
             }
-            if i_4 >> 2 as core::ffi::c_int & 1 as core::ffi::c_int != 0 {
-                *ab_partitions_allowed.offset(VERT_A as core::ffi::c_int as isize) = 1
-                    as core::ffi::c_int;
+            if i_4 >> 2 & 1 != 0 {
+                *ab_partitions_allowed.offset(VERT_A as i32 as isize) = 1;
             }
-            if i_4 >> 3 as core::ffi::c_int & 1 as core::ffi::c_int != 0 {
-                *ab_partitions_allowed.offset(VERT_B as core::ffi::c_int as isize) = 1
-                    as core::ffi::c_int;
+            if i_4 >> 3 & 1 != 0 {
+                *ab_partitions_allowed.offset(VERT_B as i32 as isize) = 1;
             }
         }
         i_4 += 1;
     }
 }
-pub const FEATURES_1: core::ffi::c_int = 18 as core::ffi::c_int;
-pub const LABELS: core::ffi::c_int = 4 as core::ffi::c_int;
-pub const NEW_LABELS: core::ffi::c_int = 3 as core::ffi::c_int;
+pub const FEATURES_1: i32 = 18;
+pub const LABELS: i32 = 4;
+pub const NEW_LABELS: i32 = 3;
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ml_prune_4_partition")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_ml_prune_4_partition"
+)]
 pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
-    mut part_ctx: core::ffi::c_int,
-    mut best_rd: int64_t,
-    mut part_state: *mut PartitionSearchState,
-    mut part4_allowed: *mut core::ffi::c_int,
-    mut pb_source_variance: core::ffi::c_uint,
+    part_ctx: i32,
+    best_rd: i64,
+    part_state: *mut PartitionSearchState,
+    part4_allowed: *mut i32,
+    pb_source_variance: u32,
 ) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let blk_params: PartitionBlkParams = (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = blk_params.mi_row;
-    let mi_col: core::ffi::c_int = blk_params.mi_col;
+    let mi_row: i32 = blk_params.mi_row;
+    let mi_col: i32 = blk_params.mi_col;
     let bsize: BLOCK_SIZE = blk_params.bsize;
-    let mut rect_part_rd: *mut [int64_t; 2] = ((*part_state).rect_part_rd).as_mut_ptr()
-        as *mut [int64_t; 2];
-    let mut split_rd: *mut int64_t = ((*part_state).split_rd).as_mut_ptr();
+    let rect_part_rd: *mut [i64; 2] = ((*part_state).rect_part_rd).as_mut_ptr() as *mut [i64; 2];
+    let split_rd: *mut i64 = ((*part_state).split_rd).as_mut_ptr();
     if ext_ml_model_decision_after_part_ab(
         cpi,
         x,
         bsize,
         part_ctx,
         best_rd,
-        rect_part_rd as *mut [int64_t; 2],
-        split_rd as *mut int64_t,
-        &raw mut *part4_allowed.offset(HORZ4 as core::ffi::c_int as isize),
-        &raw mut *part4_allowed.offset(VERT4 as core::ffi::c_int as isize),
+        rect_part_rd as *mut [i64; 2],
+        split_rd as *mut i64,
+        &raw mut *part4_allowed.offset(HORZ4 as i32 as isize),
+        &raw mut *part4_allowed.offset(VERT4 as i32 as isize),
         pb_source_variance,
         mi_row,
         mi_col,
     ) {
         return;
     }
-    if best_rd >= 1000000000 as int64_t {
+    if best_rd >= 1000000000 as i64 {
         return;
     }
-    let mut horz_rd: *mut int64_t = (*rect_part_rd
-        .offset(HORZ4 as core::ffi::c_int as isize))
-        .as_mut_ptr();
-    let mut vert_rd: *mut int64_t = (*rect_part_rd
-        .offset(VERT4 as core::ffi::c_int as isize))
-        .as_mut_ptr();
-    let is_720p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    let horz_rd: *mut i64 = (*rect_part_rd.offset(HORZ4 as i32 as isize)).as_mut_ptr();
+    let vert_rd: *mut i64 = (*rect_part_rd.offset(VERT4 as i32 as isize)).as_mut_ptr();
+    let is_720p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 720 as core::ffi::c_int) as core::ffi::c_int;
-    let is_480p_or_larger: core::ffi::c_int = ((if (*cm).width < (*cm).height {
+    }) >= 720) as i32;
+    let is_480p_or_larger: i32 = ((if (*cm).width < (*cm).height {
         (*cm).width
     } else {
         (*cm).height
-    }) >= 480 as core::ffi::c_int) as core::ffi::c_int;
-    let res_idx: core::ffi::c_int = is_480p_or_larger + is_720p_or_larger;
-    let bsize_idx: core::ffi::c_int = convert_bsize_to_idx(bsize) as core::ffi::c_int;
-    if bsize_idx < 0 as core::ffi::c_int {
+    }) >= 480) as i32;
+    let res_idx: i32 = is_480p_or_larger + is_720p_or_larger;
+    let bsize_idx: i32 = convert_bsize_to_idx(bsize) as i32;
+    if bsize_idx < 0 {
         return;
     }
-    let mut ml_mean: *const core::ffi::c_float = av1_partition4_nn_mean[bsize_idx
-        as usize];
-    let mut ml_std: *const core::ffi::c_float = av1_partition4_nn_std[bsize_idx
-        as usize];
-    let mut ml_model_index: core::ffi::c_int = ((*cpi)
-        .sf
-        .part_sf
-        .ml_4_partition_search_level_index < 3 as core::ffi::c_int) as core::ffi::c_int;
+    let ml_mean: *const f32 = av1_partition4_nn_mean[bsize_idx as usize];
+    let ml_std: *const f32 = av1_partition4_nn_std[bsize_idx as usize];
+    let ml_model_index: i32 = ((*cpi).sf.part_sf.ml_4_partition_search_level_index < 3) as i32;
     let mut nn_config: *const NN_CONFIG = 0 as *const NN_CONFIG;
-    match bsize as core::ffi::c_int {
+    match bsize as i32 {
         6 => {
-            nn_config = &*core::ptr::addr_of!(av1_4_partition_nnconfig_16).cast::<NN_CONFIG>()
+            nn_config = &*core::ptr::addr_of!(av1_4_partition_nnconfig_16)
+                .cast::<NN_CONFIG>()
                 .offset(ml_model_index as isize) as *const NN_CONFIG;
         }
         9 => {
-            nn_config = &*core::ptr::addr_of!(av1_4_partition_nnconfig_32).cast::<NN_CONFIG>()
+            nn_config = &*core::ptr::addr_of!(av1_4_partition_nnconfig_32)
+                .cast::<NN_CONFIG>()
                 .offset(ml_model_index as isize) as *const NN_CONFIG;
         }
         12 => {
-            nn_config = &*core::ptr::addr_of!(av1_4_partition_nnconfig_64).cast::<NN_CONFIG>()
+            nn_config = &*core::ptr::addr_of!(av1_4_partition_nnconfig_64)
+                .cast::<NN_CONFIG>()
                 .offset(ml_model_index as isize) as *const NN_CONFIG;
         }
         _ => {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(0 as core::ffi::c_int != 0
-                    && !(b"Unexpected bsize.\0" as *const u8 as *const core::ffi::c_char)
-                        .is_null())
-            {
+            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
                 crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Unexpected bsize.\"\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"0 && \"Unexpected bsize.\"\0" as *const u8 as *const core::ffi::c_char,
                     b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                         as *const core::ffi::c_char,
-                    1373 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 25],
-                        [core::ffi::c_char; 25],
-                    >(*b"av1_ml_prune_4_partition\0"))
-                        .as_ptr(),
+                    1373 as u32,
+                    (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                        *b"av1_ml_prune_4_partition\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
+            } else {
+            };
         }
     }
     if nn_config.is_null() || ml_mean.is_null() || ml_std.is_null() {
         return;
     }
-    let mut features: [core::ffi::c_float; 18] = [0.; 18];
-    let mut feature_index: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut features: [f32; 18] = [0.; 18];
+    let mut feature_index: i32 = 0;
     let fresh43 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh43 as usize] = part_ctx as core::ffi::c_float;
+    features[fresh43 as usize] = part_ctx as f32;
     let fresh44 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh44 as usize] = get_unsigned_bits(pb_source_variance)
-        as core::ffi::c_float;
-    let rdcost: core::ffi::c_int = (if (2147483647 as int64_t) < best_rd {
-        2147483647 as int64_t
+    features[fresh44 as usize] = get_unsigned_bits(pb_source_variance) as f32;
+    let rdcost: i32 = (if (2147483647 as i64) < best_rd {
+        2147483647 as i64
     } else {
         best_rd
-    }) as core::ffi::c_int;
-    let mut sub_block_rdcost: [core::ffi::c_int; 8] = [0 as core::ffi::c_int; 8];
-    let mut rd_index: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    }) as i32;
+    let mut sub_block_rdcost: [i32; 8] = [0; 8];
+    let mut rd_index: i32 = 0;
+    let mut i: i32 = 0;
     while i < SUB_PARTITIONS_RECT {
-        if *horz_rd.offset(i as isize) > 0 as int64_t
-            && *horz_rd.offset(i as isize) < 1000000000 as int64_t
+        if *horz_rd.offset(i as isize) > 0 as i64 && *horz_rd.offset(i as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *horz_rd.offset(i as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *horz_rd.offset(i as isize) as i32;
         }
         rd_index += 1;
         i += 1;
     }
-    let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_0: i32 = 0;
     while i_0 < SUB_PARTITIONS_RECT {
-        if *vert_rd.offset(i_0 as isize) > 0 as int64_t
-            && *vert_rd.offset(i_0 as isize) < 1000000000 as int64_t
+        if *vert_rd.offset(i_0 as isize) > 0 as i64
+            && *vert_rd.offset(i_0 as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *vert_rd.offset(i_0 as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *vert_rd.offset(i_0 as isize) as i32;
         }
         rd_index += 1;
         i_0 += 1;
     }
-    let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_1: i32 = 0;
     while i_1 < SUB_PARTITIONS_SPLIT {
-        if *split_rd.offset(i_1 as isize) > 0 as int64_t
-            && *split_rd.offset(i_1 as isize) < 1000000000 as int64_t
+        if *split_rd.offset(i_1 as isize) > 0 as i64
+            && *split_rd.offset(i_1 as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *split_rd.offset(i_1 as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *split_rd.offset(i_1 as isize) as i32;
         }
         rd_index += 1;
         i_1 += 1;
     }
-    let mut i_2: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i_2 < 8 as core::ffi::c_int {
-        let mut rd_ratio: core::ffi::c_float = 1.0f32;
-        if sub_block_rdcost[i_2 as usize] > 0 as core::ffi::c_int
-            && sub_block_rdcost[i_2 as usize] < rdcost
-        {
-            rd_ratio = sub_block_rdcost[i_2 as usize] as core::ffi::c_float
-                / rdcost as core::ffi::c_float;
+    let mut i_2: i32 = 0;
+    while i_2 < 8 {
+        let mut rd_ratio: f32 = 1.0f32;
+        if sub_block_rdcost[i_2 as usize] > 0 && sub_block_rdcost[i_2 as usize] < rdcost {
+            rd_ratio = sub_block_rdcost[i_2 as usize] as f32 / rdcost as f32;
         }
         let fresh45 = feature_index;
         feature_index = feature_index + 1;
         features[fresh45 as usize] = rd_ratio;
         i_2 += 1;
     }
-    let mut horz_4_source_var: [core::ffi::c_uint; 4] = [
-        0 as core::ffi::c_int as core::ffi::c_uint,
-        0,
-        0,
-        0,
-    ];
-    let mut vert_4_source_var: [core::ffi::c_uint; 4] = [
-        0 as core::ffi::c_int as core::ffi::c_uint,
-        0,
-        0,
-        0,
-    ];
-    let mut horz_4_bs: BLOCK_SIZE = get_partition_subsize(
-        bsize,
-        PARTITION_HORZ_4 as core::ffi::c_int as PARTITION_TYPE,
-    );
-    let mut vert_4_bs: BLOCK_SIZE = get_partition_subsize(
-        bsize,
-        PARTITION_VERT_4 as core::ffi::c_int as PARTITION_TYPE,
-    );
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(horz_4_bs as core::ffi::c_int != BLOCK_INVALID as core::ffi::c_int)
-    {
+    let mut horz_4_source_var: [u32; 4] = [0 as u32, 0, 0, 0];
+    let mut vert_4_source_var: [u32; 4] = [0 as u32, 0, 0, 0];
+    let horz_4_bs: BLOCK_SIZE =
+        get_partition_subsize(bsize, PARTITION_HORZ_4 as i32 as PARTITION_TYPE);
+    let vert_4_bs: BLOCK_SIZE =
+        get_partition_subsize(bsize, PARTITION_VERT_4 as i32 as PARTITION_TYPE);
+    if cfg!(debug_assertions) as i32 != 0 && !(horz_4_bs as i32 != BLOCK_INVALID as i32) {
         crate::platform::ferrisma_assert_fail(
             b"horz_4_bs != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1416 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"av1_ml_prune_4_partition\0"))
-                .as_ptr(),
+            1416 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"av1_ml_prune_4_partition\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(vert_4_bs as core::ffi::c_int != BLOCK_INVALID as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(vert_4_bs as i32 != BLOCK_INVALID as i32) {
         crate::platform::ferrisma_assert_fail(
             b"vert_4_bs != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1417 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"av1_ml_prune_4_partition\0"))
-                .as_ptr(),
+            1417 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"av1_ml_prune_4_partition\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     av1_setup_src_planes(
         x as *mut macroblock,
         (*cpi).source,
@@ -50321,63 +44078,43 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
         av1_num_planes(&raw mut (*cpi).common),
         bsize,
     );
-    let src_stride: core::ffi::c_int = (*x)
-        .plane[0 as core::ffi::c_int as usize]
-        .src
-        .stride;
-    let mut src: *mut uint8_t = (*x).plane[0 as core::ffi::c_int as usize].src.buf;
+    let src_stride: i32 = (*x).plane[0].src.stride;
+    let src: *mut u8 = (*x).plane[0].src.buf;
     let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
     let mut horz_4_src: buf_2d = buf_2d {
-        buf: 0 as *mut uint8_t,
-        buf0: 0 as *mut uint8_t,
+        buf: 0 as *mut u8,
+        buf0: 0 as *mut u8,
         width: 0,
         height: 0,
         stride: 0,
     };
     let mut vert_4_src: buf_2d = buf_2d {
-        buf: 0 as *mut uint8_t,
-        buf0: 0 as *mut uint8_t,
+        buf: 0 as *mut u8,
+        buf0: 0 as *mut u8,
         width: 0,
         height: 0,
         stride: 0,
     };
     horz_4_src.stride = src_stride;
     vert_4_src.stride = src_stride;
-    let mut i_3: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_3: i32 = 0;
     while i_3 < SUB_PARTITIONS_PART4 {
-        horz_4_src.buf = src
-            .offset(
-                (i_3 * block_size_high[horz_4_bs as usize] as core::ffi::c_int
-                    * src_stride) as isize,
-            );
-        vert_4_src.buf = src
-            .offset(
-                (i_3 * block_size_wide[vert_4_bs as usize] as core::ffi::c_int) as isize,
-            );
-        horz_4_source_var[i_3 as usize] = av1_get_perpixel_variance_facade(
-            cpi,
-            xd,
-            &raw mut horz_4_src,
-            horz_4_bs,
-            AOM_PLANE_Y,
-        );
-        vert_4_source_var[i_3 as usize] = av1_get_perpixel_variance_facade(
-            cpi,
-            xd,
-            &raw mut vert_4_src,
-            vert_4_bs,
-            AOM_PLANE_Y,
-        );
+        horz_4_src.buf =
+            src.offset((i_3 * block_size_high[horz_4_bs as usize] as i32 * src_stride) as isize);
+        vert_4_src.buf = src.offset((i_3 * block_size_wide[vert_4_bs as usize] as i32) as isize);
+        horz_4_source_var[i_3 as usize] =
+            av1_get_perpixel_variance_facade(cpi, xd, &raw mut horz_4_src, horz_4_bs, AOM_PLANE_Y);
+        vert_4_source_var[i_3 as usize] =
+            av1_get_perpixel_variance_facade(cpi, xd, &raw mut vert_4_src, vert_4_bs, AOM_PLANE_Y);
         i_3 += 1;
     }
-    let denom: core::ffi::c_float = pb_source_variance
-        .wrapping_add(1 as core::ffi::c_uint) as core::ffi::c_float;
-    let low_b: core::ffi::c_float = 0.1f32;
-    let high_b: core::ffi::c_float = 10.0f32;
-    let mut i_4: core::ffi::c_int = 0 as core::ffi::c_int;
+    let denom: f32 = pb_source_variance.wrapping_add(1 as u32) as f32;
+    let low_b: f32 = 0.1f32;
+    let high_b: f32 = 10.0f32;
+    let mut i_4: i32 = 0;
     while i_4 < SUB_PARTITIONS_PART4 {
-        let mut var_ratio: core::ffi::c_float = (horz_4_source_var[i_4 as usize])
-            .wrapping_add(1 as core::ffi::c_uint) as core::ffi::c_float / denom;
+        let mut var_ratio: f32 =
+            (horz_4_source_var[i_4 as usize]).wrapping_add(1 as u32) as f32 / denom;
         if var_ratio < low_b {
             var_ratio = low_b;
         }
@@ -50389,10 +44126,10 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
         features[fresh46 as usize] = var_ratio;
         i_4 += 1;
     }
-    let mut i_5: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_5: i32 = 0;
     while i_5 < SUB_PARTITIONS_PART4 {
-        let mut var_ratio_0: core::ffi::c_float = (vert_4_source_var[i_5 as usize])
-            .wrapping_add(1 as core::ffi::c_uint) as core::ffi::c_float / denom;
+        let mut var_ratio_0: f32 =
+            (vert_4_source_var[i_5 as usize]).wrapping_add(1 as u32) as f32 / denom;
         if var_ratio_0 < low_b {
             var_ratio_0 = low_b;
         }
@@ -50404,26 +44141,24 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
         features[fresh47 as usize] = var_ratio_0;
         i_5 += 1;
     }
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(feature_index == 18 as core::ffi::c_int)
-    {
+    if cfg!(debug_assertions) as i32 != 0 && !(feature_index == 18) {
         crate::platform::ferrisma_assert_fail(
             b"feature_index == FEATURES\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1457 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"av1_ml_prune_4_partition\0"))
-                .as_ptr(),
+            1457 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"av1_ml_prune_4_partition\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     if ml_model_index != 0 {
-        let mut idx: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut idx: i32 = 0;
         while idx < FEATURES_1 {
-            features[idx as usize] = (features[idx as usize]
-                - *ml_mean.offset(idx as isize)) / *ml_std.offset(idx as isize);
+            features[idx as usize] = (features[idx as usize] - *ml_mean.offset(idx as isize))
+                / *ml_std.offset(idx as isize);
             idx += 1;
         }
     }
@@ -50433,29 +44168,25 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
             (*cpi).ext_part_controller.test_mode != 0,
             features.as_mut_ptr(),
             FEATURES_1,
-            7 as core::ffi::c_int,
+            7,
             bsize,
             mi_row,
             mi_col,
         );
     }
-    if ml_model_index == 0 as core::ffi::c_int {
-        let mut score: [core::ffi::c_float; 4] = [0.0f32, 0., 0., 0.];
-        av1_nn_predict
-            .expect(
-                "non-null function pointer",
-            )(
+    if ml_model_index == 0 {
+        let mut score: [f32; 4] = [0.0f32, 0., 0., 0.];
+        av1_nn_predict.expect("non-null function pointer")(
             features.as_mut_ptr(),
             nn_config,
-            1 as core::ffi::c_int,
+            1,
             score.as_mut_ptr(),
         );
-        let mut int_score: [core::ffi::c_int; 4] = [0; 4];
-        let mut max_score: core::ffi::c_int = -(1000 as core::ffi::c_int);
-        let mut i_6: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut int_score: [i32; 4] = [0; 4];
+        let mut max_score: i32 = -1000;
+        let mut i_6: i32 = 0;
         while i_6 < LABELS {
-            int_score[i_6 as usize] = (100 as core::ffi::c_int as core::ffi::c_float
-                * score[i_6 as usize]) as core::ffi::c_int;
+            int_score[i_6 as usize] = (100 as f32 * score[i_6 as usize]) as i32;
             max_score = if int_score[i_6 as usize] > max_score {
                 int_score[i_6 as usize]
             } else {
@@ -50463,231 +44194,184 @@ pub unsafe extern "C-unwind" fn av1_ml_prune_4_partition(
             };
             i_6 += 1;
         }
-        let mut thresh: core::ffi::c_int = max_score;
-        match bsize as core::ffi::c_int {
+        let mut thresh: i32 = max_score;
+        match bsize as i32 {
             6 => {
-                thresh -= 500 as core::ffi::c_int;
+                thresh -= 500;
             }
             9 => {
-                thresh -= 500 as core::ffi::c_int;
+                thresh -= 500;
             }
             12 => {
-                thresh -= 200 as core::ffi::c_int;
+                thresh -= 200;
             }
             _ => {}
         }
         memset(
             part4_allowed as *mut core::ffi::c_void,
-            0 as core::ffi::c_int,
-            (NUM_PART4_TYPES as core::ffi::c_int as size_t)
-                .wrapping_mul(::core::mem::size_of::<core::ffi::c_int>() as size_t),
+            0,
+            (NUM_PART4_TYPES as i32 as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
         );
-        let mut i_7: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_7: i32 = 0;
         while i_7 < LABELS {
             if int_score[i_7 as usize] >= thresh {
-                if i_7 >> 0 as core::ffi::c_int & 1 as core::ffi::c_int != 0 {
-                    *part4_allowed.offset(HORZ4 as core::ffi::c_int as isize) = 1
-                        as core::ffi::c_int;
+                if i_7 >> 0 & 1 != 0 {
+                    *part4_allowed.offset(HORZ4 as i32 as isize) = 1;
                 }
-                if i_7 >> 1 as core::ffi::c_int & 1 as core::ffi::c_int != 0 {
-                    *part4_allowed.offset(VERT4 as core::ffi::c_int as isize) = 1
-                        as core::ffi::c_int;
+                if i_7 >> 1 & 1 != 0 {
+                    *part4_allowed.offset(VERT4 as i32 as isize) = 1;
                 }
             }
             i_7 += 1;
         }
     } else {
-        let mut score_0: [core::ffi::c_float; 3] = [0.0f32, 0., 0.];
-        let mut probs: [core::ffi::c_float; 3] = [0.0f32, 0., 0.];
-        av1_nn_predict
-            .expect(
-                "non-null function pointer",
-            )(
+        let mut score_0: [f32; 3] = [0.0f32, 0., 0.];
+        let mut probs: [f32; 3] = [0.0f32, 0., 0.];
+        av1_nn_predict.expect("non-null function pointer")(
             features.as_mut_ptr(),
             nn_config,
-            1 as core::ffi::c_int,
+            1,
             score_0.as_mut_ptr(),
         );
         av1_nn_softmax(score_0.as_mut_ptr(), probs.as_mut_ptr(), NEW_LABELS);
-        let search_thresh: core::ffi::c_float = av1_partition4_search_thresh[(*cpi)
-            .sf
-            .part_sf
-            .ml_4_partition_search_level_index
-            as usize][res_idx as usize][bsize_idx as usize];
-        let not_search_thresh: core::ffi::c_float = av1_partition4_not_search_thresh[(*cpi)
-            .sf
-            .part_sf
-            .ml_4_partition_search_level_index
-            as usize][res_idx as usize][bsize_idx as usize];
-        let mut i_8: core::ffi::c_int = 1 as core::ffi::c_int;
+        let search_thresh: f32 = av1_partition4_search_thresh
+            [(*cpi).sf.part_sf.ml_4_partition_search_level_index as usize][res_idx as usize]
+            [bsize_idx as usize];
+        let not_search_thresh: f32 = av1_partition4_not_search_thresh
+            [(*cpi).sf.part_sf.ml_4_partition_search_level_index as usize][res_idx as usize]
+            [bsize_idx as usize];
+        let mut i_8: i32 = 1;
         while i_8 < NEW_LABELS {
             if probs[i_8 as usize] >= search_thresh {
-                if i_8 == 1 as core::ffi::c_int {
-                    *part4_allowed.offset(HORZ4 as core::ffi::c_int as isize) = 1
-                        as core::ffi::c_int;
+                if i_8 == 1 {
+                    *part4_allowed.offset(HORZ4 as i32 as isize) = 1;
                 }
-                if i_8 == 2 as core::ffi::c_int {
-                    *part4_allowed.offset(VERT4 as core::ffi::c_int as isize) = 1
-                        as core::ffi::c_int;
+                if i_8 == 2 {
+                    *part4_allowed.offset(VERT4 as i32 as isize) = 1;
                 }
             }
             if probs[i_8 as usize] < not_search_thresh {
-                if i_8 == 1 as core::ffi::c_int {
-                    *part4_allowed.offset(HORZ4 as core::ffi::c_int as isize) = 0
-                        as core::ffi::c_int;
+                if i_8 == 1 {
+                    *part4_allowed.offset(HORZ4 as i32 as isize) = 0;
                 }
-                if i_8 == 2 as core::ffi::c_int {
-                    *part4_allowed.offset(VERT4 as core::ffi::c_int as isize) = 0
-                        as core::ffi::c_int;
+                if i_8 == 2 {
+                    *part4_allowed.offset(VERT4 as i32 as isize) = 0;
                 }
             }
             i_8 += 1;
         }
     };
 }
-pub const FEATURES_2: core::ffi::c_int = 4 as core::ffi::c_int;
+pub const FEATURES_2: i32 = 4;
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_ml_predict_breakout")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_ml_predict_breakout"
+)]
 pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
     cpi: *mut AV1_COMP,
     x: *const MACROBLOCK,
     rd_stats: *const RD_STATS,
-    mut pb_source_variance: core::ffi::c_uint,
-    mut bit_depth: core::ffi::c_int,
-    mut part_state: *mut PartitionSearchState,
+    pb_source_variance: u32,
+    bit_depth: i32,
+    part_state: *mut PartitionSearchState,
 ) {
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
-    let mi_row: core::ffi::c_int = (*blk_params).mi_row;
-    let mi_col: core::ffi::c_int = (*blk_params).mi_col;
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    let mi_row: i32 = (*blk_params).mi_row;
+    let mi_col: i32 = (*blk_params).mi_col;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    let bsize_idx: core::ffi::c_int = convert_bsize_to_idx(bsize) as core::ffi::c_int;
-    if bsize_idx < 0 as core::ffi::c_int {
+    let bsize_idx: i32 = convert_bsize_to_idx(bsize) as i32;
+    if bsize_idx < 0 {
         return;
     }
-    let mut ml_mean: *const core::ffi::c_float = av1_hd_partition_breakout_nn_mean[bsize_idx
-        as usize];
-    let mut ml_std: *const core::ffi::c_float = av1_hd_partition_breakout_nn_std[bsize_idx
-        as usize];
+    let ml_mean: *const f32 = av1_hd_partition_breakout_nn_mean[bsize_idx as usize];
+    let ml_std: *const f32 = av1_hd_partition_breakout_nn_std[bsize_idx as usize];
     let mut nn_config: *const NN_CONFIG = 0 as *const NN_CONFIG;
-    let mut thresh: core::ffi::c_float = 0 as core::ffi::c_int as core::ffi::c_float;
-    match bsize as core::ffi::c_int {
+    let mut thresh: f32 = 0 as f32;
+    match bsize as i32 {
         3 => {
-            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_8).cast::<NN_CONFIG>()
-                .offset(
-                    (*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize,
-                ) as *const NN_CONFIG;
-            thresh = (*cpi)
-                .sf
-                .part_sf
-                .ml_partition_search_breakout_thresh[bsize_idx as usize];
+            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_8)
+                .cast::<NN_CONFIG>()
+                .offset((*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize)
+                as *const NN_CONFIG;
+            thresh = (*cpi).sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx as usize];
         }
         6 => {
-            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_16).cast::<NN_CONFIG>()
-                .offset(
-                    (*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize,
-                ) as *const NN_CONFIG;
-            thresh = (*cpi)
-                .sf
-                .part_sf
-                .ml_partition_search_breakout_thresh[bsize_idx as usize];
+            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_16)
+                .cast::<NN_CONFIG>()
+                .offset((*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize)
+                as *const NN_CONFIG;
+            thresh = (*cpi).sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx as usize];
         }
         9 => {
-            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_32).cast::<NN_CONFIG>()
-                .offset(
-                    (*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize,
-                ) as *const NN_CONFIG;
-            thresh = (*cpi)
-                .sf
-                .part_sf
-                .ml_partition_search_breakout_thresh[bsize_idx as usize];
+            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_32)
+                .cast::<NN_CONFIG>()
+                .offset((*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize)
+                as *const NN_CONFIG;
+            thresh = (*cpi).sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx as usize];
         }
         12 => {
-            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_64).cast::<NN_CONFIG>()
-                .offset(
-                    (*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize,
-                ) as *const NN_CONFIG;
-            thresh = (*cpi)
-                .sf
-                .part_sf
-                .ml_partition_search_breakout_thresh[bsize_idx as usize];
+            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_64)
+                .cast::<NN_CONFIG>()
+                .offset((*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize)
+                as *const NN_CONFIG;
+            thresh = (*cpi).sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx as usize];
         }
         15 => {
-            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_128).cast::<NN_CONFIG>()
-                .offset(
-                    (*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize,
-                ) as *const NN_CONFIG;
-            thresh = (*cpi)
-                .sf
-                .part_sf
-                .ml_partition_search_breakout_thresh[bsize_idx as usize];
+            nn_config = &*core::ptr::addr_of!(av1_partition_breakout_nnconfig_128)
+                .cast::<NN_CONFIG>()
+                .offset((*cpi).sf.part_sf.ml_partition_search_breakout_model_index as isize)
+                as *const NN_CONFIG;
+            thresh = (*cpi).sf.part_sf.ml_partition_search_breakout_thresh[bsize_idx as usize];
         }
         _ => {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !(0 as core::ffi::c_int != 0
-                    && !(b"Unexpected bsize.\0" as *const u8 as *const core::ffi::c_char)
-                        .is_null())
-            {
+            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
                 crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Unexpected bsize.\"\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"0 && \"Unexpected bsize.\"\0" as *const u8 as *const core::ffi::c_char,
                     b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                         as *const core::ffi::c_char,
-                    1575 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 24],
-                        [core::ffi::c_char; 24],
-                    >(*b"av1_ml_predict_breakout\0"))
-                        .as_ptr(),
+                    1575 as u32,
+                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                        *b"av1_ml_predict_breakout\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
+            } else {
+            };
         }
     }
-    if nn_config.is_null() || thresh < 0 as core::ffi::c_int as core::ffi::c_float {
+    if nn_config.is_null() || thresh < 0 as f32 {
         return;
     }
-    let ml_predict_breakout_thresh_scale: [core::ffi::c_float; 3] = [
-        1.15f32,
-        1.05f32,
-        1.0f32,
-    ];
+    let ml_predict_breakout_thresh_scale: [f32; 3] = [1.15f32, 1.05f32, 1.0f32];
     thresh = thresh
-        * ml_predict_breakout_thresh_scale[((*cpi).sf.part_sf.ml_predict_breakout_level
-            - 1 as core::ffi::c_int) as usize];
-    let mut features: [core::ffi::c_float; 4] = [0.; 4];
-    let mut feature_index: core::ffi::c_int = 0 as core::ffi::c_int;
-    let num_pels_log2: core::ffi::c_int = num_pels_log2_lookup[bsize as usize]
-        as core::ffi::c_int;
-    let mut rate_f: core::ffi::c_float = (if (*rd_stats).rate
-        < 2147483647 as core::ffi::c_int
-    {
+        * ml_predict_breakout_thresh_scale
+            [((*cpi).sf.part_sf.ml_predict_breakout_level - 1) as usize];
+    let mut features: [f32; 4] = [0.; 4];
+    let mut feature_index: i32 = 0;
+    let num_pels_log2: i32 = num_pels_log2_lookup[bsize as usize] as i32;
+    let mut rate_f: f32 = (if (*rd_stats).rate < 2147483647 {
         (*rd_stats).rate
     } else {
-        2147483647 as core::ffi::c_int
-    }) as core::ffi::c_float;
-    rate_f = (*x).rdmult as core::ffi::c_float / 128.0f32 / 512.0f32
-        / ((1 as core::ffi::c_int) << num_pels_log2) as core::ffi::c_float * rate_f;
+        2147483647
+    }) as f32;
+    rate_f = (*x).rdmult as f32 / 128.0f32 / 512.0f32 / (1 << num_pels_log2) as f32 * rate_f;
     let fresh53 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh53 as usize] = if (*cpi)
-        .sf
-        .part_sf
-        .ml_partition_search_breakout_model_index != 0
+    features[fresh53 as usize] = if (*cpi).sf.part_sf.ml_partition_search_breakout_model_index != 0
     {
         log1pf(rate_f)
     } else {
         rate_f
     };
-    let dist_f: core::ffi::c_float = ((if (*rd_stats).dist < 2147483647 as int64_t {
+    let dist_f: f32 = ((if (*rd_stats).dist < 2147483647 as i64 {
         (*rd_stats).dist
     } else {
-        2147483647 as int64_t
-    }) >> num_pels_log2) as core::ffi::c_float;
+        2147483647 as i64
+    }) >> num_pels_log2) as f32;
     let fresh54 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh54 as usize] = if (*cpi)
-        .sf
-        .part_sf
-        .ml_partition_search_breakout_model_index != 0
+    features[fresh54 as usize] = if (*cpi).sf.part_sf.ml_partition_search_breakout_model_index != 0
     {
         log1pf(dist_f)
     } else {
@@ -50695,51 +44379,39 @@ pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
     };
     let fresh55 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh55 as usize] = if (*cpi)
-        .sf
-        .part_sf
-        .ml_partition_search_breakout_model_index != 0
+    features[fresh55 as usize] = if (*cpi).sf.part_sf.ml_partition_search_breakout_model_index != 0
     {
-        log1pf(pb_source_variance as core::ffi::c_float)
+        log1pf(pb_source_variance as f32)
     } else {
-        pb_source_variance as core::ffi::c_float
+        pb_source_variance as f32
     };
-    let dc_q: core::ffi::c_int = *((*x)
-        .plane[0 as core::ffi::c_int as usize]
-        .dequant_QTX)
-        .offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-        >> bit_depth - 8 as core::ffi::c_int;
+    let dc_q: i32 = *((*x).plane[0].dequant_QTX).offset(0) as i32 >> bit_depth - 8;
     let fresh56 = feature_index;
     feature_index = feature_index + 1;
-    features[fresh56 as usize] = if (*cpi)
-        .sf
-        .part_sf
-        .ml_partition_search_breakout_model_index != 0
+    features[fresh56 as usize] = if (*cpi).sf.part_sf.ml_partition_search_breakout_model_index != 0
     {
-        log1pf((dc_q * dc_q) as core::ffi::c_float / 256.0f32)
+        log1pf((dc_q * dc_q) as f32 / 256.0f32)
     } else {
-        (dc_q * dc_q) as core::ffi::c_float / 256.0f32
+        (dc_q * dc_q) as f32 / 256.0f32
     };
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(feature_index == 4 as core::ffi::c_int)
-    {
+    if cfg!(debug_assertions) as i32 != 0 && !(feature_index == 4) {
         crate::platform::ferrisma_assert_fail(
             b"feature_index == FEATURES\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1614 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 24],
-                [core::ffi::c_char; 24],
-            >(*b"av1_ml_predict_breakout\0"))
-                .as_ptr(),
+            1614 as u32,
+            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
+                *b"av1_ml_predict_breakout\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     if (*cpi).sf.part_sf.ml_partition_search_breakout_model_index != 0 {
-        let mut idx: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut idx: i32 = 0;
         while idx < FEATURES_2 {
-            features[idx as usize] = (features[idx as usize]
-                - *ml_mean.offset(idx as isize)) / *ml_std.offset(idx as isize);
+            features[idx as usize] = (features[idx as usize] - *ml_mean.offset(idx as isize))
+                / *ml_std.offset(idx as isize);
             idx += 1;
         }
     }
@@ -50748,7 +44420,7 @@ pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
         (*cpi).ext_part_controller.test_mode != 0,
         features.as_mut_ptr(),
         FEATURES_2,
-        2 as core::ffi::c_int,
+        2,
         bsize,
         mi_row,
         mi_col,
@@ -50762,128 +44434,114 @@ pub unsafe extern "C-unwind" fn av1_ml_predict_breakout(
     ) {
         return;
     }
-    let mut score: core::ffi::c_float = 0.0f32;
-    av1_nn_predict
-        .expect(
-            "non-null function pointer",
-        )(features.as_mut_ptr(), nn_config, 1 as core::ffi::c_int, &raw mut score);
-    let mut thresh_score: core::ffi::c_float = log(
-        (thresh / (1 as core::ffi::c_int as core::ffi::c_float - thresh))
-            as core::ffi::c_double,
-    ) as core::ffi::c_float;
+    let mut score: f32 = 0.0f32;
+    av1_nn_predict.expect("non-null function pointer")(
+        features.as_mut_ptr(),
+        nn_config,
+        1,
+        &raw mut score,
+    );
+    let thresh_score: f32 = log((thresh / (1 as f32 - thresh)) as f64) as f32;
     if score >= thresh_score {
-        (*part_state).do_square_split = 0 as core::ffi::c_int;
-        (*part_state).do_rectangular_split = 0 as core::ffi::c_int;
+        (*part_state).do_square_split = 0;
+        (*part_state).do_rectangular_split = 0;
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_prune_partitions_before_search")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_prune_partitions_before_search"
+)]
 pub unsafe extern "C-unwind" fn av1_prune_partitions_before_search(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
     sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut part_state: *mut PartitionSearchState,
+    part_state: *mut PartitionSearchState,
 ) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let mi_params: *const CommonModeInfoParams = &(*cm).mi_params;
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    if bsize as core::ffi::c_int > (*cpi).sf.part_sf.rect_partition_eval_thresh {
-        (*part_state).do_rectangular_split = 0 as core::ffi::c_int;
-        (*part_state).partition_rect_allowed[HORZ as core::ffi::c_int as usize] = 0
-            as core::ffi::c_int;
-        (*part_state).partition_rect_allowed[VERT as core::ffi::c_int as usize] = 0
-            as core::ffi::c_int;
+    if bsize as i32 > (*cpi).sf.part_sf.rect_partition_eval_thresh {
+        (*part_state).do_rectangular_split = 0;
+        (*part_state).partition_rect_allowed[HORZ as i32 as usize] = 0;
+        (*part_state).partition_rect_allowed[VERT as i32 as usize] = 0;
     }
-    if (*cpi).sf.part_sf.prune_rectangular_split_based_on_qidx == 1 as core::ffi::c_int {
-        if bsize as core::ffi::c_int == BLOCK_8X8 as core::ffi::c_int
-            && (*x).qindex < 35 as core::ffi::c_int
-        {
+    if (*cpi).sf.part_sf.prune_rectangular_split_based_on_qidx == 1 {
+        if bsize as i32 == BLOCK_8X8 as i32 && (*x).qindex < 35 {
             av1_disable_rect_partitions(part_state);
         }
-    } else if (*cpi).sf.part_sf.prune_rectangular_split_based_on_qidx
-        == 2 as core::ffi::c_int
-    {
-        let sqr_bsize_step: core::ffi::c_int = BLOCK_32X32 as core::ffi::c_int
-            as core::ffi::c_int - BLOCK_16X16 as core::ffi::c_int as core::ffi::c_int;
-        let mut max_bsize: core::ffi::c_int = BLOCK_32X32 as core::ffi::c_int
-            - (*x).qindex * 3 as core::ffi::c_int / QINDEX_RANGE * sqr_bsize_step;
-        max_bsize = if max_bsize > BLOCK_4X4 as core::ffi::c_int {
+    } else if (*cpi).sf.part_sf.prune_rectangular_split_based_on_qidx == 2 {
+        let sqr_bsize_step: i32 = BLOCK_32X32 as i32 as i32 - BLOCK_16X16 as i32 as i32;
+        let mut max_bsize: i32 =
+            BLOCK_32X32 as i32 - (*x).qindex * 3 / QINDEX_RANGE * sqr_bsize_step;
+        max_bsize = if max_bsize > BLOCK_4X4 as i32 {
             max_bsize
         } else {
-            BLOCK_4X4 as core::ffi::c_int
+            BLOCK_4X4 as i32
         };
-        let max_prune_bsize: BLOCK_SIZE = (if max_bsize < BLOCK_32X32 as core::ffi::c_int
-        {
+        let max_prune_bsize: BLOCK_SIZE = (if max_bsize < BLOCK_32X32 as i32 {
             max_bsize
         } else {
-            BLOCK_32X32 as core::ffi::c_int
+            BLOCK_32X32 as i32
         }) as BLOCK_SIZE;
-        if (bsize as core::ffi::c_int) < max_prune_bsize as core::ffi::c_int {
+        if (bsize as i32) < max_prune_bsize as i32 {
             av1_disable_rect_partitions(part_state);
         }
     }
-    if (*cpi).sf.part_sf.prune_sub_8x8_partition_level != 0
-        && bsize as core::ffi::c_int == BLOCK_8X8 as core::ffi::c_int
-    {
+    if (*cpi).sf.part_sf.prune_sub_8x8_partition_level != 0 && bsize as i32 == BLOCK_8X8 as i32 {
         let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
-        let mut prune_sub_8x8: core::ffi::c_int = 0;
-        if (*cpi).sf.part_sf.prune_sub_8x8_partition_level == 2 as core::ffi::c_int {
-            prune_sub_8x8 = 1 as core::ffi::c_int;
+        let mut prune_sub_8x8: i32 = 0;
+        if (*cpi).sf.part_sf.prune_sub_8x8_partition_level == 2 {
+            prune_sub_8x8 = 1;
         } else {
-            if cfg!(debug_assertions) as core::ffi::c_int != 0
-                && !((*cpi).sf.part_sf.prune_sub_8x8_partition_level
-                    == 1 as core::ffi::c_int)
+            if cfg!(debug_assertions) as i32 != 0
+                && !((*cpi).sf.part_sf.prune_sub_8x8_partition_level == 1)
             {
                 crate::platform::ferrisma_assert_fail(
                     b"cpi->sf.part_sf.prune_sub_8x8_partition_level == 1\0" as *const u8
                         as *const core::ffi::c_char,
                     b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                         as *const core::ffi::c_char,
-                    1766 as core::ffi::c_uint,
-                    (::core::mem::transmute::<
-                        [u8; 35],
-                        [core::ffi::c_char; 35],
-                    >(*b"av1_prune_partitions_before_search\0"))
-                        .as_ptr(),
+                    1766 as u32,
+                    (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
+                        *b"av1_prune_partitions_before_search\0",
+                    ))
+                    .as_ptr(),
                 );
-            } else {};
-            prune_sub_8x8 = ((*xd).left_available as core::ffi::c_int != 0
-                && (*xd).up_available as core::ffi::c_int != 0
-                && ((*(*xd).left_mbmi).bsize as core::ffi::c_int
-                    > BLOCK_8X8 as core::ffi::c_int
-                    || (*(*xd).above_mbmi).bsize as core::ffi::c_int
-                        > BLOCK_8X8 as core::ffi::c_int)) as core::ffi::c_int;
+            } else {
+            };
+            prune_sub_8x8 = ((*xd).left_available as i32 != 0
+                && (*xd).up_available as i32 != 0
+                && ((*(*xd).left_mbmi).bsize as i32 > BLOCK_8X8 as i32
+                    || (*(*xd).above_mbmi).bsize as i32 > BLOCK_8X8 as i32))
+                as i32;
         }
         if prune_sub_8x8 != 0 {
             av1_disable_all_splits(part_state);
         }
     }
-    let try_intra_cnn_based_part_prune: core::ffi::c_int = (frame_is_intra_only(cm) != 0
+    let try_intra_cnn_based_part_prune: i32 = (frame_is_intra_only(cm) != 0
         && (*cpi).sf.part_sf.intra_cnn_based_part_prune_level != 0
-        && (*(*cm).seq_params).sb_size as core::ffi::c_int
-            >= BLOCK_64X64 as core::ffi::c_int
-        && bsize as core::ffi::c_int <= BLOCK_64X64 as core::ffi::c_int
+        && (*(*cm).seq_params).sb_size as i32 >= BLOCK_64X64 as i32
+        && bsize as i32 <= BLOCK_64X64 as i32
         && (*blk_params).bsize_at_least_8x8 != 0
-        && av1_is_whole_blk_in_frame(blk_params, mi_params) as core::ffi::c_int != 0)
-        as core::ffi::c_int;
+        && av1_is_whole_blk_in_frame(blk_params, mi_params) as i32 != 0)
+        as i32;
     if try_intra_cnn_based_part_prune != 0 {
-        if cfg!(debug_assertions) as core::ffi::c_int != 0
-            && (*(*x).e_mbd.error_info).setjmp == 0
-        {
+        if cfg!(debug_assertions) as i32 != 0 && (*(*x).e_mbd.error_info).setjmp == 0 {
             crate::platform::ferrisma_assert_fail(
-                b"x->e_mbd.error_info->setjmp\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"x->e_mbd.error_info->setjmp\0" as *const u8 as *const core::ffi::c_char,
                 b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                     as *const core::ffi::c_char,
-                1787 as core::ffi::c_uint,
-                (::core::mem::transmute::<
-                    [u8; 35],
-                    [core::ffi::c_char; 35],
-                >(*b"av1_prune_partitions_before_search\0"))
-                    .as_ptr(),
+                1787 as u32,
+                (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
+                    *b"av1_prune_partitions_before_search\0",
+                ))
+                .as_ptr(),
             );
-        } else {};
+        } else {
+        };
         intra_mode_cnn_partition(
             &raw mut (*cpi).common,
             x,
@@ -50892,598 +44550,499 @@ pub unsafe extern "C-unwind" fn av1_prune_partitions_before_search(
             part_state,
         );
     }
-    let try_split_only: core::ffi::c_int = ((*cpi).sf.part_sf.simple_motion_search_split
-        != 0 && (*part_state).do_square_split != 0
+    let try_split_only: i32 = ((*cpi).sf.part_sf.simple_motion_search_split != 0
+        && (*part_state).do_square_split != 0
         && (*blk_params).bsize_at_least_8x8 != 0
-        && av1_is_whole_blk_in_frame(blk_params, mi_params) as core::ffi::c_int != 0
-        && frame_is_intra_only(cm) == 0 && av1_superres_scaled(cm) == 0)
-        as core::ffi::c_int;
+        && av1_is_whole_blk_in_frame(blk_params, mi_params) as i32 != 0
+        && frame_is_intra_only(cm) == 0
+        && av1_superres_scaled(cm) == 0) as i32;
     if try_split_only != 0 {
         simple_motion_search_based_split(cpi, x, sms_tree, part_state);
     }
-    let non_rect_part_allowed: core::ffi::c_int = ((*part_state).do_square_split != 0
-        || (*part_state).partition_none_allowed != 0) as core::ffi::c_int;
-    let rect_part_allowed: core::ffi::c_int = ((*part_state).do_rectangular_split != 0
-        && ((*part_state).partition_rect_allowed[HORZ as core::ffi::c_int as usize] != 0
-            && (*part_state).prune_rect_part[HORZ as core::ffi::c_int as usize] == 0
-            || (*part_state).partition_rect_allowed[VERT as core::ffi::c_int as usize]
-                != 0
-                && (*part_state).prune_rect_part[VERT as core::ffi::c_int as usize]
-                    == 0)) as core::ffi::c_int;
-    let try_prune_rect: core::ffi::c_int = ((*cpi)
-        .sf
-        .part_sf
-        .simple_motion_search_prune_rect != 0 && frame_is_intra_only(cm) == 0
-        && non_rect_part_allowed != 0 && rect_part_allowed != 0
-        && av1_superres_scaled(cm) == 0) as core::ffi::c_int;
+    let non_rect_part_allowed: i32 =
+        ((*part_state).do_square_split != 0 || (*part_state).partition_none_allowed != 0) as i32;
+    let rect_part_allowed: i32 = ((*part_state).do_rectangular_split != 0
+        && ((*part_state).partition_rect_allowed[HORZ as i32 as usize] != 0
+            && (*part_state).prune_rect_part[HORZ as i32 as usize] == 0
+            || (*part_state).partition_rect_allowed[VERT as i32 as usize] != 0
+                && (*part_state).prune_rect_part[VERT as i32 as usize] == 0))
+        as i32;
+    let try_prune_rect: i32 = ((*cpi).sf.part_sf.simple_motion_search_prune_rect != 0
+        && frame_is_intra_only(cm) == 0
+        && non_rect_part_allowed != 0
+        && rect_part_allowed != 0
+        && av1_superres_scaled(cm) == 0) as i32;
     if try_prune_rect != 0 {
         simple_motion_search_prune_rect(cpi, x, sms_tree, part_state);
     }
 }
 #[inline]
-unsafe extern "C-unwind" fn is_bsize_square(mut bsize: BLOCK_SIZE) -> core::ffi::c_int {
-    return (block_size_wide[bsize as usize] as core::ffi::c_int
-        == block_size_high[bsize as usize] as core::ffi::c_int) as core::ffi::c_int;
+extern "C-unwind" fn is_bsize_square(bsize: BLOCK_SIZE) -> i32 {
+    return (block_size_wide[bsize as usize] as i32 == block_size_high[bsize as usize] as i32)
+        as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_prune_partitions_by_max_min_bsize")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_prune_partitions_by_max_min_bsize"
+)]
 pub unsafe extern "C-unwind" fn av1_prune_partitions_by_max_min_bsize(
-    mut sb_enc: *mut SuperBlockEnc,
-    mut part_state: *mut PartitionSearchState,
+    sb_enc: *mut SuperBlockEnc,
+    part_state: *mut PartitionSearchState,
 ) {
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && is_bsize_square((*sb_enc).max_partition_size) == 0
-    {
+    if cfg!(debug_assertions) as i32 != 0 && is_bsize_square((*sb_enc).max_partition_size) == 0 {
         crate::platform::ferrisma_assert_fail(
             b"is_bsize_square(sb_enc->max_partition_size)\0" as *const u8
                 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1839 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 38],
-                [core::ffi::c_char; 38],
-            >(*b"av1_prune_partitions_by_max_min_bsize\0"))
-                .as_ptr(),
+            1839 as u32,
+            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
+                *b"av1_prune_partitions_by_max_min_bsize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && is_bsize_square((*sb_enc).min_partition_size) == 0
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && is_bsize_square((*sb_enc).min_partition_size) == 0 {
         crate::platform::ferrisma_assert_fail(
             b"is_bsize_square(sb_enc->min_partition_size)\0" as *const u8
                 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1840 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 38],
-                [core::ffi::c_char; 38],
-            >(*b"av1_prune_partitions_by_max_min_bsize\0"))
-                .as_ptr(),
+            1840 as u32,
+            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
+                *b"av1_prune_partitions_by_max_min_bsize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !((*sb_enc).min_partition_size as core::ffi::c_int
-            <= (*sb_enc).max_partition_size as core::ffi::c_int)
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0
+        && !((*sb_enc).min_partition_size as i32 <= (*sb_enc).max_partition_size as i32)
     {
         crate::platform::ferrisma_assert_fail(
             b"sb_enc->min_partition_size <= sb_enc->max_partition_size\0" as *const u8
                 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1841 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 38],
-                [core::ffi::c_char; 38],
-            >(*b"av1_prune_partitions_by_max_min_bsize\0"))
-                .as_ptr(),
+            1841 as u32,
+            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
+                *b"av1_prune_partitions_by_max_min_bsize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
+    } else {
+    };
+    let blk_params: *const PartitionBlkParams = &raw mut (*part_state).part_blk_params;
     let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && is_bsize_square(bsize) == 0
-    {
+    if cfg!(debug_assertions) as i32 != 0 && is_bsize_square(bsize) == 0 {
         crate::platform::ferrisma_assert_fail(
             b"is_bsize_square(bsize)\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1844 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 38],
-                [core::ffi::c_char; 38],
-            >(*b"av1_prune_partitions_by_max_min_bsize\0"))
-                .as_ptr(),
+            1844 as u32,
+            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
+                *b"av1_prune_partitions_by_max_min_bsize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let max_partition_size_1d: core::ffi::c_int = block_size_wide[(*sb_enc)
-        .max_partition_size as usize] as core::ffi::c_int;
-    let min_partition_size_1d: core::ffi::c_int = block_size_wide[(*sb_enc)
-        .min_partition_size as usize] as core::ffi::c_int;
-    let bsize_1d: core::ffi::c_int = block_size_wide[bsize as usize] as core::ffi::c_int;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(min_partition_size_1d <= max_partition_size_1d)
-    {
+    } else {
+    };
+    let max_partition_size_1d: i32 = block_size_wide[(*sb_enc).max_partition_size as usize] as i32;
+    let min_partition_size_1d: i32 = block_size_wide[(*sb_enc).min_partition_size as usize] as i32;
+    let bsize_1d: i32 = block_size_wide[bsize as usize] as i32;
+    if cfg!(debug_assertions) as i32 != 0 && !(min_partition_size_1d <= max_partition_size_1d) {
         crate::platform::ferrisma_assert_fail(
             b"min_partition_size_1d <= max_partition_size_1d\0" as *const u8
                 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            1848 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 38],
-                [core::ffi::c_char; 38],
-            >(*b"av1_prune_partitions_by_max_min_bsize\0"))
-                .as_ptr(),
+            1848 as u32,
+            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
+                *b"av1_prune_partitions_by_max_min_bsize\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let is_le_min_sq_part: core::ffi::c_int = (bsize_1d <= min_partition_size_1d)
-        as core::ffi::c_int;
-    let is_gt_max_sq_part: core::ffi::c_int = (bsize_1d > max_partition_size_1d)
-        as core::ffi::c_int;
+    } else {
+    };
+    let is_le_min_sq_part: i32 = (bsize_1d <= min_partition_size_1d) as i32;
+    let is_gt_max_sq_part: i32 = (bsize_1d > max_partition_size_1d) as i32;
     if is_gt_max_sq_part != 0 {
         av1_set_square_split_only(part_state);
     } else if is_le_min_sq_part != 0 {
         av1_disable_rect_partitions(part_state);
         if av1_blk_has_rows_and_cols(blk_params) {
-            (*part_state).do_square_split = 0 as core::ffi::c_int;
+            (*part_state).do_square_split = 0;
         }
-        (*part_state).partition_none_allowed = ((*part_state).do_square_split == 0)
-            as core::ffi::c_int;
+        (*part_state).partition_none_allowed = ((*part_state).do_square_split == 0) as i32;
     }
 }
 unsafe extern "C-unwind" fn evaluate_ab_partition_based_on_split(
-    mut pc_tree: *const PC_TREE,
-    mut rect_part: PARTITION_TYPE,
-    mut rect_part_win_info: *const RD_RECT_PART_WIN_INFO,
-    mut qindex: core::ffi::c_int,
-    mut split_idx1: core::ffi::c_int,
-    mut split_idx2: core::ffi::c_int,
-) -> core::ffi::c_int {
-    let mut num_win: core::ffi::c_int = 0 as core::ffi::c_int;
-    let num_win_thresh: core::ffi::c_int = if 3 as core::ffi::c_int
-        * (2 as core::ffi::c_int * (255 as core::ffi::c_int - qindex)
-            / 255 as core::ffi::c_int) < 3 as core::ffi::c_int
-    {
-        3 as core::ffi::c_int
-            * (2 as core::ffi::c_int * (255 as core::ffi::c_int - qindex)
-                / 255 as core::ffi::c_int)
+    pc_tree: *const PC_TREE,
+    rect_part: PARTITION_TYPE,
+    rect_part_win_info: *const RD_RECT_PART_WIN_INFO,
+    qindex: i32,
+    split_idx1: i32,
+    split_idx2: i32,
+) -> i32 {
+    let mut num_win: i32 = 0;
+    let num_win_thresh: i32 = if 3 * (2 * (255 - qindex) / 255) < 3 {
+        3 * (2 * (255 - qindex) / 255)
     } else {
-        3 as core::ffi::c_int
+        3
     };
-    let mut sub_part_win: core::ffi::c_int = if rect_part_win_info.is_null() {
-        ((*pc_tree).partitioning as core::ffi::c_int == rect_part as core::ffi::c_int)
-            as core::ffi::c_int
-    } else if rect_part as core::ffi::c_int == PARTITION_HORZ as core::ffi::c_int {
-        (*rect_part_win_info).rect_part_win[HORZ as core::ffi::c_int as usize]
+    let sub_part_win: i32 = if rect_part_win_info.is_null() {
+        ((*pc_tree).partitioning as i32 == rect_part as i32) as i32
+    } else if rect_part as i32 == PARTITION_HORZ as i32 {
+        (*rect_part_win_info).rect_part_win[HORZ as i32 as usize]
     } else {
-        (*rect_part_win_info).rect_part_win[VERT as core::ffi::c_int as usize]
+        (*rect_part_win_info).rect_part_win[VERT as i32 as usize]
     };
-    num_win
-        += if sub_part_win != 0 { 1 as core::ffi::c_int } else { 0 as core::ffi::c_int };
+    num_win += if sub_part_win != 0 { 1 } else { 0 };
     if !((*pc_tree).split[split_idx1 as usize]).is_null() {
-        num_win
-            += if (*(*pc_tree).split[split_idx1 as usize]).partitioning
-                as core::ffi::c_int == PARTITION_NONE as core::ffi::c_int
-            {
-                1 as core::ffi::c_int
-            } else {
-                0 as core::ffi::c_int
-            };
+        num_win += if (*(*pc_tree).split[split_idx1 as usize]).partitioning as i32
+            == PARTITION_NONE as i32
+        {
+            1
+        } else {
+            0
+        };
     } else {
-        num_win += 1 as core::ffi::c_int;
+        num_win += 1;
     }
     if !((*pc_tree).split[split_idx2 as usize]).is_null() {
-        num_win
-            += if (*(*pc_tree).split[split_idx2 as usize]).partitioning
-                as core::ffi::c_int == PARTITION_NONE as core::ffi::c_int
-            {
-                1 as core::ffi::c_int
-            } else {
-                0 as core::ffi::c_int
-            };
+        num_win += if (*(*pc_tree).split[split_idx2 as usize]).partitioning as i32
+            == PARTITION_NONE as i32
+        {
+            1
+        } else {
+            0
+        };
     } else {
-        num_win += 1 as core::ffi::c_int;
+        num_win += 1;
     }
     if num_win < num_win_thresh {
-        return 0 as core::ffi::c_int;
+        return 0;
     }
-    return 1 as core::ffi::c_int;
+    return 1;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_prune_ab_partitions")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_prune_ab_partitions"
+)]
 pub unsafe extern "C-unwind" fn av1_prune_ab_partitions(
-    mut cpi: *mut AV1_COMP,
-    mut x: *const MACROBLOCK,
-    mut pc_tree: *const PC_TREE,
-    mut pb_source_variance: core::ffi::c_int,
-    mut best_rdcost: int64_t,
-    mut rect_part_win_info: *const RD_RECT_PART_WIN_INFO,
-    mut ext_partition_allowed: bool,
-    mut part_state: *mut PartitionSearchState,
-    mut ab_partitions_allowed: *mut core::ffi::c_int,
+    cpi: *mut AV1_COMP,
+    x: *const MACROBLOCK,
+    pc_tree: *const PC_TREE,
+    pb_source_variance: i32,
+    best_rdcost: i64,
+    rect_part_win_info: *const RD_RECT_PART_WIN_INFO,
+    ext_partition_allowed: bool,
+    part_state: *mut PartitionSearchState,
+    ab_partitions_allowed: *mut i32,
 ) {
-    let mut horz_rd: *mut int64_t = ((*part_state)
-        .rect_part_rd[HORZ as core::ffi::c_int as usize])
-        .as_mut_ptr();
-    let mut vert_rd: *mut int64_t = ((*part_state)
-        .rect_part_rd[VERT as core::ffi::c_int as usize])
-        .as_mut_ptr();
-    let mut split_rd: *mut int64_t = ((*part_state).split_rd).as_mut_ptr();
+    let horz_rd: *mut i64 = ((*part_state).rect_part_rd[HORZ as i32 as usize]).as_mut_ptr();
+    let vert_rd: *mut i64 = ((*part_state).rect_part_rd[VERT as i32 as usize]).as_mut_ptr();
+    let split_rd: *mut i64 = ((*part_state).split_rd).as_mut_ptr();
     let part_cfg: *const PartitionCfg = &raw mut (*cpi).oxcf.part_cfg;
-    let mut horzab_partition_allowed: core::ffi::c_int = (ext_partition_allowed
-        as core::ffi::c_int != 0
-        && (*part_cfg).enable_ab_partitions as core::ffi::c_int != 0
-        && (*part_state).partition_rect_allowed[HORZ as core::ffi::c_int as usize] != 0)
-        as core::ffi::c_int;
-    let mut vertab_partition_allowed: core::ffi::c_int = (ext_partition_allowed
-        as core::ffi::c_int != 0
-        && (*part_cfg).enable_ab_partitions as core::ffi::c_int != 0
-        && (*part_state).partition_rect_allowed[VERT as core::ffi::c_int as usize] != 0)
-        as core::ffi::c_int;
+    let mut horzab_partition_allowed: i32 = (ext_partition_allowed as i32 != 0
+        && (*part_cfg).enable_ab_partitions as i32 != 0
+        && (*part_state).partition_rect_allowed[HORZ as i32 as usize] != 0)
+        as i32;
+    let mut vertab_partition_allowed: i32 = (ext_partition_allowed as i32 != 0
+        && (*part_cfg).enable_ab_partitions as i32 != 0
+        && (*part_state).partition_rect_allowed[VERT as i32 as usize] != 0)
+        as i32;
     if (*cpi).sf.part_sf.prune_ext_partition_types_search_level != 0 {
-        if (*cpi).sf.part_sf.prune_ext_partition_types_search_level
-            == 1 as core::ffi::c_int
-        {
-            horzab_partition_allowed
-                &= ((*pc_tree).partitioning as core::ffi::c_int
-                    == PARTITION_HORZ as core::ffi::c_int
-                    || (*pc_tree).partitioning as core::ffi::c_int
-                        == PARTITION_NONE as core::ffi::c_int
-                        && pb_source_variance < 32 as core::ffi::c_int
-                    || (*pc_tree).partitioning as core::ffi::c_int
-                        == PARTITION_SPLIT as core::ffi::c_int) as core::ffi::c_int;
-            vertab_partition_allowed
-                &= ((*pc_tree).partitioning as core::ffi::c_int
-                    == PARTITION_VERT as core::ffi::c_int
-                    || (*pc_tree).partitioning as core::ffi::c_int
-                        == PARTITION_NONE as core::ffi::c_int
-                        && pb_source_variance < 32 as core::ffi::c_int
-                    || (*pc_tree).partitioning as core::ffi::c_int
-                        == PARTITION_SPLIT as core::ffi::c_int) as core::ffi::c_int;
+        if (*cpi).sf.part_sf.prune_ext_partition_types_search_level == 1 {
+            horzab_partition_allowed &= ((*pc_tree).partitioning as i32 == PARTITION_HORZ as i32
+                || (*pc_tree).partitioning as i32 == PARTITION_NONE as i32
+                    && pb_source_variance < 32
+                || (*pc_tree).partitioning as i32 == PARTITION_SPLIT as i32)
+                as i32;
+            vertab_partition_allowed &= ((*pc_tree).partitioning as i32 == PARTITION_VERT as i32
+                || (*pc_tree).partitioning as i32 == PARTITION_NONE as i32
+                    && pb_source_variance < 32
+                || (*pc_tree).partitioning as i32 == PARTITION_SPLIT as i32)
+                as i32;
         } else {
-            horzab_partition_allowed
-                &= ((*pc_tree).partitioning as core::ffi::c_int
-                    == PARTITION_HORZ as core::ffi::c_int
-                    || (*pc_tree).partitioning as core::ffi::c_int
-                        == PARTITION_SPLIT as core::ffi::c_int) as core::ffi::c_int;
-            vertab_partition_allowed
-                &= ((*pc_tree).partitioning as core::ffi::c_int
-                    == PARTITION_VERT as core::ffi::c_int
-                    || (*pc_tree).partitioning as core::ffi::c_int
-                        == PARTITION_SPLIT as core::ffi::c_int) as core::ffi::c_int;
+            horzab_partition_allowed &= ((*pc_tree).partitioning as i32 == PARTITION_HORZ as i32
+                || (*pc_tree).partitioning as i32 == PARTITION_SPLIT as i32)
+                as i32;
+            vertab_partition_allowed &= ((*pc_tree).partitioning as i32 == PARTITION_VERT as i32
+                || (*pc_tree).partitioning as i32 == PARTITION_SPLIT as i32)
+                as i32;
         }
-        *horz_rd.offset(0 as core::ffi::c_int as isize) = if *horz_rd
-            .offset(0 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *horz_rd.offset(0 as core::ffi::c_int as isize)
+        *horz_rd.offset(0) = if *horz_rd.offset(0) < i64::MAX as i64 {
+            *horz_rd.offset(0)
         } else {
-            0 as int64_t
+            0 as i64
         };
-        *horz_rd.offset(1 as core::ffi::c_int as isize) = if *horz_rd
-            .offset(1 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *horz_rd.offset(1 as core::ffi::c_int as isize)
+        *horz_rd.offset(1) = if *horz_rd.offset(1) < i64::MAX as i64 {
+            *horz_rd.offset(1)
         } else {
-            0 as int64_t
+            0 as i64
         };
-        *vert_rd.offset(0 as core::ffi::c_int as isize) = if *vert_rd
-            .offset(0 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *vert_rd.offset(0 as core::ffi::c_int as isize)
+        *vert_rd.offset(0) = if *vert_rd.offset(0) < i64::MAX as i64 {
+            *vert_rd.offset(0)
         } else {
-            0 as int64_t
+            0 as i64
         };
-        *vert_rd.offset(1 as core::ffi::c_int as isize) = if *vert_rd
-            .offset(1 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *vert_rd.offset(1 as core::ffi::c_int as isize)
+        *vert_rd.offset(1) = if *vert_rd.offset(1) < i64::MAX as i64 {
+            *vert_rd.offset(1)
         } else {
-            0 as int64_t
+            0 as i64
         };
-        *split_rd.offset(0 as core::ffi::c_int as isize) = if *split_rd
-            .offset(0 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *split_rd.offset(0 as core::ffi::c_int as isize)
+        *split_rd.offset(0) = if *split_rd.offset(0) < i64::MAX as i64 {
+            *split_rd.offset(0)
         } else {
-            0 as int64_t
+            0 as i64
         };
-        *split_rd.offset(1 as core::ffi::c_int as isize) = if *split_rd
-            .offset(1 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *split_rd.offset(1 as core::ffi::c_int as isize)
+        *split_rd.offset(1) = if *split_rd.offset(1) < i64::MAX as i64 {
+            *split_rd.offset(1)
         } else {
-            0 as int64_t
+            0 as i64
         };
-        *split_rd.offset(2 as core::ffi::c_int as isize) = if *split_rd
-            .offset(2 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *split_rd.offset(2 as core::ffi::c_int as isize)
+        *split_rd.offset(2) = if *split_rd.offset(2) < i64::MAX as i64 {
+            *split_rd.offset(2)
         } else {
-            0 as int64_t
+            0 as i64
         };
-        *split_rd.offset(3 as core::ffi::c_int as isize) = if *split_rd
-            .offset(3 as core::ffi::c_int as isize) < INT64_MAX as int64_t
-        {
-            *split_rd.offset(3 as core::ffi::c_int as isize)
+        *split_rd.offset(3) = if *split_rd.offset(3) < i64::MAX as i64 {
+            *split_rd.offset(3)
         } else {
-            0 as int64_t
+            0 as i64
         };
     }
-    *ab_partitions_allowed.offset(HORZ_A as core::ffi::c_int as isize) = horzab_partition_allowed;
-    *ab_partitions_allowed.offset(HORZ_B as core::ffi::c_int as isize) = horzab_partition_allowed;
+    *ab_partitions_allowed.offset(HORZ_A as i32 as isize) = horzab_partition_allowed;
+    *ab_partitions_allowed.offset(HORZ_B as i32 as isize) = horzab_partition_allowed;
     if (*cpi).sf.part_sf.prune_ext_partition_types_search_level != 0 {
-        let horz_a_rd: int64_t = *horz_rd.offset(1 as core::ffi::c_int as isize)
-            + *split_rd.offset(0 as core::ffi::c_int as isize)
-            + *split_rd.offset(1 as core::ffi::c_int as isize);
-        let horz_b_rd: int64_t = *horz_rd.offset(0 as core::ffi::c_int as isize)
-            + *split_rd.offset(2 as core::ffi::c_int as isize)
-            + *split_rd.offset(3 as core::ffi::c_int as isize);
+        let horz_a_rd: i64 = *horz_rd.offset(1) + *split_rd.offset(0) + *split_rd.offset(1);
+        let horz_b_rd: i64 = *horz_rd.offset(0) + *split_rd.offset(2) + *split_rd.offset(3);
         match (*cpi).sf.part_sf.prune_ext_partition_types_search_level {
             1 => {
-                *ab_partitions_allowed.offset(HORZ_A as core::ffi::c_int as isize)
-                    &= ((horz_a_rd / 16 as int64_t * 14 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
-                *ab_partitions_allowed.offset(HORZ_B as core::ffi::c_int as isize)
-                    &= ((horz_b_rd / 16 as int64_t * 14 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
+                *ab_partitions_allowed.offset(HORZ_A as i32 as isize) &=
+                    ((horz_a_rd / 16 as i64 * 14 as i64) < best_rdcost) as i32;
+                *ab_partitions_allowed.offset(HORZ_B as i32 as isize) &=
+                    ((horz_b_rd / 16 as i64 * 14 as i64) < best_rdcost) as i32;
             }
             2 | _ => {
-                *ab_partitions_allowed.offset(HORZ_A as core::ffi::c_int as isize)
-                    &= ((horz_a_rd / 16 as int64_t * 15 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
-                *ab_partitions_allowed.offset(HORZ_B as core::ffi::c_int as isize)
-                    &= ((horz_b_rd / 16 as int64_t * 15 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
+                *ab_partitions_allowed.offset(HORZ_A as i32 as isize) &=
+                    ((horz_a_rd / 16 as i64 * 15 as i64) < best_rdcost) as i32;
+                *ab_partitions_allowed.offset(HORZ_B as i32 as isize) &=
+                    ((horz_b_rd / 16 as i64 * 15 as i64) < best_rdcost) as i32;
             }
         }
     }
-    *ab_partitions_allowed.offset(VERT_A as core::ffi::c_int as isize) = vertab_partition_allowed;
-    *ab_partitions_allowed.offset(VERT_B as core::ffi::c_int as isize) = vertab_partition_allowed;
+    *ab_partitions_allowed.offset(VERT_A as i32 as isize) = vertab_partition_allowed;
+    *ab_partitions_allowed.offset(VERT_B as i32 as isize) = vertab_partition_allowed;
     if (*cpi).sf.part_sf.prune_ext_partition_types_search_level != 0 {
-        let vert_a_rd: int64_t = *vert_rd.offset(1 as core::ffi::c_int as isize)
-            + *split_rd.offset(0 as core::ffi::c_int as isize)
-            + *split_rd.offset(2 as core::ffi::c_int as isize);
-        let vert_b_rd: int64_t = *vert_rd.offset(0 as core::ffi::c_int as isize)
-            + *split_rd.offset(1 as core::ffi::c_int as isize)
-            + *split_rd.offset(3 as core::ffi::c_int as isize);
+        let vert_a_rd: i64 = *vert_rd.offset(1) + *split_rd.offset(0) + *split_rd.offset(2);
+        let vert_b_rd: i64 = *vert_rd.offset(0) + *split_rd.offset(1) + *split_rd.offset(3);
         match (*cpi).sf.part_sf.prune_ext_partition_types_search_level {
             1 => {
-                *ab_partitions_allowed.offset(VERT_A as core::ffi::c_int as isize)
-                    &= ((vert_a_rd / 16 as int64_t * 14 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
-                *ab_partitions_allowed.offset(VERT_B as core::ffi::c_int as isize)
-                    &= ((vert_b_rd / 16 as int64_t * 14 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
+                *ab_partitions_allowed.offset(VERT_A as i32 as isize) &=
+                    ((vert_a_rd / 16 as i64 * 14 as i64) < best_rdcost) as i32;
+                *ab_partitions_allowed.offset(VERT_B as i32 as isize) &=
+                    ((vert_b_rd / 16 as i64 * 14 as i64) < best_rdcost) as i32;
             }
             2 | _ => {
-                *ab_partitions_allowed.offset(VERT_A as core::ffi::c_int as isize)
-                    &= ((vert_a_rd / 16 as int64_t * 15 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
-                *ab_partitions_allowed.offset(VERT_B as core::ffi::c_int as isize)
-                    &= ((vert_b_rd / 16 as int64_t * 15 as int64_t) < best_rdcost)
-                        as core::ffi::c_int;
+                *ab_partitions_allowed.offset(VERT_A as i32 as isize) &=
+                    ((vert_a_rd / 16 as i64 * 15 as i64) < best_rdcost) as i32;
+                *ab_partitions_allowed.offset(VERT_B as i32 as isize) &=
+                    ((vert_b_rd / 16 as i64 * 15 as i64) < best_rdcost) as i32;
             }
         }
     }
     if (*cpi).sf.part_sf.ml_prune_partition != 0
-        && ext_partition_allowed as core::ffi::c_int != 0
-        && (*part_cfg).enable_ab_partitions as core::ffi::c_int != 0
-        && (*part_state).partition_rect_allowed[HORZ as core::ffi::c_int as usize] != 0
-        && (*part_state).partition_rect_allowed[VERT as core::ffi::c_int as usize] != 0
+        && ext_partition_allowed as i32 != 0
+        && (*part_cfg).enable_ab_partitions as i32 != 0
+        && (*part_state).partition_rect_allowed[HORZ as i32 as usize] != 0
+        && (*part_state).partition_rect_allowed[VERT as i32 as usize] != 0
     {
         ml_prune_ab_partition(
             cpi,
-            (*pc_tree).partitioning as core::ffi::c_int,
+            (*pc_tree).partitioning as i32,
             get_unsigned_bits((*x).source_variance),
             best_rdcost,
             part_state,
             ab_partitions_allowed,
         );
     }
-    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 as core::ffi::c_int
-        && *ab_partitions_allowed.offset(HORZ_A as core::ffi::c_int as isize) != 0
+    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2
+        && *ab_partitions_allowed.offset(HORZ_A as i32 as isize) != 0
     {
-        *ab_partitions_allowed.offset(HORZ_A as core::ffi::c_int as isize)
-            &= evaluate_ab_partition_based_on_split(
+        *ab_partitions_allowed.offset(HORZ_A as i32 as isize) &=
+            evaluate_ab_partition_based_on_split(
                 pc_tree,
-                PARTITION_HORZ as core::ffi::c_int as PARTITION_TYPE,
+                PARTITION_HORZ as i32 as PARTITION_TYPE,
                 rect_part_win_info,
                 (*x).qindex,
-                0 as core::ffi::c_int,
-                1 as core::ffi::c_int,
+                0,
+                1,
             );
     }
-    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 as core::ffi::c_int
-        && *ab_partitions_allowed.offset(HORZ_B as core::ffi::c_int as isize) != 0
+    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2
+        && *ab_partitions_allowed.offset(HORZ_B as i32 as isize) != 0
     {
-        *ab_partitions_allowed.offset(HORZ_B as core::ffi::c_int as isize)
-            &= evaluate_ab_partition_based_on_split(
+        *ab_partitions_allowed.offset(HORZ_B as i32 as isize) &=
+            evaluate_ab_partition_based_on_split(
                 pc_tree,
-                PARTITION_HORZ as core::ffi::c_int as PARTITION_TYPE,
+                PARTITION_HORZ as i32 as PARTITION_TYPE,
                 rect_part_win_info,
                 (*x).qindex,
-                2 as core::ffi::c_int,
-                3 as core::ffi::c_int,
+                2,
+                3,
             );
     }
-    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 as core::ffi::c_int
-        && *ab_partitions_allowed.offset(VERT_A as core::ffi::c_int as isize) != 0
+    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2
+        && *ab_partitions_allowed.offset(VERT_A as i32 as isize) != 0
     {
-        *ab_partitions_allowed.offset(VERT_A as core::ffi::c_int as isize)
-            &= evaluate_ab_partition_based_on_split(
+        *ab_partitions_allowed.offset(VERT_A as i32 as isize) &=
+            evaluate_ab_partition_based_on_split(
                 pc_tree,
-                PARTITION_VERT as core::ffi::c_int as PARTITION_TYPE,
+                PARTITION_VERT as i32 as PARTITION_TYPE,
                 rect_part_win_info,
                 (*x).qindex,
-                0 as core::ffi::c_int,
-                2 as core::ffi::c_int,
+                0,
+                2,
             );
     }
-    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2 as core::ffi::c_int
-        && *ab_partitions_allowed.offset(VERT_B as core::ffi::c_int as isize) != 0
+    if (*cpi).sf.part_sf.prune_ext_part_using_split_info >= 2
+        && *ab_partitions_allowed.offset(VERT_B as i32 as isize) != 0
     {
-        *ab_partitions_allowed.offset(VERT_B as core::ffi::c_int as isize)
-            &= evaluate_ab_partition_based_on_split(
+        *ab_partitions_allowed.offset(VERT_B as i32 as isize) &=
+            evaluate_ab_partition_based_on_split(
                 pc_tree,
-                PARTITION_VERT as core::ffi::c_int as PARTITION_TYPE,
+                PARTITION_VERT as i32 as PARTITION_TYPE,
                 rect_part_win_info,
                 (*x).qindex,
-                1 as core::ffi::c_int,
-                3 as core::ffi::c_int,
+                1,
+                3,
             );
     }
 }
 unsafe extern "C-unwind" fn prepare_features_after_part_ab(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
-    mut bsize: BLOCK_SIZE,
-    mut part_ctx: core::ffi::c_int,
-    mut best_rd: int64_t,
-    mut rect_part_rd: *mut [int64_t; 2],
-    mut split_rd: *mut int64_t,
-    mut pb_source_variance: core::ffi::c_uint,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
+    bsize: BLOCK_SIZE,
+    part_ctx: i32,
+    best_rd: i64,
+    rect_part_rd: *mut [i64; 2],
+    split_rd: *mut i64,
+    pb_source_variance: u32,
+    mi_row: i32,
+    mi_col: i32,
     features: *mut aom_partition_features_t,
 ) {
-    let mut horz_rd: *mut int64_t = (*rect_part_rd
-        .offset(HORZ as core::ffi::c_int as isize))
-        .as_mut_ptr();
-    let mut vert_rd: *mut int64_t = (*rect_part_rd
-        .offset(VERT as core::ffi::c_int as isize))
-        .as_mut_ptr();
-    let mut feature_index: core::ffi::c_int = 0 as core::ffi::c_int;
+    let horz_rd: *mut i64 = (*rect_part_rd.offset(HORZ as i32 as isize)).as_mut_ptr();
+    let vert_rd: *mut i64 = (*rect_part_rd.offset(VERT as i32 as isize)).as_mut_ptr();
+    let mut feature_index: i32 = 0;
     let fresh48 = feature_index;
     feature_index = feature_index + 1;
-    (*features).after_part_ab.f[fresh48 as usize] = part_ctx as core::ffi::c_float;
+    (*features).after_part_ab.f[fresh48 as usize] = part_ctx as f32;
     let fresh49 = feature_index;
     feature_index = feature_index + 1;
-    (*features).after_part_ab.f[fresh49 as usize] = get_unsigned_bits(pb_source_variance)
-        as core::ffi::c_float;
-    let rdcost: core::ffi::c_int = (if (2147483647 as int64_t) < best_rd {
-        2147483647 as int64_t
+    (*features).after_part_ab.f[fresh49 as usize] = get_unsigned_bits(pb_source_variance) as f32;
+    let rdcost: i32 = (if (2147483647 as i64) < best_rd {
+        2147483647 as i64
     } else {
         best_rd
-    }) as core::ffi::c_int;
-    let mut sub_block_rdcost: [core::ffi::c_int; 8] = [0 as core::ffi::c_int; 8];
-    let mut rd_index: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    }) as i32;
+    let mut sub_block_rdcost: [i32; 8] = [0; 8];
+    let mut rd_index: i32 = 0;
+    let mut i: i32 = 0;
     while i < SUB_PARTITIONS_RECT {
-        if *horz_rd.offset(i as isize) > 0 as int64_t
-            && *horz_rd.offset(i as isize) < 1000000000 as int64_t
+        if *horz_rd.offset(i as isize) > 0 as i64 && *horz_rd.offset(i as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *horz_rd.offset(i as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *horz_rd.offset(i as isize) as i32;
         }
         rd_index += 1;
         i += 1;
     }
-    let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_0: i32 = 0;
     while i_0 < SUB_PARTITIONS_RECT {
-        if *vert_rd.offset(i_0 as isize) > 0 as int64_t
-            && *vert_rd.offset(i_0 as isize) < 1000000000 as int64_t
+        if *vert_rd.offset(i_0 as isize) > 0 as i64
+            && *vert_rd.offset(i_0 as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *vert_rd.offset(i_0 as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *vert_rd.offset(i_0 as isize) as i32;
         }
         rd_index += 1;
         i_0 += 1;
     }
-    let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_1: i32 = 0;
     while i_1 < SUB_PARTITIONS_SPLIT {
-        if *split_rd.offset(i_1 as isize) > 0 as int64_t
-            && *split_rd.offset(i_1 as isize) < 1000000000 as int64_t
+        if *split_rd.offset(i_1 as isize) > 0 as i64
+            && *split_rd.offset(i_1 as isize) < 1000000000 as i64
         {
-            sub_block_rdcost[rd_index as usize] = *split_rd.offset(i_1 as isize)
-                as core::ffi::c_int;
+            sub_block_rdcost[rd_index as usize] = *split_rd.offset(i_1 as isize) as i32;
         }
         rd_index += 1;
         i_1 += 1;
     }
-    let mut i_2: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i_2 < 8 as core::ffi::c_int {
-        let mut rd_ratio: core::ffi::c_float = 1.0f32;
-        if sub_block_rdcost[i_2 as usize] > 0 as core::ffi::c_int
-            && sub_block_rdcost[i_2 as usize] < rdcost
-        {
-            rd_ratio = sub_block_rdcost[i_2 as usize] as core::ffi::c_float
-                / rdcost as core::ffi::c_float;
+    let mut i_2: i32 = 0;
+    while i_2 < 8 {
+        let mut rd_ratio: f32 = 1.0f32;
+        if sub_block_rdcost[i_2 as usize] > 0 && sub_block_rdcost[i_2 as usize] < rdcost {
+            rd_ratio = sub_block_rdcost[i_2 as usize] as f32 / rdcost as f32;
         }
         let fresh50 = feature_index;
         feature_index = feature_index + 1;
         (*features).after_part_ab.f[fresh50 as usize] = rd_ratio;
         i_2 += 1;
     }
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(bsize as core::ffi::c_int == BLOCK_16X16 as core::ffi::c_int
-            || bsize as core::ffi::c_int == BLOCK_32X32 as core::ffi::c_int
-            || bsize as core::ffi::c_int == BLOCK_64X64 as core::ffi::c_int)
+    if cfg!(debug_assertions) as i32 != 0
+        && !(bsize as i32 == BLOCK_16X16 as i32
+            || bsize as i32 == BLOCK_32X32 as i32
+            || bsize as i32 == BLOCK_64X64 as i32)
     {
         crate::platform::ferrisma_assert_fail(
-            b"bsize == BLOCK_16X16 || bsize == BLOCK_32X32 || bsize == BLOCK_64X64\0"
-                as *const u8 as *const core::ffi::c_char,
+            b"bsize == BLOCK_16X16 || bsize == BLOCK_32X32 || bsize == BLOCK_64X64\0" as *const u8
+                as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            2075 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"prepare_features_after_part_ab\0"))
-                .as_ptr(),
+            2075 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"prepare_features_after_part_ab\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    let mut horz_4_source_var: [core::ffi::c_uint; 4] = [
-        0 as core::ffi::c_int as core::ffi::c_uint,
-        0,
-        0,
-        0,
-    ];
-    let mut vert_4_source_var: [core::ffi::c_uint; 4] = [
-        0 as core::ffi::c_int as core::ffi::c_uint,
-        0,
-        0,
-        0,
-    ];
-    let mut horz_4_bs: BLOCK_SIZE = get_partition_subsize(
-        bsize,
-        PARTITION_HORZ_4 as core::ffi::c_int as PARTITION_TYPE,
-    );
-    let mut vert_4_bs: BLOCK_SIZE = get_partition_subsize(
-        bsize,
-        PARTITION_VERT_4 as core::ffi::c_int as PARTITION_TYPE,
-    );
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(horz_4_bs as core::ffi::c_int != BLOCK_INVALID as core::ffi::c_int)
-    {
+    } else {
+    };
+    let mut horz_4_source_var: [u32; 4] = [0 as u32, 0, 0, 0];
+    let mut vert_4_source_var: [u32; 4] = [0 as u32, 0, 0, 0];
+    let horz_4_bs: BLOCK_SIZE =
+        get_partition_subsize(bsize, PARTITION_HORZ_4 as i32 as PARTITION_TYPE);
+    let vert_4_bs: BLOCK_SIZE =
+        get_partition_subsize(bsize, PARTITION_VERT_4 as i32 as PARTITION_TYPE);
+    if cfg!(debug_assertions) as i32 != 0 && !(horz_4_bs as i32 != BLOCK_INVALID as i32) {
         crate::platform::ferrisma_assert_fail(
             b"horz_4_bs != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            2084 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"prepare_features_after_part_ab\0"))
-                .as_ptr(),
+            2084 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"prepare_features_after_part_ab\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(vert_4_bs as core::ffi::c_int != BLOCK_INVALID as core::ffi::c_int)
-    {
+    } else {
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(vert_4_bs as i32 != BLOCK_INVALID as i32) {
         crate::platform::ferrisma_assert_fail(
             b"vert_4_bs != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            2085 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"prepare_features_after_part_ab\0"))
-                .as_ptr(),
+            2085 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"prepare_features_after_part_ab\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     av1_setup_src_planes(
         x as *mut macroblock,
         (*cpi).source,
@@ -51492,39 +45051,30 @@ unsafe extern "C-unwind" fn prepare_features_after_part_ab(
         av1_num_planes(&(*cpi).common),
         bsize,
     );
-    let src_stride: core::ffi::c_int = (*x)
-        .plane[0 as core::ffi::c_int as usize]
-        .src
-        .stride;
-    let mut src: *mut uint8_t = (*x).plane[0 as core::ffi::c_int as usize].src.buf;
+    let src_stride: i32 = (*x).plane[0].src.stride;
+    let src: *mut u8 = (*x).plane[0].src.buf;
     let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
     let mut horz_4_src: buf_2d = buf_2d {
-        buf: 0 as *mut uint8_t,
-        buf0: 0 as *mut uint8_t,
+        buf: 0 as *mut u8,
+        buf0: 0 as *mut u8,
         width: 0,
         height: 0,
         stride: 0,
     };
     let mut vert_4_src: buf_2d = buf_2d {
-        buf: 0 as *mut uint8_t,
-        buf0: 0 as *mut uint8_t,
+        buf: 0 as *mut u8,
+        buf0: 0 as *mut u8,
         width: 0,
         height: 0,
         stride: 0,
     };
     horz_4_src.stride = src_stride;
     vert_4_src.stride = src_stride;
-    let mut i_3: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_3: i32 = 0;
     while i_3 < SUB_PARTITIONS_PART4 {
-        horz_4_src.buf = src
-            .offset(
-                (i_3 * block_size_high[horz_4_bs as usize] as core::ffi::c_int
-                    * src_stride) as isize,
-            );
-        vert_4_src.buf = src
-            .offset(
-                (i_3 * block_size_wide[vert_4_bs as usize] as core::ffi::c_int) as isize,
-            );
+        horz_4_src.buf =
+            src.offset((i_3 * block_size_high[horz_4_bs as usize] as i32 * src_stride) as isize);
+        vert_4_src.buf = src.offset((i_3 * block_size_wide[vert_4_bs as usize] as i32) as isize);
         horz_4_source_var[i_3 as usize] = av1_get_perpixel_variance_facade(
             cpi as *const AV1_COMP,
             xd,
@@ -51541,14 +45091,13 @@ unsafe extern "C-unwind" fn prepare_features_after_part_ab(
         );
         i_3 += 1;
     }
-    let denom: core::ffi::c_float = pb_source_variance
-        .wrapping_add(1 as core::ffi::c_uint) as core::ffi::c_float;
-    let low_b: core::ffi::c_float = 0.1f32;
-    let high_b: core::ffi::c_float = 10.0f32;
-    let mut i_4: core::ffi::c_int = 0 as core::ffi::c_int;
+    let denom: f32 = pb_source_variance.wrapping_add(1 as u32) as f32;
+    let low_b: f32 = 0.1f32;
+    let high_b: f32 = 10.0f32;
+    let mut i_4: i32 = 0;
     while i_4 < SUB_PARTITIONS_PART4 {
-        let mut var_ratio: core::ffi::c_float = (horz_4_source_var[i_4 as usize])
-            .wrapping_add(1 as core::ffi::c_uint) as core::ffi::c_float / denom;
+        let mut var_ratio: f32 =
+            (horz_4_source_var[i_4 as usize]).wrapping_add(1 as u32) as f32 / denom;
         if var_ratio < low_b {
             var_ratio = low_b;
         }
@@ -51560,10 +45109,10 @@ unsafe extern "C-unwind" fn prepare_features_after_part_ab(
         (*features).after_part_ab.f[fresh51 as usize] = var_ratio;
         i_4 += 1;
     }
-    let mut i_5: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_5: i32 = 0;
     while i_5 < SUB_PARTITIONS_PART4 {
-        let mut var_ratio_0: core::ffi::c_float = (vert_4_source_var[i_5 as usize])
-            .wrapping_add(1 as core::ffi::c_uint) as core::ffi::c_float / denom;
+        let mut var_ratio_0: f32 =
+            (vert_4_source_var[i_5 as usize]).wrapping_add(1 as u32) as f32 / denom;
         if var_ratio_0 < low_b {
             var_ratio_0 = low_b;
         }
@@ -51575,34 +45124,32 @@ unsafe extern "C-unwind" fn prepare_features_after_part_ab(
         (*features).after_part_ab.f[fresh52 as usize] = var_ratio_0;
         i_5 += 1;
     }
-    if cfg!(debug_assertions) as core::ffi::c_int != 0
-        && !(feature_index == 18 as core::ffi::c_int)
-    {
+    if cfg!(debug_assertions) as i32 != 0 && !(feature_index == 18) {
         crate::platform::ferrisma_assert_fail(
             b"feature_index == 18\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            2125 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"prepare_features_after_part_ab\0"))
-                .as_ptr(),
+            2125 as u32,
+            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
+                *b"prepare_features_after_part_ab\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_before_none(
-    mut cpi: *mut AV1_COMP,
-    mut features_from_motion: *const core::ffi::c_float,
-    mut partition_none_allowed: *mut core::ffi::c_int,
-    mut partition_horz_allowed: *mut core::ffi::c_int,
-    mut partition_vert_allowed: *mut core::ffi::c_int,
-    mut do_rectangular_split: *mut core::ffi::c_int,
-    mut do_square_split: *mut core::ffi::c_int,
+    cpi: *mut AV1_COMP,
+    features_from_motion: *const f32,
+    partition_none_allowed: *mut i32,
+    partition_horz_allowed: *mut i32,
+    partition_vert_allowed: *mut i32,
+    do_rectangular_split: *mut i32,
+    do_square_split: *mut i32,
 ) -> bool {
     let ext_part_controller: *mut ExtPartController = &raw mut (*cpi).ext_part_controller;
     if (*ext_part_controller).ready == 0 {
-        return false_0 != 0;
+        return 0 != 0;
     }
     let mut features: aom_partition_features_t = aom_partition_features {
         id: AOM_EXT_PART_FEATURE_BEFORE_NONE,
@@ -51618,12 +45165,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_before_none(
             f_terminate: [0.; 31],
             f_prune_rect: [0.; 9],
         },
-        after_part_rect: aom_partition_features_rect {
-            f: [0.; 10],
-        },
-        after_part_ab: aom_partition_features_ab {
-            f: [0.; 18],
-        },
+        after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+        after_part_ab: aom_partition_features_ab { f: [0.; 18] },
         sb_features: aom_sb_features {
             motion_features: aom_sb_simple_motion_features {
                 unit_length: 0,
@@ -51669,10 +45212,9 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_before_none(
         tpl_mc_dep_cost: 0,
     };
     features.id = AOM_EXT_PART_FEATURE_BEFORE_NONE;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
     while i < FEATURE_SIZE_SMS_SPLIT {
-        features.before_part_none.f[i as usize] = *features_from_motion
-            .offset(i as isize);
+        features.before_part_none.f[i as usize] = *features_from_motion.offset(i as isize);
         i += 1;
     }
     av1_ext_part_send_features(ext_part_controller, &raw mut features);
@@ -51694,31 +45236,27 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_before_none(
         partition_horz4_allowed: 0,
         partition_vert4_allowed: 0,
     };
-    let valid_decision: bool = av1_ext_part_get_partition_decision(
-        ext_part_controller,
-        &raw mut decision,
-    ) as bool;
+    let valid_decision: bool =
+        av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
     if !valid_decision {
-        return false_0 != 0;
+        return 0 != 0;
     }
     *partition_none_allowed = decision.partition_none_allowed;
-    *partition_horz_allowed = decision
-        .partition_rect_allowed[HORZ as core::ffi::c_int as usize];
-    *partition_vert_allowed = decision
-        .partition_rect_allowed[VERT as core::ffi::c_int as usize];
+    *partition_horz_allowed = decision.partition_rect_allowed[HORZ as i32 as usize];
+    *partition_vert_allowed = decision.partition_rect_allowed[VERT as i32 as usize];
     *do_rectangular_split = decision.do_rectangular_split;
     *do_square_split = decision.do_square_split;
-    return true_0 != 0;
+    return 1 != 0;
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_before_none_part2(
-    mut cpi: *mut AV1_COMP,
-    mut features_from_motion: *const core::ffi::c_float,
-    mut prune_horz: *mut core::ffi::c_int,
-    mut prune_vert: *mut core::ffi::c_int,
+    cpi: *mut AV1_COMP,
+    features_from_motion: *const f32,
+    prune_horz: *mut i32,
+    prune_vert: *mut i32,
 ) -> bool {
     let ext_part_controller: *mut ExtPartController = &raw mut (*cpi).ext_part_controller;
     if (*ext_part_controller).ready == 0 {
-        return false_0 != 0;
+        return 0 != 0;
     }
     let mut features: aom_partition_features_t = aom_partition_features {
         id: AOM_EXT_PART_FEATURE_BEFORE_NONE,
@@ -51734,12 +45272,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_before_none_part2(
             f_terminate: [0.; 31],
             f_prune_rect: [0.; 9],
         },
-        after_part_rect: aom_partition_features_rect {
-            f: [0.; 10],
-        },
-        after_part_ab: aom_partition_features_ab {
-            f: [0.; 18],
-        },
+        after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+        after_part_ab: aom_partition_features_ab { f: [0.; 18] },
         sb_features: aom_sb_features {
             motion_features: aom_sb_simple_motion_features {
                 unit_length: 0,
@@ -51785,10 +45319,9 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_before_none_part2(
         tpl_mc_dep_cost: 0,
     };
     features.id = AOM_EXT_PART_FEATURE_BEFORE_NONE_PART2;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
     while i < FEATURE_SIZE_SMS_PRUNE_PART {
-        features.before_part_none.f_part2[i as usize] = *features_from_motion
-            .offset(i as isize);
+        features.before_part_none.f_part2[i as usize] = *features_from_motion.offset(i as isize);
         i += 1;
     }
     av1_ext_part_send_features(ext_part_controller, &raw mut features);
@@ -51810,26 +45343,24 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_before_none_part2(
         partition_horz4_allowed: 0,
         partition_vert4_allowed: 0,
     };
-    let valid_decision: bool = av1_ext_part_get_partition_decision(
-        ext_part_controller,
-        &raw mut decision,
-    ) as bool;
+    let valid_decision: bool =
+        av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
     if !valid_decision {
-        return false_0 != 0;
+        return 0 != 0;
     }
-    *prune_horz = decision.prune_rect_part[HORZ as core::ffi::c_int as usize];
-    *prune_vert = decision.prune_rect_part[VERT as core::ffi::c_int as usize];
-    return true_0 != 0;
+    *prune_horz = decision.prune_rect_part[HORZ as i32 as usize];
+    *prune_vert = decision.prune_rect_part[VERT as i32 as usize];
+    return 1 != 0;
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_after_none(
     ext_part_controller: *mut ExtPartController,
-    is_intra_frame: core::ffi::c_int,
-    features_after_none: *const core::ffi::c_float,
-    mut do_square_split: *mut core::ffi::c_int,
-    mut do_rectangular_split: *mut core::ffi::c_int,
+    is_intra_frame: i32,
+    features_after_none: *const f32,
+    do_square_split: *mut i32,
+    do_rectangular_split: *mut i32,
 ) -> bool {
     if (*ext_part_controller).ready == 0 || is_intra_frame != 0 {
-        return false_0 != 0;
+        return 0 != 0;
     }
     let mut features: aom_partition_features_t = aom_partition_features {
         id: AOM_EXT_PART_FEATURE_BEFORE_NONE,
@@ -51845,12 +45376,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_none(
             f_terminate: [0.; 31],
             f_prune_rect: [0.; 9],
         },
-        after_part_rect: aom_partition_features_rect {
-            f: [0.; 10],
-        },
-        after_part_ab: aom_partition_features_ab {
-            f: [0.; 18],
-        },
+        after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+        after_part_ab: aom_partition_features_ab { f: [0.; 18] },
         sb_features: aom_sb_features {
             motion_features: aom_sb_simple_motion_features {
                 unit_length: 0,
@@ -51896,8 +45423,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_none(
         tpl_mc_dep_cost: 0,
     };
     features.id = AOM_EXT_PART_FEATURE_AFTER_NONE;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i < 4 as core::ffi::c_int {
+    let mut i: i32 = 0;
+    while i < 4 {
         features.after_part_none.f[i as usize] = *features_after_none.offset(i as isize);
         i += 1;
     }
@@ -51920,26 +45447,24 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_none(
         partition_horz4_allowed: 0,
         partition_vert4_allowed: 0,
     };
-    let valid_decision: bool = av1_ext_part_get_partition_decision(
-        ext_part_controller,
-        &raw mut decision,
-    ) as bool;
+    let valid_decision: bool =
+        av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
     if !valid_decision {
-        return false_0 != 0;
+        return 0 != 0;
     }
     *do_square_split = decision.do_square_split;
     *do_rectangular_split = decision.do_rectangular_split;
-    return true_0 != 0;
+    return 1 != 0;
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_after_none_part2(
     cpi: *mut AV1_COMP,
-    features_terminate: *const core::ffi::c_float,
-    mut terminate_partition_search: *mut core::ffi::c_int,
+    features_terminate: *const f32,
+    terminate_partition_search: *mut i32,
 ) -> bool {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let ext_part_controller: *mut ExtPartController = &raw mut (*cpi).ext_part_controller;
     if (*ext_part_controller).ready == 0 || frame_is_intra_only(cm) != 0 {
-        return false_0 != 0;
+        return 0 != 0;
     }
     let mut features: aom_partition_features_t = aom_partition_features {
         id: AOM_EXT_PART_FEATURE_BEFORE_NONE,
@@ -51955,12 +45480,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_none_part2(
             f_terminate: [0.; 31],
             f_prune_rect: [0.; 9],
         },
-        after_part_rect: aom_partition_features_rect {
-            f: [0.; 10],
-        },
-        after_part_ab: aom_partition_features_ab {
-            f: [0.; 18],
-        },
+        after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+        after_part_ab: aom_partition_features_ab { f: [0.; 18] },
         sb_features: aom_sb_features {
             motion_features: aom_sb_simple_motion_features {
                 unit_length: 0,
@@ -52006,10 +45527,9 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_none_part2(
         tpl_mc_dep_cost: 0,
     };
     features.id = AOM_EXT_PART_FEATURE_AFTER_NONE_PART2;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
     while i < FEATURE_SIZE_SMS_TERM_NONE {
-        features.after_part_none.f_terminate[i as usize] = *features_terminate
-            .offset(i as isize);
+        features.after_part_none.f_terminate[i as usize] = *features_terminate.offset(i as isize);
         i += 1;
     }
     av1_ext_part_send_features(ext_part_controller, &raw mut features);
@@ -52031,25 +45551,23 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_none_part2(
         partition_horz4_allowed: 0,
         partition_vert4_allowed: 0,
     };
-    let valid_decision: bool = av1_ext_part_get_partition_decision(
-        ext_part_controller,
-        &raw mut decision,
-    ) as bool;
+    let valid_decision: bool =
+        av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
     if !valid_decision {
-        return false_0 != 0;
+        return 0 != 0;
     }
     *terminate_partition_search = decision.terminate_partition_search;
-    return true_0 != 0;
+    return 1 != 0;
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_after_split(
     cpi: *mut AV1_COMP,
-    features_terminate: *const core::ffi::c_float,
-    mut terminate_partition_search: *mut core::ffi::c_int,
+    features_terminate: *const f32,
+    terminate_partition_search: *mut i32,
 ) -> bool {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let ext_part_controller: *mut ExtPartController = &raw mut (*cpi).ext_part_controller;
     if frame_is_intra_only(cm) != 0 || (*cpi).ext_part_controller.ready == 0 {
-        return false_0 != 0;
+        return 0 != 0;
     }
     let mut features: aom_partition_features_t = aom_partition_features {
         id: AOM_EXT_PART_FEATURE_BEFORE_NONE,
@@ -52065,12 +45583,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_split(
             f_terminate: [0.; 31],
             f_prune_rect: [0.; 9],
         },
-        after_part_rect: aom_partition_features_rect {
-            f: [0.; 10],
-        },
-        after_part_ab: aom_partition_features_ab {
-            f: [0.; 18],
-        },
+        after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+        after_part_ab: aom_partition_features_ab { f: [0.; 18] },
         sb_features: aom_sb_features {
             motion_features: aom_sb_simple_motion_features {
                 unit_length: 0,
@@ -52116,10 +45630,9 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_split(
         tpl_mc_dep_cost: 0,
     };
     features.id = AOM_EXT_PART_FEATURE_AFTER_SPLIT;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i < 31 as core::ffi::c_int {
-        features.after_part_split.f_terminate[i as usize] = *features_terminate
-            .offset(i as isize);
+    let mut i: i32 = 0;
+    while i < 31 {
+        features.after_part_split.f_terminate[i as usize] = *features_terminate.offset(i as isize);
         i += 1;
     }
     av1_ext_part_send_features(ext_part_controller, &raw mut features);
@@ -52141,25 +45654,23 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_split(
         partition_horz4_allowed: 0,
         partition_vert4_allowed: 0,
     };
-    let valid_decision: bool = av1_ext_part_get_partition_decision(
-        ext_part_controller,
-        &raw mut decision,
-    ) as bool;
+    let valid_decision: bool =
+        av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
     if !valid_decision {
-        return false_0 != 0;
+        return 0 != 0;
     }
     *terminate_partition_search = decision.terminate_partition_search;
-    return true_0 != 0;
+    return 1 != 0;
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_after_split_part2(
     ext_part_controller: *mut ExtPartController,
-    is_intra_frame: core::ffi::c_int,
-    features_prune: *const core::ffi::c_float,
-    mut prune_rect_part_horz: *mut core::ffi::c_int,
-    mut prune_rect_part_vert: *mut core::ffi::c_int,
+    is_intra_frame: i32,
+    features_prune: *const f32,
+    prune_rect_part_horz: *mut i32,
+    prune_rect_part_vert: *mut i32,
 ) -> bool {
     if is_intra_frame != 0 || (*ext_part_controller).ready == 0 {
-        return false_0 != 0;
+        return 0 != 0;
     }
     let mut features: aom_partition_features_t = aom_partition_features {
         id: AOM_EXT_PART_FEATURE_BEFORE_NONE,
@@ -52175,12 +45686,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_split_part2(
             f_terminate: [0.; 31],
             f_prune_rect: [0.; 9],
         },
-        after_part_rect: aom_partition_features_rect {
-            f: [0.; 10],
-        },
-        after_part_ab: aom_partition_features_ab {
-            f: [0.; 18],
-        },
+        after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+        after_part_ab: aom_partition_features_ab { f: [0.; 18] },
         sb_features: aom_sb_features {
             motion_features: aom_sb_simple_motion_features {
                 unit_length: 0,
@@ -52226,10 +45733,9 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_split_part2(
         tpl_mc_dep_cost: 0,
     };
     features.id = AOM_EXT_PART_FEATURE_AFTER_SPLIT_PART2;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i < 9 as core::ffi::c_int {
-        features.after_part_split.f_prune_rect[i as usize] = *features_prune
-            .offset(i as isize);
+    let mut i: i32 = 0;
+    while i < 9 {
+        features.after_part_split.f_prune_rect[i as usize] = *features_prune.offset(i as isize);
         i += 1;
     }
     av1_ext_part_send_features(ext_part_controller, &raw mut features);
@@ -52251,28 +45757,26 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_split_part2(
         partition_horz4_allowed: 0,
         partition_vert4_allowed: 0,
     };
-    let valid_decision: bool = av1_ext_part_get_partition_decision(
-        ext_part_controller,
-        &raw mut decision,
-    ) as bool;
+    let valid_decision: bool =
+        av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
     if !valid_decision {
-        return false_0 != 0;
+        return 0 != 0;
     }
-    *prune_rect_part_horz = decision.prune_rect_part[0 as core::ffi::c_int as usize];
-    *prune_rect_part_vert = decision.prune_rect_part[1 as core::ffi::c_int as usize];
-    return true_0 != 0;
+    *prune_rect_part_horz = decision.prune_rect_part[0];
+    *prune_rect_part_vert = decision.prune_rect_part[1];
+    return 1 != 0;
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_after_rect(
     ext_part_controller: *mut ExtPartController,
-    is_intra_frame: core::ffi::c_int,
-    features_after_rect: *const core::ffi::c_float,
-    mut horza_partition_allowed: *mut core::ffi::c_int,
-    mut horzb_partition_allowed: *mut core::ffi::c_int,
-    mut verta_partition_allowed: *mut core::ffi::c_int,
-    mut vertb_partition_allowed: *mut core::ffi::c_int,
+    is_intra_frame: i32,
+    features_after_rect: *const f32,
+    horza_partition_allowed: *mut i32,
+    horzb_partition_allowed: *mut i32,
+    verta_partition_allowed: *mut i32,
+    vertb_partition_allowed: *mut i32,
 ) -> bool {
     if is_intra_frame != 0 || (*ext_part_controller).ready == 0 {
-        return false_0 != 0;
+        return 0 != 0;
     }
     let mut features: aom_partition_features_t = aom_partition_features {
         id: AOM_EXT_PART_FEATURE_BEFORE_NONE,
@@ -52288,12 +45792,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_rect(
             f_terminate: [0.; 31],
             f_prune_rect: [0.; 9],
         },
-        after_part_rect: aom_partition_features_rect {
-            f: [0.; 10],
-        },
-        after_part_ab: aom_partition_features_ab {
-            f: [0.; 18],
-        },
+        after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+        after_part_ab: aom_partition_features_ab { f: [0.; 18] },
         sb_features: aom_sb_features {
             motion_features: aom_sb_simple_motion_features {
                 unit_length: 0,
@@ -52339,8 +45839,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_rect(
         tpl_mc_dep_cost: 0,
     };
     features.id = AOM_EXT_PART_FEATURE_AFTER_RECT;
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
-    while i < 10 as core::ffi::c_int {
+    let mut i: i32 = 0;
+    while i < 10 {
         features.after_part_rect.f[i as usize] = *features_after_rect.offset(i as isize);
         i += 1;
     }
@@ -52363,32 +45863,30 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_rect(
         partition_horz4_allowed: 0,
         partition_vert4_allowed: 0,
     };
-    let valid_decision: bool = av1_ext_part_get_partition_decision(
-        ext_part_controller,
-        &raw mut decision,
-    ) as bool;
+    let valid_decision: bool =
+        av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
     if !valid_decision {
-        return false_0 != 0;
+        return 0 != 0;
     }
     *horza_partition_allowed = decision.horza_partition_allowed;
     *horzb_partition_allowed = decision.horzb_partition_allowed;
     *verta_partition_allowed = decision.verta_partition_allowed;
     *vertb_partition_allowed = decision.vertb_partition_allowed;
-    return true_0 != 0;
+    return 1 != 0;
 }
 unsafe extern "C-unwind" fn ext_ml_model_decision_after_part_ab(
     cpi: *mut AV1_COMP,
     x: *mut MACROBLOCK,
-    mut bsize: BLOCK_SIZE,
-    mut part_ctx: core::ffi::c_int,
-    mut best_rd: int64_t,
-    mut rect_part_rd: *mut [int64_t; 2],
-    mut split_rd: *mut int64_t,
-    partition_horz4_allowed: *mut core::ffi::c_int,
-    partition_vert4_allowed: *mut core::ffi::c_int,
-    mut pb_source_variance: core::ffi::c_uint,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
+    bsize: BLOCK_SIZE,
+    part_ctx: i32,
+    best_rd: i64,
+    rect_part_rd: *mut [i64; 2],
+    split_rd: *mut i64,
+    partition_horz4_allowed: *mut i32,
+    partition_vert4_allowed: *mut i32,
+    pb_source_variance: u32,
+    mi_row: i32,
+    mi_col: i32,
 ) -> bool {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let ext_part_controller: *mut ExtPartController = &raw mut (*cpi).ext_part_controller;
@@ -52407,12 +45905,8 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_part_ab(
                 f_terminate: [0.; 31],
                 f_prune_rect: [0.; 9],
             },
-            after_part_rect: aom_partition_features_rect {
-                f: [0.; 10],
-            },
-            after_part_ab: aom_partition_features_ab {
-                f: [0.; 18],
-            },
+            after_part_rect: aom_partition_features_rect { f: [0.; 10] },
+            after_part_ab: aom_partition_features_ab { f: [0.; 18] },
             sb_features: aom_sb_features {
                 motion_features: aom_sb_simple_motion_features {
                     unit_length: 0,
@@ -52490,102 +45984,89 @@ unsafe extern "C-unwind" fn ext_ml_model_decision_after_part_ab(
             partition_horz4_allowed: 0,
             partition_vert4_allowed: 0,
         };
-        let valid_decision: bool = av1_ext_part_get_partition_decision(
-            ext_part_controller,
-            &raw mut decision,
-        ) as bool;
+        let valid_decision: bool =
+            av1_ext_part_get_partition_decision(ext_part_controller, &raw mut decision) as bool;
         if !valid_decision {
-            return false_0 != 0;
+            return 0 != 0;
         }
         *partition_horz4_allowed = decision.partition_horz4_allowed;
         *partition_vert4_allowed = decision.partition_vert4_allowed;
-        return true_0 != 0;
+        return 1 != 0;
     }
-    return false_0 != 0;
+    return 0 != 0;
 }
 unsafe extern "C-unwind" fn setup_sms_tree(
     cpi: *mut AV1_COMP,
-    mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
 ) -> *mut SIMPLE_MOTION_DATA_TREE {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let stat_generation_stage: core::ffi::c_int = is_stat_generation_stage(cpi)
-        as core::ffi::c_int;
-    let is_sb_size_128: core::ffi::c_int = ((*(*cm).seq_params).sb_size
-        as core::ffi::c_int == BLOCK_128X128 as core::ffi::c_int) as core::ffi::c_int;
-    let tree_nodes: core::ffi::c_int = av1_get_pc_tree_nodes(
-        is_sb_size_128,
-        stat_generation_stage,
-    ) as core::ffi::c_int;
-    let mut sms_tree_index: core::ffi::c_int = 0 as core::ffi::c_int;
+    let stat_generation_stage: i32 = is_stat_generation_stage(cpi) as i32;
+    let is_sb_size_128: i32 = ((*(*cm).seq_params).sb_size as i32 == BLOCK_128X128 as i32) as i32;
+    let tree_nodes: i32 = av1_get_pc_tree_nodes(is_sb_size_128, stat_generation_stage) as i32;
+    let mut sms_tree_index: i32 = 0;
     let mut this_sms: *mut SIMPLE_MOTION_DATA_TREE = 0 as *mut SIMPLE_MOTION_DATA_TREE;
-    let mut square_index: core::ffi::c_int = 1 as core::ffi::c_int;
-    let mut nodes: core::ffi::c_int = 0;
-    this_sms = &raw mut *sms_tree.offset(0 as core::ffi::c_int as isize)
-        as *mut SIMPLE_MOTION_DATA_TREE;
+    let mut square_index: i32 = 1;
+    let mut nodes: i32 = 0;
+    this_sms = &raw mut *sms_tree.offset(0) as *mut SIMPLE_MOTION_DATA_TREE;
     if stat_generation_stage == 0 {
-        let leaf_factor: core::ffi::c_int = if is_sb_size_128 != 0 {
-            4 as core::ffi::c_int
-        } else {
-            1 as core::ffi::c_int
-        };
-        let leaf_nodes: core::ffi::c_int = 256 as core::ffi::c_int * leaf_factor;
-        sms_tree_index = 0 as core::ffi::c_int;
+        let leaf_factor: i32 = if is_sb_size_128 != 0 { 4 } else { 1 };
+        let leaf_nodes: i32 = 256 * leaf_factor;
+        sms_tree_index = 0;
         while sms_tree_index < leaf_nodes {
-            let tree: *mut SIMPLE_MOTION_DATA_TREE = &raw mut *sms_tree
-                .offset(sms_tree_index as isize) as *mut SIMPLE_MOTION_DATA_TREE;
-            (*tree).block_size = square[0 as core::ffi::c_int as usize];
+            let tree: *mut SIMPLE_MOTION_DATA_TREE =
+                &raw mut *sms_tree.offset(sms_tree_index as isize) as *mut SIMPLE_MOTION_DATA_TREE;
+            (*tree).block_size = square[0];
             sms_tree_index += 1;
         }
-        nodes = leaf_nodes >> 2 as core::ffi::c_int;
-        while nodes > 0 as core::ffi::c_int {
-            let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+        nodes = leaf_nodes >> 2;
+        while nodes > 0 {
+            let mut i: i32 = 0;
             while i < nodes {
                 let tree_0: *mut SIMPLE_MOTION_DATA_TREE = &raw mut *sms_tree
-                    .offset(sms_tree_index as isize) as *mut SIMPLE_MOTION_DATA_TREE;
+                    .offset(sms_tree_index as isize)
+                    as *mut SIMPLE_MOTION_DATA_TREE;
                 (*tree_0).block_size = square[square_index as usize];
-                let mut j: core::ffi::c_int = 0 as core::ffi::c_int;
-                while j < 4 as core::ffi::c_int {
+                let mut j: i32 = 0;
+                while j < 4 {
                     let fresh73 = this_sms;
                     this_sms = this_sms.offset(1);
-                    (*tree_0).split[j as usize] = fresh73
-                        as *mut SIMPLE_MOTION_DATA_TREE;
+                    (*tree_0).split[j as usize] = fresh73 as *mut SIMPLE_MOTION_DATA_TREE;
                     j += 1;
                 }
                 sms_tree_index += 1;
                 i += 1;
             }
             square_index += 1;
-            nodes >>= 2 as core::ffi::c_int;
+            nodes >>= 2;
         }
     } else {
-        let tree_1: *mut SIMPLE_MOTION_DATA_TREE = &raw mut *sms_tree
-            .offset(sms_tree_index as isize) as *mut SIMPLE_MOTION_DATA_TREE;
-        square_index = 2 as core::ffi::c_int;
+        let tree_1: *mut SIMPLE_MOTION_DATA_TREE =
+            &raw mut *sms_tree.offset(sms_tree_index as isize) as *mut SIMPLE_MOTION_DATA_TREE;
+        square_index = 2;
         (*tree_1).block_size = square[square_index as usize];
     }
-    return &raw mut *sms_tree.offset((tree_nodes - 1 as core::ffi::c_int) as isize)
-        as *mut SIMPLE_MOTION_DATA_TREE;
+    return &raw mut *sms_tree.offset((tree_nodes - 1) as isize) as *mut SIMPLE_MOTION_DATA_TREE;
 }
 unsafe extern "C-unwind" fn write_motion_feature_to_file(
     path: *const core::ffi::c_char,
-    sb_counter: core::ffi::c_int,
-    mut block_sse: *const core::ffi::c_uint,
-    mut block_var: *const core::ffi::c_uint,
-    num_blocks: core::ffi::c_int,
+    sb_counter: i32,
+    block_sse: *const u32,
+    block_var: *const u32,
+    num_blocks: i32,
     bsize: BLOCK_SIZE,
     fixed_block_size: BLOCK_SIZE,
-    mi_row: core::ffi::c_int,
-    mi_col: core::ffi::c_int,
+    mi_row: i32,
+    mi_col: i32,
 ) {
     let mut filename: [core::ffi::c_char; 256] = [0; 256];
     snprintf(
         filename.as_mut_ptr(),
-        ::core::mem::size_of::<[core::ffi::c_char; 256]>() as size_t,
+        ::core::mem::size_of::<[core::ffi::c_char; 256]>() as usize,
         b"%s/motion_search_feature_sb%d\0" as *const u8 as *const core::ffi::c_char,
         path,
         sb_counter,
     );
-    let mut pfile: *mut FILE = fopen(
+    let pfile: *mut FILE = fopen(
         filename.as_mut_ptr(),
         b"w\0" as *const u8 as *const core::ffi::c_char,
     ) as *mut FILE;
@@ -52597,31 +46078,31 @@ unsafe extern "C-unwind" fn write_motion_feature_to_file(
         b"%d,%d,%d,%d,%d\n\0" as *const u8 as *const core::ffi::c_char,
         mi_row,
         mi_col,
-        bsize as core::ffi::c_int,
-        block_size_wide[fixed_block_size as usize] as core::ffi::c_int,
+        bsize as i32,
+        block_size_wide[fixed_block_size as usize] as i32,
         num_blocks,
     );
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
     while i < num_blocks {
         fprintf(
             pfile,
             b"%d\0" as *const u8 as *const core::ffi::c_char,
             *block_sse.offset(i as isize),
         );
-        if i < num_blocks - 1 as core::ffi::c_int {
+        if i < num_blocks - 1 {
             fprintf(pfile, b",\0" as *const u8 as *const core::ffi::c_char);
         }
         i += 1;
     }
     fprintf(pfile, b"\n\0" as *const u8 as *const core::ffi::c_char);
-    let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i_0: i32 = 0;
     while i_0 < num_blocks {
         fprintf(
             pfile,
             b"%d\0" as *const u8 as *const core::ffi::c_char,
             *block_var.offset(i_0 as isize),
         );
-        if i_0 < num_blocks - 1 as core::ffi::c_int {
+        if i_0 < num_blocks - 1 {
             fprintf(pfile, b",\0" as *const u8 as *const core::ffi::c_char);
         }
         i_0 += 1;
@@ -52630,15 +46111,18 @@ unsafe extern "C-unwind" fn write_motion_feature_to_file(
     fclose(pfile);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_collect_motion_search_features_sb")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_collect_motion_search_features_sb"
+)]
 pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
     cpi: *mut AV1_COMP,
-    mut td: *mut ThreadData,
-    mut tile_data: *mut TileDataEnc,
-    mi_row: core::ffi::c_int,
-    mi_col: core::ffi::c_int,
+    td: *mut ThreadData,
+    tile_data: *mut TileDataEnc,
+    mi_row: i32,
+    mi_col: i32,
     bsize: BLOCK_SIZE,
-    mut features: *mut aom_partition_features_t,
+    features: *mut aom_partition_features_t,
 ) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     if frame_is_intra_only(cm) != 0 {
@@ -52646,47 +46130,38 @@ pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
     }
     let x: *mut MACROBLOCK = &raw mut (*td).mb;
     let fixed_block_size: BLOCK_SIZE = BLOCK_16X16;
-    let col_step: core::ffi::c_int = mi_size_wide[fixed_block_size as usize]
-        as core::ffi::c_int;
-    let row_step: core::ffi::c_int = mi_size_high[fixed_block_size as usize]
-        as core::ffi::c_int;
+    let col_step: i32 = mi_size_wide[fixed_block_size as usize] as i32;
+    let row_step: i32 = mi_size_high[fixed_block_size as usize] as i32;
     let mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE = 0 as *mut SIMPLE_MOTION_DATA_TREE;
-    let stat_generation_stage: core::ffi::c_int = is_stat_generation_stage(cpi)
-        as core::ffi::c_int;
-    let is_sb_size_128: core::ffi::c_int = ((*(*cm).seq_params).sb_size
-        as core::ffi::c_int == BLOCK_128X128 as core::ffi::c_int) as core::ffi::c_int;
-    let tree_nodes: core::ffi::c_int = av1_get_pc_tree_nodes(
-        is_sb_size_128,
-        stat_generation_stage,
-    ) as core::ffi::c_int;
-    if cfg!(debug_assertions) as core::ffi::c_int != 0 && (*(*cm).error).setjmp == 0
-    {
+    let stat_generation_stage: i32 = is_stat_generation_stage(cpi) as i32;
+    let is_sb_size_128: i32 = ((*(*cm).seq_params).sb_size as i32 == BLOCK_128X128 as i32) as i32;
+    let tree_nodes: i32 = av1_get_pc_tree_nodes(is_sb_size_128, stat_generation_stage) as i32;
+    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
         crate::platform::ferrisma_assert_fail(
             b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
             b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                 as *const core::ffi::c_char,
-            2505 as core::ffi::c_uint,
-            (::core::mem::transmute::<
-                [u8; 38],
-                [core::ffi::c_char; 38],
-            >(*b"av1_collect_motion_search_features_sb\0"))
-                .as_ptr(),
+            2505 as u32,
+            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
+                *b"av1_collect_motion_search_features_sb\0",
+            ))
+            .as_ptr(),
         );
-    } else {};
+    } else {
+    };
     sms_tree = aom_calloc(
-        tree_nodes as size_t,
-        ::core::mem::size_of::<SIMPLE_MOTION_DATA_TREE>() as size_t,
+        tree_nodes as usize,
+        ::core::mem::size_of::<SIMPLE_MOTION_DATA_TREE>() as usize,
     ) as *mut SIMPLE_MOTION_DATA_TREE;
     if sms_tree.is_null() {
         if cfg!(debug_assertions) {
             aom_internal_error(
                 (*cm).error,
                 AOM_CODEC_MEM_ERROR,
-                b"Failed to allocate sms_tree at %s:%d\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"Failed to allocate sms_tree at %s:%d\0" as *const u8 as *const core::ffi::c_char,
                 b"upstream/aom/av1/encoder/partition_strategy.c\0" as *const u8
                     as *const core::ffi::c_char,
-                2505 as core::ffi::c_int,
+                2505,
             );
         } else {
             aom_internal_error(
@@ -52696,7 +46171,7 @@ pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
             );
         }
     }
-    let mut sms_root: *mut SIMPLE_MOTION_DATA_TREE = setup_sms_tree(cpi, sms_tree);
+    let sms_root: *mut SIMPLE_MOTION_DATA_TREE = setup_sms_tree(cpi, sms_tree);
     let tile_info: *mut TileInfo = &raw mut (*tile_data).tile_info;
     av1_set_offsets_without_segment_id(cpi, tile_info, x, mi_row, mi_col, bsize);
     av1_init_simple_motion_search_mvs_for_sb(
@@ -52708,40 +46183,30 @@ pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
         mi_col,
     );
     av1_reset_simple_motion_tree_partition(sms_root, bsize);
-    let ref_list: [core::ffi::c_int; 1] = [
-        if (*cpi).rc.is_src_frame_alt_ref != 0 {
-            ALTREF_FRAME as core::ffi::c_int
-        } else {
-            LAST_FRAME as core::ffi::c_int
-        },
-    ];
-    let mi_width: core::ffi::c_int = if (mi_size_wide[bsize as usize]
-        as core::ffi::c_int) < (*cm).mi_params.mi_cols - mi_col
+    let ref_list: [i32; 1] = [if (*cpi).rc.is_src_frame_alt_ref != 0 {
+        ALTREF_FRAME as i32
+    } else {
+        LAST_FRAME as i32
+    }];
+    let mi_width: i32 = if (mi_size_wide[bsize as usize] as i32) < (*cm).mi_params.mi_cols - mi_col
     {
-        mi_size_wide[bsize as usize] as core::ffi::c_int
+        mi_size_wide[bsize as usize] as i32
     } else {
         (*cm).mi_params.mi_cols - mi_col
     };
-    let mi_height: core::ffi::c_int = if (mi_size_high[bsize as usize]
-        as core::ffi::c_int) < (*cm).mi_params.mi_rows - mi_row
+    let mi_height: i32 = if (mi_size_high[bsize as usize] as i32) < (*cm).mi_params.mi_rows - mi_row
     {
-        mi_size_high[bsize as usize] as core::ffi::c_int
+        mi_size_high[bsize as usize] as i32
     } else {
         (*cm).mi_params.mi_rows - mi_row
     };
-    let col_steps: core::ffi::c_int = mi_width / col_step
-        + (mi_width % col_step > 0 as core::ffi::c_int) as core::ffi::c_int;
-    let row_steps: core::ffi::c_int = mi_height / row_step
-        + (mi_height % row_step > 0 as core::ffi::c_int) as core::ffi::c_int;
-    let num_blocks: core::ffi::c_int = col_steps * row_steps;
-    let mut block_sse: *mut core::ffi::c_uint = aom_calloc(
-        num_blocks as size_t,
-        ::core::mem::size_of::<core::ffi::c_uint>() as size_t,
-    ) as *mut core::ffi::c_uint;
-    let mut block_var: *mut core::ffi::c_uint = aom_calloc(
-        num_blocks as size_t,
-        ::core::mem::size_of::<core::ffi::c_uint>() as size_t,
-    ) as *mut core::ffi::c_uint;
+    let col_steps: i32 = mi_width / col_step + (mi_width % col_step > 0) as i32;
+    let row_steps: i32 = mi_height / row_step + (mi_height % row_step > 0) as i32;
+    let num_blocks: i32 = col_steps * row_steps;
+    let block_sse: *mut u32 =
+        aom_calloc(num_blocks as usize, ::core::mem::size_of::<u32>() as usize) as *mut u32;
+    let block_var: *mut u32 =
+        aom_calloc(num_blocks as usize, ::core::mem::size_of::<u32>() as usize) as *mut u32;
     if !(!block_sse.is_null() && !block_var.is_null()) {
         aom_free(sms_tree as *mut core::ffi::c_void);
         aom_free(block_sse as *mut core::ffi::c_void);
@@ -52749,27 +46214,22 @@ pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
         aom_internal_error(
             (*cm).error,
             AOM_CODEC_MEM_ERROR,
-            b"Error allocating block_sse & block_var\0" as *const u8
-                as *const core::ffi::c_char,
+            b"Error allocating block_sse & block_var\0" as *const u8 as *const core::ffi::c_char,
         );
     }
-    let mut idx: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut row: core::ffi::c_int = mi_row;
+    let mut idx: i32 = 0;
+    let mut row: i32 = mi_row;
     while row
-        < (if (mi_row + mi_size_high[bsize as usize] as core::ffi::c_int)
-            < (*cm).mi_params.mi_rows
-        {
-            mi_row + mi_size_high[bsize as usize] as core::ffi::c_int
+        < (if (mi_row + mi_size_high[bsize as usize] as i32) < (*cm).mi_params.mi_rows {
+            mi_row + mi_size_high[bsize as usize] as i32
         } else {
             (*cm).mi_params.mi_rows
         })
     {
-        let mut col: core::ffi::c_int = mi_col;
+        let mut col: i32 = mi_col;
         while col
-            < (if (mi_col + mi_size_wide[bsize as usize] as core::ffi::c_int)
-                < (*cm).mi_params.mi_cols
-            {
-                mi_col + mi_size_wide[bsize as usize] as core::ffi::c_int
+            < (if (mi_col + mi_size_wide[bsize as usize] as i32) < (*cm).mi_params.mi_cols {
+                mi_col + mi_size_wide[bsize as usize] as i32
             } else {
                 (*cm).mi_params.mi_cols
             })
@@ -52782,9 +46242,9 @@ pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
                 col,
                 fixed_block_size,
                 ref_list.as_ptr(),
-                1 as core::ffi::c_int,
-                1 as core::ffi::c_int,
-                1 as core::ffi::c_int,
+                1,
+                1,
+                1,
                 &raw mut *block_sse.offset(idx as isize),
                 &raw mut *block_var.offset(idx as isize),
             );
@@ -52806,15 +46266,15 @@ pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
             mi_col,
         );
     } else {
-        (*features).sb_features.motion_features.unit_length = block_size_wide[fixed_block_size
-            as usize] as core::ffi::c_int;
+        (*features).sb_features.motion_features.unit_length =
+            block_size_wide[fixed_block_size as usize] as i32;
         (*features).sb_features.motion_features.num_units = idx;
-        let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i: i32 = 0;
         while i < idx {
-            (*features).sb_features.motion_features.block_sse[i as usize] = *block_sse
-                .offset(i as isize) as core::ffi::c_int;
-            (*features).sb_features.motion_features.block_var[i as usize] = *block_var
-                .offset(i as isize) as core::ffi::c_int;
+            (*features).sb_features.motion_features.block_sse[i as usize] =
+                *block_sse.offset(i as isize) as i32;
+            (*features).sb_features.motion_features.block_var[i as usize] =
+                *block_var.offset(i as isize) as i32;
             i += 1;
         }
     }
@@ -52824,75 +46284,62 @@ pub unsafe extern "C-unwind" fn av1_collect_motion_search_features_sb(
 }
 #[inline]
 unsafe extern "C-unwind" fn init_simple_motion_search_mvs(
-    mut sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
-    mut start_mvs: *const FULLPEL_MV,
+    sms_tree: *mut SIMPLE_MOTION_DATA_TREE,
+    start_mvs: *const FULLPEL_MV,
 ) {
     memcpy(
         ((*sms_tree).start_mvs).as_mut_ptr() as *mut core::ffi::c_void,
         start_mvs as *const core::ffi::c_void,
-        ::core::mem::size_of::<[FULLPEL_MV; 8]>() as size_t,
+        ::core::mem::size_of::<[FULLPEL_MV; 8]>() as usize,
     );
     memset(
-        &raw mut (*sms_tree).sms_none_feat as *mut [core::ffi::c_uint; 2]
-            as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<[core::ffi::c_uint; 2]>() as size_t,
+        &raw mut (*sms_tree).sms_none_feat as *mut [u32; 2] as *mut core::ffi::c_void,
+        0,
+        ::core::mem::size_of::<[u32; 2]>() as usize,
     );
     memset(
-        &raw mut (*sms_tree).sms_rect_feat as *mut [core::ffi::c_uint; 8]
-            as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<[core::ffi::c_uint; 8]>() as size_t,
+        &raw mut (*sms_tree).sms_rect_feat as *mut [u32; 8] as *mut core::ffi::c_void,
+        0,
+        ::core::mem::size_of::<[u32; 8]>() as usize,
     );
     memset(
-        &raw mut (*sms_tree).sms_none_valid as *mut core::ffi::c_int
-            as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<core::ffi::c_int>() as size_t,
+        &raw mut (*sms_tree).sms_none_valid as *mut i32 as *mut core::ffi::c_void,
+        0,
+        ::core::mem::size_of::<i32>() as usize,
     );
     memset(
-        &raw mut (*sms_tree).sms_rect_valid as *mut core::ffi::c_int
-            as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<core::ffi::c_int>() as size_t,
+        &raw mut (*sms_tree).sms_rect_valid as *mut i32 as *mut core::ffi::c_void,
+        0,
+        ::core::mem::size_of::<i32>() as usize,
     );
-    if (*sms_tree).block_size as core::ffi::c_int >= BLOCK_8X8 as core::ffi::c_int {
-        init_simple_motion_search_mvs(
-            (*sms_tree).split[0 as core::ffi::c_int as usize],
-            start_mvs,
-        );
-        init_simple_motion_search_mvs(
-            (*sms_tree).split[1 as core::ffi::c_int as usize],
-            start_mvs,
-        );
-        init_simple_motion_search_mvs(
-            (*sms_tree).split[2 as core::ffi::c_int as usize],
-            start_mvs,
-        );
-        init_simple_motion_search_mvs(
-            (*sms_tree).split[3 as core::ffi::c_int as usize],
-            start_mvs,
-        );
+    if (*sms_tree).block_size as i32 >= BLOCK_8X8 as i32 {
+        init_simple_motion_search_mvs((*sms_tree).split[0], start_mvs);
+        init_simple_motion_search_mvs((*sms_tree).split[1], start_mvs);
+        init_simple_motion_search_mvs((*sms_tree).split[2], start_mvs);
+        init_simple_motion_search_mvs((*sms_tree).split[3], start_mvs);
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_init_simple_motion_search_mvs_for_sb")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_av1_init_simple_motion_search_mvs_for_sb"
+)]
 pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
-    mut cpi: *const AV1_COMP,
-    mut tile_info: *const TileInfo,
-    mut x: *mut MACROBLOCK,
-    mut sms_root: *mut SIMPLE_MOTION_DATA_TREE,
-    mut mi_row: core::ffi::c_int,
-    mut mi_col: core::ffi::c_int,
+    cpi: *const AV1_COMP,
+    tile_info: *const TileInfo,
+    x: *mut MACROBLOCK,
+    sms_root: *mut SIMPLE_MOTION_DATA_TREE,
+    mi_row: i32,
+    mi_col: i32,
 ) {
-    let mut cm: *const AV1_COMMON = &(*cpi).common;
+    let cm: *const AV1_COMMON = &(*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mut ref_mvs: [FULLPEL_MV; 8] = [fullpel_mv { row: 0, col: 0 }; 8];
     let sb_size: BLOCK_SIZE = (*(*cm).seq_params).sb_size;
     memset(
         &raw mut ref_mvs as *mut [FULLPEL_MV; 8] as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<[FULLPEL_MV; 8]>() as size_t,
+        0,
+        ::core::mem::size_of::<[FULLPEL_MV; 8]>() as usize,
     );
     if !tile_info.is_null() {
         av1_set_offsets_without_segment_id(cpi, tile_info, x, mi_row, mi_col, sb_size);
@@ -52907,15 +46354,15 @@ pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
         global_mvs: [int_mv { as_int: 0 }; 8],
         mode_context: [0; 29],
     };
-    let ref_frame: core::ffi::c_int = if (*cpi).rc.is_src_frame_alt_ref != 0 {
-        ALTREF_FRAME as core::ffi::c_int as core::ffi::c_int
+    let ref_frame: i32 = if (*cpi).rc.is_src_frame_alt_ref != 0 {
+        ALTREF_FRAME as i32 as i32
     } else {
-        LAST_FRAME as core::ffi::c_int as core::ffi::c_int
+        LAST_FRAME as i32 as i32
     };
     av1_find_mv_refs(
         cm,
         xd,
-        *((*xd).mi).offset(0 as core::ffi::c_int as isize),
+        *((*xd).mi).offset(0),
         ref_frame as MV_REFERENCE_FRAME,
         (mbmi_ext.ref_mv_count).as_mut_ptr(),
         ((*xd).ref_mv_stack).as_mut_ptr(),
@@ -52924,162 +46371,126 @@ pub unsafe extern "C-unwind" fn av1_init_simple_motion_search_mvs_for_sb(
         (mbmi_ext.global_mvs).as_mut_ptr(),
         (mbmi_ext.mode_context).as_mut_ptr(),
     );
-    if mbmi_ext.ref_mv_count[ref_frame as usize] as core::ffi::c_int
-        > 0 as core::ffi::c_int
-    {
+    if mbmi_ext.ref_mv_count[ref_frame as usize] as i32 > 0 {
         ref_mvs[ref_frame as usize] = get_fullmv_from_mv(
             &raw mut (*(*((*xd).ref_mv_stack).as_mut_ptr().offset(ref_frame as isize))
                 .as_mut_ptr()
-                .offset(0 as core::ffi::c_int as isize))
-                .this_mv
-                .as_mv,
+                .offset(0))
+            .this_mv
+            .as_mv,
         );
     } else {
         ref_mvs[ref_frame as usize] = get_fullmv_from_mv(
-            &raw mut (*(mbmi_ext.global_mvs).as_mut_ptr().offset(ref_frame as isize)).as_mv,
+            &raw mut (*(mbmi_ext.global_mvs)
+                .as_mut_ptr()
+                .offset(ref_frame as isize))
+            .as_mv,
         );
     }
     init_simple_motion_search_mvs(sms_root, ref_mvs.as_mut_ptr());
 }
-pub const __INT_MAX__: core::ffi::c_int = 2147483647 as core::ffi::c_int;
-pub const __FLT_MAX__: core::ffi::c_float = 3.40282347e+38f32;
-pub const FLT_MAX: core::ffi::c_float = __FLT_MAX__;
+pub const __FLT_MAX__: f32 = 3.40282347e+38f32;
+pub const FLT_MAX: f32 = __FLT_MAX__;
 unsafe extern "C-unwind" fn run_static_initializers() {
     av1_simple_motion_search_split_mean = [
         [
-            (av1_simple_motion_search_split_mean_128[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_64[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_32[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_16[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_8[0 as core::ffi::c_int as usize])
-                .as_ptr(),
+            (av1_simple_motion_search_split_mean_128[0]).as_ptr(),
+            (av1_simple_motion_search_split_mean_64[0]).as_ptr(),
+            (av1_simple_motion_search_split_mean_32[0]).as_ptr(),
+            (av1_simple_motion_search_split_mean_16[0]).as_ptr(),
+            (av1_simple_motion_search_split_mean_8[0]).as_ptr(),
         ],
         [
-            (av1_simple_motion_search_split_mean_128[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_64[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_32[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_16[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_mean_8[1 as core::ffi::c_int as usize])
-                .as_ptr(),
+            (av1_simple_motion_search_split_mean_128[1]).as_ptr(),
+            (av1_simple_motion_search_split_mean_64[1]).as_ptr(),
+            (av1_simple_motion_search_split_mean_32[1]).as_ptr(),
+            (av1_simple_motion_search_split_mean_16[1]).as_ptr(),
+            (av1_simple_motion_search_split_mean_8[1]).as_ptr(),
         ],
     ];
     av1_simple_motion_search_split_std = [
         [
-            (av1_simple_motion_search_split_std_128[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_64[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_32[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_16[0 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_8[0 as core::ffi::c_int as usize])
-                .as_ptr(),
+            (av1_simple_motion_search_split_std_128[0]).as_ptr(),
+            (av1_simple_motion_search_split_std_64[0]).as_ptr(),
+            (av1_simple_motion_search_split_std_32[0]).as_ptr(),
+            (av1_simple_motion_search_split_std_16[0]).as_ptr(),
+            (av1_simple_motion_search_split_std_8[0]).as_ptr(),
         ],
         [
-            (av1_simple_motion_search_split_std_128[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_64[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_32[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_16[1 as core::ffi::c_int as usize])
-                .as_ptr(),
-            (av1_simple_motion_search_split_std_8[1 as core::ffi::c_int as usize])
-                .as_ptr(),
+            (av1_simple_motion_search_split_std_128[1]).as_ptr(),
+            (av1_simple_motion_search_split_std_64[1]).as_ptr(),
+            (av1_simple_motion_search_split_std_32[1]).as_ptr(),
+            (av1_simple_motion_search_split_std_16[1]).as_ptr(),
+            (av1_simple_motion_search_split_std_8[1]).as_ptr(),
         ],
     ];
     av1_simple_motion_search_split_nn_config_128 = [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_128,
                 num_outputs: NUM_LOGITS_128,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_128,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_128, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_128[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_128[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_128[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_128[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_128[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_128[0 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_128[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_128[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_128,
                 num_outputs: NUM_LOGITS_128,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_128,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_128, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_128[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_128[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_128[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_128[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_128[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_128[1 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_128[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_128[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
@@ -53087,87 +46498,71 @@ unsafe extern "C-unwind" fn run_static_initializers() {
     ];
     av1_simple_motion_search_split_nn_config_64 = [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_64,
                 num_outputs: NUM_LOGITS_64,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_64,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_64[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_64[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_64[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_64[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_64[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_64[0 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_64[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_64[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_64,
                 num_outputs: NUM_LOGITS_64,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_64,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_64, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_64[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_64[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_64[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_64[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_64[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_64[1 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_64[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_64[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
@@ -53175,87 +46570,71 @@ unsafe extern "C-unwind" fn run_static_initializers() {
     ];
     av1_simple_motion_search_split_nn_config_32 = [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_32,
                 num_outputs: NUM_LOGITS_32,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_32,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_32[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_32[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_32[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_32[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_32[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_32[0 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_32[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_32[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_32,
                 num_outputs: NUM_LOGITS_32,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_32,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_32, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_32[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_32[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_32[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_32[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_32[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_32[1 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_32[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_32[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
@@ -53263,87 +46642,71 @@ unsafe extern "C-unwind" fn run_static_initializers() {
     ];
     av1_simple_motion_search_split_nn_config_16 = [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_16,
                 num_outputs: NUM_LOGITS_16,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_16,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_16[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_16[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_16[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_16[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_16[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_16[0 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_16[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_16[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_16,
                 num_outputs: NUM_LOGITS_16,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_16,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_16, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_16[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_16[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_16[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_16[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_16[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_16[1 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_16[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_16[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
@@ -53351,87 +46714,71 @@ unsafe extern "C-unwind" fn run_static_initializers() {
     ];
     av1_simple_motion_search_split_nn_config_8 = [
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_8,
                 num_outputs: NUM_LOGITS_8,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_8,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_8[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_8[0 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_8[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_8[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_8[0
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_8[0 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_8[0]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_8[0]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
         },
         {
-            let mut init = NN_CONFIG {
+            let init = NN_CONFIG {
                 num_inputs: NUM_FEATURES_8,
                 num_outputs: NUM_LOGITS_8,
                 num_hidden_layers: NUM_HIDDEN_LAYERS_8,
                 num_hidden_nodes: [NUM_LAYER_0_UNITS_8, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                 weights: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_8[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_kernel_8[1 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_kernel_8[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_kernel_8[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
                 bias: [
-                    (av1_simple_motion_search_split_hiddenlayer_0_bias_8[1
-                        as core::ffi::c_int as usize])
-                        .as_ptr(),
-                    (av1_simple_motion_search_split_logits_bias_8[1 as core::ffi::c_int
-                        as usize])
-                        .as_ptr(),
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
-                    0 as *const core::ffi::c_float,
+                    (av1_simple_motion_search_split_hiddenlayer_0_bias_8[1]).as_ptr(),
+                    (av1_simple_motion_search_split_logits_bias_8[1]).as_ptr(),
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
+                    0 as *const f32,
                 ],
             };
             init
@@ -53439,28 +46786,38 @@ unsafe extern "C-unwind" fn run_static_initializers() {
     ];
     av1_simple_motion_search_split_nn_config = [
         [
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_128).cast::<NN_CONFIG>()
-                .offset(0 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_64).cast::<NN_CONFIG>()
-                .offset(0 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_32).cast::<NN_CONFIG>()
-                .offset(0 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_16).cast::<NN_CONFIG>()
-                .offset(0 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_8).cast::<NN_CONFIG>()
-                .offset(0 as core::ffi::c_int as isize) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_128)
+                .cast::<NN_CONFIG>()
+                .offset(0) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_64)
+                .cast::<NN_CONFIG>()
+                .offset(0) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_32)
+                .cast::<NN_CONFIG>()
+                .offset(0) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_16)
+                .cast::<NN_CONFIG>()
+                .offset(0) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_8)
+                .cast::<NN_CONFIG>()
+                .offset(0) as *const NN_CONFIG,
         ],
         [
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_128).cast::<NN_CONFIG>()
-                .offset(1 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_64).cast::<NN_CONFIG>()
-                .offset(1 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_32).cast::<NN_CONFIG>()
-                .offset(1 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_16).cast::<NN_CONFIG>()
-                .offset(1 as core::ffi::c_int as isize) as *const NN_CONFIG,
-            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_8).cast::<NN_CONFIG>()
-                .offset(1 as core::ffi::c_int as isize) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_128)
+                .cast::<NN_CONFIG>()
+                .offset(1) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_64)
+                .cast::<NN_CONFIG>()
+                .offset(1) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_32)
+                .cast::<NN_CONFIG>()
+                .offset(1) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_16)
+                .cast::<NN_CONFIG>()
+                .offset(1) as *const NN_CONFIG,
+            &*core::ptr::addr_of!(av1_simple_motion_search_split_nn_config_8)
+                .cast::<NN_CONFIG>()
+                .offset(1) as *const NN_CONFIG,
         ],
     ];
 }
@@ -53472,34 +46829,3 @@ unsafe extern "C-unwind" fn run_static_initializers() {
 static INIT_ARRAY: [unsafe extern "C-unwind" fn(); 1] = [run_static_initializers];
 
 use crate::platform::fabsf;
-
-extern "C" {
-    fn memcpy(
-        destination: *mut core::ffi::c_void,
-        source: *const core::ffi::c_void,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn memset(
-        destination: *mut core::ffi::c_void,
-        value: core::ffi::c_int,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn log(x: core::ffi::c_double) -> core::ffi::c_double;
-    fn log1pf(x: core::ffi::c_float) -> core::ffi::c_float;
-    fn fopen(
-        path: *const core::ffi::c_char,
-        mode: *const core::ffi::c_char,
-    ) -> *mut FILE;
-    fn fclose(file: *mut FILE) -> core::ffi::c_int;
-    fn fprintf(
-        file: *mut FILE,
-        format: *const core::ffi::c_char,
-        ...
-    ) -> core::ffi::c_int;
-    fn snprintf(
-        buffer: *mut core::ffi::c_char,
-        size: size_t,
-        format: *const core::ffi::c_char,
-        ...
-    ) -> core::ffi::c_int;
-}

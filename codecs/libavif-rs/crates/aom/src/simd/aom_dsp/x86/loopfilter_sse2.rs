@@ -36,7 +36,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::aom_dsp__aom_dsp_rtcd::{
+use crate::aom_dsp::aom_dsp_rtcd::{
     aom_lpf_horizontal_14_quad, aom_lpf_horizontal_6_quad, aom_lpf_horizontal_8_quad,
 };
 use crate::simd::aom_dsp__x86__lpf_common_sse2::*;

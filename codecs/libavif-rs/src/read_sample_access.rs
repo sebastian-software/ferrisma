@@ -679,7 +679,7 @@ pub unsafe fn avif_decoder_classify_decode_failure(
         {
             // SAFETY: `avifCodecCreateAOM` allocates `crate::codec_aom::avifCodecInternal`.
             let aom_internal = internal.cast::<crate::codec_aom::avifCodecInternal>();
-            if unsafe { (*aom_internal).decoder.err } == crate::codec_aom::AOM_CODEC_MEM_ERROR {
+            if unsafe { (*aom_internal).decoder.err } == aom::raw::AOM_CODEC_MEM_ERROR {
                 return AvifDecodeFailureKind::Allocation;
             }
         }

@@ -19,10 +19,10 @@
 // cannot derive `16 - log_scale` from a const generic, so
 // highbd_calculate_qcoeff_avx2() takes it as QSHIFT, checked against
 // LOG_SCALE at compile time.
+use crate::types::{qm_val_t, tran_low_t};
 use core::arch::x86_64::*;
 
 use crate::simd::aom_dsp__x86__quantize_x86::*;
-use crate::simd::types::*;
 
 // aom_dsp/quantize.h and aom_dsp/aom_dsp_common.h
 const EOB_FACTOR: i32 = 325;

@@ -9,7 +9,7 @@ Closes the open correspondence-review items tracked under GitHub issue #147:
    including the Rust OD_DIVU_SMALL macro subject and thin forwarding
    wrappers to Rust inline bridges or external Rust codec globals.
 3. Indirect helper calls across both the 149 original C++ test inputs (zero
-   indirect references to production-header inlines) and all 166 translated
+   indirect references to production-header inlines) and all 169 translated
    Rust libaom units (RTCD function pointers, SIMD dispatch manifests, static
    function-pointer tables/values, and indirect call sites).
 4. Scalar self-comparisons across all 36 scalar-reference C++ inputs (20
@@ -224,6 +224,11 @@ SIMD_GUARDED_SCALAR_SOURCES = {
     'test/sse_sum_test.cc': {'dsp_golden_prefixes': ['sum_squares/sum_sse_2d_i16']},
 }
 
+# `Some(name)`, also with a cast to a function type, and what surrounds it in a pattern.
+SOME_NAME = re.compile(r'\bSome\(\s*([A-Za-z_]\w*)(?:\s*,?\s*\)|\s+as\s+(?:unsafe\s+)?extern)')
+SOME_PATTERN_START = re.compile(r'\blet\s+$')
+SOME_PATTERN_END = re.compile(r'\s*=>')
+
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -252,10 +257,10 @@ def strip_c_comments(text: str) -> str:
 
 
 def collect_defined_rust_fns(libaom_dir: Path) -> set:
-    """Collect every defined `unsafe extern "C-unwind" fn` across libaom Rust units."""
+    """Collect every defined `extern "C-unwind" fn` across libaom Rust units."""
     defined = set()
     pattern = re.compile(
-        r'(?m)^(?:pub(?:\([^)]*\))?\s+)?unsafe\s+extern\s+"C-unwind"\s+fn\s+([A-Za-z_]\w*)\s*\('
+        r'(?m)^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"C-unwind"\s+fn\s+([A-Za-z_]\w*)\s*\('
     )
     for path in sorted(libaom_dir.rglob('*.rs')):
         defined.update(pattern.findall(path.read_text()))
@@ -319,8 +324,10 @@ def exports_function(rust_source: str, name: str) -> bool:
     first = start
     while first > 0 and not code[first - 1].endswith((';', '}')):
         first -= 1
-    return code[first:start] == ['#[cfg_attr(feature = "c-abi", no_mangle)]',
-                                 f'#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_{name}")]']
+    # Compared without white space: rustfmt breaks a long attribute into lines.
+    expected = ('#[cfg_attr(feature = "c-abi", no_mangle)]'
+                f'#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_{name}")]')
+    return re.sub(r'\s', '', ''.join(code[first:start])) == re.sub(r'\s', '', expected)
 
 
 def local_function_definitions(stripped_cpp: str) -> set:
@@ -372,8 +379,8 @@ def audit_inline_roles(root: Path) -> dict:
     emitted_exports = {}
     export_re = re.compile(
         r'#\[cfg\(feature = "port-test-bridges"\)\]\s*'
-        r'(?:#\[no_mangle\]|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\s*#\[cfg_attr\(not\(feature = "c-abi"\), export_name = "ferrisma_\w+"\)\])\s*'
-        r'pub\s+unsafe\s+extern\s+"C-unwind"\s+fn\s+(port_aom_inline_\w+)\('
+        r'(?:#\[no_mangle\]|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\s*#\[cfg_attr\(\s*not\(feature = "c-abi"\),\s*export_name = "ferrisma_\w+"\s*\)\])\s*'
+        r'pub\s+(?:unsafe\s+)?extern\s+"C-unwind"\s+fn\s+(port_aom_inline_\w+)\('
     )
     for rs_path in sorted((root / 'crates/aom/src/libaom').rglob('*.rs')):
         for export_name in export_re.findall(rs_path.read_text()):
@@ -578,8 +585,21 @@ def parse_rtcd_perl_manifest(path: Path) -> set:
     return set(match.group(1).split())
 
 
+def callback_targets(text: str, defined_rust_fns: set, rel: str) -> set:
+    """The functions a unit stores in function pointers; a name that is no libaom function fails."""
+    targets = set()
+    for match in SOME_NAME.finditer(text):
+        # `Some(value) =>` and `let Some(routine) =` bind a name instead of using one.
+        if SOME_PATTERN_END.match(text, match.end()) or SOME_PATTERN_START.search(text, 0, match.start()):
+            continue
+        if match[1] not in defined_rust_fns:
+            raise SystemExit(f'Non-RTCD indirect function target not defined in libaom Rust: {rel}: {match[1]}')
+        targets.add(match[1])
+    return targets
+
+
 def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
-    """Audit RTCD globals, dispatch tables, and indirect calls across all 166 libaom units."""
+    """Audit RTCD globals, dispatch tables, and indirect calls across all 169 libaom source files."""
     aom_crate = root / 'crates/aom'
     libaom_dir = aom_crate / 'src/libaom'
     inventory = json.loads((root / 'tests/ports/fixtures/aom-test-bindings-macos-release.json').read_text())
@@ -600,10 +620,10 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
 
     ptr_re = re.compile(
         r'(?:(?P<cfg>#\[cfg\(target_arch = "(?P<arch>aarch64|x86_64)"\)\])\s*)?'
-        r'(?:#\[no_mangle\]|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\s*#\[cfg_attr\(not\(feature = "c-abi"\), export_name = "ferrisma_\w+"\)\])\s*'
+        r'(?:#\[no_mangle\]|#\[cfg_attr\(feature = "c-abi", no_mangle\)\]\s*#\[cfg_attr\(\s*not\(feature = "c-abi"\),\s*export_name = "ferrisma_\w+"\s*\)\])\s*'
         r'pub\s+static\s+mut\s+(?P<name>\w+)\s*:\s*Option<\s*unsafe\s+extern'
     )
-    assign_re = re.compile(r'(?m)^\s+([A-Za-z_]\w*)\s*=\s*Some\(\s*([A-Za-z_]\w*)\s+as\s+unsafe\s+extern')
+    assign_re = re.compile(r'(?m)^\s+([A-Za-z_]\w*)\s*=\s*Some\(\s*([A-Za-z_]\w*)\s*\);')
 
     for rel in rtcd_files:
         text = (libaom_dir / rel).read_text()
@@ -668,8 +688,9 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
             + str(sorted(simd_targets_by_arch['x86_64'] ^ x86_expected))
         )
 
-    # 2. Audit all non-RTCD `Some(fn as unsafe extern ...)` targets and every
-    #    `.expect("non-null function pointer")` indirect call site across all 166 units.
+    # 2. Audit all non-RTCD `Some(function)` targets (each is a libaom function; the
+    #    compiler requires that it has the type of its pointer) and every
+    #    `.expect("non-null function pointer")` indirect call site across all 169 source files.
     rtcd_set = set(rtcd_files)
     non_rtcd_targets = set()
     indirect_calls_by_unit = {}
@@ -677,7 +698,6 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
     internal_indirect_calls = 0
     all_units = sorted(libaom_dir.rglob('*.rs'))
 
-    some_fn_re = re.compile(r'Some\(\s*([A-Za-z_]\w*)\s+as\s+unsafe\s+extern')
     call_re = re.compile(r'\.expect\(\s*"non-null function pointer",?\s*\)')
     rtcd_pointer_names = {name.removesuffix('_c') for name in total_scalar_targets}
 
@@ -685,12 +705,7 @@ def audit_indirect_calls(root: Path, defined_rust_fns: set) -> dict:
         rel = rs_path.relative_to(libaom_dir).as_posix()
         text = rs_path.read_text()
         if rel not in rtcd_set:
-            for fn_name in some_fn_re.findall(text):
-                non_rtcd_targets.add(fn_name)
-                if fn_name not in defined_rust_fns:
-                    raise SystemExit(
-                        f'Non-RTCD indirect function target not defined in libaom Rust: {rel}: {fn_name}'
-                    )
+            non_rtcd_targets |= callback_targets(text, defined_rust_fns, rel)
         # Count every indirect call site and classify RTCD-global vs table/callback.
         matches = list(call_re.finditer(text))
         if len(matches) != text.count('non-null function pointer'):
@@ -887,7 +902,7 @@ def build_audit_report(root: Path = ROOT) -> dict:
         'scope': (
             'Complete static correspondence audit of AOM inline header roles, '
             'included test headers/templates, production macro subjects, indirect '
-            'helper calls across all 166 Rust libaom units, and scalar comparisons '
+            'helper calls across all 169 Rust libaom source files, and scalar comparisons '
             'across all 149 selected C++ test compilation inputs (issue #147)'
         ),
         'target': 'aarch64-apple-darwin',

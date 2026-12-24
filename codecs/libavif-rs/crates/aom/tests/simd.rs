@@ -80,7 +80,7 @@ pub(crate) fn scalar_round_shift_reference() {
         }
         // SAFETY: a plain store of the `_c` function into its RTCD pointer.
         unsafe {
-            aom::av1__common__av1_rtcd::av1_round_shift_array = Some(av1_round_shift_array_c);
+            aom::av1::common::av1_rtcd::av1_round_shift_array = Some(av1_round_shift_array_c);
         }
     }
 }

@@ -14,12 +14,13 @@
 // original. Pointer advances (`coeff += 8`) are `offset` on the raw pointer.
 #![allow(unused_mut, clippy::all)]
 
+use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::{store_s16_to_tran_low, store_s16q_to_tran_low};
-use crate::simd::aom_dsp__arm__transpose_neon::{transpose_elems_inplace_s16_4x4,
-                                                transpose_elems_inplace_s16_8x8};
-use crate::simd::types::tran_low_t;
+use crate::simd::aom_dsp__arm__transpose_neon::{
+    transpose_elems_inplace_s16_4x4, transpose_elems_inplace_s16_8x8,
+};
 
 #[inline(always)]
 unsafe fn hadamard_4x4_one_pass(a0: *mut int16x4_t, a1: *mut int16x4_t, a2: *mut int16x4_t,

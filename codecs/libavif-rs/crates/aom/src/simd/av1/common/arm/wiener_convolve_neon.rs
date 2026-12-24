@@ -15,9 +15,9 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::types::WienerConvolveParams;
 use core::arch::aarch64::*;
 
-use crate::av1__common__restoration::WienerConvolveParams;
 use crate::simd::aom_dsp__arm__mem_neon::*;
 
 // aom_dsp/aom_filter.h

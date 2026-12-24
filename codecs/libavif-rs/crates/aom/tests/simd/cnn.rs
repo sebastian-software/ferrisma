@@ -14,9 +14,10 @@
 // test is not transcribed.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
-use aom::av1__encoder__cnn::{av1_cnn_convolve_no_maxpool_padding_valid_c,
-                             av1_find_cnn_layer_output_size, CNN_LAYER_CONFIG, PADDING_VALID,
-                             RELU};
+use aom::av1::encoder::cnn::{
+    av1_cnn_convolve_no_maxpool_padding_valid_c, av1_find_cnn_layer_output_size,
+};
+use aom::av1::encoder::types::{CNN_LAYER_CONFIG, PADDING_VALID, RELU};
 #[cfg(target_arch = "aarch64")]
 use aom::simd::av1__encoder__arm__cnn_neon::av1_cnn_convolve_no_maxpool_padding_valid_neon;
 #[cfg(target_arch = "x86_64")]

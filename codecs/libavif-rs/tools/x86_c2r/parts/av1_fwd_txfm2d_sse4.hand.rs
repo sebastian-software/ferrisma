@@ -39,7 +39,8 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1__encoder__av1_fwd_txfm2d::{av1_get_fwd_txfm_cfg, TXFM_2D_FLIP_CFG};
+use crate::av1::encoder::av1_fwd_txfm2d::av1_get_fwd_txfm_cfg;
+use crate::types::TXFM_2D_FLIP_CFG;
 use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_array_32_sse4_1;
 use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{av1_fdct32_sse4_1, av1_fdct64_sse4_1,
                                                        av1_idtx32_sse4_1, transpose_32};

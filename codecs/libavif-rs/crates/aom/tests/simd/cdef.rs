@@ -585,7 +585,7 @@ mod sse4_1 {
         };
         // SAFETY: a plain store into the RTCD pointer; the value is the same
         // in every test that stores it.
-        unsafe { aom::av1__common__av1_rtcd::cdef_find_dir = Some(f) };
+        unsafe { aom::av1::common::av1_rtcd::cdef_find_dir = Some(f) };
     }
 
     #[test]

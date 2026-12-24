@@ -235,3 +235,26 @@ fn combined_encode_then_decode_roundtrip() {
         assert_eq!(aom_codec_destroy(&raw mut dec_ctx), AOM_CODEC_OK);
     }
 }
+
+#[test]
+fn interface_tables_are_the_ones_the_functions_return() {
+    #[cfg(feature = "encode")]
+    assert_eq!(aom_codec_av1_cx(), &raw const aom_codec_av1_cx_algo);
+    #[cfg(feature = "decode")]
+    assert_eq!(aom_codec_av1_dx(), &raw const aom_codec_av1_dx_algo);
+}
+
+/// Compiles against the types of the public headers, as a caller outside the crate does.
+#[cfg(feature = "encode")]
+#[test]
+fn control_argument_types_follow_the_public_headers() {
+    let cpu_used: aom_codec_control_type_AOME_SET_CPUUSED = 6_i32;
+    let cq_level: aom_codec_control_type_AOME_SET_CQ_LEVEL = 30_u32;
+    let path: aom_codec_control_type_AV1E_SET_FILM_GRAIN_TABLE = c"grain.tbl".as_ptr();
+    let partition: aom_codec_control_type_AV1E_SET_EXTERNAL_PARTITION =
+        core::ptr::null_mut::<aom_ext_part_funcs_t>();
+    let rate_control: aom_codec_control_type_AV1E_SET_EXTERNAL_RATE_CONTROL =
+        core::ptr::null_mut::<aom_rc_funcs_t>();
+    assert_eq!((cpu_used, cq_level), (6, 30));
+    assert!(!path.is_null() && partition.is_null() && rate_control.is_null());
+}

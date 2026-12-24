@@ -40,7 +40,8 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::av1__encoder__ml::{av1_nn_output_prec_reduce, NN_CONFIG};
+use crate::av1::encoder::ml::av1_nn_output_prec_reduce;
+use crate::av1::encoder::types::NN_CONFIG;
 use core::arch::x86_64::*;
 
 // av1/encoder/ml.h

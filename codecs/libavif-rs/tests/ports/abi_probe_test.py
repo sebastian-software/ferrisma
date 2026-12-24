@@ -101,6 +101,16 @@ static mut nodes: crate::platform::Aligned16<C2RustUnnamed_0> = crate::platform:
         self.assertEqual(abi_probe.bitfield_test_values(3, False), [1, 7, 5])
         self.assertEqual(abi_probe.bitfield_test_values(5, True), [1, -1, -11])
 
+    def test_compiled_units_and_recorded_units_match_one_to_one(self):
+        recorded = [("a.c", "a.rs"), ("b.c", "b.rs")]
+        self.assertEqual(abi_probe.pair_units([("b.c", 1), ("a.c", 2)], recorded), [(1, "b.rs"), (2, "a.rs")])
+        for compiled in ([("a.c", 1)], [("a.c", 1), ("b.c", 2), ("c.c", 3)], [("a.c", 1), ("c.c", 2)],
+                         [("a.c", 1), ("b.c", 2), ("b.c", 3)], []):
+            with self.assertRaises(SystemExit):
+                abi_probe.pair_units(compiled, recorded)
+        with self.assertRaises(SystemExit):
+            abi_probe.pair_units([("a.c", 1)], [("a.c", "a.rs"), ("a.c", "b.rs")])
+
     def test_parse_record_layouts_ignores_nested_subfields_and_parses_bitfields(self):
         dump = """
 *** Dumping AST Record Layout
@@ -279,7 +289,44 @@ pub union PropValue {
         self.assertEqual((expected["m::PropValue.size"], expected["m::Prop.u"]), (8, 8))
         # A record that neither C nor a parent knows stays an error.
         with self.assertRaisesRegex(SystemExit, "Cannot resolve original C record: PropValue"):
-            self._run_unit(c_src, rust_src.replace("pub u: PropValue", "pub u: [u64; 1]"))
+            self._run_unit(c_src, rust_src.replace("pub u: PropValue", "pub u: [u64; 1]").replace("pub b:", "pub c:"))
+
+    def test_named_rust_record_of_a_function_local_unnamed_c_record_is_resolved_by_its_fields(self):
+        c_src = "int bits(float x);\nint bits(float x) { union { float f; int i; } v; v.f = x; return v.i; }\n"
+        rust_src = """
+pub union FloatBits {
+    pub f: f32,
+    pub i: i32,
+}
+"""
+        plan, _, expected, _, _ = self._run_unit(c_src, rust_src)
+        self.assertEqual((plan["skipped"], plan["checked_records"], plan["anonymous_records"]), ([], 1, 1))
+        self.assertEqual((expected["m::FloatBits.size"], expected["m::FloatBits.i"]), (4, 0))
+
+    def test_swapped_fields_of_the_same_size_are_not_checkable(self):
+        c_src = "typedef struct Size { int width; int height; } Size;\n"
+        rust_src = """
+pub struct Size {
+    pub height: i32,
+    pub width: i32,
+}
+"""
+        plan, _, _, _, _ = self._run_unit(c_src, rust_src)
+        self.assertEqual(plan["checked_records"], 0)
+        self.assertEqual(plan["skipped"], ["unit.rs::Size: height is not C's width, width is not C's height"])
+
+    def test_fields_the_probe_cannot_read_are_reported(self):
+        c_src = "typedef struct Size { int width; int height; } Size;\n"
+        for visibility in ("pub(crate) ", "pub(in crate::types) ", ""):
+            rust_src = f"""
+pub struct Size {{
+    pub width: i32,
+    {visibility}height: i32,
+}}
+"""
+            plan, _, _, _, _ = self._run_unit(c_src, rust_src)
+            self.assertEqual(plan["checked_records"], 0)
+            self.assertEqual(plan["skipped"], ["unit.rs::Size: the probe cannot read height"])
 
     def test_c11_unnamed_anonymous_members_flattened_and_probed(self):
         c_src = """

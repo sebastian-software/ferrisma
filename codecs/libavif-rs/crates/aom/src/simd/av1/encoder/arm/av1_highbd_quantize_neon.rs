@@ -12,9 +12,9 @@
 // Translated by hand from upstream/aom/av1/encoder/arm/av1_highbd_quantize_neon.c
 // (ADR 0056). Intrinsic sequences, helper structure, and names follow the
 // original; only the AOM_ARCH_AARCH64 branches are retained.
+use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
-use crate::simd::types::*;
 
 #[inline(always)]
 unsafe fn quantize_4(

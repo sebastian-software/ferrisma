@@ -15,8 +15,8 @@
 // against av1_inv_txfm_add_c (TxfmParam with is_hbd = 0, bd = 8), including
 // the lossless 4x4 path that both route to the C implementation.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-use aom::av1__common__idct::TxfmParam;
-use aom::av1__common__scan::av1_scan_orders;
+use aom::types::TxfmParam;
+use aom::av1::common::scan::av1_scan_orders;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::av1__common__arm__av1_inv_txfm_neon::{
     av1_inv_txfm_add_neon, av1_lowbd_inv_txfm2d_add_neon,
@@ -356,7 +356,7 @@ fn scalar_highbd_inv_txfm_reference() {
     // its own nominal copy of the same C record type `TxfmParam`, hence the
     // pointer-type transmute.
     unsafe {
-        aom::av1__common__av1_rtcd::av1_highbd_inv_txfm_add =
+        aom::av1::common::av1_rtcd::av1_highbd_inv_txfm_add =
             Some(core::mem::transmute(av1_highbd_inv_txfm_add_c as InvTxfmAddFunc));
     }
 }

@@ -39,8 +39,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::av1__common__idct::TxfmParam;
-use crate::av1__encoder__av1_fwd_txfm2d::*;
+use crate::av1::encoder::av1_fwd_txfm2d::*;
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::*;
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
@@ -53,6 +52,7 @@ use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
     V_FLIPADST,
 };
 use crate::simd::av1__common__x86__av1_txfm_sse2::*;
+use crate::types::TxfmParam;
 use core::arch::x86_64::*;
 
 // av1/common/enums.h

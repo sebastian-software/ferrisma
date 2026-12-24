@@ -53,11 +53,12 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::types::{TxfmParam, tran_low_t};
 use core::arch::x86_64::*;
 
-use crate::av1__common__av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1__common__av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
-use crate::av1__common__idct::{av1_highbd_iwht4x4_add, TxfmParam};
+use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
+use crate::av1::common::av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
+use crate::av1::common::idct::av1_highbd_iwht4x4_add;
 use crate::simd::aom_dsp__x86__transpose_sse2::transpose_32bit_4x4;
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
     get_eobx_eoby_scan_default, get_eobx_eoby_scan_h_identity, get_eobx_eoby_scan_v_identity,
@@ -70,7 +71,6 @@ use crate::simd::av1__common__x86__av1_txfm_sse4::{
 use crate::simd::av1__common__x86__highbd_txfm_utility_sse4::{
     half_btf_0_sse4_1, half_btf_sse4_1, transform_1d_sse4_1, transpose_8x8, TRANSPOSE_4X4,
 };
-use crate::simd::types::tran_low_t;
 
 // ---------------------------------------------------------------------------
 // Header items used by the original translation unit.

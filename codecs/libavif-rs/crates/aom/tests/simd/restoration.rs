@@ -21,7 +21,7 @@
 // test (not part of the original suite).
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[cfg(target_arch = "aarch64")]
-use aom::av1__common__restoration::WienerConvolveParams;
+use aom::types::WienerConvolveParams;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::av1__common__arm__highbd_wiener_convolve_neon::av1_highbd_wiener_convolve_add_src_neon;
 #[cfg(target_arch = "aarch64")]
@@ -33,7 +33,7 @@ use aom::simd::av1__common__arm__wiener_convolve_neon::av1_wiener_convolve_add_s
 // The x86 kernels take the record of av1/common/convolve.h as the printer
 // translated it.
 #[cfg(target_arch = "x86_64")]
-use aom::av1__common__convolve::WienerConvolveParams;
+use aom::types::WienerConvolveParams;
 #[cfg(target_arch = "x86_64")]
 use aom::simd::av1__common__x86__highbd_wiener_convolve_avx2::av1_highbd_wiener_convolve_add_src_avx2;
 #[cfg(target_arch = "x86_64")]

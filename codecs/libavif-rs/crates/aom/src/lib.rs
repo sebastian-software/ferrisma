@@ -1,5 +1,9 @@
-//! Mechanical translation of the portable libaom 3.15.2 C archive, configured
-//! without VMAF tuning (ADR 0057).
+//! Rust port of the portable libaom 3.15.2 codec, configured without VMAF
+//! tuning (ADR 0057).
+//!
+//! The modules follow the C units. They share the C-ABI types in [`types`];
+//! the types of one side alone are in `av1::encoder::types` and
+//! `av1::decoder::types`. [`raw`] is the C API for callers outside the crate.
 //!
 //! # Safety
 //! Pointer validity, record/buffer alignment, allocation extent, ownership,
@@ -7,28 +11,14 @@
 //! headers in `upstream/aom`. These entry points retain those unsafe caller
 //! contracts.
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
-// Mechanically translated C2Rust units (`include!("modules.rs")`, ADR 0059 /
-// issue #533). Every `clashing_extern_declarations` hit (213 in this crate on
-// `aarch64-apple-darwin`) was audited on 2026-12-16 and confirmed to be
-// identical C signatures differing only in C2Rust's per-unit module path;
-// `improper_ctypes` comes from the zero-sized `platform::Align*` markers;
-// `useless_ptr_null_checks` from translated `assert(x && "msg")`.
-// Hand-maintained modules (`platform`, `jump`, `simd`) restore warnings
-// explicitly below.
+// Names follow the C source.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
+// C2Rust left declarations with a placeholder value and unused variables in
+// functions that nobody has rewritten yet.
 #![allow(
-    dead_code,
     unused_assignments,
-    unused_mut,
     unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
-    static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
+    unpredictable_function_pointer_comparisons
 )]
 
 #[cfg(panic = "abort")]
@@ -64,59 +54,277 @@ compile_error!(
 );
 
 #[warn(
+    unused_assignments,
     unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
-    static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
-)]
-mod platform;
-#[warn(
-    unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
-    static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
-)]
-mod jump;
-#[warn(
-    unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
-    static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
+    unpredictable_function_pointer_comparisons
 )]
 pub(crate) mod fast_paths;
 #[warn(
+    unused_assignments,
     unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    improper_ctypes,
-    useless_ptr_null_checks,
-    static_mut_refs,
-    unpredictable_function_pointer_comparisons,
-    clashing_extern_declarations
+    unpredictable_function_pointer_comparisons
+)]
+mod jump;
+#[warn(
+    unused_assignments,
+    unused_variables,
+    unpredictable_function_pointer_comparisons
+)]
+mod platform;
+// `tools/x86_c2r` prints some of the x86 kernels from the C files.
+#[cfg_attr(
+    target_arch = "x86_64",
+    allow(unused_braces, unused_imports, unused_mut)
 )]
 pub mod simd;
 #[cfg(feature = "port-macro-tests")]
 mod test_macros;
-// One owned translation for every build profile on both targets (codec ADR
-// 0063). Target differences are `cfg(target_arch)` items inside the units;
+
+// The modules below follow the C units. One source serves every build profile
+// and target (ADR 0063): target differences are `cfg(target_arch)` items,
 // Debug-only C code is `cfg(debug_assertions)`.
-include!("modules.rs");
+/// The types and constants that more than one module uses, by C header.
+#[path = "libaom/types.rs"]
+pub mod types;
+
+#[path = "libaom/aom/src"]
+pub mod aom {
+    pub mod aom_codec;
+    #[cfg(feature = "decode")]
+    pub mod aom_decoder;
+    pub mod aom_encoder;
+    pub mod aom_image;
+    pub mod aom_integer;
+}
+
+#[path = "libaom/aom_dsp"]
+pub mod aom_dsp {
+    pub mod aom_convolve;
+    pub mod aom_dsp_rtcd;
+    pub mod avg;
+    pub mod binary_codes_reader;
+    pub mod binary_codes_writer;
+    pub mod bitreader;
+    pub mod bitreader_buffer;
+    pub mod bitwriter;
+    pub mod bitwriter_buffer;
+    pub mod blend_a64_hmask;
+    pub mod blend_a64_mask;
+    pub mod blend_a64_vmask;
+    pub mod blk_sse_sum;
+    pub mod entcode;
+    pub mod entdec;
+    pub mod entenc;
+    pub mod fft;
+    pub mod fwd_txfm;
+    pub mod grain_table;
+    pub mod intrapred;
+    pub mod loopfilter;
+    pub mod noise_model;
+    pub mod noise_util;
+    pub mod odintrin;
+    pub mod psnr;
+    pub mod pyramid;
+    pub mod quantize;
+    pub mod sad;
+    pub mod sad_av1;
+    pub mod sse;
+    pub mod ssim;
+    pub mod subtract;
+    pub mod sum_squares;
+    pub mod variance;
+
+    pub mod flow_estimation {
+        pub mod corner_detect;
+        pub mod corner_match;
+        pub mod disflow;
+        pub mod flow_estimation;
+        pub mod ransac;
+    }
+}
+
+#[path = "libaom/aom_mem"]
+pub mod aom_mem {
+    pub mod aom_mem;
+}
+
+#[path = "libaom/aom_scale"]
+pub mod aom_scale {
+    pub mod aom_scale_rtcd;
+
+    pub mod generic {
+        pub mod yv12config;
+        pub mod yv12extend;
+    }
+}
+
+#[path = "libaom/aom_util"]
+pub mod aom_util {
+    pub mod aom_thread;
+}
+
+#[path = "libaom/av1"]
+pub mod av1 {
+    pub mod arg_defs;
+    #[cfg(feature = "encode")]
+    pub mod av1_cx_iface;
+    #[cfg(feature = "decode")]
+    pub mod av1_dx_iface;
+
+    pub mod common {
+        pub mod alloccommon;
+        pub mod av1_inv_txfm1d;
+        pub mod av1_inv_txfm2d;
+        pub mod av1_loopfilter;
+        pub mod av1_rtcd;
+        pub mod av1_txfm;
+        pub mod blockd;
+        pub mod cdef;
+        pub mod cdef_block;
+        pub mod cfl;
+        pub mod common_data;
+        pub mod convolve;
+        pub mod debugmodes;
+        pub mod entropy;
+        pub mod entropymode;
+        pub mod entropymv;
+        pub mod frame_buffers;
+        pub mod idct;
+        pub mod mvref_common;
+        pub mod obu_util;
+        pub mod pred_common;
+        pub mod quant_common;
+        pub mod reconinter;
+        pub mod reconintra;
+        pub mod resize;
+        pub mod restoration;
+        pub mod scale;
+        pub mod scan;
+        pub mod seg_common;
+        pub mod thread_common;
+        pub mod tile_common;
+        pub mod timing;
+        pub mod txb_common;
+        pub mod warped_motion;
+    }
+
+    pub mod decoder {
+        #[cfg(feature = "decode")]
+        pub mod decodeframe;
+        #[cfg(feature = "decode")]
+        pub mod decodemv;
+        #[cfg(feature = "decode")]
+        pub mod decoder;
+        #[cfg(feature = "decode")]
+        pub mod decodetxb;
+        #[cfg(feature = "decode")]
+        pub mod detokenize;
+        #[cfg(feature = "decode")]
+        pub mod grain_synthesis;
+        #[cfg(feature = "decode")]
+        pub mod obu;
+        pub mod types;
+    }
+
+    pub mod encoder {
+        pub mod allintra_vis;
+        pub mod aq_complexity;
+        pub mod aq_cyclicrefresh;
+        pub mod aq_variance;
+        pub mod av1_ext_ratectrl;
+        pub mod av1_fwd_txfm1d;
+        pub mod av1_fwd_txfm2d;
+        pub mod av1_noise_estimate;
+        pub mod av1_quantize;
+        pub mod bitstream;
+        pub mod cnn;
+        pub mod compound_type;
+        pub mod context_tree;
+        pub mod cost;
+        pub mod dwt;
+        pub mod encode_strategy;
+        pub mod encodeframe;
+        pub mod encodeframe_utils;
+        pub mod encodemb;
+        pub mod encodemv;
+        pub mod encoder;
+        pub mod encoder_utils;
+        pub mod encodetxb;
+        pub mod ethread;
+        pub mod extend;
+        pub mod external_partition;
+        pub mod firstpass;
+        pub mod global_motion;
+        pub mod global_motion_facade;
+        pub mod gop_structure;
+        pub mod hash;
+        pub mod hash_motion;
+        pub mod hybrid_fwd_txfm;
+        pub mod interp_search;
+        pub mod intra_mode_search;
+        pub mod level;
+        pub mod lookahead;
+        pub mod mcomp;
+        pub mod ml;
+        pub mod motion_search_facade;
+        pub mod mv_prec;
+        pub mod nonrd_opt;
+        pub mod nonrd_pickmode;
+        pub mod palette;
+        pub mod partition_search;
+        pub mod partition_strategy;
+        pub mod pass2_strategy;
+        pub mod pickcdef;
+        pub mod picklpf;
+        pub mod pickrst;
+        pub mod ratectrl;
+        pub mod rd;
+        pub mod rdopt;
+        pub mod reconinter_enc;
+        pub mod segmentation;
+        pub mod speed_features;
+        pub mod superres_scale;
+        pub mod svc_layercontext;
+        pub mod temporal_filter;
+        pub mod tokenize;
+        pub mod tpl_model;
+        pub mod tx_search;
+        pub mod txb_rdopt;
+        pub mod types;
+        pub mod var_based_part;
+        pub mod wedge_utils;
+    }
+}
+
+#[path = "libaom/common"]
+pub mod common {
+    pub mod args_helper;
+}
+
+#[path = "libaom/generated"]
+pub mod generated {
+    pub mod config {
+        pub mod aom_config;
+    }
+
+    pub mod gen_src {
+        pub mod aom_av1_no_op;
+        pub mod aom_dsp_no_op;
+    }
+}
+
+#[path = "libaom/third_party"]
+pub mod third_party {
+    pub mod fastfeat {
+        pub mod fast;
+        pub mod fast_9;
+        pub mod nonmax;
+    }
+
+    pub mod vector {
+        pub mod vector;
+    }
+}
 
 /// Raw original API with one nominal Rust representation for public records.
 pub mod raw {
@@ -127,7 +335,7 @@ pub mod raw {
 mod fast_paths_tests {
     use core::mem::MaybeUninit;
 
-    use crate::av1__encoder__encodeframe::PixelLevelGradientInfo;
+    use crate::av1::encoder::types::PixelLevelGradientInfo;
     use crate::fast_paths;
 
     fn ref_hist_bin_idx(dx: i32, dy: i32) -> i8 {
@@ -176,7 +384,11 @@ mod fast_paths_tests {
                 let dy = (nl + 2 * nm + nr) - (pl + 2 * pm + pr);
                 out[r * sb_width + c] = PixelLevelGradientInfo {
                     abs_dx_abs_dy_sum: (dx.abs() + dy.abs()) as u16,
-                    hist_bin_idx: if dx != 0 { ref_hist_bin_idx(dx, dy) } else { -1 },
+                    hist_bin_idx: if dx != 0 {
+                        ref_hist_bin_idx(dx, dy)
+                    } else {
+                        -1
+                    },
                     is_dx_zero: dx == 0,
                 };
             }
@@ -184,7 +396,9 @@ mod fast_paths_tests {
         out
     }
 
-    fn assume_grad_init(buf: &[MaybeUninit<PixelLevelGradientInfo>]) -> Vec<PixelLevelGradientInfo> {
+    fn assume_grad_init(
+        buf: &[MaybeUninit<PixelLevelGradientInfo>],
+    ) -> Vec<PixelLevelGradientInfo> {
         // SAFETY: tests pre-initialize every slot with `sentinel`.
         buf.iter().map(|m| unsafe { m.assume_init() }).collect()
     }
@@ -331,37 +545,133 @@ mod fast_paths_tests {
         let mut empty_qc: [MaybeUninit<i32>; 0] = [];
         let mut empty_dqc: [MaybeUninit<i32>; 0] = [];
         assert_eq!(
-            fast_paths::quantize_fp_qmatrix(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [1000, 1000], [100, 100], 0),
+            fast_paths::quantize_fp_qmatrix(
+                &[],
+                &[],
+                &[],
+                &[],
+                &mut empty_qc,
+                &mut empty_dqc,
+                [10, 20],
+                [1000, 1000],
+                [100, 100],
+                0
+            ),
             0
         );
         assert_eq!(
-            fast_paths::highbd_quantize_fp_qmatrix(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [1000, 1000], [100, 100], 0),
+            fast_paths::highbd_quantize_fp_qmatrix(
+                &[],
+                &[],
+                &[],
+                &[],
+                &mut empty_qc,
+                &mut empty_dqc,
+                [10, 20],
+                [1000, 1000],
+                [100, 100],
+                0
+            ),
             0
         );
         assert_eq!(
-            fast_paths::quantize_b_qmatrix(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [10, 20], [1000, 1000], [1000, 1000], [100, 100], 0),
+            fast_paths::quantize_b_qmatrix(
+                &[],
+                &[],
+                &[],
+                &[],
+                &mut empty_qc,
+                &mut empty_dqc,
+                [10, 20],
+                [10, 20],
+                [1000, 1000],
+                [1000, 1000],
+                [100, 100],
+                0
+            ),
             0
         );
         assert_eq!(
-            fast_paths::highbd_quantize_b_qmatrix(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [10, 20], [1000, 1000], [1000, 1000], [100, 100], 0),
+            fast_paths::highbd_quantize_b_qmatrix(
+                &[],
+                &[],
+                &[],
+                &[],
+                &mut empty_qc,
+                &mut empty_dqc,
+                [10, 20],
+                [10, 20],
+                [1000, 1000],
+                [1000, 1000],
+                [100, 100],
+                0
+            ),
             0
         );
         #[cfg(target_arch = "aarch64")]
         unsafe {
             assert_eq!(
-                fast_paths::quantize_fp_qmatrix_neon(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [1000, 1000], [100, 100], 0),
+                fast_paths::quantize_fp_qmatrix_neon(
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &mut empty_qc,
+                    &mut empty_dqc,
+                    [10, 20],
+                    [1000, 1000],
+                    [100, 100],
+                    0
+                ),
                 0
             );
             assert_eq!(
-                fast_paths::highbd_quantize_fp_qmatrix_neon(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [1000, 1000], [100, 100], 0),
+                fast_paths::highbd_quantize_fp_qmatrix_neon(
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &mut empty_qc,
+                    &mut empty_dqc,
+                    [10, 20],
+                    [1000, 1000],
+                    [100, 100],
+                    0
+                ),
                 0
             );
             assert_eq!(
-                fast_paths::quantize_b_qmatrix_neon(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [10, 20], [1000, 1000], [1000, 1000], [100, 100], 0),
+                fast_paths::quantize_b_qmatrix_neon(
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &mut empty_qc,
+                    &mut empty_dqc,
+                    [10, 20],
+                    [10, 20],
+                    [1000, 1000],
+                    [1000, 1000],
+                    [100, 100],
+                    0
+                ),
                 0
             );
             assert_eq!(
-                fast_paths::highbd_quantize_b_qmatrix_neon(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [10, 20], [1000, 1000], [1000, 1000], [100, 100], 0),
+                fast_paths::highbd_quantize_b_qmatrix_neon(
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &mut empty_qc,
+                    &mut empty_dqc,
+                    [10, 20],
+                    [10, 20],
+                    [1000, 1000],
+                    [1000, 1000],
+                    [100, 100],
+                    0
+                ),
                 0
             );
         }
@@ -369,19 +679,67 @@ mod fast_paths_tests {
         if std::arch::is_x86_feature_detected!("avx2") {
             unsafe {
                 assert_eq!(
-                    fast_paths::quantize_fp_qmatrix_avx2(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [1000, 1000], [100, 100], 0),
+                    fast_paths::quantize_fp_qmatrix_avx2(
+                        &[],
+                        &[],
+                        &[],
+                        &[],
+                        &mut empty_qc,
+                        &mut empty_dqc,
+                        [10, 20],
+                        [1000, 1000],
+                        [100, 100],
+                        0
+                    ),
                     0
                 );
                 assert_eq!(
-                    fast_paths::highbd_quantize_fp_qmatrix_avx2(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [1000, 1000], [100, 100], 0),
+                    fast_paths::highbd_quantize_fp_qmatrix_avx2(
+                        &[],
+                        &[],
+                        &[],
+                        &[],
+                        &mut empty_qc,
+                        &mut empty_dqc,
+                        [10, 20],
+                        [1000, 1000],
+                        [100, 100],
+                        0
+                    ),
                     0
                 );
                 assert_eq!(
-                    fast_paths::quantize_b_qmatrix_avx2(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [10, 20], [1000, 1000], [1000, 1000], [100, 100], 0),
+                    fast_paths::quantize_b_qmatrix_avx2(
+                        &[],
+                        &[],
+                        &[],
+                        &[],
+                        &mut empty_qc,
+                        &mut empty_dqc,
+                        [10, 20],
+                        [10, 20],
+                        [1000, 1000],
+                        [1000, 1000],
+                        [100, 100],
+                        0
+                    ),
                     0
                 );
                 assert_eq!(
-                    fast_paths::highbd_quantize_b_qmatrix_avx2(&[], &[], &[], &[], &mut empty_qc, &mut empty_dqc, [10, 20], [10, 20], [1000, 1000], [1000, 1000], [100, 100], 0),
+                    fast_paths::highbd_quantize_b_qmatrix_avx2(
+                        &[],
+                        &[],
+                        &[],
+                        &[],
+                        &mut empty_qc,
+                        &mut empty_dqc,
+                        [10, 20],
+                        [10, 20],
+                        [1000, 1000],
+                        [1000, 1000],
+                        [100, 100],
+                        0
+                    ),
                     0
                 );
             }
@@ -414,8 +772,20 @@ mod fast_paths_tests {
         let iscan: Vec<i16> = (0..n as i16).rev().collect();
 
         let param_sets: &[([i16; 2], [i16; 2], [i16; 2], [i16; 2], [i16; 2])] = &[
-            ([120, 145], [88, 97], [-16384, -11231], [8192, 12288], [192, 240]),
-            ([-50, 100], [-30, 50], [-32768, 16384], [-4096, 8192], [-192, 240]),
+            (
+                [120, 145],
+                [88, 97],
+                [-16384, -11231],
+                [8192, 12288],
+                [192, 240],
+            ),
+            (
+                [-50, 100],
+                [-30, 50],
+                [-32768, 16384],
+                [-4096, 8192],
+                [-192, 240],
+            ),
             ([0, 0], [0, 0], [0, -1], [0, -1], [0, 1]),
         ];
 
@@ -429,32 +799,76 @@ mod fast_paths_tests {
 
                     let sc_eob = if highbd {
                         fast_paths::highbd_quantize_fp_qmatrix(
-                            &coeff, &qm, &iqm, &iscan, &mut sc_qc, &mut sc_dqc, round, quant, dequant, ls,
+                            &coeff,
+                            &qm,
+                            &iqm,
+                            &iscan,
+                            &mut sc_qc,
+                            &mut sc_dqc,
+                            round,
+                            quant,
+                            dequant,
+                            ls,
                         )
                     } else {
                         fast_paths::quantize_fp_qmatrix(
-                            &coeff, &qm, &iqm, &iscan, &mut sc_qc, &mut sc_dqc, round, quant, dequant, ls,
+                            &coeff,
+                            &qm,
+                            &iqm,
+                            &iscan,
+                            &mut sc_qc,
+                            &mut sc_dqc,
+                            round,
+                            quant,
+                            dequant,
+                            ls,
                         )
                     };
-                    let sc_qc_v: Vec<i32> = sc_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                    let sc_dqc_v: Vec<i32> = sc_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                    let sc_qc_v: Vec<i32> =
+                        sc_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                    let sc_dqc_v: Vec<i32> =
+                        sc_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
 
                     #[cfg(target_arch = "aarch64")]
                     {
                         let dp_eob = unsafe {
                             if highbd {
                                 fast_paths::highbd_quantize_fp_qmatrix_neon(
-                                    &coeff, &qm, &iqm, &iscan, &mut dp_qc, &mut dp_dqc, round, quant, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut dp_qc,
+                                    &mut dp_dqc,
+                                    round,
+                                    quant,
+                                    dequant,
+                                    ls,
                                 )
                             } else {
                                 fast_paths::quantize_fp_qmatrix_neon(
-                                    &coeff, &qm, &iqm, &iscan, &mut dp_qc, &mut dp_dqc, round, quant, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut dp_qc,
+                                    &mut dp_dqc,
+                                    round,
+                                    quant,
+                                    dequant,
+                                    ls,
                                 )
                             }
                         };
-                        let dp_qc_v: Vec<i32> = dp_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        let dp_dqc_v: Vec<i32> = dp_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        assert_eq!((dp_eob, &dp_qc_v, &dp_dqc_v), (sc_eob, &sc_qc_v, &sc_dqc_v), "fp scalar vs neon");
+                        let dp_qc_v: Vec<i32> =
+                            dp_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                        let dp_dqc_v: Vec<i32> =
+                            dp_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                        assert_eq!(
+                            (dp_eob, &dp_qc_v, &dp_dqc_v),
+                            (sc_eob, &sc_qc_v, &sc_dqc_v),
+                            "fp scalar vs neon"
+                        );
                     }
                     let _ = (&mut dp_qc, &mut dp_dqc);
 
@@ -465,17 +879,41 @@ mod fast_paths_tests {
                         let avx_eob = unsafe {
                             if highbd {
                                 fast_paths::highbd_quantize_fp_qmatrix_avx2(
-                                    &coeff, &qm, &iqm, &iscan, &mut avx_qc, &mut avx_dqc, round, quant, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut avx_qc,
+                                    &mut avx_dqc,
+                                    round,
+                                    quant,
+                                    dequant,
+                                    ls,
                                 )
                             } else {
                                 fast_paths::quantize_fp_qmatrix_avx2(
-                                    &coeff, &qm, &iqm, &iscan, &mut avx_qc, &mut avx_dqc, round, quant, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut avx_qc,
+                                    &mut avx_dqc,
+                                    round,
+                                    quant,
+                                    dequant,
+                                    ls,
                                 )
                             }
                         };
-                        let avx_qc_v: Vec<i32> = avx_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        let avx_dqc_v: Vec<i32> = avx_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        assert_eq!((avx_eob, &avx_qc_v, &avx_dqc_v), (sc_eob, &sc_qc_v, &sc_dqc_v), "fp scalar vs avx2");
+                        let avx_qc_v: Vec<i32> =
+                            avx_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                        let avx_dqc_v: Vec<i32> =
+                            avx_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                        assert_eq!(
+                            (avx_eob, &avx_qc_v, &avx_dqc_v),
+                            (sc_eob, &sc_qc_v, &sc_dqc_v),
+                            "fp scalar vs avx2"
+                        );
                     }
 
                     let mut sc_b_qc = vec![MaybeUninit::new(0x5A5A_5A5Ai32); n];
@@ -485,32 +923,88 @@ mod fast_paths_tests {
 
                     let sc_b_eob = if highbd {
                         fast_paths::highbd_quantize_b_qmatrix(
-                            &coeff, &qm, &iqm, &iscan, &mut sc_b_qc, &mut sc_b_dqc, zbin, round, quant, qshift, dequant, ls,
+                            &coeff,
+                            &qm,
+                            &iqm,
+                            &iscan,
+                            &mut sc_b_qc,
+                            &mut sc_b_dqc,
+                            zbin,
+                            round,
+                            quant,
+                            qshift,
+                            dequant,
+                            ls,
                         )
                     } else {
                         fast_paths::quantize_b_qmatrix(
-                            &coeff, &qm, &iqm, &iscan, &mut sc_b_qc, &mut sc_b_dqc, zbin, round, quant, qshift, dequant, ls,
+                            &coeff,
+                            &qm,
+                            &iqm,
+                            &iscan,
+                            &mut sc_b_qc,
+                            &mut sc_b_dqc,
+                            zbin,
+                            round,
+                            quant,
+                            qshift,
+                            dequant,
+                            ls,
                         )
                     };
-                    let sc_b_qc_v: Vec<i32> = sc_b_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                    let sc_b_dqc_v: Vec<i32> = sc_b_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                    let sc_b_qc_v: Vec<i32> =
+                        sc_b_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                    let sc_b_dqc_v: Vec<i32> = sc_b_dqc
+                        .iter()
+                        .map(|m| unsafe { m.assume_init() })
+                        .collect();
 
                     #[cfg(target_arch = "aarch64")]
                     {
                         let dp_b_eob = unsafe {
                             if highbd {
                                 fast_paths::highbd_quantize_b_qmatrix_neon(
-                                    &coeff, &qm, &iqm, &iscan, &mut dp_b_qc, &mut dp_b_dqc, zbin, round, quant, qshift, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut dp_b_qc,
+                                    &mut dp_b_dqc,
+                                    zbin,
+                                    round,
+                                    quant,
+                                    qshift,
+                                    dequant,
+                                    ls,
                                 )
                             } else {
                                 fast_paths::quantize_b_qmatrix_neon(
-                                    &coeff, &qm, &iqm, &iscan, &mut dp_b_qc, &mut dp_b_dqc, zbin, round, quant, qshift, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut dp_b_qc,
+                                    &mut dp_b_dqc,
+                                    zbin,
+                                    round,
+                                    quant,
+                                    qshift,
+                                    dequant,
+                                    ls,
                                 )
                             }
                         };
-                        let dp_b_qc_v: Vec<i32> = dp_b_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        let dp_b_dqc_v: Vec<i32> = dp_b_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        assert_eq!((dp_b_eob, &dp_b_qc_v, &dp_b_dqc_v), (sc_b_eob, &sc_b_qc_v, &sc_b_dqc_v), "b scalar vs neon");
+                        let dp_b_qc_v: Vec<i32> =
+                            dp_b_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
+                        let dp_b_dqc_v: Vec<i32> = dp_b_dqc
+                            .iter()
+                            .map(|m| unsafe { m.assume_init() })
+                            .collect();
+                        assert_eq!(
+                            (dp_b_eob, &dp_b_qc_v, &dp_b_dqc_v),
+                            (sc_b_eob, &sc_b_qc_v, &sc_b_dqc_v),
+                            "b scalar vs neon"
+                        );
                     }
                     let _ = (&mut dp_b_qc, &mut dp_b_dqc);
 
@@ -521,17 +1015,49 @@ mod fast_paths_tests {
                         let avx_b_eob = unsafe {
                             if highbd {
                                 fast_paths::highbd_quantize_b_qmatrix_avx2(
-                                    &coeff, &qm, &iqm, &iscan, &mut avx_b_qc, &mut avx_b_dqc, zbin, round, quant, qshift, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut avx_b_qc,
+                                    &mut avx_b_dqc,
+                                    zbin,
+                                    round,
+                                    quant,
+                                    qshift,
+                                    dequant,
+                                    ls,
                                 )
                             } else {
                                 fast_paths::quantize_b_qmatrix_avx2(
-                                    &coeff, &qm, &iqm, &iscan, &mut avx_b_qc, &mut avx_b_dqc, zbin, round, quant, qshift, dequant, ls,
+                                    &coeff,
+                                    &qm,
+                                    &iqm,
+                                    &iscan,
+                                    &mut avx_b_qc,
+                                    &mut avx_b_dqc,
+                                    zbin,
+                                    round,
+                                    quant,
+                                    qshift,
+                                    dequant,
+                                    ls,
                                 )
                             }
                         };
-                        let avx_b_qc_v: Vec<i32> = avx_b_qc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        let avx_b_dqc_v: Vec<i32> = avx_b_dqc.iter().map(|m| unsafe { m.assume_init() }).collect();
-                        assert_eq!((avx_b_eob, &avx_b_qc_v, &avx_b_dqc_v), (sc_b_eob, &sc_b_qc_v, &sc_b_dqc_v), "b scalar vs avx2");
+                        let avx_b_qc_v: Vec<i32> = avx_b_qc
+                            .iter()
+                            .map(|m| unsafe { m.assume_init() })
+                            .collect();
+                        let avx_b_dqc_v: Vec<i32> = avx_b_dqc
+                            .iter()
+                            .map(|m| unsafe { m.assume_init() })
+                            .collect();
+                        assert_eq!(
+                            (avx_b_eob, &avx_b_qc_v, &avx_b_dqc_v),
+                            (sc_b_eob, &sc_b_qc_v, &sc_b_dqc_v),
+                            "b scalar vs avx2"
+                        );
                     }
                 }
             }

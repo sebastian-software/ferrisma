@@ -9,11 +9,13 @@
 // width x height region at stride CFL_BUF_LINE. The DISABLED_*Speed tests are
 // not transcribed.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-use aom::av1__common__cfl::{
+use aom::av1::common::cfl::{
     cfl_get_luma_subsampling_420_hbd_c, cfl_get_luma_subsampling_420_lbd_c,
     cfl_get_luma_subsampling_422_hbd_c, cfl_get_luma_subsampling_422_lbd_c,
     cfl_get_luma_subsampling_444_hbd_c, cfl_get_luma_subsampling_444_lbd_c,
     cfl_get_predict_hbd_fn_c, cfl_get_predict_lbd_fn_c, cfl_get_subtract_average_fn_c,
+};
+use aom::types::{
     cfl_predict_hbd_fn, cfl_predict_lbd_fn, cfl_subsample_hbd_fn, cfl_subsample_lbd_fn,
     cfl_subtract_average_fn,
 };

@@ -65,7 +65,7 @@ floors: `ferrisma-libjxl` 1.94, `ferrisma-libjpeg-turbo` 1.93, `ferrisma-libwebp
 
 Engine Clippy selects `ferrisma` and `ferrisma-kernels` with `--no-deps` when
 codec features are enabled. Once the ports are local dependencies, this prevents
-the pinned AVIF nightly from also linting their mechanically translated loops.
+the pinned AVIF nightly from also linting the loops they took over from C.
 The component checks below still lint each port strictly with its supported
 stable Clippy. See [contributing](../CONTRIBUTING.md) for the full command.
 
@@ -113,8 +113,8 @@ the libavif encoder adapter can link together. Engine all-feature checks select
 `avif-read` and `avif-write`. No codec has a Cargo configuration of its own: its
 gate builds with the code generation the engine ships. Run JXL's
 reference-sensitive checks through its script or from its directory. Rust artifacts live in the root `target/`; C/C++ reference outputs
-stay local to each codec. The libaom and SharpYUV crates of the AVIF port and dav1d's rebuilt SIMD kernels are
-excluded from rustfmt until their units are rewritten. The shared SharpYUV core supplies
+stay local to each codec. The SharpYUV crate of the AVIF port, the SIMD kernels of libaom and dav1d, and
+libaom's integration tests are excluded from rustfmt. The shared SharpYUV core supplies
 one safe production conversion loop to WebP and AVIF through their distinct
 adapters ([ADR-0033](adr/0033-shared-sharpyuv-conversion-core.md)). The
 generated AVIF unit remains a byte-verified mechanical reference, and the

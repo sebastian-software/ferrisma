@@ -41,7 +41,8 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::av1__encoder__ml::{av1_nn_output_prec_reduce, NN_CONFIG};
+use crate::av1::encoder::ml::av1_nn_output_prec_reduce;
+use crate::av1::encoder::types::NN_CONFIG;
 use crate::simd::av1__encoder__x86__ml_sse3::{
     av1_nn_propagate_4to1_sse3, av1_nn_propagate_4to4_sse3, av1_nn_propagate_4to8_sse3,
 };

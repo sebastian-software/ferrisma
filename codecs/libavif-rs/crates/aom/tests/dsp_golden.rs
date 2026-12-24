@@ -62,13 +62,13 @@ pub(crate) fn init_scalar_rtcd_pointers() {
             input: *const i32,
             dest: *mut u8,
             stride: i32,
-            txfm_param: *const aom::av1__common__av1_rtcd::TxfmParam,
+            txfm_param: *const aom::types::TxfmParam,
         );
     }
     // SAFETY: idempotent stores of `_c` functions into their RTCD pointers.
     unsafe {
-        aom::av1__common__av1_rtcd::av1_round_shift_array = Some(av1_round_shift_array_c);
-        aom::av1__common__av1_rtcd::av1_highbd_inv_txfm_add = Some(av1_highbd_inv_txfm_add_c);
+        aom::av1::common::av1_rtcd::av1_round_shift_array = Some(av1_round_shift_array_c);
+        aom::av1::common::av1_rtcd::av1_highbd_inv_txfm_add = Some(av1_highbd_inv_txfm_add_c);
     }
 }
 
@@ -580,11 +580,11 @@ fn init_x86_intra_filter_rtcd_pointers() {
     use aom::simd::av1__common__x86__cdef_block_sse4::cdef_find_dir_sse4_1;
     // SAFETY: idempotent RTCD initialization for x86-64 SIMD helpers.
     unsafe {
-        aom::aom_dsp__aom_dsp_rtcd::aom_dsp_rtcd();
+        aom::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd();
         if std::arch::is_x86_feature_detected!("avx2") {
-            aom::av1__common__av1_rtcd::cdef_find_dir = Some(cdef_find_dir_avx2);
+            aom::av1::common::av1_rtcd::cdef_find_dir = Some(cdef_find_dir_avx2);
         } else {
-            aom::av1__common__av1_rtcd::cdef_find_dir = Some(cdef_find_dir_sse4_1);
+            aom::av1::common::av1_rtcd::cdef_find_dir = Some(cdef_find_dir_sse4_1);
         }
     }
 }

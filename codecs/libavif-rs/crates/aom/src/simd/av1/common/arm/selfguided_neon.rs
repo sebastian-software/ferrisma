@@ -21,14 +21,13 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::types::sgr_params_type;
 use core::arch::aarch64::*;
 use core::ffi::c_void;
 use core::ptr;
 
-use crate::aom_mem__aom_mem::{aom_free, aom_memalign};
-use crate::av1__common__restoration::{
-    av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1, sgr_params_type,
-};
+use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
+use crate::av1::common::restoration::{av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1};
 use crate::simd::aom_dsp__arm__mem_neon::*;
 use crate::simd::aom_dsp__arm__transpose_neon::*;
 

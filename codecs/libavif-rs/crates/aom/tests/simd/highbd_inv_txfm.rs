@@ -9,8 +9,8 @@
 // (kArrayIhtParam: av1_inv_txfm2d_add_4x4_sse4_1 against
 // av1_inv_txfm2d_add_4x4_c) is transcribed as well, with its 20000 blocks
 // per parameter.
-use aom::av1__common__idct::TxfmParam;
-use aom::av1__common__scan::av1_scan_orders;
+use aom::types::TxfmParam;
+use aom::av1::common::scan::av1_scan_orders;
 
 use super::acm_random::ACMRandom;
 

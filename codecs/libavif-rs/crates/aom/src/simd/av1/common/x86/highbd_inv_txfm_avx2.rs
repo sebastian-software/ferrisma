@@ -51,11 +51,11 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::types::{TxfmParam, tran_low_t};
 use core::arch::x86_64::*;
 
-use crate::av1__common__av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1__common__av1_txfm::av1_cospi_arr_data;
-use crate::av1__common__idct::TxfmParam;
+use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
+use crate::av1::common::av1_txfm::av1_cospi_arr_data;
 use crate::simd::aom_dsp__x86__txfm_common_avx2::{
     round_shift_array_32_avx2, round_shift_rect_array_32_avx2,
 };
@@ -65,7 +65,6 @@ use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
 use crate::simd::av1__common__x86__highbd_inv_txfm_sse4::{
     av1_highbd_inv_txfm2d_add_universe_sse4_1, av1_highbd_inv_txfm_add_sse4_1,
 };
-use crate::simd::types::tran_low_t;
 
 // ---------------------------------------------------------------------------
 // Header items used by the original translation unit.

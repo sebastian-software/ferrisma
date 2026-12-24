@@ -151,7 +151,7 @@ use core::arch::x86_64::*;
     USE_LPF = 'use crate::simd::aom_dsp__x86__lpf_common_sse2::*;\nuse crate::simd::aom_dsp__x86__synonyms::*;\n'
     for rel, cfg, year, feat, src, extra in [
             ('aom_dsp/x86/loopfilter_sse2.rs', 'loopfilter_sse2.json', 2017, 'sse2', 'loopfilter_sse2.c',
-             'use crate::aom_dsp__aom_dsp_rtcd::{aom_lpf_horizontal_14_quad, aom_lpf_horizontal_6_quad,\n    aom_lpf_horizontal_8_quad};\n'),
+             'use crate::aom_dsp::aom_dsp_rtcd::{aom_lpf_horizontal_14_quad, aom_lpf_horizontal_6_quad,\n    aom_lpf_horizontal_8_quad};\n'),
             ('aom_dsp/x86/loopfilter_avx2.rs', 'loopfilter_avx2.json', 2018, 'avx2', 'loopfilter_avx2.c', ''),
             ('aom_dsp/x86/highbd_loopfilter_sse2.rs', 'highbd_loopfilter_sse2.json', 2016, 'sse2', 'highbd_loopfilter_sse2.c', ''),
             ('aom_dsp/x86/highbd_loopfilter_avx2.rs', 'highbd_loopfilter_avx2.json', 2017, 'avx2', 'highbd_loopfilter_avx2.c',
@@ -264,7 +264,7 @@ use core::arch::x86_64::*;
 const AOM_QM_BITS: i32 = 5;
 ''' + body.rstrip() + '\n\n' + run('quantize_x86_h.json'))
     q = 'use crate::simd::aom_dsp__x86__quantize_x86::*;\nuse crate::simd::aom_dsp__x86__synonyms::*;\n'
-    c = 'use crate::aom_dsp__quantize::aom_quantize_b_helper_c;\n'
+    c = 'use crate::aom_dsp::quantize::aom_quantize_b_helper_c;\n'
     simple_file('aom_dsp/x86/quantize_sse2.rs', 'quantize_sse2.json', 'aom_dsp/x86/quantize_sse2.c', 'sse2', q)
     simple_file('aom_dsp/x86/quantize_ssse3.rs', 'quantize_ssse3.json', 'aom_dsp/x86/quantize_ssse3.c', 'ssse3', q + c)
     simple_file('aom_dsp/x86/quantize_avx2.rs', 'quantize_avx2.json', 'aom_dsp/x86/quantize_avx2.c', 'avx2',
@@ -280,8 +280,8 @@ def sse_and_sum_squares():
     y = x + 'use crate::simd::aom_dsp__x86__synonyms_avx2::*;\n'
     simple_file('aom_dsp/x86/sse_sse4.rs', 'sse_sse4.json', 'aom_dsp/x86/sse_sse4.c', 'sse4.1', x)
     simple_file('aom_dsp/x86/sse_avx2.rs', 'sse_avx2.json', 'aom_dsp/x86/sse_avx2.c', 'avx2', y)
-    sq = 'use crate::aom_dsp__sum_squares::{aom_sum_squares_2d_i16_c, aom_sum_squares_i16_c, aom_sum_sse_2d_i16_c};\n'
-    blk = 'use crate::aom_dsp__blk_sse_sum::aom_get_blk_sse_sum_c;\n'
+    sq = 'use crate::aom_dsp::sum_squares::{aom_sum_squares_2d_i16_c, aom_sum_squares_i16_c, aom_sum_sse_2d_i16_c};\n'
+    blk = 'use crate::aom_dsp::blk_sse_sum::aom_get_blk_sse_sum_c;\n'
     simple_file('aom_dsp/x86/sum_squares_sse2.rs', 'sum_squares_sse2.json', 'aom_dsp/x86/sum_squares_sse2.c', 'sse2',
                 x + sq)
     simple_file('aom_dsp/x86/sum_squares_avx2.rs', 'sum_squares_avx2.json', 'aom_dsp/x86/sum_squares_avx2.c', 'avx2',
@@ -325,8 +325,8 @@ def txb():
                 x + 'use crate::simd::aom_dsp__x86__synonyms_avx2::*;\n', pad)
 
 
-FWD_USES = ('use crate::av1__common__idct::TxfmParam;\n'
-            'use crate::av1__encoder__av1_fwd_txfm2d::*;\n'
+FWD_USES = ('use crate::types::TxfmParam;\n'
+            'use crate::av1::encoder::av1_fwd_txfm2d::*;\n'
             'use crate::simd::aom_dsp__x86__transpose_sse2::*;\n'
             'use crate::simd::aom_dsp__x86__txfm_common_sse2::*;\n'
             'use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{\n'
@@ -434,7 +434,7 @@ def loop_restoration():
           '// 2026-11-13, delegated, revisable by the owner). They were\n// ' + PRINTER + '.\n'
           + NOTES.format(feat='avx2') + y
           + '\n#[repr(C, align(32))]\npub struct Aligned32<T>(pub T);\n\n' + run('convolve_avx2_h.json'))
-    wiener = ('use crate::av1__common__convolve::{\n    av1_highbd_wiener_convolve_add_src_c, av1_wiener_convolve_add_src_c, WienerConvolveParams,\n};\n')
+    wiener = ('use crate::av1::common::convolve::{av1_highbd_wiener_convolve_add_src_c, av1_wiener_convolve_add_src_c};\nuse crate::types::WienerConvolveParams;\n')
     for rel, cfg, src, feat, uses in [
             ('av1/common/x86/wiener_convolve_sse2.rs', 'wiener_convolve_sse2.json', 'av1/common/x86/wiener_convolve_sse2.c',
              'sse2', x + wiener),
@@ -445,11 +445,11 @@ def loop_restoration():
             ('av1/common/x86/highbd_wiener_convolve_avx2.rs', 'highbd_wiener_convolve_avx2.json',
              'av1/common/x86/highbd_wiener_convolve_avx2.c', 'avx2', y + wiener + 'use crate::simd::aom_dsp__x86__convolve_avx2::*;\n'),
             ('av1/common/x86/selfguided_sse4.rs', 'selfguided_sse4.json', 'av1/common/x86/selfguided_sse4.c', 'sse4.1',
-             x + 'use crate::av1__common__restoration::{\n    av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1, sgr_params_type,\n};\n'
-             'use crate::aom_mem__aom_mem::{aom_free, aom_memalign};\n'),
+             x + 'use crate::av1::common::restoration::{av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1};\nuse crate::types::sgr_params_type;\n'
+             'use crate::aom_mem::aom_mem::{aom_free, aom_memalign};\n'),
             ('av1/common/x86/selfguided_avx2.rs', 'selfguided_avx2.json', 'av1/common/x86/selfguided_avx2.c', 'avx2',
-             y + 'use crate::av1__common__restoration::{\n    av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1, sgr_params_type,\n};\n'
-             'use crate::aom_mem__aom_mem::{aom_free, aom_memalign};\n'
+             y + 'use crate::av1::common::restoration::{av1_decode_xq, av1_one_by_x, av1_sgr_params, av1_x_by_xplus1};\nuse crate::types::sgr_params_type;\n'
+             'use crate::aom_mem::aom_mem::{aom_free, aom_memalign};\n'
              'use crate::simd::av1__common__x86__selfguided_sse4::{\n'
              '    av1_apply_selfguided_restoration_sse4_1, av1_selfguided_restoration_sse4_1,\n};\n')]:
         extra = LR_ALIGNED16 if feat in ('sse2', 'ssse3') else ''
@@ -506,7 +506,7 @@ CNN_NOTE = ('// The two statement macros of the file (PERFORM_CONVOLVE_FOR_3_5X5
 
 def cnn():
     simple_file('av1/encoder/x86/cnn_avx2.rs', 'cnn_avx2.json', 'av1/encoder/x86/cnn_avx2.c', 'avx2',
-                'use crate::av1__encoder__cnn::{av1_cnn_convolve_no_maxpool_padding_valid_c, CNN_LAYER_CONFIG};\n',
+                'use crate::av1::encoder::cnn::av1_cnn_convolve_no_maxpool_padding_valid_c;\nuse crate::av1::encoder::types::CNN_LAYER_CONFIG;\n',
                 ALIGN, note=CNN_NOTE)
 
 
@@ -534,7 +534,7 @@ NN_NOTE = ('// Each `_mm*_mul_ps` and `_mm*_add_ps` and each scalar `*` and `+` 
 
 
 def nn():
-    nn_uses = 'use crate::av1__encoder__ml::{av1_nn_output_prec_reduce, NN_CONFIG};\n'
+    nn_uses = 'use crate::av1::encoder::ml::av1_nn_output_prec_reduce;\nuse crate::av1::encoder::types::NN_CONFIG;\n'
     nn_const = '\n// av1/encoder/ml.h\nconst NN_MAX_NODES_PER_LAYER: i32 = 128;\n'
     simple_file('av1/encoder/x86/ml_sse3.rs', 'ml_sse3.json', 'av1/encoder/x86/ml_sse3.c', 'sse3', nn_uses,
                 nn_const, note=NN_NOTE + '// approx_exp\'s object-like macros A, B and C are written out in place.\n')

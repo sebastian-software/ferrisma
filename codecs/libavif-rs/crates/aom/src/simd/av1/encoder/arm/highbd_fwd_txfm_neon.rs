@@ -22,8 +22,8 @@
 
 use core::arch::aarch64::*;
 
-use crate::av1__common__av1_txfm::av1_sinpi_arr_data;
-use crate::av1__encoder__av1_fwd_txfm2d::{av1_fwd_cos_bit_col, av1_fwd_cos_bit_row};
+use crate::av1::common::av1_txfm::av1_sinpi_arr_data;
+use crate::av1::encoder::av1_fwd_txfm2d::{av1_fwd_cos_bit_col, av1_fwd_cos_bit_row};
 use crate::simd::aom_dsp__arm__transpose_neon::*;
 use crate::simd::av1__common__av1_txfm::cospi_arr_s32;
 use crate::simd::av1__encoder__arm__shift_neon::*;

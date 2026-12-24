@@ -24,9 +24,10 @@
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::load_unaligned_u16_4x2;
-use crate::simd::aom_dsp__arm__sum_neon::{horizontal_add_s16x8, horizontal_add_s32x4, horizontal_add_s64x2,
-                                          horizontal_add_u32x4, horizontal_add_u64x2,
-                                          horizontal_long_add_u32x4};
+use crate::simd::aom_dsp__arm__sum_neon::{
+    horizontal_add_s16x8, horizontal_add_s32x4, horizontal_add_s64x2, horizontal_add_u32x4,
+    horizontal_add_u64x2, horizontal_long_add_u32x4,
+};
 
 // aom_dsp/aom_dsp_common.h: CONVERT_TO_SHORTPTR(x) ((uint16_t *)(((uintptr_t)(x)) << 1))
 #[allow(non_snake_case)]

@@ -13,7 +13,8 @@
 // a CPU without the feature. The speed tests are not transcribed.
 #![cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 
-use aom::av1__encoder__ml::{av1_nn_predict_c, NN_CONFIG};
+use aom::av1::encoder::ml::av1_nn_predict_c;
+use aom::av1::encoder::types::NN_CONFIG;
 #[cfg(target_arch = "aarch64")]
 use aom::simd::av1__encoder__arm__ml_neon::av1_nn_predict_neon;
 #[cfg(target_arch = "x86_64")]
@@ -129,7 +130,7 @@ fn avx2_nn_predict_random_values() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn sse3_fast_softmax_16_random_values() {
-    use aom::av1__encoder__ml::av1_nn_softmax;
+    use aom::av1::encoder::ml::av1_nn_softmax;
     // Error thresholds for functional equivalence
     const K_REL_EPSILON: f32 = 5e-2;
     const K_ABS_EPSILON: f32 = 5e-3;
@@ -174,7 +175,7 @@ fn sse3_fast_softmax_16_random_values() {
 /// sides of the `int` range and through every dispatched `av1_nn_predict`.
 #[test]
 fn prec_reduce_out_of_range_does_not_crash() {
-    use aom::av1__encoder__ml::av1_nn_output_prec_reduce;
+    use aom::av1::encoder::ml::av1_nn_output_prec_reduce;
     let mut words = [0.0f32, 1.5, -1.5, 4.0e6, -4.0e6, 4.2e6, -4.2e6, 1.0e30, -1.0e30, f32::MAX,
                      f32::MIN, f32::INFINITY, f32::NEG_INFINITY, f32::NAN];
     // SAFETY: the buffer holds `words.len()` floats.

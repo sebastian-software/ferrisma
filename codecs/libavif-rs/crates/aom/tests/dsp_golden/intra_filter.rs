@@ -4,7 +4,7 @@
 
 use core::ffi::c_void;
 
-use aom::av1__common__cfl::{
+use aom::types::{
     cfl_predict_hbd_fn, cfl_predict_lbd_fn, cfl_subsample_hbd_fn, cfl_subsample_lbd_fn,
     cfl_subtract_average_fn, TX_SIZE,
 };
@@ -30,9 +30,9 @@ extern "C-unwind" {
     fn cfl_get_subtract_average_fn_c(tx_size: TX_SIZE) -> cfl_subtract_average_fn;
 }
 #[cfg(target_arch = "x86_64")]
-use aom::av1__common__convolve::WienerConvolveParams;
+use aom::types::WienerConvolveParams;
 #[cfg(target_arch = "aarch64")]
-use aom::av1__common__restoration::WienerConvolveParams;
+use aom::types::WienerConvolveParams;
 
 #[cfg(target_arch = "aarch64")]
 use aom::simd::{

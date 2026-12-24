@@ -36,7 +36,7 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::aom_dsp__quantize::aom_quantize_b_helper_c;
+use crate::aom_dsp::quantize::aom_quantize_b_helper_c;
 use crate::simd::aom_dsp__x86__quantize_x86::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use core::arch::x86_64::*;

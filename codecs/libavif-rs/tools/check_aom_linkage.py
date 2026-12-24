@@ -10,6 +10,7 @@ import sys
 
 import aom_manifest
 from build_aom import library_entries
+from check_aom_dispatch import dispatch_symbols
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -98,8 +99,12 @@ def main():
     # ELF codegen members repeat coalescible compiler metadata such as
     # __rustc_debug_gdb_scripts_section__. Audit every required original codec
     # name strictly, rather than treating Rust debugger helpers as codec APIs.
-    candidate = definitions(rust_archive, codec_members_only=True, only_symbols=set(reference))
-    missing = sorted(reference.keys() - candidate.keys())
+    # The reference builds without SIMD, so its dispatch headers name the kernels and
+    # the CPU detection. Rust calls them by path; the linker does not notice when one
+    # loses its C symbol.
+    dispatch = dispatch_symbols(platform)
+    candidate = definitions(rust_archive, codec_members_only=True, only_symbols=reference.keys() | dispatch)
+    missing = sorted((reference.keys() | dispatch) - candidate.keys())
     if missing:
         raise SystemExit('Missing original globals: ' + ', '.join(missing))
     for name, record in reference.items():
@@ -133,7 +138,7 @@ def main():
                                   original_codec_objects_loaded=0, original_globals_outside_rust=0))
         if not consumers:
             raise SystemExit('No original consumer link maps to audit')
-    report = dict(profile=profile, original_global_definitions=len(reference),
+    report = dict(profile=profile, original_global_definitions=len(reference), exported_dispatch_symbols=len(dispatch),
                   original_global_functions=sum(v['kind'].upper() == 'T' for v in reference.values()),
                   missing_original_globals=missing, original_globals_outside_rust=[],
                   original_archive_sha256=hashlib.sha256(reference_archive.read_bytes()).hexdigest(),
@@ -142,7 +147,7 @@ def main():
                   rust_definition_scope='Every original codec global in all Rust codec codegen members; compiler metadata excluded',
                   header_inline_test_coverage_proven=False)
     (output / 'symbol-audit.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'{len(reference)} original globals resolve to Rust codec objects; {len(consumers)} consumer maps audited')
+    print(f'{len(reference)} original globals and {len(dispatch)} kernels and CPU detections resolve to Rust codec objects; {len(consumers)} consumer maps audited')
 
 
 if __name__ == '__main__':

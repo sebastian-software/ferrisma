@@ -30,73 +30,69 @@
 
 // clang-format off
 
-// Mechanically translated from upstream/aom/third_party/fastfeat/nonmax.c.
+// Ported from upstream/aom/third_party/fastfeat/nonmax.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-pub type size_t = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct xy {
-    pub x: core::ffi::c_int,
-    pub y: core::ffi::c_int,
-}
+
+use crate::types::*;
+use libc::{free, malloc};
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_nonmax_suppression")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_nonmax_suppression"
+)]
 pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
-    mut corners: *const xy,
-    mut scores: *const core::ffi::c_int,
-    mut num_corners: core::ffi::c_int,
-    mut ret_scores: *mut *mut core::ffi::c_int,
-    mut ret_num_nonmax: *mut core::ffi::c_int,
+    corners: *const xy,
+    scores: *const i32,
+    num_corners: i32,
+    ret_scores: *mut *mut i32,
+    ret_num_nonmax: *mut i32,
 ) -> *mut xy {
     let mut current_block: u64;
-    let mut num_nonmax: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut last_row: core::ffi::c_int = 0;
-    let mut row_start: *mut core::ffi::c_int = 0 as *mut core::ffi::c_int;
-    let mut i: core::ffi::c_int = 0;
-    let mut j: core::ffi::c_int = 0;
+    let mut num_nonmax: i32 = 0;
+    let mut last_row: i32 = 0;
+    let mut row_start: *mut i32 = 0 as *mut i32;
+    let mut i: i32 = 0;
+    let mut j: i32 = 0;
     let mut ret_nonmax: *mut xy = 0 as *mut xy;
-    let mut nonmax_scores: *mut core::ffi::c_int = 0 as *mut core::ffi::c_int;
-    let sz: core::ffi::c_int = num_corners;
-    let mut point_above: core::ffi::c_int = 0 as core::ffi::c_int;
-    let mut point_below: core::ffi::c_int = 0 as core::ffi::c_int;
-    *ret_scores = 0 as *mut core::ffi::c_int;
-    *ret_num_nonmax = -(1 as core::ffi::c_int);
-    if !(!corners.is_null() && !scores.is_null()) || num_corners < 1 as core::ffi::c_int
-    {
-        *ret_num_nonmax = 0 as core::ffi::c_int;
+    let mut nonmax_scores: *mut i32 = 0 as *mut i32;
+    let sz: i32 = num_corners;
+    let mut point_above: i32 = 0;
+    let mut point_below: i32 = 0;
+    *ret_scores = 0 as *mut i32;
+    *ret_num_nonmax = -1;
+    if !(!corners.is_null() && !scores.is_null()) || num_corners < 1 {
+        *ret_num_nonmax = 0;
         return 0 as *mut xy;
     }
-    ret_nonmax = malloc(
-        (num_corners as size_t).wrapping_mul(::core::mem::size_of::<xy>() as size_t),
-    ) as *mut xy;
+    ret_nonmax = malloc((num_corners as usize).wrapping_mul(::core::mem::size_of::<xy>() as usize))
+        as *mut xy;
     if ret_nonmax.is_null() {
         return 0 as *mut xy;
     }
-    nonmax_scores = malloc(
-        (num_corners as size_t)
-            .wrapping_mul(::core::mem::size_of::<core::ffi::c_int>() as size_t),
-    ) as *mut core::ffi::c_int;
+    nonmax_scores =
+        malloc((num_corners as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize))
+            as *mut i32;
     if nonmax_scores.is_null() {
         free(ret_nonmax as *mut core::ffi::c_void);
         return 0 as *mut xy;
     }
-    last_row = (*corners.offset((num_corners - 1 as core::ffi::c_int) as isize)).y;
-    row_start = malloc(
-        ((last_row + 1 as core::ffi::c_int) as size_t)
-            .wrapping_mul(::core::mem::size_of::<core::ffi::c_int>() as size_t),
-    ) as *mut core::ffi::c_int;
+    last_row = (*corners.offset((num_corners - 1) as isize)).y;
+    row_start =
+        malloc(((last_row + 1) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize))
+            as *mut i32;
     if row_start.is_null() {
         free(ret_nonmax as *mut core::ffi::c_void);
         free(nonmax_scores as *mut core::ffi::c_void);
         return 0 as *mut xy;
     }
-    i = 0 as core::ffi::c_int;
-    while i < last_row + 1 as core::ffi::c_int {
-        *row_start.offset(i as isize) = -(1 as core::ffi::c_int);
+    i = 0;
+    while i < last_row + 1 {
+        *row_start.offset(i as isize) = -1;
         i += 1;
     }
-    let mut prev_row: core::ffi::c_int = -(1 as core::ffi::c_int);
-    i = 0 as core::ffi::c_int;
+    let mut prev_row: i32 = -1;
+    i = 0;
     while i < num_corners {
         if (*corners.offset(i as isize)).y != prev_row {
             *row_start.offset((*corners.offset(i as isize)).y as isize) = i;
@@ -104,28 +100,27 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
         }
         i += 1;
     }
-    i = 0 as core::ffi::c_int;
+    i = 0;
     while i < sz {
-        let mut score: core::ffi::c_int = *scores.offset(i as isize);
-        let mut pos: xy = *corners.offset(i as isize);
-        if cfg!(debug_assertions) as core::ffi::c_int != 0 && !(pos.y <= last_row) {
+        let score: i32 = *scores.offset(i as isize);
+        let pos: xy = *corners.offset(i as isize);
+        if cfg!(debug_assertions) as i32 != 0 && !(pos.y <= last_row) {
             crate::platform::ferrisma_assert_fail(
                 b"pos.y <= last_row\0" as *const u8 as *const core::ffi::c_char,
                 b"upstream/aom/third_party/fastfeat/nonmax.c\0" as *const u8
                     as *const core::ffi::c_char,
-                107 as core::ffi::c_uint,
-                (::core::mem::transmute::<
-                    [u8; 23],
-                    [core::ffi::c_char; 23],
-                >(*b"aom_nonmax_suppression\0"))
-                    .as_ptr(),
+                107 as u32,
+                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
+                    *b"aom_nonmax_suppression\0",
+                ))
+                .as_ptr(),
             );
-        } else {};
-        if i > 0 as core::ffi::c_int {
-            if (*corners.offset((i - 1 as core::ffi::c_int) as isize)).x
-                == pos.x - 1 as core::ffi::c_int
-                && (*corners.offset((i - 1 as core::ffi::c_int) as isize)).y == pos.y
-                && *scores.offset((i - 1 as core::ffi::c_int) as isize) >= score
+        } else {
+        };
+        if i > 0 {
+            if (*corners.offset((i - 1) as isize)).x == pos.x - 1
+                && (*corners.offset((i - 1) as isize)).y == pos.y
+                && *scores.offset((i - 1) as isize) >= score
             {
                 current_block = 0;
             } else {
@@ -136,12 +131,10 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
         }
         match current_block {
             1 => {
-                if i < sz - 1 as core::ffi::c_int {
-                    if (*corners.offset((i + 1 as core::ffi::c_int) as isize)).x
-                        == pos.x + 1 as core::ffi::c_int
-                        && (*corners.offset((i + 1 as core::ffi::c_int) as isize)).y
-                            == pos.y
-                        && *scores.offset((i + 1 as core::ffi::c_int) as isize) >= score
+                if i < sz - 1 {
+                    if (*corners.offset((i + 1) as isize)).x == pos.x + 1
+                        && (*corners.offset((i + 1) as isize)).y == pos.y
+                        && *scores.offset((i + 1) as isize) >= score
                     {
                         current_block = 0;
                     } else {
@@ -153,36 +146,25 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
                 match current_block {
                     0 => {}
                     _ => {
-                        if pos.y > 0 as core::ffi::c_int
-                            && *row_start
-                                .offset((pos.y - 1 as core::ffi::c_int) as isize)
-                                != -(1 as core::ffi::c_int)
-                        {
-                            if (*corners.offset(point_above as isize)).y
-                                < pos.y - 1 as core::ffi::c_int
-                            {
-                                point_above = *row_start
-                                    .offset((pos.y - 1 as core::ffi::c_int) as isize);
+                        if pos.y > 0 && *row_start.offset((pos.y - 1) as isize) != -1 {
+                            if (*corners.offset(point_above as isize)).y < pos.y - 1 {
+                                point_above = *row_start.offset((pos.y - 1) as isize);
                             }
                             while (*corners.offset(point_above as isize)).y < pos.y
-                                && (*corners.offset(point_above as isize)).x
-                                    < pos.x - 1 as core::ffi::c_int
+                                && (*corners.offset(point_above as isize)).x < pos.x - 1
                             {
                                 point_above += 1;
                             }
                             j = point_above;
                             loop {
                                 if !((*corners.offset(j as isize)).y < pos.y
-                                    && (*corners.offset(j as isize)).x
-                                        <= pos.x + 1 as core::ffi::c_int)
+                                    && (*corners.offset(j as isize)).x <= pos.x + 1)
                                 {
                                     current_block = 3;
                                     break;
                                 }
-                                let mut x: core::ffi::c_int = (*corners.offset(j as isize))
-                                    .x;
-                                if (x == pos.x - 1 as core::ffi::c_int || x == pos.x
-                                    || x == pos.x + 1 as core::ffi::c_int)
+                                let x: i32 = (*corners.offset(j as isize)).x;
+                                if (x == pos.x - 1 || x == pos.x || x == pos.x + 1)
                                     && *scores.offset(j as isize) >= score
                                 {
                                     current_block = 0;
@@ -196,42 +178,30 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
                         match current_block {
                             0 => {}
                             _ => {
-                                if (pos.y + 1 as core::ffi::c_int)
-                                    < last_row + 1 as core::ffi::c_int
-                                    && *row_start
-                                        .offset((pos.y + 1 as core::ffi::c_int) as isize)
-                                        != -(1 as core::ffi::c_int) && point_below < sz
+                                if (pos.y + 1) < last_row + 1
+                                    && *row_start.offset((pos.y + 1) as isize) != -1
+                                    && point_below < sz
                                 {
-                                    if (*corners.offset(point_below as isize)).y
-                                        < pos.y + 1 as core::ffi::c_int
-                                    {
-                                        point_below = *row_start
-                                            .offset((pos.y + 1 as core::ffi::c_int) as isize);
+                                    if (*corners.offset(point_below as isize)).y < pos.y + 1 {
+                                        point_below = *row_start.offset((pos.y + 1) as isize);
                                     }
                                     while point_below < sz
-                                        && (*corners.offset(point_below as isize)).y
-                                            == pos.y + 1 as core::ffi::c_int
-                                        && (*corners.offset(point_below as isize)).x
-                                            < pos.x - 1 as core::ffi::c_int
+                                        && (*corners.offset(point_below as isize)).y == pos.y + 1
+                                        && (*corners.offset(point_below as isize)).x < pos.x - 1
                                     {
                                         point_below += 1;
                                     }
                                     j = point_below;
                                     loop {
                                         if !(j < sz
-                                            && (*corners.offset(j as isize)).y
-                                                == pos.y + 1 as core::ffi::c_int
-                                            && (*corners.offset(j as isize)).x
-                                                <= pos.x + 1 as core::ffi::c_int)
+                                            && (*corners.offset(j as isize)).y == pos.y + 1
+                                            && (*corners.offset(j as isize)).x <= pos.x + 1)
                                         {
                                             current_block = 4;
                                             break;
                                         }
-                                        let mut x_0: core::ffi::c_int = (*corners
-                                            .offset(j as isize))
-                                            .x;
-                                        if (x_0 == pos.x - 1 as core::ffi::c_int || x_0 == pos.x
-                                            || x_0 == pos.x + 1 as core::ffi::c_int)
+                                        let x_0: i32 = (*corners.offset(j as isize)).x;
+                                        if (x_0 == pos.x - 1 || x_0 == pos.x || x_0 == pos.x + 1)
                                             && *scores.offset(j as isize) >= score
                                         {
                                             current_block = 0;
@@ -245,10 +215,10 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
                                 match current_block {
                                     0 => {}
                                     _ => {
-                                        *ret_nonmax.offset(num_nonmax as isize) = *corners
-                                            .offset(i as isize);
-                                        *nonmax_scores.offset(num_nonmax as isize) = *scores
-                                            .offset(i as isize);
+                                        *ret_nonmax.offset(num_nonmax as isize) =
+                                            *corners.offset(i as isize);
+                                        *nonmax_scores.offset(num_nonmax as isize) =
+                                            *scores.offset(i as isize);
                                         num_nonmax += 1;
                                     }
                                 }
@@ -265,9 +235,4 @@ pub unsafe extern "C-unwind" fn aom_nonmax_suppression(
     *ret_scores = nonmax_scores;
     *ret_num_nonmax = num_nonmax;
     return ret_nonmax;
-}
-
-extern "C" {
-    fn malloc(size: size_t) -> *mut core::ffi::c_void;
-    fn free(pointer: *mut core::ffi::c_void);
 }

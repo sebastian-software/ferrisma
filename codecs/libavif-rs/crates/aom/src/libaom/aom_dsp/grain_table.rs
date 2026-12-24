@@ -31,93 +31,15 @@
  * E <start-time> ...
  */
 
-// Mechanically translated from upstream/aom/aom_dsp/grain_table.c.
+// Ported from upstream/aom/aom_dsp/grain_table.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C-unwind" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_internal_error")]
-    fn aom_internal_error(
-        info: *mut aom_internal_error_info,
-        error: aom_codec_err_t,
-        fmt: *const core::ffi::c_char,
-        ...
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_malloc")]
-    fn aom_malloc(size: size_t) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_free")]
-    fn aom_free(memblk: *mut core::ffi::c_void);
-}
-pub type int64_t = i64;
-pub type uint16_t = u16;
-pub type size_t = usize;
-pub type FILE = libc::FILE;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_film_grain_t {
-    pub apply_grain: core::ffi::c_int,
-    pub update_parameters: core::ffi::c_int,
-    pub scaling_points_y: [[core::ffi::c_int; 2]; 14],
-    pub num_y_points: core::ffi::c_int,
-    pub scaling_points_cb: [[core::ffi::c_int; 2]; 10],
-    pub num_cb_points: core::ffi::c_int,
-    pub scaling_points_cr: [[core::ffi::c_int; 2]; 10],
-    pub num_cr_points: core::ffi::c_int,
-    pub scaling_shift: core::ffi::c_int,
-    pub ar_coeff_lag: core::ffi::c_int,
-    pub ar_coeffs_y: [core::ffi::c_int; 24],
-    pub ar_coeffs_cb: [core::ffi::c_int; 25],
-    pub ar_coeffs_cr: [core::ffi::c_int; 25],
-    pub ar_coeff_shift: core::ffi::c_int,
-    pub cb_mult: core::ffi::c_int,
-    pub cb_luma_mult: core::ffi::c_int,
-    pub cb_offset: core::ffi::c_int,
-    pub cr_mult: core::ffi::c_int,
-    pub cr_luma_mult: core::ffi::c_int,
-    pub cr_offset: core::ffi::c_int,
-    pub overlap_flag: core::ffi::c_int,
-    pub clip_to_restricted_range: core::ffi::c_int,
-    pub bit_depth: core::ffi::c_uint,
-    pub chroma_scaling_from_luma: core::ffi::c_int,
-    pub grain_scale_shift: core::ffi::c_int,
-    pub random_seed: uint16_t,
-}
-pub type aom_codec_err_t = core::ffi::c_uint;
-pub const AOM_CODEC_LIST_END: aom_codec_err_t = 9;
-pub const AOM_CODEC_INVALID_PARAM: aom_codec_err_t = 8;
-pub const AOM_CODEC_CORRUPT_FRAME: aom_codec_err_t = 7;
-pub const AOM_CODEC_UNSUP_FEATURE: aom_codec_err_t = 6;
-pub const AOM_CODEC_UNSUP_BITSTREAM: aom_codec_err_t = 5;
-pub const AOM_CODEC_INCAPABLE: aom_codec_err_t = 4;
-pub const AOM_CODEC_ABI_MISMATCH: aom_codec_err_t = 3;
-pub const AOM_CODEC_MEM_ERROR: aom_codec_err_t = 2;
-pub const AOM_CODEC_ERROR: aom_codec_err_t = 1;
-pub const AOM_CODEC_OK: aom_codec_err_t = 0;
-pub type jmp_buf = crate::platform::jmp_buf;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_internal_error_info {
-    pub error_code: aom_codec_err_t,
-    pub has_detail: core::ffi::c_int,
-    pub detail: [core::ffi::c_char; 200],
-    pub setjmp: core::ffi::c_int,
-    pub jmp: jmp_buf,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_film_grain_table_entry_t {
-    pub params: aom_film_grain_t,
-    pub start_time: int64_t,
-    pub end_time: int64_t,
-    pub next: *mut aom_film_grain_table_entry_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aom_film_grain_table_t {
-    pub head: *mut aom_film_grain_table_entry_t,
-    pub tail: *mut aom_film_grain_table_entry_t,
-}
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const EOF: core::ffi::c_int = -(1 as core::ffi::c_int);
-static mut kFileMagic: [core::ffi::c_char; 8] = [
+
+use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
+use crate::types::*;
+use libc::{fclose, feof, fgetc, fopen, fprintf, fread, fscanf, fwrite, memcmp, memset, ungetc};
+
+static kFileMagic: [core::ffi::c_char; 8] = [
     'f' as i32 as core::ffi::c_char,
     'i' as i32 as core::ffi::c_char,
     'l' as i32 as core::ffi::c_char,
@@ -128,51 +50,49 @@ static mut kFileMagic: [core::ffi::c_char; 8] = [
     '1' as i32 as core::ffi::c_char,
 ];
 unsafe extern "C-unwind" fn grain_table_entry_read(
-    mut file: *mut FILE,
-    mut error_info: *mut aom_internal_error_info,
-    mut entry: *mut aom_film_grain_table_entry_t,
+    file: *mut FILE,
+    error_info: *mut aom_internal_error_info,
+    entry: *mut aom_film_grain_table_entry_t,
 ) {
-    let mut pars: *mut aom_film_grain_t = &raw mut (*entry).params;
-    let mut num_read: core::ffi::c_int = fscanf(
+    let pars: *mut aom_film_grain_t = &raw mut (*entry).params;
+    let mut num_read: i32 = fscanf(
         file,
         b"E %lld %lld %d %hd %d\n\0" as *const u8 as *const core::ffi::c_char,
-        &raw mut (*entry).start_time as *mut int64_t,
-        &raw mut (*entry).end_time as *mut int64_t,
-        &raw mut (*pars).apply_grain as *mut core::ffi::c_int,
-        &raw mut (*pars).random_seed as *mut uint16_t,
-        &raw mut (*pars).update_parameters as *mut core::ffi::c_int,
+        &raw mut (*entry).start_time as *mut i64,
+        &raw mut (*entry).end_time as *mut i64,
+        &raw mut (*pars).apply_grain as *mut i32,
+        &raw mut (*pars).random_seed as *mut u16,
+        &raw mut (*pars).update_parameters as *mut i32,
     );
-    if num_read == 0 as core::ffi::c_int && feof(file) != 0 {
+    if num_read == 0 && feof(file) != 0 {
         return;
     }
-    if num_read != 5 as core::ffi::c_int {
+    if num_read != 5 {
         aom_internal_error(
             error_info,
             AOM_CODEC_ERROR,
-            b"Unable to read entry header. Read %d != 5\0" as *const u8
-                as *const core::ffi::c_char,
+            b"Unable to read entry header. Read %d != 5\0" as *const u8 as *const core::ffi::c_char,
             num_read,
         );
     }
     if (*pars).update_parameters != 0 {
         num_read = fscanf(
             file,
-            b"p %d %d %d %d %d %d %d %d %d %d %d %d\n\0" as *const u8
-                as *const core::ffi::c_char,
-            &raw mut (*pars).ar_coeff_lag as *mut core::ffi::c_int,
-            &raw mut (*pars).ar_coeff_shift as *mut core::ffi::c_int,
-            &raw mut (*pars).grain_scale_shift as *mut core::ffi::c_int,
-            &raw mut (*pars).scaling_shift as *mut core::ffi::c_int,
-            &raw mut (*pars).chroma_scaling_from_luma as *mut core::ffi::c_int,
-            &raw mut (*pars).overlap_flag as *mut core::ffi::c_int,
-            &raw mut (*pars).cb_mult as *mut core::ffi::c_int,
-            &raw mut (*pars).cb_luma_mult as *mut core::ffi::c_int,
-            &raw mut (*pars).cb_offset as *mut core::ffi::c_int,
-            &raw mut (*pars).cr_mult as *mut core::ffi::c_int,
-            &raw mut (*pars).cr_luma_mult as *mut core::ffi::c_int,
-            &raw mut (*pars).cr_offset as *mut core::ffi::c_int,
+            b"p %d %d %d %d %d %d %d %d %d %d %d %d\n\0" as *const u8 as *const core::ffi::c_char,
+            &raw mut (*pars).ar_coeff_lag as *mut i32,
+            &raw mut (*pars).ar_coeff_shift as *mut i32,
+            &raw mut (*pars).grain_scale_shift as *mut i32,
+            &raw mut (*pars).scaling_shift as *mut i32,
+            &raw mut (*pars).chroma_scaling_from_luma as *mut i32,
+            &raw mut (*pars).overlap_flag as *mut i32,
+            &raw mut (*pars).cb_mult as *mut i32,
+            &raw mut (*pars).cb_luma_mult as *mut i32,
+            &raw mut (*pars).cb_offset as *mut i32,
+            &raw mut (*pars).cr_mult as *mut i32,
+            &raw mut (*pars).cr_luma_mult as *mut i32,
+            &raw mut (*pars).cr_offset as *mut i32,
         );
-        if num_read != 12 as core::ffi::c_int {
+        if num_read != 12 {
             aom_internal_error(
                 error_info,
                 AOM_CODEC_ERROR,
@@ -181,120 +101,103 @@ unsafe extern "C-unwind" fn grain_table_entry_read(
                 num_read,
             );
         }
-        if 1 as core::ffi::c_int
-            != fscanf(
-                file,
-                b"\tsY %d \0" as *const u8 as *const core::ffi::c_char,
-                &raw mut (*pars).num_y_points as *mut core::ffi::c_int,
-            )
-        {
+        if 1 != fscanf(
+            file,
+            b"\tsY %d \0" as *const u8 as *const core::ffi::c_char,
+            &raw mut (*pars).num_y_points as *mut i32,
+        ) {
             aom_internal_error(
                 error_info,
                 AOM_CODEC_ERROR,
                 b"Unable to read num y points\0" as *const u8 as *const core::ffi::c_char,
             );
         }
-        let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i: i32 = 0;
         while i < (*pars).num_y_points {
-            if 2 as core::ffi::c_int
-                != fscanf(
-                    file,
-                    b"%d %d\0" as *const u8 as *const core::ffi::c_char,
-                    &raw mut *(*((*pars).scaling_points_y).as_mut_ptr().offset(i as isize))
-                        .as_mut_ptr()
-                        .offset(0 as core::ffi::c_int as isize) as *mut core::ffi::c_int,
-                    &raw mut *(*((*pars).scaling_points_y).as_mut_ptr().offset(i as isize))
-                        .as_mut_ptr()
-                        .offset(1 as core::ffi::c_int as isize) as *mut core::ffi::c_int,
-                )
-            {
+            if 2 != fscanf(
+                file,
+                b"%d %d\0" as *const u8 as *const core::ffi::c_char,
+                &raw mut *(*((*pars).scaling_points_y).as_mut_ptr().offset(i as isize))
+                    .as_mut_ptr()
+                    .offset(0) as *mut i32,
+                &raw mut *(*((*pars).scaling_points_y).as_mut_ptr().offset(i as isize))
+                    .as_mut_ptr()
+                    .offset(1) as *mut i32,
+            ) {
                 aom_internal_error(
                     error_info,
                     AOM_CODEC_ERROR,
-                    b"Unable to read y scaling points\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Unable to read y scaling points\0" as *const u8 as *const core::ffi::c_char,
                 );
             }
             i += 1;
         }
-        if 1 as core::ffi::c_int
-            != fscanf(
-                file,
-                b"\n\tsCb %d\0" as *const u8 as *const core::ffi::c_char,
-                &raw mut (*pars).num_cb_points as *mut core::ffi::c_int,
-            )
-        {
+        if 1 != fscanf(
+            file,
+            b"\n\tsCb %d\0" as *const u8 as *const core::ffi::c_char,
+            &raw mut (*pars).num_cb_points as *mut i32,
+        ) {
             aom_internal_error(
                 error_info,
                 AOM_CODEC_ERROR,
-                b"Unable to read num cb points\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"Unable to read num cb points\0" as *const u8 as *const core::ffi::c_char,
             );
         }
-        let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_0: i32 = 0;
         while i_0 < (*pars).num_cb_points {
-            if 2 as core::ffi::c_int
-                != fscanf(
-                    file,
-                    b"%d %d\0" as *const u8 as *const core::ffi::c_char,
-                    &raw mut *(*((*pars).scaling_points_cb)
-                        .as_mut_ptr()
-                        .offset(i_0 as isize))
-                        .as_mut_ptr()
-                        .offset(0 as core::ffi::c_int as isize) as *mut core::ffi::c_int,
-                    &raw mut *(*((*pars).scaling_points_cb)
-                        .as_mut_ptr()
-                        .offset(i_0 as isize))
-                        .as_mut_ptr()
-                        .offset(1 as core::ffi::c_int as isize) as *mut core::ffi::c_int,
-                )
-            {
+            if 2 != fscanf(
+                file,
+                b"%d %d\0" as *const u8 as *const core::ffi::c_char,
+                &raw mut *(*((*pars).scaling_points_cb)
+                    .as_mut_ptr()
+                    .offset(i_0 as isize))
+                .as_mut_ptr()
+                .offset(0) as *mut i32,
+                &raw mut *(*((*pars).scaling_points_cb)
+                    .as_mut_ptr()
+                    .offset(i_0 as isize))
+                .as_mut_ptr()
+                .offset(1) as *mut i32,
+            ) {
                 aom_internal_error(
                     error_info,
                     AOM_CODEC_ERROR,
-                    b"Unable to read cb scaling points\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Unable to read cb scaling points\0" as *const u8 as *const core::ffi::c_char,
                 );
             }
             i_0 += 1;
         }
-        if 1 as core::ffi::c_int
-            != fscanf(
-                file,
-                b"\n\tsCr %d\0" as *const u8 as *const core::ffi::c_char,
-                &raw mut (*pars).num_cr_points as *mut core::ffi::c_int,
-            )
-        {
+        if 1 != fscanf(
+            file,
+            b"\n\tsCr %d\0" as *const u8 as *const core::ffi::c_char,
+            &raw mut (*pars).num_cr_points as *mut i32,
+        ) {
             aom_internal_error(
                 error_info,
                 AOM_CODEC_ERROR,
-                b"Unable to read num cr points\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"Unable to read num cr points\0" as *const u8 as *const core::ffi::c_char,
             );
         }
-        let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_1: i32 = 0;
         while i_1 < (*pars).num_cr_points {
-            if 2 as core::ffi::c_int
-                != fscanf(
-                    file,
-                    b"%d %d\0" as *const u8 as *const core::ffi::c_char,
-                    &raw mut *(*((*pars).scaling_points_cr)
-                        .as_mut_ptr()
-                        .offset(i_1 as isize))
-                        .as_mut_ptr()
-                        .offset(0 as core::ffi::c_int as isize) as *mut core::ffi::c_int,
-                    &raw mut *(*((*pars).scaling_points_cr)
-                        .as_mut_ptr()
-                        .offset(i_1 as isize))
-                        .as_mut_ptr()
-                        .offset(1 as core::ffi::c_int as isize) as *mut core::ffi::c_int,
-                )
-            {
+            if 2 != fscanf(
+                file,
+                b"%d %d\0" as *const u8 as *const core::ffi::c_char,
+                &raw mut *(*((*pars).scaling_points_cr)
+                    .as_mut_ptr()
+                    .offset(i_1 as isize))
+                .as_mut_ptr()
+                .offset(0) as *mut i32,
+                &raw mut *(*((*pars).scaling_points_cr)
+                    .as_mut_ptr()
+                    .offset(i_1 as isize))
+                .as_mut_ptr()
+                .offset(1) as *mut i32,
+            ) {
                 aom_internal_error(
                     error_info,
                     AOM_CODEC_ERROR,
-                    b"Unable to read cr scaling points\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Unable to read cr scaling points\0" as *const u8 as *const core::ffi::c_char,
                 );
             }
             i_1 += 1;
@@ -303,22 +206,17 @@ unsafe extern "C-unwind" fn grain_table_entry_read(
             aom_internal_error(
                 error_info,
                 AOM_CODEC_ERROR,
-                b"Unable to read Y coeffs header (cY)\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"Unable to read Y coeffs header (cY)\0" as *const u8 as *const core::ffi::c_char,
             );
         }
-        let n: core::ffi::c_int = 2 as core::ffi::c_int * (*pars).ar_coeff_lag
-            * ((*pars).ar_coeff_lag + 1 as core::ffi::c_int);
-        let mut i_2: core::ffi::c_int = 0 as core::ffi::c_int;
+        let n: i32 = 2 * (*pars).ar_coeff_lag * ((*pars).ar_coeff_lag + 1);
+        let mut i_2: i32 = 0;
         while i_2 < n {
-            if 1 as core::ffi::c_int
-                != fscanf(
-                    file,
-                    b"%d\0" as *const u8 as *const core::ffi::c_char,
-                    &raw mut *((*pars).ar_coeffs_y).as_mut_ptr().offset(i_2 as isize)
-                        as *mut core::ffi::c_int,
-                )
-            {
+            if 1 != fscanf(
+                file,
+                b"%d\0" as *const u8 as *const core::ffi::c_char,
+                &raw mut *((*pars).ar_coeffs_y).as_mut_ptr().offset(i_2 as isize) as *mut i32,
+            ) {
                 aom_internal_error(
                     error_info,
                     AOM_CODEC_ERROR,
@@ -331,25 +229,20 @@ unsafe extern "C-unwind" fn grain_table_entry_read(
             aom_internal_error(
                 error_info,
                 AOM_CODEC_ERROR,
-                b"Unable to read Cb coeffs header (cCb)\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"Unable to read Cb coeffs header (cCb)\0" as *const u8 as *const core::ffi::c_char,
             );
         }
-        let mut i_3: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_3: i32 = 0;
         while i_3 <= n {
-            if 1 as core::ffi::c_int
-                != fscanf(
-                    file,
-                    b"%d\0" as *const u8 as *const core::ffi::c_char,
-                    &raw mut *((*pars).ar_coeffs_cb).as_mut_ptr().offset(i_3 as isize)
-                        as *mut core::ffi::c_int,
-                )
-            {
+            if 1 != fscanf(
+                file,
+                b"%d\0" as *const u8 as *const core::ffi::c_char,
+                &raw mut *((*pars).ar_coeffs_cb).as_mut_ptr().offset(i_3 as isize) as *mut i32,
+            ) {
                 aom_internal_error(
                     error_info,
                     AOM_CODEC_ERROR,
-                    b"Unable to read Cb coeffs\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Unable to read Cb coeffs\0" as *const u8 as *const core::ffi::c_char,
                 );
             }
             i_3 += 1;
@@ -358,25 +251,20 @@ unsafe extern "C-unwind" fn grain_table_entry_read(
             aom_internal_error(
                 error_info,
                 AOM_CODEC_ERROR,
-                b"Unable read to Cr coeffs header (cCr)\0" as *const u8
-                    as *const core::ffi::c_char,
+                b"Unable read to Cr coeffs header (cCr)\0" as *const u8 as *const core::ffi::c_char,
             );
         }
-        let mut i_4: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_4: i32 = 0;
         while i_4 <= n {
-            if 1 as core::ffi::c_int
-                != fscanf(
-                    file,
-                    b"%d\0" as *const u8 as *const core::ffi::c_char,
-                    &raw mut *((*pars).ar_coeffs_cr).as_mut_ptr().offset(i_4 as isize)
-                        as *mut core::ffi::c_int,
-                )
-            {
+            if 1 != fscanf(
+                file,
+                b"%d\0" as *const u8 as *const core::ffi::c_char,
+                &raw mut *((*pars).ar_coeffs_cr).as_mut_ptr().offset(i_4 as isize) as *mut i32,
+            ) {
                 aom_internal_error(
                     error_info,
                     AOM_CODEC_ERROR,
-                    b"Unable to read Cr coeffs\0" as *const u8
-                        as *const core::ffi::c_char,
+                    b"Unable to read Cr coeffs\0" as *const u8 as *const core::ffi::c_char,
                 );
             }
             i_4 += 1;
@@ -385,24 +273,23 @@ unsafe extern "C-unwind" fn grain_table_entry_read(
     }
 }
 unsafe extern "C-unwind" fn grain_table_entry_write(
-    mut file: *mut FILE,
-    mut entry: *mut aom_film_grain_table_entry_t,
+    file: *mut FILE,
+    entry: *mut aom_film_grain_table_entry_t,
 ) {
-    let mut pars: *const aom_film_grain_t = &raw mut (*entry).params;
+    let pars: *const aom_film_grain_t = &raw mut (*entry).params;
     fprintf(
         file,
         b"E %lld %lld %d %d %d\n\0" as *const u8 as *const core::ffi::c_char,
         (*entry).start_time,
         (*entry).end_time,
         (*pars).apply_grain,
-        (*pars).random_seed as core::ffi::c_int,
+        (*pars).random_seed as i32,
         (*pars).update_parameters,
     );
     if (*pars).update_parameters != 0 {
         fprintf(
             file,
-            b"\tp %d %d %d %d %d %d %d %d %d %d %d %d\n\0" as *const u8
-                as *const core::ffi::c_char,
+            b"\tp %d %d %d %d %d %d %d %d %d %d %d %d\n\0" as *const u8 as *const core::ffi::c_char,
             (*pars).ar_coeff_lag,
             (*pars).ar_coeff_shift,
             (*pars).grain_scale_shift,
@@ -421,13 +308,13 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
             b"\tsY %d \0" as *const u8 as *const core::ffi::c_char,
             (*pars).num_y_points,
         );
-        let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i: i32 = 0;
         while i < (*pars).num_y_points {
             fprintf(
                 file,
                 b" %d %d\0" as *const u8 as *const core::ffi::c_char,
-                (*pars).scaling_points_y[i as usize][0 as core::ffi::c_int as usize],
-                (*pars).scaling_points_y[i as usize][1 as core::ffi::c_int as usize],
+                (*pars).scaling_points_y[i as usize][0],
+                (*pars).scaling_points_y[i as usize][1],
             );
             i += 1;
         }
@@ -436,13 +323,13 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
             b"\n\tsCb %d\0" as *const u8 as *const core::ffi::c_char,
             (*pars).num_cb_points,
         );
-        let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_0: i32 = 0;
         while i_0 < (*pars).num_cb_points {
             fprintf(
                 file,
                 b" %d %d\0" as *const u8 as *const core::ffi::c_char,
-                (*pars).scaling_points_cb[i_0 as usize][0 as core::ffi::c_int as usize],
-                (*pars).scaling_points_cb[i_0 as usize][1 as core::ffi::c_int as usize],
+                (*pars).scaling_points_cb[i_0 as usize][0],
+                (*pars).scaling_points_cb[i_0 as usize][1],
             );
             i_0 += 1;
         }
@@ -451,20 +338,19 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
             b"\n\tsCr %d\0" as *const u8 as *const core::ffi::c_char,
             (*pars).num_cr_points,
         );
-        let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_1: i32 = 0;
         while i_1 < (*pars).num_cr_points {
             fprintf(
                 file,
                 b" %d %d\0" as *const u8 as *const core::ffi::c_char,
-                (*pars).scaling_points_cr[i_1 as usize][0 as core::ffi::c_int as usize],
-                (*pars).scaling_points_cr[i_1 as usize][1 as core::ffi::c_int as usize],
+                (*pars).scaling_points_cr[i_1 as usize][0],
+                (*pars).scaling_points_cr[i_1 as usize][1],
             );
             i_1 += 1;
         }
         fprintf(file, b"\n\tcY\0" as *const u8 as *const core::ffi::c_char);
-        let n: core::ffi::c_int = 2 as core::ffi::c_int * (*pars).ar_coeff_lag
-            * ((*pars).ar_coeff_lag + 1 as core::ffi::c_int);
-        let mut i_2: core::ffi::c_int = 0 as core::ffi::c_int;
+        let n: i32 = 2 * (*pars).ar_coeff_lag * ((*pars).ar_coeff_lag + 1);
+        let mut i_2: i32 = 0;
         while i_2 < n {
             fprintf(
                 file,
@@ -474,7 +360,7 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
             i_2 += 1;
         }
         fprintf(file, b"\n\tcCb\0" as *const u8 as *const core::ffi::c_char);
-        let mut i_3: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_3: i32 = 0;
         while i_3 <= n {
             fprintf(
                 file,
@@ -484,7 +370,7 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
             i_3 += 1;
         }
         fprintf(file, b"\n\tcCr\0" as *const u8 as *const core::ffi::c_char);
-        let mut i_4: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_4: i32 = 0;
         while i_4 <= n {
             fprintf(
                 file,
@@ -497,31 +383,33 @@ unsafe extern "C-unwind" fn grain_table_entry_write(
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_append")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_film_grain_table_append"
+)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
-    mut t: *mut aom_film_grain_table_t,
-    mut time_stamp: int64_t,
-    mut end_time: int64_t,
-    mut grain: *const aom_film_grain_t,
+    t: *mut aom_film_grain_table_t,
+    time_stamp: i64,
+    end_time: i64,
+    grain: *const aom_film_grain_t,
 ) {
     if ((*t).tail).is_null()
         || memcmp(
             grain as *const core::ffi::c_void,
-            &raw mut (*(*t).tail).params as *mut aom_film_grain_t
-                as *const core::ffi::c_void,
-            ::core::mem::size_of::<aom_film_grain_t>() as size_t,
+            &raw mut (*(*t).tail).params as *mut aom_film_grain_t as *const core::ffi::c_void,
+            ::core::mem::size_of::<aom_film_grain_t>() as usize,
         ) != 0
     {
-        let mut new_tail: *mut aom_film_grain_table_entry_t = aom_malloc(
-            ::core::mem::size_of::<aom_film_grain_table_entry_t>() as size_t,
-        ) as *mut aom_film_grain_table_entry_t;
+        let new_tail: *mut aom_film_grain_table_entry_t =
+            aom_malloc(::core::mem::size_of::<aom_film_grain_table_entry_t>() as usize)
+                as *mut aom_film_grain_table_entry_t;
         if new_tail.is_null() {
             return;
         }
         memset(
             new_tail as *mut core::ffi::c_void,
-            0 as core::ffi::c_int,
-            ::core::mem::size_of::<aom_film_grain_table_entry_t>() as size_t,
+            0,
+            ::core::mem::size_of::<aom_film_grain_table_entry_t>() as usize,
         );
         if !((*t).tail).is_null() {
             (*(*t).tail).next = new_tail as *mut aom_film_grain_table_entry_t;
@@ -547,43 +435,45 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_append(
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_lookup")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_film_grain_table_lookup"
+)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
-    mut t: *mut aom_film_grain_table_t,
-    mut time_stamp: int64_t,
-    mut end_time: int64_t,
-    mut erase: core::ffi::c_int,
-    mut grain: *mut aom_film_grain_t,
-) -> core::ffi::c_int {
+    t: *mut aom_film_grain_table_t,
+    time_stamp: i64,
+    end_time: i64,
+    erase: i32,
+    grain: *mut aom_film_grain_t,
+) -> i32 {
     let mut entry: *mut aom_film_grain_table_entry_t = (*t).head;
-    let mut prev_entry: *mut aom_film_grain_table_entry_t = 0
-        as *mut aom_film_grain_table_entry_t;
-    let mut random_seed: uint16_t = (if !grain.is_null() {
-        (*grain).random_seed as core::ffi::c_int
+    let mut prev_entry: *mut aom_film_grain_table_entry_t = 0 as *mut aom_film_grain_table_entry_t;
+    let random_seed: u16 = (if !grain.is_null() {
+        (*grain).random_seed as i32
     } else {
-        0 as core::ffi::c_int
-    }) as uint16_t;
+        0
+    }) as u16;
     if !grain.is_null() {
         memset(
             grain as *mut core::ffi::c_void,
-            0 as core::ffi::c_int,
-            ::core::mem::size_of::<aom_film_grain_t>() as size_t,
+            0,
+            ::core::mem::size_of::<aom_film_grain_t>() as usize,
         );
     }
     while !entry.is_null() {
-        let mut next: *mut aom_film_grain_table_entry_t = (*entry).next
-            as *mut aom_film_grain_table_entry_t;
+        let next: *mut aom_film_grain_table_entry_t =
+            (*entry).next as *mut aom_film_grain_table_entry_t;
         if time_stamp >= (*entry).start_time && time_stamp < (*entry).end_time {
             if !grain.is_null() {
                 *grain = (*entry).params;
-                if time_stamp != 0 as int64_t {
+                if time_stamp != 0 as i64 {
                     (*grain).random_seed = random_seed;
                 }
             }
             if erase == 0 {
-                return 1 as core::ffi::c_int;
+                return 1;
             }
-            let entry_end_time: int64_t = (*entry).end_time;
+            let entry_end_time: i64 = (*entry).end_time;
             if time_stamp <= (*entry).start_time && end_time >= (*entry).end_time {
                 if (*t).tail == entry {
                     (*t).tail = prev_entry;
@@ -599,11 +489,11 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
             } else if time_stamp > (*entry).start_time && end_time >= (*entry).end_time {
                 (*entry).end_time = time_stamp;
             } else {
-                let mut new_entry: *mut aom_film_grain_table_entry_t = aom_malloc(
-                    ::core::mem::size_of::<aom_film_grain_table_entry_t>() as size_t,
-                ) as *mut aom_film_grain_table_entry_t;
+                let new_entry: *mut aom_film_grain_table_entry_t =
+                    aom_malloc(::core::mem::size_of::<aom_film_grain_table_entry_t>() as usize)
+                        as *mut aom_film_grain_table_entry_t;
                 if new_entry.is_null() {
-                    return 0 as core::ffi::c_int;
+                    return 0;
                 }
                 (*new_entry).next = (*entry).next;
                 (*new_entry).start_time = end_time;
@@ -620,47 +510,48 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_lookup(
                     t,
                     entry_end_time,
                     end_time,
-                    1 as core::ffi::c_int,
+                    1,
                     0 as *mut aom_film_grain_t,
                 );
             }
-            return 1 as core::ffi::c_int;
+            return 1;
         }
         prev_entry = entry;
         entry = next;
     }
-    return 0 as core::ffi::c_int;
+    return 0;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_read")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_film_grain_table_read"
+)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
-    mut t: *mut aom_film_grain_table_t,
-    mut filename: *const core::ffi::c_char,
-    mut error_info: *mut aom_internal_error_info,
+    t: *mut aom_film_grain_table_t,
+    filename: *const core::ffi::c_char,
+    error_info: *mut aom_internal_error_info,
 ) -> aom_codec_err_t {
-    let file: *mut FILE = fopen(
-        filename,
-        b"rb\0" as *const u8 as *const core::ffi::c_char,
-    ) as *mut FILE;
+    let file: *mut FILE =
+        fopen(filename, b"rb\0" as *const u8 as *const core::ffi::c_char) as *mut FILE;
     (*error_info).error_code = AOM_CODEC_OK;
     if file.is_null() {
         (*error_info).error_code = AOM_CODEC_ERROR;
         return AOM_CODEC_ERROR;
     }
-    (*error_info).setjmp = 1 as core::ffi::c_int;
+    (*error_info).setjmp = 1;
     match crate::jump::scope((((*error_info).jmp).as_mut_ptr()).cast(), || {
-
         let mut magic: [core::ffi::c_char; 9] = [0; 9];
         if fread(
             magic.as_mut_ptr() as *mut core::ffi::c_void,
-            9 as size_t,
-            1 as size_t,
+            9 as usize,
+            1 as usize,
             file,
         ) == 0
             || memcmp(
                 magic.as_mut_ptr() as *const core::ffi::c_void,
-                core::ptr::addr_of!(kFileMagic).cast::<core::ffi::c_char>() as *const core::ffi::c_void,
-                8 as size_t,
+                core::ptr::addr_of!(kFileMagic).cast::<core::ffi::c_char>()
+                    as *const core::ffi::c_void,
+                8 as usize,
             ) != 0
         {
             aom_internal_error(
@@ -670,17 +561,17 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
                     as *const core::ffi::c_char,
             );
         }
-        let mut prev_entry: *mut aom_film_grain_table_entry_t = 0
-            as *mut aom_film_grain_table_entry_t;
+        let mut prev_entry: *mut aom_film_grain_table_entry_t =
+            0 as *mut aom_film_grain_table_entry_t;
         loop {
-            let mut c: core::ffi::c_int = fgetc(file);
-            if c == EOF {
+            let c: i32 = fgetc(file);
+            if c == libc::EOF {
                 break;
             }
             ungetc(c, file);
-            let mut entry: *mut aom_film_grain_table_entry_t = aom_malloc(
-                ::core::mem::size_of::<aom_film_grain_table_entry_t>() as size_t,
-            ) as *mut aom_film_grain_table_entry_t;
+            let entry: *mut aom_film_grain_table_entry_t =
+                aom_malloc(::core::mem::size_of::<aom_film_grain_table_entry_t>() as usize)
+                    as *mut aom_film_grain_table_entry_t;
             if entry.is_null() {
                 aom_internal_error(
                     error_info,
@@ -691,8 +582,8 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
             }
             memset(
                 entry as *mut core::ffi::c_void,
-                0 as core::ffi::c_int,
-                ::core::mem::size_of::<aom_film_grain_table_entry_t>() as size_t,
+                0,
+                ::core::mem::size_of::<aom_film_grain_table_entry_t>() as usize,
             );
             (*entry).next = 0 as *mut aom_film_grain_table_entry_t;
             if !prev_entry.is_null() {
@@ -705,38 +596,36 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_read(
             prev_entry = entry;
             grain_table_entry_read(file, error_info, entry);
         }
-crate::jump::Scope::Done
-}) {
-Some(crate::jump::Scope::Returned(value)) => return value,
-Some(crate::jump::Scope::Done) | None => (),
-}
+    }) {
+        Some(()) | None => (),
+    }
     fclose(file);
-    (*error_info).setjmp = 0 as core::ffi::c_int;
+    (*error_info).setjmp = 0;
     return (*error_info).error_code;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_write")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_film_grain_table_write"
+)]
 pub unsafe extern "C-unwind" fn aom_film_grain_table_write(
-    mut t: *const aom_film_grain_table_t,
-    mut filename: *const core::ffi::c_char,
-    mut error_info: *mut aom_internal_error_info,
+    t: *const aom_film_grain_table_t,
+    filename: *const core::ffi::c_char,
+    error_info: *mut aom_internal_error_info,
 ) -> aom_codec_err_t {
-    let file: *mut FILE = fopen(
-        filename,
-        b"wb\0" as *const u8 as *const core::ffi::c_char,
-    ) as *mut FILE;
+    let file: *mut FILE =
+        fopen(filename, b"wb\0" as *const u8 as *const core::ffi::c_char) as *mut FILE;
     (*error_info).error_code = AOM_CODEC_OK;
     if file.is_null() {
         (*error_info).error_code = AOM_CODEC_ERROR;
         return AOM_CODEC_ERROR;
     }
-    (*error_info).setjmp = 1 as core::ffi::c_int;
+    (*error_info).setjmp = 1;
     match crate::jump::scope((((*error_info).jmp).as_mut_ptr()).cast(), || {
-
         if fwrite(
             core::ptr::addr_of!(kFileMagic).cast::<core::ffi::c_char>() as *const core::ffi::c_void,
-            8 as size_t,
-            1 as size_t,
+            8 as usize,
+            1 as usize,
             file,
         ) == 0
         {
@@ -752,71 +641,29 @@ pub unsafe extern "C-unwind" fn aom_film_grain_table_write(
             grain_table_entry_write(file, entry);
             entry = (*entry).next as *mut aom_film_grain_table_entry_t;
         }
-crate::jump::Scope::Done
-}) {
-Some(crate::jump::Scope::Returned(value)) => return value,
-Some(crate::jump::Scope::Done) | None => (),
-}
+    }) {
+        Some(()) | None => (),
+    }
     fclose(file);
-    (*error_info).setjmp = 0 as core::ffi::c_int;
+    (*error_info).setjmp = 0;
     return (*error_info).error_code;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_film_grain_table_free")]
-pub unsafe extern "C-unwind" fn aom_film_grain_table_free(mut t: *mut aom_film_grain_table_t) {
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_aom_film_grain_table_free"
+)]
+pub unsafe extern "C-unwind" fn aom_film_grain_table_free(t: *mut aom_film_grain_table_t) {
     let mut entry: *mut aom_film_grain_table_entry_t = (*t).head;
     while !entry.is_null() {
-        let mut next: *mut aom_film_grain_table_entry_t = (*entry).next
-            as *mut aom_film_grain_table_entry_t;
+        let next: *mut aom_film_grain_table_entry_t =
+            (*entry).next as *mut aom_film_grain_table_entry_t;
         aom_free(entry as *mut core::ffi::c_void);
         entry = next;
     }
     memset(
         t as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        ::core::mem::size_of::<aom_film_grain_table_t>() as size_t,
+        0,
+        ::core::mem::size_of::<aom_film_grain_table_t>() as usize,
     );
-}
-
-extern "C" {
-    fn memset(
-        destination: *mut core::ffi::c_void,
-        value: core::ffi::c_int,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn memcmp(
-        left: *const core::ffi::c_void,
-        right: *const core::ffi::c_void,
-        size: size_t,
-    ) -> core::ffi::c_int;
-    fn fopen(
-        path: *const core::ffi::c_char,
-        mode: *const core::ffi::c_char,
-    ) -> *mut FILE;
-    fn fclose(file: *mut FILE) -> core::ffi::c_int;
-    fn feof(file: *mut FILE) -> core::ffi::c_int;
-    fn fgetc(file: *mut FILE) -> core::ffi::c_int;
-    fn ungetc(character: core::ffi::c_int, file: *mut FILE) -> core::ffi::c_int;
-    fn fread(
-        buffer: *mut core::ffi::c_void,
-        size: size_t,
-        count: size_t,
-        file: *mut FILE,
-    ) -> size_t;
-    fn fwrite(
-        buffer: *const core::ffi::c_void,
-        size: size_t,
-        count: size_t,
-        file: *mut FILE,
-    ) -> size_t;
-    fn fprintf(
-        file: *mut FILE,
-        format: *const core::ffi::c_char,
-        ...
-    ) -> core::ffi::c_int;
-    fn fscanf(
-        file: *mut FILE,
-        format: *const core::ffi::c_char,
-        ...
-    ) -> core::ffi::c_int;
 }

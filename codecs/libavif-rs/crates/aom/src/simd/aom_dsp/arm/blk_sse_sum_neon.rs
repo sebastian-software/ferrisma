@@ -14,8 +14,9 @@
 // original.
 use core::arch::aarch64::*;
 
-use crate::simd::aom_dsp__arm__sum_neon::{horizontal_add_s32x4, horizontal_add_s64x2,
-                                          horizontal_long_add_s32x4};
+use crate::simd::aom_dsp__arm__sum_neon::{
+    horizontal_add_s32x4, horizontal_add_s64x2, horizontal_long_add_s32x4,
+};
 
 #[inline(always)]
 unsafe fn get_blk_sse_sum_4xh_neon(mut data: *const i16, stride: i32, bh: i32, x_sum: *mut i32,

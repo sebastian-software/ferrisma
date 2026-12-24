@@ -18,7 +18,7 @@ use core::arch::aarch64::*;
 use core::ffi::c_void;
 use core::ptr::addr_of;
 
-use crate::av1__common__cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
+use crate::av1::common::cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
 use crate::simd::aom_dsp__arm__mem_neon::*;
 use crate::simd::aom_dsp__arm__sum_neon::*;
 
