@@ -14,11 +14,11 @@ UPSTREAM = ROOT / 'upstream/dav1d/src'
 ARCH_CFG = {'arm': '#[cfg(target_arch = "aarch64")]', 'x86': '#[cfg(target_arch = "x86_64")]'}
 # family -> (init function of the unit, kernel init and its arguments)
 FAMILIES = {
-    'cdef': ('cdef', 'cdef_dsp_init', 'c.cast()'),
-    'ipred': ('intra_pred', 'intra_pred_dsp_init', 'c.cast()'),
-    'itx': ('itx', 'itx_dsp_init', 'c.cast(), bpc, &raw mut all_simd'),
-    'loopfilter': ('loop_filter', 'loop_filter_dsp_init', 'c.cast()'),
-    'looprestoration': ('loop_restoration', 'loop_restoration_dsp_init', 'c.cast(), bpc'),
+    'cdef': ('cdef', 'cdef_dsp_init', 'c'),
+    'ipred': ('intra_pred', 'intra_pred_dsp_init', 'c'),
+    'itx': ('itx', 'itx_dsp_init', 'c, bpc, &raw mut all_simd'),
+    'loopfilter': ('loop_filter', 'loop_filter_dsp_init', 'c'),
+    'looprestoration': ('loop_restoration', 'loop_restoration_dsp_init', 'c, bpc'),
 }
 MSAC_UNITS = ('common/decode.rs', 'b8/recon_tmpl.rs', 'b16/recon_tmpl.rs', 'common/msac.rs')
 SYMBOL_ADAPT = re.compile(r'dav1d_msac_decode_symbol_adapt(4|8|16|##ns)\(')
@@ -99,7 +99,7 @@ class Dav1dDispatchTest(unittest.TestCase):
                     self.assertEqual(kernel_init_problems(source, f'dav1d_{unit}_dsp_init_{bpc}bpc', calls), [])
 
     def test_changed_kernel_init_is_found(self):
-        cfg, call = ARCH_CFG['arm'], 'crate::simd::arm::cdef::init(c.cast());'
+        cfg, call = ARCH_CFG['arm'], 'crate::simd::arm::cdef::init(c);'
         source = f'fn init(c: C) {{\n    a = 1;\n    {cfg}\n    {call} // Kernels.\n}}\n'
         self.assertEqual(kernel_init_problems(source, 'init', [(cfg, call)]), [])
         for changed in (
