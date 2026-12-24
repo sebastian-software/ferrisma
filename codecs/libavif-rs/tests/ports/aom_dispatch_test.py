@@ -85,6 +85,7 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace('    fn foo_avx2(', '    fn foo_sse2('),
             UNIT.replace('extern "C-unwind" {\n    fn foo_c', 'use scalar::foo_c as foo_avx2;\nextern "C-unwind" {\n    fn foo_c')
                 .replace('    fn foo_avx2(', '    // fn foo_avx2('),
+            UNIT.replace('    fn foo_avx2(', '/*\n    fn foo_avx2(').replace('-> int64_t;\n}', '-> int64_t;\n*/\n}'),
             UNIT.replace('> = None;', '> = Some(foo_sse2);'),
             UNIT.replace('pub static mut foo:', 'static mut foo:'),
             UNIT.replace('*const uint8_t', '*mut uint8_t'),
@@ -109,6 +110,7 @@ class AomDispatchTest(unittest.TestCase):
             ('fn g() { foo_c(0) }', 'static INLINE const int *foo_c(int n);\n// foo_c(0)\n/* foo_c(0) */\n', ['foo']),
             ('fn g() { foo_c(0) }', 'int\nfoo_c(int n) {}', ['foo']),
             ('fn g() { foo8x16_c(0) }', '#define V(W, H) \\\n  int foo##W##x##H##_c(int n) {}', ['foo8x16']),
+            ('fn g() { q = r#"a " b"#; foo_c(0); q = r#"a " b"#; }', original, ['foo']),
             ("fn g() { q = b'\"'; foo_c(0); q = b'\"'; }", original, ['foo']),
         ):
             self.assertEqual(dispatch.bypassed(source, c_source, dispatched), expected, source)

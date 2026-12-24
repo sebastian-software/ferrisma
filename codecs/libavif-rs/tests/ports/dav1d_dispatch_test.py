@@ -1,11 +1,16 @@
 """The owned dav1d tree selects its kernels where the original's HAVE_ASM code does (ADR 0062)."""
 from pathlib import Path
 import re
+import sys
 import unittest
 
-CRATE = Path(__file__).resolve().parents[2] / 'crates/dav1d'
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from source_text import blank  # noqa: E402
+
+CRATE = ROOT / 'crates/dav1d'
 SRC = CRATE / 'src'
-UPSTREAM = CRATE.parents[1] / 'upstream/dav1d/src'
+UPSTREAM = ROOT / 'upstream/dav1d/src'
 ARCH_CFG = {'arm': '#[cfg(target_arch = "aarch64")]', 'x86': '#[cfg(target_arch = "x86_64")]'}
 # family -> (init function of the unit, kernel init and its arguments)
 FAMILIES = {
@@ -16,18 +21,14 @@ FAMILIES = {
     'looprestoration': ('loop_restoration', 'loop_restoration_dsp_init', 'c.cast(), bpc'),
 }
 MSAC_UNITS = ('common/decode.rs', 'b8/recon_tmpl.rs', 'b16/recon_tmpl.rs', 'common/msac.rs')
-LITERAL_OR_COMMENT = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*.*?\*/''', re.S)
 SYMBOL_ADAPT = re.compile(r'dav1d_msac_decode_symbol_adapt(4|8|16|##ns)\(')
 OS_SPECIFIC = ('__stderrp', '__stdoutp', '__error(', 'sysctlbyname', 'pthread_setname_np', 'pthread_once(',
                'pub type va_list = __darwin_va_list;')
 
 
-def code(source, literals=True):
-    """The source without comments and blank lines, and optionally without string contents."""
-    def replace(match):
-        return match[0] if literals and not match[0].startswith('/') else '""' if match[0][0] != '/' else ' '
-    source = LITERAL_OR_COMMENT.sub(replace, source)
-    return '\n'.join(line.rstrip() for line in source.splitlines() if line.strip()) + '\n'
+def code(source, literals=False):
+    """The source without comments and blank lines, and optionally without literals."""
+    return '\n'.join(line.rstrip() for line in blank(source, literals).splitlines() if line.strip()) + '\n'
 
 
 def function_body(source, name):
@@ -50,11 +51,14 @@ def kernel_init_problems(source, name, calls):
 
 def symbol_reader_problems(source, sizes):
     """Whether a unit calls the entropy-decoder kernels, and those with the original symbol sizes."""
-    source = code(source, literals=False)
+    source = code(source, literals=True)
     problems = []
-    if [int(size) for size in re.findall(r'dav1d_msac_decode_symbol_adapt(\d+)\b', source)] != sizes:
+    kernel = r'crate::simd::msac::dav1d_msac_decode_(\w+)\('
+    if [int(size) for size in re.findall(r'crate::simd::msac::dav1d_msac_decode_symbol_adapt(\d+)\(', source)] != sizes:
         problems.append('symbol sizes differ')
-    if len(re.findall(r'\bsimd\b', source)) != len(re.findall(r'crate::simd::msac::dav1d_msac_decode_\w+\(', source)):
+    # No kernel name comes from elsewhere, and no kernel is imported or bound to another name.
+    other = re.sub(kernel, '', source)
+    if re.search(r'\bsimd\b|symbol_adapt\d', other):
         problems.append('a kernel is used other than by a direct call')
     if re.search(r'(?<!fn )\bdav1d_msac_decode_\w+_c\b', source):
         problems.append('a scalar function is used')
@@ -129,10 +133,17 @@ class Dav1dDispatchTest(unittest.TestCase):
             source.replace(call, f'{call}\n    dav1d_msac_decode_symbol_adapt_c (s, cdf, 10);'),
             source.replace(call, f'{call}\n    let read = dav1d_msac_decode_bool_c;'),
             'use crate::simd::msac::*;\n' + source,
+            source.replace('crate::simd::msac', 'crate::common::msac'),
+            source.replace('crate::simd::msac::', ''),
             source.replace('simd::msac', 'simd::arm::msac'),
         ):
             self.assertNotEqual(changed, source)
             self.assertNotEqual(symbol_reader_problems(changed, [16]), [], changed)
+
+    def test_only_the_portable_tree_exists(self):
+        """One tree serves every target and profile since issue #627."""
+        self.assertEqual({path.name for path in SRC.iterdir() if path.is_dir()}, {'b16', 'b8', 'common', 'simd'})
+        self.assertEqual([path.name for path in [*SRC.glob('modules-*.rs'), *CRATE.glob('TRANSLATION-*.json')]], [])
 
     def test_shared_units_use_no_symbol_of_one_operating_system(self):
         for path in (path for group in ('common', 'b8', 'b16') for path in sorted((SRC / group).glob('*.rs'))):

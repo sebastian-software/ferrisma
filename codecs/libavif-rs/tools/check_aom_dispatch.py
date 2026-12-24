@@ -30,6 +30,7 @@ from collections import Counter
 from pathlib import Path
 
 from aom_platform_projection import project
+from source_text import blank
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'crates/aom/TRANSLATION.json'
@@ -69,7 +70,6 @@ PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
 # Two spellings of one type on every supported target.
 C_TYPES = {'core::ffi::c_uint': 'uint32_t', 'core::ffi::c_int': 'int32_t'}
 
-LITERAL_OR_COMMENT = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*.*?\*/''', re.S)
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
 
@@ -147,6 +147,7 @@ def setup_problems(source, header, label, types):
     expected_caps, expected = header_setup(header)
     caps, actual = rust_setup(source, label)
     problems = []
+    source = blank(source)
     if caps != expected_caps:
         problems.append(f'{label}: CPU flags come from {caps}, the header uses {expected_caps}')
     if actual != expected:
@@ -174,7 +175,7 @@ def scalar_names(c_source):
     An uppercase segment next to `##` is a macro parameter. A name that starts
     its line, or follows only a return type there, is a definition or prototype.
     """
-    c_source = LITERAL_OR_COMMENT.sub('""', c_source)
+    c_source = blank(c_source, literals=True)
     patterns = set()
     for match in C_SCALAR_NAME.finditer(c_source):
         before = c_source[c_source.rfind('\n', 0, match.start()) + 1:match.start()]
@@ -189,7 +190,7 @@ def scalar_names(c_source):
 
 def bypassed(source, c_source, dispatched):
     """Dispatched functions whose scalar version a projected unit uses without the original doing so."""
-    names = {match[1] for match in SCALAR_USE.finditer(LITERAL_OR_COMMENT.sub('""', source))} & dispatched
+    names = {match[1] for match in SCALAR_USE.finditer(blank(source, literals=True))} & dispatched
     original = scalar_names(c_source) if names else None
     return sorted(name for name in names if not original.fullmatch(name + '_c'))
 

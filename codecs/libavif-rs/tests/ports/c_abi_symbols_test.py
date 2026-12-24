@@ -5,20 +5,25 @@ declaration links the symbol of its own name, unless an external library
 defines it. `tools/check_symbol_isolation.py`
 checks the compiled objects; this is the fast source check.
 """
+from functools import lru_cache
 from pathlib import Path
 import re
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+from source_text import blank  # noqa: E402
+
 UNPREFIXED = re.compile(r'#\[cfg_attr\((?:feature = "c-abi"|all\(debug_assertions, feature = "c-abi"\)), no_mangle\)\]')
 PREFIXED = re.compile(
     r'#\[cfg_attr\(\s*(?:not\(feature = "c-abi"\)|all\(debug_assertions, not\(feature = "c-abi"\)\)),'
     r'\s*(?:export|link)_name = (?:"ferrisma_(\w+)"|concat!\("ferrisma_", stringify!\((\$\w+)\)\))\s*\)\]')
-ATTRIBUTE = re.compile(r'(?m)^[ \t]*(?:\$\()?(#\[[^\]]*\b(?:no_mangle|export_name|link_name)\b[^\]]*\])')
-OTHER_ATTRIBUTES = re.compile(r'(?:\s*(?:#\[(?:[^\[\]]|\[[^\]]*\])*\]|//[^\n]*))*\s*')
+ATTRIBUTE = re.compile(r'(#\[[^\]]*\b(?:no_mangle|export_name|link_name)\b[^\]]*\])')
+OTHER_ATTRIBUTES = re.compile(r'(?:\s*#\[(?:[^\[\]]|\[[^\]]*\])*\])*\s*')
 ITEM = re.compile(r'(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?'
                   r'(?:fn|static(?:\s+mut)?)\s+(\$?\w+)')
-EXTERN_BLOCK = re.compile(r'(?m)^[ \t]*(?:unsafe )?extern(?: "[^"]+")? \{')
+EXTERN_BLOCK = re.compile(r'\bextern(?:\s+"[^"]+")?\s*\{')
 # The allocation tests of the SharpYUV adapter replace these two libc functions.
 SUBSTITUTED = {'sharp_test_malloc': 'malloc', 'sharp_test_free': 'free'}
 # Functions that exist only in builds with debug assertions.
@@ -39,9 +44,11 @@ EXTERNAL_PREFIX = re.compile(r'pthread_|rav1e_|svt_av1_|avm_|Libgav1')
 LIBYUV = re.compile(r'[A-Z0-9]+(?:[aA]lpha)?To\w+|ARGB(?:Attenuate|Unattenuate)|Convert16To8Plane|HalfFloatPlane|kY(?:uv|vu)\w+Constants')
 
 
+@lru_cache(maxsize=1)
 def symbol_items(source):
     """{position of an item: (item name, {kind: attribute}, attributes of another form or name)}."""
     items = {}
+    source = blank(source)
     for match in ATTRIBUTE.finditer(source):
         attribute = match[1]
         position = OTHER_ATTRIBUTES.match(source, match.end()).end()
@@ -77,6 +84,7 @@ def is_external(name, libyuv=False):
 
 def unlinked_declarations(source, libyuv=False):
     """Declarations in `extern` blocks without `link_name` that no external library defines."""
+    source = blank(source)
     linked = {position for position, (_, kinds, _) in symbol_items(source).items() if 'link' in kinds}
     return [item[1] for block in EXTERN_BLOCK.finditer(source)
             for item in ITEM.finditer(source, block.end(), source.index('}', block.end()))
@@ -129,6 +137,10 @@ class CAbiSymbolsTest(unittest.TestCase):
         self.assertEqual(unlinked_declarations(source), [])
         self.assertEqual(unlinked_declarations(source.replace(link, '')), ['f'])
         self.assertEqual(unlinked_declarations(source.replace(link + '    fn f(x: i32)', '    static mut f: i32')), ['f'])
+        for declaration in ('#[cfg(test)] extern "C" { fn f() -> i32; }', 'mod tests { unsafe extern "C" { fn f(); } }',
+                            'extern "C" {\n    // A comment with }.\n    fn f();\n}', 'extern\n"C"\n{ /* } */ static f: i32; }'):
+            self.assertEqual(unlinked_declarations(declaration), ['f'], declaration)
+        self.assertEqual(attribute_problems('#[inline] #[no_mangle] fn f() {}'), ['f'])
         macro = 'extern "C" {\n    $(#[cfg_attr(not(feature = "c-abi"), link_name = concat!("ferrisma_", stringify!($name)))] fn $name();)*\n}\n'
         self.assertEqual(attribute_problems(macro) + unlinked_declarations(macro), [])
         self.assertEqual(unlinked_declarations('extern "C" {\n    $(fn $name();)*\n}\n'), ['$name'])
