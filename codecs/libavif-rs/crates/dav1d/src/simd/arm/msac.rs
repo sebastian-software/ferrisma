@@ -116,6 +116,21 @@ pub unsafe fn dav1d_msac_decode_bool(s: *mut MsacContext, f: c_uint) -> c_uint {
     }
 }
 
+/// The refill of the kernels, for `common/symbol_reader.rs`: `count` and `window`
+/// stand for the context's `cnt` and `dif`; returns their new values. Safety as
+/// above.
+#[inline(always)]
+pub(crate) unsafe fn refill(s: *mut MsacContext, count: u32, window: u64) -> (u32, u64) {
+    if neon() {
+        super::super::arm64::msac::refill(s, count, window)
+    } else {
+        (*s).cnt = count as i32;
+        (*s).dif = window as usize;
+        c::ctx_refill(s);
+        ((*s).cnt as u32, (*s).dif as u64)
+    }
+}
+
 /// The seven kernels by their assembly names, for the per-kernel gate and
 /// the instruction counts (`tools/check_dav1d_dsp.py --simd neon`,
 /// `tools/measure_dav1d_kernels.py`). The original's are hidden symbols of

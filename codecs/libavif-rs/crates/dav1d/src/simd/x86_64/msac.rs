@@ -173,7 +173,7 @@ unsafe fn renorm5(t7: *mut MsacContext, eax: u32, t1d: u32, t2d: u32, t4: u64, e
 /// bytes into `dif` below its valid bits and returns the new `cnt` and `dif`
 /// (`t1d`, `t4`; `t5d`, `t4` in `HI_TOK`); `buf` is stored here.
 #[inline(always)]
-unsafe fn refill(t7: *mut MsacContext, t1d: u32, mut t4: u64) -> (u32, u64) {
+pub(crate) unsafe fn refill(t7: *mut MsacContext, t1d: u32, mut t4: u64) -> (u32, u64) {
     let t2 = (*t7).buf_pos; // mov t2, [t7+msac.buf]
     let t5 = (*t7).buf_end; // mov t5, [t7+msac.end]
     let rcx: u64;

@@ -61,7 +61,7 @@ pub const EC_PROB_SHIFT: i32 = 6;
 pub const EC_MIN_PROB: i32 = 4;
 pub const EC_WIN_SIZE: usize = (::core::mem::size_of::<ec_win>() as usize) << 3;
 #[inline]
-unsafe extern "C" fn ctx_refill(s: *mut MsacContext) {
+pub(crate) unsafe extern "C" fn ctx_refill(s: *mut MsacContext) {
     let mut buf_pos: *const u8 = (*s).buf_pos;
     let buf_end: *const u8 = (*s).buf_end;
     let mut c: i32 = EC_WIN_SIZE
