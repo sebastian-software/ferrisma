@@ -11,8 +11,9 @@ requires that
    `crates/aom/rtcd/*.pl`;
 2. each `setup_rtcd_internal` holds exactly the assignments of its header, in
    order and with the same CPU guard, and nothing else; the unit imports each
-   kernel once, by its own name, which one function of the crate has, and exports exactly the dispatched functions as empty pointers
-   with the type of the scalar definition; every `HAS_*` flag has the value of
+   kernel once, by its own name, and exports exactly the dispatched functions as
+   empty pointers with the type of the scalar definition; exactly one function
+   of the crate has the name of a kernel; every `HAS_*` flag has the value of
    the original header;
 3. no other unit and no shared module uses the scalar `<function>_c` of a
    dispatched function, except where the original C unit uses that scalar
@@ -24,6 +25,7 @@ Run `tools/audit_aom_header_roles.py --write` afterwards; its record names the
 digest of TRANSLATION.json.
 """
 import argparse
+from bisect import bisect_right
 import hashlib
 import json
 import re
@@ -74,23 +76,19 @@ C_FLAG = re.compile(r'(?m)^#define (HAS_\w+) (.+)$')
 RUST_FLAG = re.compile(r'(?m)^pub const (HAS_\w+): (?:i32|c_int|core::ffi::c_int) = (0x[0-9a-f]+|\d+ << \d+);')
 # The hand-written Arm CPU detection has the flags of all extensions it knows.
 ARM_DETECTION = 'crates/aom/src/simd/aom_ports/aarch64_cpudetect.rs'
-# Any other way to give a flag a value or a source: a binding of any kind or visibility, or a named import.
-FLAG_BINDING = re.compile(r'\b(?:const|static|let|mut|ref|as|fn)\s+HAS_\w+|\bHAS_\w+\s*:(?!:)|\buse\b[^;]*\bHAS_\w+')
 FLAG = re.compile(r'\bHAS_\w+')
 FLAG_IMPORT = re.compile(r'(?m)^use crate::types::\*;')
 PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
 
-KERNEL = r'\w+_(?:c|neon|mmx|sse|sse2|sse3|ssse3|sse4_1|sse4_2|avx|avx2)'
-# A function, or the function that a macro of the module writes under the name it is given.
-# Declarations without a body count only if they are public: no other module can import a private one.
-KERNEL_FUNCTION = re.compile(rf'(\bpub\b[^;{{}}()]*(?:\([^)]*\)[^;{{}}()]*)?)?\bfn\s+({KERNEL})\b((?:\[[^\]]*\]|[^;{{\[])*)([;{{])')
-KERNEL_MACRO = re.compile(r'(?m)^\w+!\s*[({]([^;]*)[)}];?$')
-# Any other item with a kernel's name, and any import that renames, also in a macro.
-KERNEL_ITEM = re.compile(rf'\b(?:const|static|static\s+mut|type|mod|macro_rules!)\s+({KERNEL})\b')
-RENAMING = re.compile(r'\buse\b[^;]*?\bas\b[^;]*;')
-REEXPORT = re.compile(r'\bpub(?:\([^)]*\))?\s+use\b[^;]*;')
-# A constant that holds a function.
-HOLDER = re.compile(r'\b(?:const|static)\s+(?!fn\b)[^;]*;')
+KERNEL = re.compile(r'\b\w+_(?:c|neon|mmx|sse|sse2|sse3|ssse3|sse4_1|sse4_2|avx|avx2)\b')
+# What decides how a name is used: `use` items, macro calls and definitions, and the tokens around it.
+USE_ITEM = re.compile(r'(?P<public>\bpub(?:\([^)]*\))?\s+)?\buse\b\s*(?P<root>\w+)?[^;]*;')
+MACRO = re.compile(r'\b\w+!(?:\s*\w+)?\s*(?=[\[({])')
+BRACKET = re.compile(r'[\[\](){}]')
+FUNCTION = re.compile(r'(?P<public>\bpub\b[^;{}]*)?\bfn\s*$')
+FUNCTION_END = re.compile(r'(?:\[[^\]]*\]|[^;{\[])*([;{])')
+FLAG_VALUE = re.compile(r'(?:[&!={]|\|=)\s*$')
+MODULE_FILE = re.compile(r'\b(?:include\s*!\s*(?:[\[({]\s*"([^"]*)")?|path\s*=\s*"([^"]*)")')
 
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
@@ -116,10 +114,40 @@ def scalar_types(source):
     return types
 
 
+def clean(source, literals=False):
+    """A Rust source without comments, optionally without literals, and without the `r#` of raw identifiers."""
+    return re.sub(r'\br#(?=[A-Za-z_])', '', blank(source, literals=literals))
+
+
 @lru_cache(maxsize=None)
-def code(source, arch):
-    """What one target compiles of a module, without comments and literals."""
-    return blank(project(source, arch), literals=True)
+def code(source, arch=None):
+    """What one target compiles of a module, cleaned."""
+    source = clean(project(source, arch) if arch else source, literals=True)
+    # Without the space that long comments leave, so that neighboring tokens are near.
+    return re.sub(r'(?<=\S)[ \t]{2,}', ' ', re.sub(r'\s*\n(?=[ \t]*\S)', '\n', source))
+
+
+@lru_cache(maxsize=None)
+def spans(source):
+    """The start and end of every `use` item and of every macro call or definition of a module."""
+    macros, end = [], 0
+    for match in MACRO.finditer(source):
+        if match.end() < end:
+            continue
+        depth = 0
+        for bracket in BRACKET.finditer(source, match.end()):
+            depth += 1 if bracket[0] in '[({' else -1
+            if depth == 0:
+                end = bracket.end()
+                break
+        macros.append((match.start(), end))
+    return [(match.start(), match.end(), match) for match in USE_ITEM.finditer(source)], macros
+
+
+def enclosing(items, position):
+    """The item that contains a position; a one-element tuple sorts before every item that starts there."""
+    index = bisect_right(items, (position,)) - 1
+    return items[index] if index >= 0 and items[index][1] > position else None
 
 
 def cpu_flags(definitions):
@@ -131,20 +159,32 @@ def cpu_flags(definitions):
     return flags
 
 
+def uses_flags_only(source):
+    """Whether a module only reads CPU flags, each as a value in an expression.
+
+    Everything else could give the name another meaning: a definition of any
+    kind, a parameter, a named import, or an argument of a macro.
+    """
+    items, macros = spans(source)
+    return not any(enclosing(items, match.start()) or enclosing(macros, match.start())
+                   or not FLAG_VALUE.search(source, max(0, match.start() - 80), match.start())
+                   for match in FLAG.finditer(source))
+
+
 def defined_flags(source, used=()):
     """{flag: value} of a projected module, or `None` if it defines one in another form or twice, or lacks a used one."""
-    source = blank(source)
+    source = code(source)
     definitions = RUST_FLAG.findall(source)
     flags = cpu_flags(definitions)
-    if len(FLAG_BINDING.findall(RUST_FLAG.sub('', source))) or len(flags) != len(definitions):
+    if not uses_flags_only(RUST_FLAG.sub('', source)) or len(flags) != len(definitions):
         return None
     return flags if flags.keys() >= {*used, *FLAG.findall(source)} else None
 
 
 def flags_are_shared(source):
     """Whether a projected unit takes the CPU flags it uses from `types.rs` and defines none itself."""
-    source = blank(source)
-    return not FLAG.search(source) or bool(FLAG_IMPORT.search(source)) and not FLAG_BINDING.search(source)
+    source = code(source)
+    return not FLAG.search(source) or bool(FLAG_IMPORT.search(source)) and uses_flags_only(source)
 
 
 def generated_header(name, platform):
@@ -201,7 +241,7 @@ def rust_setup(source, label):
 def setup_problems(source, header, label, types):
     """How a projected RTCD unit differs from its generated header."""
     expected_caps, expected = header_setup(header)
-    source = blank(source)
+    source = clean(source)
     caps, actual = rust_setup(source, label)
     problems = []
     if caps != expected_caps:
@@ -229,12 +269,36 @@ def setup_problems(source, header, label, types):
 
 @lru_cache(maxsize=None)
 def kernel_names(source):
-    """The kernel names a module gives to functions and to other items, and whether a macro renames an import."""
-    functions = Counter(name for public, name, _, end in KERNEL_FUNCTION.findall(source) if public or end == '{')
-    for arguments in KERNEL_MACRO.findall(source):
-        functions.update({name for name in re.findall(r'\w+', arguments) if re.fullmatch(KERNEL, name)})
-    renamed = {name for item in RENAMING.findall(source) for name in re.findall(r'\bas\s+(\$?\w+)', item)}
-    return functions, renamed.union(KERNEL_ITEM.findall(source)), any(name[0] == '$' for name in renamed)
+    """How a module mentions kernels: `(definitions, aliases)`.
+
+    A plain import, a call, `Some(kernel)` and a private declaration without a
+    body only refer to a kernel that is defined elsewhere. Every other mention
+    counts as a definition: a function, any other item, a renaming import, and an
+    argument of a macro, which may write a function of that name. The aliases are
+    the mentions, definitions included, by which another module could reach the
+    kernel through this one.
+    """
+    definitions, aliases = Counter(), set()
+    items, macros = spans(source)
+    for match in KERNEL.finditer(source):
+        name, start, end = match[0], match.start(), match.end()
+        before, after = source[max(0, start - 80):start].rstrip(), source[end:end + 80].lstrip()
+        item = enclosing(items, start)
+        if enclosing(macros, start):
+            defined = alias = True
+        elif item:
+            defined = bool(re.search(r'\bas$', before)) or item[2]['root'] not in ('crate', 'self', 'super')
+            alias = defined or bool(item[2]['public']) or bool(re.match(r'as\b', after))
+        elif function := FUNCTION.search(source, max(0, start - 80), start):
+            defined = bool(function['public']) or FUNCTION_END.match(source, end)[1] == '{'
+            alias = defined
+        else:
+            defined = not (after[:1] == '(' or re.search(r'\bSome\($', before) and after[:1] == ')')
+            alias = after[:1] != '('
+        definitions[name] += defined
+        if alias:
+            aliases.add(name)
+    return definitions, aliases
 
 
 def kernel_problems(sources, kernels):
@@ -242,12 +306,15 @@ def kernel_problems(sources, kernels):
 
     An import of such a name then means that function, whatever path it takes.
     """
-    functions, others = Counter(), set()
+    definitions = Counter()
     for source in sources.values():
-        named, items, any_name = kernel_names(source)
-        functions += named
-        others |= kernels if any_name else items
-    return sorted(kernel for kernel in kernels if functions[kernel] != 1 or kernel in others)
+        definitions.update(kernel_names(source)[0])
+    return sorted(kernel for kernel in kernels if definitions[kernel] != 1)
+
+
+def scalar_aliases(source):
+    """Functions whose scalar version a module gives another name, exports again, or stores."""
+    return {name[:-2] for name in kernel_names(source)[1] if name.endswith('_c')}
 
 
 @lru_cache(maxsize=None)
@@ -255,11 +322,16 @@ def scalar_uses(source):
     return frozenset(SCALAR_USE.findall(source))
 
 
-@lru_cache(maxsize=None)
-def scalar_aliases(source):
-    """Functions whose scalar version a module renames, exports again, or keeps in a constant."""
-    return frozenset(name for pattern in (RENAMING, HOLDER, REEXPORT) for item in pattern.findall(source)
-                     for name in SCALAR_USE.findall(item))
+def unseen_files(source, directory, modules):
+    """Files a module includes, or names with `#[path]`, that the scan of the crate does not see."""
+    unseen = []
+    for match in MODULE_FILE.finditer(clean(source)):
+        name = match[1] or match[2]
+        # A directory is the place of the files of an inline module.
+        target = (directory / name).resolve() if name else None
+        if not (target in modules or target and any(target in module.parents for module in modules)):
+            unseen.append(match[0])
+    return unseen
 
 
 def scalar_names(c_source):
@@ -283,7 +355,7 @@ def scalar_names(c_source):
 
 def bypassed(source, c_source, dispatched):
     """Dispatched functions whose scalar version a projected unit uses without the original doing so."""
-    names = {match[1] for match in SCALAR_USE.finditer(blank(source, literals=True))} & dispatched
+    names = {match[1] for match in SCALAR_USE.finditer(clean(source, literals=True))} & dispatched
     original = scalar_names(c_source) if names else None
     return sorted(name for name in names if not original.fullmatch(name + '_c'))
 
@@ -296,15 +368,19 @@ def check():
     texts = {unit['rust']: (ROOT / unit['rust']).read_text() for unit in units}
     others = {path.relative_to(ROOT).as_posix(): path.read_text() for path in sorted((ROOT / 'crates/aom/src').rglob('*.rs'))
               if path.relative_to(ROOT).as_posix() not in texts}
+    modules = {**texts, **others}
+    files = {(ROOT / module).resolve() for module in modules}
+    problems += [f'{module}: the check does not see {file}' for module, text in modules.items()
+                 for file in unseen_files(text, (ROOT / module).parent, files)]
     for platform, arch in TARGETS.items():
         reference = REFERENCE / platform
         dispatched, kernels, assignments, digests, types = set(), set(), 0, {}, {}
         for text in texts.values():
             if DEFINITION.search(text):
-                types.update(scalar_types(blank(project(text, arch))))
+                types.update(scalar_types(clean(project(text, arch))))
         flags = cpu_flags(C_FLAG.findall((ROOT / FLAG_HEADERS[platform]).read_text()))
         # Every flag that a unit uses, in a guard or in the CPU detection.
-        used = {flag for text in texts.values() if 'HAS_' in text for flag in FLAG.findall(blank(project(text, arch)))}
+        used = {flag for text in texts.values() if 'HAS_' in text for flag in FLAG.findall(code(text, arch))}
         for module, names in ((f'{tree}/types.rs', used), *(((ARM_DETECTION, ()),) if arch == 'aarch64' else ())):
             actual = defined_flags(project((ROOT / module).read_text(), arch), names)
             if actual is None or any(flags.get(name) != value for name, value in actual.items()):
@@ -327,7 +403,7 @@ def check():
         if target['rtcd_dispatch'] != dict(DISPATCH[platform], overlay_sha256=overlay, headers=digests) \
                 or presented != {f'dispatch/{name}': digest for name, digest in digests.items()}:
             problems.append(f'{platform}: the dispatch record in TRANSLATION.json differs')
-        sources = {module: code(text, arch if 'target_arch' in text else None) for module, text in {**texts, **others}.items()}
+        sources = {module: code(text, arch if 'target_arch' in text else None) for module, text in modules.items()}
         if ambiguous := kernel_problems(sources, kernels):
             problems.append(f'{arch}: these kernels are not exactly one function of the crate: {ambiguous[:5]}')
         for module in others:

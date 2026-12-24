@@ -57,13 +57,14 @@ class AomDispatchTest(unittest.TestCase):
         except SystemExit as error:
             return [str(error)]
 
-    def check_with(self, changed_file, change):
-        """The message of the complete check when one file of the tree is changed."""
+    def check_with(self, changes):
+        """The message of the complete check when files of the tree are changed: `{file: function of its text}`."""
         read_text = Path.read_text
+        changes = {ROOT / name: change for name, change in changes.items()}
 
         def changed(path, *args, **kwargs):
             text = read_text(path, *args, **kwargs)
-            return change(text) if path == ROOT / changed_file else text
+            return changes[path](text) if path in changes else text
 
         with mock.patch.object(Path, 'read_text', changed), self.assertRaises(SystemExit) as failure:
             dispatch.check()
@@ -131,58 +132,79 @@ class AomDispatchTest(unittest.TestCase):
         for local in ('pub const HAS_AVX2: i32 = 0x80;', 'const HAS_AVX2: i32 = 0x80;', 'pub(crate) const HAS_AVX2: i32 = 0;',
                       'pub static HAS_AVX2: i32 = 0;', 'static mut HAS_AVX2: i32 = 0;', 'fn f() { let HAS_AVX2 = 0; }',
                       'fn f(HAS_AVX2: i32) {}', 'use crate::other::HAS_AVX2;', 'use crate::other::{A, HAS_AVX2};',
-                      'use crate::other::{A as HAS_AVX2};', 'use crate::types::HAS_SSE2 as HAS_AVX2;'):
+                      'use crate::other::{A as HAS_AVX2};', 'use crate::types::HAS_SSE2 as HAS_AVX2;',
+                      'const r#HAS_AVX2: i32 = 0;', 'flag![HAS_AVX2, 4];', 'flag!{HAS_AVX2 = 4}', 'macro_rules! m { () => { const HAS_AVX2: i32 = 4; } }',
+                      'fn f() { g(|HAS_AVX2| 0) }', 'fn f() { if let Some(HAS_AVX2) = g() {} }'):
             self.assertFalse(dispatch.flags_are_shared(unit + local + '\n'), local)
 
     def test_a_local_cpu_flag_fails_in_any_unit(self):
         # The first has no guarded assignment on x86-64, only the CPU detection; the second dispatches nothing.
-        for name in ('aom_scale/aom_scale_rtcd.rs', 'av1/encoder/encoder.rs'):
-            message = self.check_with(f'crates/aom/src/libaom/{name}', lambda text: text + 'pub const HAS_AVX2: i32 = 0x4;\n')
+        names = ('aom_scale/aom_scale_rtcd.rs', 'av1/encoder/encoder.rs')
+        message = self.check_with({f'crates/aom/src/libaom/{name}': lambda text: text + 'pub const HAS_AVX2: i32 = 0x4;\n'
+                                   for name in names})
+        for name in names:
             self.assertIn(f'{name} (x86_64): the CPU flags do not all come from types.rs', message)
 
     def test_a_wrong_shared_cpu_flag_fails(self):
         # Only the CPU detection uses HAS_AVX, no guard does.
         types, detection = 'crates/aom/src/libaom/types.rs', dispatch.ARM_DETECTION
-        for module, arch, old, new in (
-            (types, 'x86_64', 'HAS_AVX: i32 = 0x40;', 'HAS_AVX: core::ffi::c_int = 0x80;'),
-            (types, 'x86_64', 'HAS_AVX: i32 = 0x40;', 'HAS_AVX: u8 = 0x80;'),
-            (detection, 'aarch64', 'HAS_SVE: c_int = 1 << 4;', 'HAS_SVE: c_int = 1 << 3;'),
-        ):
-            def change(text):
-                self.assertEqual(text.count(old), 1)
-                return text.replace(old, new)
-
-            self.assertIn(f'{module} ({arch}): the CPU flags differ', self.check_with(module, change))
+        old, new = 'HAS_AVX: i32 = 0x40;', 'HAS_SVE: c_int = 1 << 4;'
+        for spelling in ('HAS_AVX: core::ffi::c_int = 0x80;', 'HAS_AVX: u8 = 0x80;'):
+            message = self.check_with({types: lambda text: text.replace(old, spelling),
+                                       detection: lambda text: text.replace(new, 'HAS_SVE: c_int = 1 << 3;')})
+            self.assertIn(f'{types} (x86_64): the CPU flags differ', message)
+            self.assertIn(f'{detection} (aarch64): the CPU flags differ', message)
 
     def test_a_kernel_name_stands_for_one_function(self):
         kernels = {'foo_c', 'foo_neon'}
         crate = {'scalar.rs': 'pub unsafe extern "C-unwind" fn foo_c(a: [u8; 4]) -> i32 {\n}\n', 'neon.rs': 'sized!(foo_neon, helper, 8);\n',
-                 'user.rs': 'extern "C-unwind" {\n    fn foo_c(a: [u8; 4]) -> i32;\n}\nfn f() { check!(foo_neon); foo_neon() }\n'}
+                 'user.rs': 'use crate::neon::{bar_neon, foo_neon};\nextern "C-unwind" {\n    fn foo_c(a: [u8; 4]) -> i32;\n}\n'
+                            'fn f() { foo_neon(); g(Some(foo_c)); }\n// foo_neon\nfn g() { h("foo_neon") }\n'}
+        crate = {module: dispatch.code(text) for module, text in crate.items()}
         self.assertEqual(dispatch.kernel_problems(crate, kernels), [])
-        for other, expected in (
-            ('pub use crate::neon::bar_neon as foo_neon;', ['foo_neon']),
-            ('pub use crate::neon::{a, bar_neon as foo_neon};', ['foo_neon']),
-            ('pub fn foo_neon() {}', ['foo_neon']), ('other!(bar, foo_neon);', ['foo_neon']),
-            ('pub const foo_c: F = bar_c;', ['foo_c']), ('pub static mut foo_c: F = bar_c;', ['foo_c']),
-            ('extern "C-unwind" {\n    pub fn foo_c(a: [u8; 4]) -> i32;\n}', ['foo_c']),
-            ('macro_rules! m { ($a:ident, $b:ident) => { pub use crate::neon::$a as $b; } }', ['foo_c', 'foo_neon']),
-        ):
-            self.assertEqual(dispatch.kernel_problems({**crate, 'other.rs': other + '\n'}, kernels), expected, other)
+        for name, renames in (('foo_neon', ('foo_neon', 'r#foo_neon')), ('foo_c', ('foo_c', 'r#foo_c'))):
+            for new in renames:
+                for other in (
+                    f'pub use crate::neon::bar_neon as {new};', f'use crate::neon::{{a, bar_neon as {new}}};', f'pub use other::{new};',
+                    f'extern crate other as {new};', f'use bar as /* {"x" * 500} */ {new};', f'use bar as // {"x" * 500}\n\n{new};', f'pub fn {new}() {{}}', f'fn {new}() {{}}', f'pub const {new}: F = bar;',
+                    f'pub static mut {new}: F = bar;', f'mod {new} {{}}', f'pub type {new} = F;', f'pub struct {new};',
+                    f'fn f() {{ let {new} = bar; {new}() }}', f'fn f({new}: F) {{ {new}() }}', f'fn f() {{ g(|{new}| {new}()) }}',
+                    f'extern "C-unwind" {{\n    pub fn {new}(a: [u8; 4]) -> i32;\n}}',
+                    f'alias!({new}, bar_neon);', f'alias! {{ {new}, bar_neon }}', f'alias![{new}, bar_neon];', f'alias![{new}()];',
+                    f'm::alias![Some({new})];', f'kernels![bar_neon as {new}];', f'mod a {{ alias![x, [{new}]]; }}',
+                    f'macro_rules! alias {{ () => [ pub use crate::neon::bar_neon as {new}; ] }}',
+                    f'macro_rules! alias {{ () => {{ pub fn {new}() {{}} }} }}',
+                ):
+                    self.assertEqual(dispatch.kernel_problems({**crate, 'other.rs': dispatch.code(other + '\n')}, kernels), [name], other)
         self.assertEqual(dispatch.kernel_problems({'scalar.rs': crate['scalar.rs']}, kernels), ['foo_neon'])
 
     def test_kernels_and_scalar_versions_cannot_pass_through_other_modules(self):
-        alias = 'pub use self::aom_dsp__arm__hadamard_neon::aom_hadamard_4x4_neon as aom_hadamard_8x8_neon;\n'
-        message = self.check_with('crates/aom/src/simd/mod.rs', lambda text: text + alias)
-        self.assertIn("aarch64: these kernels are not exactly one function of the crate: ['aom_hadamard_8x8_neon']", message)
+        simd, problem = 'crates/aom/src/simd/mod.rs', r"not exactly one function of the crate: \[.*'aom_hadamard_8x8_neon'\]"
+        for alias in ('pub use self::aom_dsp__arm__hadamard_neon::aom_hadamard_4x4_neon as r#aom_hadamard_8x8_neon;\n',
+                      'alias![aom_hadamard_8x8_neon, self::aom_dsp__arm__hadamard_neon::aom_hadamard_4x4_neon];\n'):
+            self.assertRegex(self.check_with({simd: lambda text: text + alias}), problem)
         holder = 'pub const H: Option<unsafe fn()> = Some(crate::aom_dsp::avg::aom_hadamard_8x8_c);\n'
         modules = [f'crates/aom/src/{name}.rs' for name in
                    ('libaom/types', 'libaom/av1/encoder/types', 'libaom/av1/decoder/types', 'fast_paths', 'simd/mod')]
+        message = self.check_with({module: lambda text: text + holder for module in modules})
         for module in modules:
-            message = self.check_with(module, lambda text: text + holder)
             for arch in ('aarch64', 'x86_64'):
                 self.assertIn(f'{module} ({arch}): uses aom_hadamard_8x8_c directly', message)
-        message = self.check_with(modules[-1], lambda text: text + 'pub use crate::aom_dsp::avg::aom_hadamard_8x8_c;\n')
-        self.assertIn('uses aom_hadamard_8x8_c directly', message)
+
+    def test_a_simd_module_may_only_call_the_scalar_version(self):
+        for allowed in ('use crate::avg::{foo_c, bar_c};', 'extern "C-unwind" {\n    fn foo_c(a: [u8; 4]);\n}', 'fn f() { return foo_c(1); }'):
+            self.assertEqual(dispatch.scalar_aliases(allowed + '\n'), set(), allowed)
+        for other in ('pub use crate::avg::foo_c;', 'use crate::avg::foo_c as x;', 'const H: F = foo_c;', 'static H: [F; 1] = [foo_c];',
+                      'fn f() -> F { foo_c }', 'fn f() { g(Some(foo_c)) }', 'alias![x, foo_c];', 'use crate::avg::r#foo_c as x;'):
+            self.assertEqual(dispatch.scalar_aliases(dispatch.code(other + '\n')), {'foo'}, other)
+
+    def test_files_outside_the_scan_are_reported(self):
+        modules = {Path('/crate/src/api.rs'), Path('/crate/src/libaom/av1/a.rs')}
+        for source in ('include!("api.rs");', '#[path = "libaom/av1"]\npub mod av1 {}', '#[path = "libaom/av1/a.rs"]\nmod a;'):
+            self.assertEqual(dispatch.unseen_files(source, Path('/crate/src'), modules), [], source)
+        for source in ('include!("alias.txt");', 'include![concat!("a", "pi.rs")];', '#[path = "alias.txt"]\nmod a;',
+                       '#[path = "../alias.rs"]\nmod a;', '#[cfg_attr(unix, path = "alias.txt")]\nmod a;'):
+            self.assertEqual(len(dispatch.unseen_files(source, Path('/crate/src'), modules)), 1, source)
 
     def test_flag_definitions_are_read_completely(self):
         module = 'pub const HAS_AVX: i32 = 0x40;\npub const HAS_NEON: c_int = 1 << 0;\nfn f() { flags |= HAS_AVX as u32; }\n'
@@ -191,7 +213,8 @@ class AomDispatchTest(unittest.TestCase):
         for other in ('pub(crate) const HAS_AVX2: i32 = 0x80;', 'pub static HAS_AVX2: i32 = 0x80;', 'pub const HAS_AVX2: u8 = 0x80;',
                       'pub const HAS_AVX2: i32 = 0x40 | 0x80;', 'pub const HAS_AVX2: i32 = 0x80 as i32;',
                       'pub const HAS_AVX: i32 = 0x40;', 'pub use other::HAS_AVX2;', 'fn f() { flags |= HAS_AVX2; }',
-                      '// pub const HAS_AVX2: i32 = 0x80;\nfn f() { flags |= HAS_AVX2; }'):
+                      '// pub const HAS_AVX2: i32 = 0x80;\nfn f() { flags |= HAS_AVX2; }', 'flag![HAS_AVX, 0x80];',
+                      'pub const r#HAS_AVX: i32 = 0x80;'):
             self.assertIsNone(dispatch.defined_flags(module + other + '\n'), other)
 
     def test_direct_scalar_use_needs_a_counterpart_in_the_original(self):
