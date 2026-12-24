@@ -26,7 +26,7 @@
 //! AVX2 assignments, which cover every slot, and stays 0 at 12 bits, where
 //! the eight DCT_DCT slots of 16x32 and larger keep the C kernels (as in
 //! the original).
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 
 pub use super::super::itx::{ItxFn, ItxFn16};
 use super::super::cpu::{
@@ -34,28 +34,18 @@ use super::super::cpu::{
     DAV1D_X86_CPU_FLAG_SSSE3,
 };
 use super::super::itx::*;
-
-/// `Dav1dInvTxfmDSPContext` (src/itx.h): `itxfm_add[N_RECT_TX_SIZES][N_TX_TYPES_PLUS_LL]`.
-#[repr(C)]
-pub struct Dav1dInvTxfmDSPContext {
-    pub itxfm_add: [[Option<ItxFn>; 17]; 19],
-}
-
-/// `Dav1dInvTxfmDSPContext` (src/itx.h) at 16 bpc.
-#[repr(C)]
-pub struct Dav1dInvTxfmDSPContext16 {
-    pub itxfm_add: [[Option<ItxFn16>; 17]; 19],
-}
+pub use crate::b16::types::Dav1dInvTxfmDSPContext as Dav1dInvTxfmDSPContext16;
+pub use crate::b8::types::Dav1dInvTxfmDSPContext;
 
 /// Called by the translated `dav1d_itx_dsp_init_8bpc` where the original
 /// calls `itx_dsp_init_x86(c, bpc, &all_simd)`.
 ///
 /// # Safety
-/// `c` points to the translated `Dav1dInvTxfmDSPContext` being initialized
-/// (same layout, checked by a test) and `all_simd` to the init's local flag;
+/// `c` points to the `Dav1dInvTxfmDSPContext` being initialized
+/// and `all_simd` to the init's local flag;
 /// neither is otherwise accessed during the call.
-pub unsafe fn itx_dsp_init_x86_8bpc(c: *mut c_void, _bpc: c_int, all_simd: *mut c_int) {
-    let c = &mut *(c as *mut Dav1dInvTxfmDSPContext);
+pub unsafe fn itx_dsp_init_x86_8bpc(c: *mut Dav1dInvTxfmDSPContext, _bpc: c_int, all_simd: *mut c_int) {
+    let c = &mut *c;
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSE2 == 0 {
@@ -143,8 +133,8 @@ pub unsafe fn itx_dsp_init_x86_8bpc(c: *mut c_void, _bpc: c_int, all_simd: *mut 
 /// `c` points to the translated 16 bpc `Dav1dInvTxfmDSPContext` being
 /// initialized (same layout, checked by a test) and `all_simd` to the
 /// init's local flag; neither is otherwise accessed during the call.
-pub unsafe fn itx_dsp_init_x86_16bpc(c: *mut c_void, bpc: c_int, all_simd: *mut c_int) {
-    let c = &mut *(c as *mut Dav1dInvTxfmDSPContext16);
+pub unsafe fn itx_dsp_init_x86_16bpc(c: *mut Dav1dInvTxfmDSPContext16, bpc: c_int, all_simd: *mut c_int) {
+    let c = &mut *c;
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSE2 == 0 {
@@ -261,28 +251,10 @@ pub unsafe fn itx_dsp_init_x86_16bpc(c: *mut c_void, bpc: c_int, all_simd: *mut 
 mod tests {
     use super::*;
 
-    /// The owned mirror and the translated context have the same layout,
-    /// so the init can write the translated table through it.
-    #[test]
-    fn context_layout_matches_the_translation() {
-        use crate::b8::itx_tmpl::Dav1dInvTxfmDSPContext as Translated;
-        assert_eq!(
-            core::mem::size_of::<Translated>(),
-            core::mem::size_of::<Dav1dInvTxfmDSPContext>()
-        );
-        assert_eq!(
-            core::mem::align_of::<Translated>(),
-            core::mem::align_of::<Dav1dInvTxfmDSPContext>()
-        );
-        assert_eq!(
-            core::mem::size_of::<Dav1dInvTxfmDSPContext>(),
-            19 * 17 * core::mem::size_of::<usize>()
-        );
-    }
-
     /// The table after the translated init under a CPU mask.
     fn table8(mask: u32) -> [[Option<usize>; 17]; 19] {
-        use crate::b8::itx_tmpl::{dav1d_itx_dsp_init_8bpc, Dav1dInvTxfmDSPContext as Translated};
+        use crate::b8::itx_tmpl::dav1d_itx_dsp_init_8bpc;
+        use crate::b8::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
             dav1d_init_cpu();
@@ -357,23 +329,10 @@ mod tests {
         assert_eq!(table8(below), scalar);
     }
 
-    /// The 16 bpc mirror and the translated context have the same layout.
-    #[test]
-    fn context16_layout_matches_the_translation() {
-        use crate::b16::itx_tmpl::Dav1dInvTxfmDSPContext as Translated;
-        assert_eq!(
-            core::mem::size_of::<Translated>(),
-            core::mem::size_of::<Dav1dInvTxfmDSPContext16>()
-        );
-        assert_eq!(
-            core::mem::align_of::<Translated>(),
-            core::mem::align_of::<Dav1dInvTxfmDSPContext16>()
-        );
-    }
-
     /// The 16 bpc table after the translated init at `bpc` under a CPU mask.
     fn table16(mask: u32, bpc: c_int) -> [[Option<usize>; 17]; 19] {
-        use crate::b16::itx_tmpl::{dav1d_itx_dsp_init_16bpc, Dav1dInvTxfmDSPContext as Translated};
+        use crate::b16::itx_tmpl::dav1d_itx_dsp_init_16bpc;
+        use crate::b16::types::Dav1dInvTxfmDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
             dav1d_init_cpu();

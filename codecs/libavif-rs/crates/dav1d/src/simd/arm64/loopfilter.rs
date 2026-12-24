@@ -58,17 +58,11 @@
 use core::arch::aarch64::*;
 use core::ffi::c_int;
 
+pub use crate::types::Av1FilterLUT;
+
 /// The vector register file `v0`–`v31` as bytes.
 type R = [uint8x16_t; 32];
 type Dst = *mut u8;
-
-/// `Av1FilterLUT` (src/lf_mask.h): `e[64]`, `i[64]`, `sharp[2]`.
-#[repr(C)]
-pub struct Av1FilterLUT {
-    pub e: [u8; 64],
-    pub i: [u8; 64],
-    pub sharp: [u64; 2],
-}
 
 // --- instructions -------------------------------------------------------------
 // SAFETY of the value intrinsics below: NEON is baseline on AArch64.

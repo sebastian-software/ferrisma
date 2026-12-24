@@ -2296,6 +2296,6 @@ pub unsafe extern "C" fn dav1d_loop_restoration_dsp_init_16bpc(
     (*c).sgr[1] = Some(sgr_3x3_c);
     (*c).sgr[2] = Some(sgr_mix_c);
     #[cfg(target_arch = "aarch64")]
-    crate::simd::arm::looprestoration::loop_restoration_dsp_init_arm_16bpc(c.cast(), bpc);
+    crate::simd::arm::looprestoration::loop_restoration_dsp_init_arm_16bpc(c, bpc);
     // dav1d-dispatch
 }

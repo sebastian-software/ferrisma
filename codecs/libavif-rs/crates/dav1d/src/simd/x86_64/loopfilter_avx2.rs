@@ -113,13 +113,7 @@
 use core::arch::x86_64::*;
 use core::ffi::c_int;
 
-/// `Av1FilterLUT` (src/lf_mask.h): `e[64]`, `i[64]`, `sharp[2]`.
-#[repr(C)]
-pub struct Av1FilterLUT {
-    pub e: [u8; 64],
-    pub i: [u8; 64],
-    pub sharp: [u64; 2],
-}
+pub use crate::types::Av1FilterLUT;
 
 /// The `dir` argument of `FILTER`.
 const V: bool = false;

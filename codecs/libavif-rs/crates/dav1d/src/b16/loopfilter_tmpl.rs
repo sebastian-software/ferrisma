@@ -424,7 +424,7 @@ pub unsafe extern "C" fn dav1d_loop_filter_dsp_init_16bpc(c: *mut Dav1dLoopFilte
     (*c).loop_filter_sb[1][0] = Some(loop_filter_h_sb128uv_c);
     (*c).loop_filter_sb[1][1] = Some(loop_filter_v_sb128uv_c);
     #[cfg(target_arch = "aarch64")]
-    crate::simd::arm::loopfilter::loop_filter_dsp_init_arm_16bpc(c.cast()); // dav1d-dispatch
+    crate::simd::arm::loopfilter::loop_filter_dsp_init_arm_16bpc(c); // dav1d-dispatch
     #[cfg(target_arch = "x86_64")]
-    crate::simd::x86::loopfilter::loop_filter_dsp_init_x86_16bpc(c.cast()); // dav1d-dispatch
+    crate::simd::x86::loopfilter::loop_filter_dsp_init_x86_16bpc(c); // dav1d-dispatch
 }

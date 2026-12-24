@@ -1196,7 +1196,7 @@ pub unsafe extern "C" fn dav1d_intra_pred_dsp_init_8bpc(c: *mut Dav1dIntraPredDS
     (*c).cfl_pred[LEFT_DC_PRED as i32 as usize] = Some(ipred_cfl_left_c);
     (*c).pal_pred = Some(pal_pred_c);
     #[cfg(target_arch = "aarch64")]
-    crate::simd::arm::ipred::intra_pred_dsp_init_arm_8bpc(c.cast()); // dav1d-dispatch
+    crate::simd::arm::ipred::intra_pred_dsp_init_arm_8bpc(c); // dav1d-dispatch
     #[cfg(target_arch = "x86_64")]
-    crate::simd::x86::ipred::intra_pred_dsp_init_x86_8bpc(c.cast()); // dav1d-dispatch
+    crate::simd::x86::ipred::intra_pred_dsp_init_x86_8bpc(c); // dav1d-dispatch
 }

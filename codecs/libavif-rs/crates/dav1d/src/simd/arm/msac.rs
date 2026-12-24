@@ -25,9 +25,8 @@
 //! `--cfg dav1d_portable` (`tools/build_dav1d_consumers.py --portable`),
 //! which the whole-image scalar gate decodes with; there each function
 //! calls the translated C function the call site called before.
-//! The functions take the call site's own translated `MsacContext` type
-//! (each translated unit declares one; all have the original's layout, see
-//! the test below) and hand it on as the kernel's context.
+//! The functions take the shared `MsacContext` (`types.rs`), whose layout
+//! the test below checks, and hand it on as the kernel's context.
 #![allow(clippy::all)]
 
 use core::ffi::c_uint;
@@ -49,71 +48,71 @@ const fn neon() -> bool {
 
 /// `dav1d_msac_decode_symbol_adapt4` (n_symbols 1–3)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt4<S>(s: *mut S, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub unsafe fn dav1d_msac_decode_symbol_adapt4(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
     if neon() {
-        dav1d_msac_decode_symbol_adapt4_neon(s.cast(), cdf, n_symbols)
+        dav1d_msac_decode_symbol_adapt4_neon(s, cdf, n_symbols)
     } else {
-        c::dav1d_msac_decode_symbol_adapt_c(s.cast(), cdf, n_symbols)
+        c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
 }
 
 /// `dav1d_msac_decode_symbol_adapt8` (n_symbols 1–7)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt8<S>(s: *mut S, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub unsafe fn dav1d_msac_decode_symbol_adapt8(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
     if neon() {
-        dav1d_msac_decode_symbol_adapt8_neon(s.cast(), cdf, n_symbols)
+        dav1d_msac_decode_symbol_adapt8_neon(s, cdf, n_symbols)
     } else {
-        c::dav1d_msac_decode_symbol_adapt_c(s.cast(), cdf, n_symbols)
+        c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
 }
 
 /// `dav1d_msac_decode_symbol_adapt16` (n_symbols 3–15)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt16<S>(s: *mut S, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub unsafe fn dav1d_msac_decode_symbol_adapt16(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
     if neon() {
-        dav1d_msac_decode_symbol_adapt16_neon(s.cast(), cdf, n_symbols)
+        dav1d_msac_decode_symbol_adapt16_neon(s, cdf, n_symbols)
     } else {
-        c::dav1d_msac_decode_symbol_adapt_c(s.cast(), cdf, n_symbols)
+        c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
 }
 
 /// `dav1d_msac_decode_hi_tok`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_hi_tok<S>(s: *mut S, cdf: *mut u16) -> c_uint {
+pub unsafe fn dav1d_msac_decode_hi_tok(s: *mut MsacContext, cdf: *mut u16) -> c_uint {
     if neon() {
-        dav1d_msac_decode_hi_tok_neon(s.cast(), cdf)
+        dav1d_msac_decode_hi_tok_neon(s, cdf)
     } else {
-        c::dav1d_msac_decode_hi_tok_c(s.cast(), cdf)
+        c::dav1d_msac_decode_hi_tok_c(s, cdf)
     }
 }
 
 /// `dav1d_msac_decode_bool_adapt`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool_adapt<S>(s: *mut S, cdf: *mut u16) -> c_uint {
+pub unsafe fn dav1d_msac_decode_bool_adapt(s: *mut MsacContext, cdf: *mut u16) -> c_uint {
     if neon() {
-        dav1d_msac_decode_bool_adapt_neon(s.cast(), cdf)
+        dav1d_msac_decode_bool_adapt_neon(s, cdf)
     } else {
-        c::dav1d_msac_decode_bool_adapt_c(s.cast(), cdf)
+        c::dav1d_msac_decode_bool_adapt_c(s, cdf)
     }
 }
 
 /// `dav1d_msac_decode_bool_equi`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool_equi<S>(s: *mut S) -> c_uint {
+pub unsafe fn dav1d_msac_decode_bool_equi(s: *mut MsacContext) -> c_uint {
     if neon() {
-        dav1d_msac_decode_bool_equi_neon(s.cast())
+        dav1d_msac_decode_bool_equi_neon(s)
     } else {
-        c::dav1d_msac_decode_bool_equi_c(s.cast())
+        c::dav1d_msac_decode_bool_equi_c(s)
     }
 }
 
 /// `dav1d_msac_decode_bool`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool<S>(s: *mut S, f: c_uint) -> c_uint {
+pub unsafe fn dav1d_msac_decode_bool(s: *mut MsacContext, f: c_uint) -> c_uint {
     if neon() {
-        dav1d_msac_decode_bool_neon(s.cast(), f)
+        dav1d_msac_decode_bool_neon(s, f)
     } else {
-        c::dav1d_msac_decode_bool_c(s.cast(), f)
+        c::dav1d_msac_decode_bool_c(s, f)
     }
 }
 
@@ -158,30 +157,13 @@ mod tests {
     /// of msac.S).
     #[test]
     fn context_layout_matches_the_assembly_and_the_translation() {
-        use core::mem::{offset_of, size_of};
+        use core::mem::offset_of;
         assert_eq!(offset_of!(MsacContext, buf_pos), 0);
         assert_eq!(offset_of!(MsacContext, buf_end), 8);
         assert_eq!(offset_of!(MsacContext, dif), 16);
         assert_eq!(offset_of!(MsacContext, rng), 24);
         assert_eq!(offset_of!(MsacContext, cnt), 28);
         assert_eq!(offset_of!(MsacContext, allow_update_cdf), 32);
-        macro_rules! same {
-            ($($t:ty),*) => {$(
-                assert_eq!(size_of::<$t>(), size_of::<MsacContext>());
-                assert_eq!(offset_of!($t, buf_pos), 0);
-                assert_eq!(offset_of!($t, buf_end), 8);
-                assert_eq!(offset_of!($t, dif), 16);
-                assert_eq!(offset_of!($t, rng), 24);
-                assert_eq!(offset_of!($t, cnt), 28);
-                assert_eq!(offset_of!($t, allow_update_cdf), 32);
-            )*};
-        }
-        same!(
-            crate::common::msac::MsacContext,
-            crate::common::decode::MsacContext,
-            crate::b8::recon_tmpl::MsacContext,
-            crate::b16::recon_tmpl::MsacContext
-        );
     }
 
     /// Every kernel decodes what the C function decodes from the same
@@ -189,7 +171,8 @@ mod tests {
     /// against the assembly; this is the quick in-crate version).
     #[test]
     fn kernels_follow_the_c_functions() {
-        use crate::common::msac::{dav1d_msac_init, MsacContext as C};
+        use crate::common::msac::dav1d_msac_init;
+        use crate::types::MsacContext as C;
         let mut seed = 0x1234_5678u32;
         let mut rnd = || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

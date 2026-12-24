@@ -572,7 +572,7 @@ pub unsafe extern "C" fn dav1d_cdef_dsp_init_16bpc(c: *mut Dav1dCdefDSPContext) 
     (*c).fb[1] = Some(cdef_filter_block_4x8_c);
     (*c).fb[2] = Some(cdef_filter_block_4x4_c);
     #[cfg(target_arch = "aarch64")]
-    crate::simd::arm::cdef::cdef_dsp_init_arm_16bpc(c.cast()); // dav1d-dispatch
+    crate::simd::arm::cdef::cdef_dsp_init_arm_16bpc(c); // dav1d-dispatch
     #[cfg(target_arch = "x86_64")]
-    crate::simd::x86::cdef::cdef_dsp_init_x86_16bpc(c.cast()); // dav1d-dispatch
+    crate::simd::x86::cdef::cdef_dsp_init_x86_16bpc(c); // dav1d-dispatch
 }

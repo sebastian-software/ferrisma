@@ -17,11 +17,13 @@
 //! AVX2 (its AVX2 block assigns every slot they assign), and its AVX-512
 //! assignments have no counterpart (ADR 0062, "Levels"; engine ADR-0041
 //! section 4): below AVX2 the C kernels stay.
-use core::ffi::{c_int, c_void};
+use core::ffi::c_int;
 
 use super::super::cpu::{dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSSE3};
 use super::super::x86_64::ipred16_avx2::*;
 use super::super::x86_64::ipred_avx2::*;
+pub use crate::b16::types::Dav1dIntraPredDSPContext as Dav1dIntraPredDSPContext16;
+pub use crate::b8::types::Dav1dIntraPredDSPContext;
 
 // `enum IntraPredMode` (src/levels.h), the indices of `intra_pred` and
 // `cfl_pred`.
@@ -44,51 +46,14 @@ const DAV1D_PIXEL_LAYOUT_I420: usize = 1;
 const DAV1D_PIXEL_LAYOUT_I422: usize = 2;
 const DAV1D_PIXEL_LAYOUT_I444: usize = 3;
 
-/// `angular_ipred_fn` (src/ipred.h) at 8 bpc.
-pub type AngularIpredFn = unsafe extern "C" fn(*mut u8, isize, *const u8, c_int, c_int, c_int, c_int, c_int);
-/// `cfl_ac_fn` at 8 bpc.
-pub type CflAcFn = unsafe extern "C" fn(*mut i16, *const u8, isize, c_int, c_int, c_int, c_int);
-/// `cfl_pred_fn` at 8 bpc.
-pub type CflPredFn = unsafe extern "C" fn(*mut u8, isize, *const u8, c_int, c_int, *const i16, c_int);
-/// `pal_pred_fn` at 8 bpc.
-pub type PalPredFn = unsafe extern "C" fn(*mut u8, isize, *const u8, *const u8, c_int, c_int);
-
-/// `Dav1dIntraPredDSPContext` (src/ipred.h) at 8 bpc.
-#[repr(C)]
-pub struct Dav1dIntraPredDSPContext {
-    pub intra_pred: [Option<AngularIpredFn>; 14],
-    pub cfl_ac: [Option<CflAcFn>; 3],
-    pub cfl_pred: [Option<CflPredFn>; 6],
-    pub pal_pred: Option<PalPredFn>,
-}
-
-/// `angular_ipred_fn` at 16 bpc (with `bitdepth_max`).
-pub type AngularIpredFn16 = unsafe extern "C" fn(*mut u16, isize, *const u16, c_int, c_int, c_int, c_int, c_int, c_int);
-/// `cfl_ac_fn` at 16 bpc.
-pub type CflAcFn16 = unsafe extern "C" fn(*mut i16, *const u16, isize, c_int, c_int, c_int, c_int);
-/// `cfl_pred_fn` at 16 bpc (with `bitdepth_max`).
-pub type CflPredFn16 = unsafe extern "C" fn(*mut u16, isize, *const u16, c_int, c_int, *const i16, c_int, c_int);
-/// `pal_pred_fn` at 16 bpc.
-pub type PalPredFn16 = unsafe extern "C" fn(*mut u16, isize, *const u16, *const u8, c_int, c_int);
-
-/// `Dav1dIntraPredDSPContext` at 16 bpc.
-#[repr(C)]
-pub struct Dav1dIntraPredDSPContext16 {
-    pub intra_pred: [Option<AngularIpredFn16>; 14],
-    pub cfl_ac: [Option<CflAcFn16>; 3],
-    pub cfl_pred: [Option<CflPredFn16>; 6],
-    pub pal_pred: Option<PalPredFn16>,
-}
-
 /// Called at the end of the translated `dav1d_intra_pred_dsp_init_8bpc`,
 /// where the original calls `intra_pred_dsp_init_x86(c)`.
 ///
 /// # Safety
-/// `c` points to the translated `Dav1dIntraPredDSPContext` being
-/// initialized (same layout, checked by a test), not otherwise accessed
+/// `c` points to the `Dav1dIntraPredDSPContext` being initialized, not otherwise accessed
 /// during the call.
-pub unsafe fn intra_pred_dsp_init_x86_8bpc(c: *mut c_void) {
-    let c = &mut *(c as *mut Dav1dIntraPredDSPContext);
+pub unsafe fn intra_pred_dsp_init_x86_8bpc(c: *mut Dav1dIntraPredDSPContext) {
+    let c = &mut *c;
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -136,8 +101,8 @@ pub unsafe fn intra_pred_dsp_init_x86_8bpc(c: *mut c_void) {
 ///
 /// # Safety
 /// As for `intra_pred_dsp_init_x86_8bpc`.
-pub unsafe fn intra_pred_dsp_init_x86_16bpc(c: *mut c_void) {
-    let c = &mut *(c as *mut Dav1dIntraPredDSPContext16);
+pub unsafe fn intra_pred_dsp_init_x86_16bpc(c: *mut Dav1dIntraPredDSPContext16) {
+    let c = &mut *c;
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -185,36 +150,6 @@ pub unsafe fn intra_pred_dsp_init_x86_16bpc(c: *mut c_void) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn context_layout_matches_the_translation() {
-        use crate::b16::ipred_tmpl::Dav1dIntraPredDSPContext as Translated16;
-        use crate::b8::ipred_tmpl::Dav1dIntraPredDSPContext as Translated;
-        assert_eq!(
-            core::mem::size_of::<Translated>(),
-            core::mem::size_of::<Dav1dIntraPredDSPContext>()
-        );
-        assert_eq!(
-            core::mem::size_of::<Translated16>(),
-            core::mem::size_of::<Dav1dIntraPredDSPContext16>()
-        );
-        assert_eq!(
-            core::mem::size_of::<Dav1dIntraPredDSPContext>(),
-            24 * core::mem::size_of::<usize>()
-        );
-        assert_eq!(
-            core::mem::offset_of!(Translated, cfl_ac),
-            core::mem::offset_of!(Dav1dIntraPredDSPContext, cfl_ac)
-        );
-        assert_eq!(
-            core::mem::offset_of!(Translated, cfl_pred),
-            core::mem::offset_of!(Dav1dIntraPredDSPContext, cfl_pred)
-        );
-        assert_eq!(
-            core::mem::offset_of!(Translated, pal_pred),
-            core::mem::offset_of!(Dav1dIntraPredDSPContext, pal_pred)
-        );
-    }
-
     /// The intra prediction slots load the edge only inside the caller's array: every slot, every block size,
     /// the directional modes over their angles and flags, the edge array (257 pixels, `topleft` at index 128, or
     /// at 32 for the inter-intra modes) placed directly after and directly before a page without access, so that
@@ -237,7 +172,8 @@ mod tests {
         // `gather_index_p4` in `simd/x86_64/ipred_avx2.rs`).
         let compared = |mode: usize| matches!(mode, Z1_PRED | Z3_PRED | SMOOTH_PRED | SMOOTH_H_PRED);
         {
-            use crate::b8::ipred_tmpl::{dav1d_intra_pred_dsp_init_8bpc, Dav1dIntraPredDSPContext as Translated};
+            use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+            use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
                 dav1d_set_cpu_flags_mask(mask);
@@ -265,7 +201,8 @@ mod tests {
             );
         }
         {
-            use crate::b16::ipred_tmpl::{dav1d_intra_pred_dsp_init_16bpc, Dav1dIntraPredDSPContext as Translated};
+            use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+            use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
             let init = |mask: u32| unsafe {
                 dav1d_init_cpu();
                 dav1d_set_cpu_flags_mask(mask);
@@ -298,7 +235,8 @@ mod tests {
 
     /// The 24 slots after the translated init under a CPU mask.
     fn slots8(mask: u32) -> Vec<Option<usize>> {
-        use crate::b8::ipred_tmpl::{dav1d_intra_pred_dsp_init_8bpc, Dav1dIntraPredDSPContext as Translated};
+        use crate::b8::ipred_tmpl::dav1d_intra_pred_dsp_init_8bpc;
+        use crate::b8::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
             dav1d_init_cpu();
@@ -315,7 +253,8 @@ mod tests {
     }
 
     fn slots16(mask: u32) -> Vec<Option<usize>> {
-        use crate::b16::ipred_tmpl::{dav1d_intra_pred_dsp_init_16bpc, Dav1dIntraPredDSPContext as Translated};
+        use crate::b16::ipred_tmpl::dav1d_intra_pred_dsp_init_16bpc;
+        use crate::b16::types::Dav1dIntraPredDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
             dav1d_init_cpu();
@@ -364,14 +303,14 @@ mod tests {
         }
         if avx2 {
             let s8 = slots8(!0);
-            assert_eq!(s8[DC_PRED], Some(dav1d_ipred_dc_8bpc_avx2 as AngularIpredFn as usize));
-            assert_eq!(s8[23], Some(dav1d_pal_pred_8bpc_avx2 as PalPredFn as usize));
+            assert_eq!(s8[DC_PRED], Some(dav1d_ipred_dc_8bpc_avx2 as *const () as usize));
+            assert_eq!(s8[23], Some(dav1d_pal_pred_8bpc_avx2 as *const () as usize));
             let s16 = slots16(!0);
             assert_eq!(
                 s16[Z2_PRED],
-                Some(dav1d_ipred_z2_16bpc_avx2 as AngularIpredFn16 as usize)
+                Some(dav1d_ipred_z2_16bpc_avx2 as *const () as usize)
             );
-            assert_eq!(s16[14], Some(dav1d_ipred_cfl_ac_420_16bpc_avx2 as CflAcFn16 as usize));
+            assert_eq!(s16[14], Some(dav1d_ipred_cfl_ac_420_16bpc_avx2 as *const () as usize));
         }
     }
 }

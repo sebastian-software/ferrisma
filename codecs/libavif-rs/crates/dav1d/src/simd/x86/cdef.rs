@@ -14,58 +14,23 @@
 //! selects only on a CPU without AVX2, and its AVX-512 assignments have no
 //! counterpart (ADR 0062, "Levels"; engine ADR-0041 section 4): below AVX2
 //! the C kernels stay.
-use core::ffi::{c_int, c_uint, c_void};
+
 
 use super::super::cpu::{
     dav1d_get_cpu_flags, DAV1D_X86_CPU_FLAG_AVX2, DAV1D_X86_CPU_FLAG_SSE2, DAV1D_X86_CPU_FLAG_SSE41,
     DAV1D_X86_CPU_FLAG_SSSE3,
 };
-
-/// `cdef_dir_fn` (src/cdef.h) at 8 bpc.
-pub type CdefDirFn = unsafe extern "C" fn(*const u8, isize, *mut c_uint) -> c_int;
-/// `cdef_fn` (src/cdef.h) at 8 bpc.
-pub type CdefFn =
-    unsafe extern "C" fn(*mut u8, isize, *const [u8; 2], *const u8, *const u8, c_int, c_int, c_int, c_int, c_uint);
-
-/// `Dav1dCdefDSPContext` (src/cdef.h): `dir`, `fb[3]`.
-#[repr(C)]
-pub struct Dav1dCdefDSPContext {
-    pub dir: Option<CdefDirFn>,
-    pub fb: [Option<CdefFn>; 3],
-}
-
-/// `cdef_dir_fn` at 16 bpc (with `bitdepth_max`).
-pub type CdefDirFn16 = unsafe extern "C" fn(*const u16, isize, *mut c_uint, c_int) -> c_int;
-/// `cdef_fn` at 16 bpc (with `bitdepth_max`).
-pub type CdefFn16 = unsafe extern "C" fn(
-    *mut u16,
-    isize,
-    *const [u16; 2],
-    *const u16,
-    *const u16,
-    c_int,
-    c_int,
-    c_int,
-    c_int,
-    c_uint,
-    c_int,
-);
-
-/// `Dav1dCdefDSPContext` at 16 bpc.
-#[repr(C)]
-pub struct Dav1dCdefDSPContext16 {
-    pub dir: Option<CdefDirFn16>,
-    pub fb: [Option<CdefFn16>; 3],
-}
+pub use crate::b16::types::Dav1dCdefDSPContext as Dav1dCdefDSPContext16;
+pub use crate::b8::types::Dav1dCdefDSPContext;
 
 /// Called at the end of the translated `dav1d_cdef_dsp_init_8bpc`, where
 /// the original calls `cdef_dsp_init_x86(c)`.
 ///
 /// # Safety
-/// `c` points to the translated `Dav1dCdefDSPContext` being initialized
-/// (same layout, checked by a test), not otherwise accessed during the call.
-pub unsafe fn cdef_dsp_init_x86_8bpc(c: *mut c_void) {
-    let c = &mut *(c as *mut Dav1dCdefDSPContext);
+/// `c` points to the `Dav1dCdefDSPContext` being initialized
+///, not otherwise accessed during the call.
+pub unsafe fn cdef_dsp_init_x86_8bpc(c: *mut Dav1dCdefDSPContext) {
+    let c = &mut *c;
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSE2 == 0 {
@@ -103,8 +68,8 @@ pub unsafe fn cdef_dsp_init_x86_8bpc(c: *mut c_void) {
 ///
 /// # Safety
 /// As for `cdef_dsp_init_x86_8bpc`.
-pub unsafe fn cdef_dsp_init_x86_16bpc(c: *mut c_void) {
-    let c = &mut *(c as *mut Dav1dCdefDSPContext16);
+pub unsafe fn cdef_dsp_init_x86_16bpc(c: *mut Dav1dCdefDSPContext16) {
+    let c = &mut *c;
     let flags = dav1d_get_cpu_flags();
 
     if flags & DAV1D_X86_CPU_FLAG_SSSE3 == 0 {
@@ -135,31 +100,10 @@ pub unsafe fn cdef_dsp_init_x86_16bpc(c: *mut c_void) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn context_layout_matches_the_translation() {
-        use crate::b8::cdef_tmpl::Dav1dCdefDSPContext as Translated;
-        assert_eq!(
-            core::mem::size_of::<Translated>(),
-            core::mem::size_of::<Dav1dCdefDSPContext>()
-        );
-        use crate::b16::cdef_tmpl::Dav1dCdefDSPContext as Translated16;
-        assert_eq!(
-            core::mem::size_of::<Translated16>(),
-            core::mem::size_of::<Dav1dCdefDSPContext16>()
-        );
-        assert_eq!(
-            core::mem::size_of::<Dav1dCdefDSPContext>(),
-            4 * core::mem::size_of::<usize>()
-        );
-        assert_eq!(
-            core::mem::offset_of!(Translated, fb),
-            core::mem::offset_of!(Dav1dCdefDSPContext, fb)
-        );
-    }
-
     /// The four slots after the translated init under a CPU mask.
     fn slots8(mask: u32) -> [Option<usize>; 4] {
-        use crate::b8::cdef_tmpl::{dav1d_cdef_dsp_init_8bpc, Dav1dCdefDSPContext as Translated};
+        use crate::b8::cdef_tmpl::dav1d_cdef_dsp_init_8bpc;
+        use crate::b8::types::Dav1dCdefDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
             dav1d_init_cpu();
@@ -177,7 +121,8 @@ mod tests {
     }
 
     fn slots16(mask: u32) -> [Option<usize>; 4] {
-        use crate::b16::cdef_tmpl::{dav1d_cdef_dsp_init_16bpc, Dav1dCdefDSPContext as Translated};
+        use crate::b16::cdef_tmpl::dav1d_cdef_dsp_init_16bpc;
+        use crate::b16::types::Dav1dCdefDSPContext as Translated;
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
         unsafe {
             dav1d_init_cpu();

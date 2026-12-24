@@ -44,9 +44,8 @@
 //! `--cfg dav1d_portable` (`tools/build_dav1d_consumers.py --portable`),
 //! which the whole-image scalar gate decodes with; there each function
 //! calls the translated C function the call site called before.
-//! The functions take the call site's own translated `MsacContext` type
-//! (each translated unit declares one; all have the original's portable
-//! layout, see the test below) and hand it on as the kernel's context.
+//! The functions take the shared `MsacContext` (`types.rs`), whose layout
+//! the test below checks, and hand it on as the kernel's context.
 #![allow(clippy::all)]
 
 use core::ffi::c_uint;
@@ -69,21 +68,21 @@ const fn asm() -> bool {
 
 /// `dav1d_msac_decode_symbol_adapt4` (n_symbols 1–3)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt4<S>(s: *mut S, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub unsafe fn dav1d_msac_decode_symbol_adapt4(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
     if asm() {
-        dav1d_msac_decode_symbol_adapt4_sse2(s.cast(), cdf, n_symbols)
+        dav1d_msac_decode_symbol_adapt4_sse2(s, cdf, n_symbols)
     } else {
-        c::dav1d_msac_decode_symbol_adapt_c(s.cast(), cdf, n_symbols)
+        c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
 }
 
 /// `dav1d_msac_decode_symbol_adapt8` (n_symbols 1–7)
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt8<S>(s: *mut S, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub unsafe fn dav1d_msac_decode_symbol_adapt8(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
     if asm() {
-        dav1d_msac_decode_symbol_adapt8_sse2(s.cast(), cdf, n_symbols)
+        dav1d_msac_decode_symbol_adapt8_sse2(s, cdf, n_symbols)
     } else {
-        c::dav1d_msac_decode_symbol_adapt_c(s.cast(), cdf, n_symbols)
+        c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
     }
 }
 
@@ -92,58 +91,58 @@ pub unsafe fn dav1d_msac_decode_symbol_adapt8<S>(s: *mut S, cdf: *mut u16, n_sym
 /// documentation): the AVX2 kernel under `DAV1D_X86_CPU_FLAG_AVX2`, the C
 /// function otherwise (where the original has its SSE2 function).
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_symbol_adapt16<S>(s: *mut S, cdf: *mut u16, n_symbols: usize) -> c_uint {
+pub unsafe fn dav1d_msac_decode_symbol_adapt16(s: *mut MsacContext, cdf: *mut u16, n_symbols: usize) -> c_uint {
     if asm() {
         let flags = dav1d_get_cpu_flags();
         if flags & DAV1D_X86_CPU_FLAG_AVX2 != 0 {
             // SAFETY: AVX2 is available (the flag is only set when CPUID
             // and XCR0 report it, simd/cpu.rs).
-            return dav1d_msac_decode_symbol_adapt16_avx2(s.cast(), cdf, n_symbols);
+            return dav1d_msac_decode_symbol_adapt16_avx2(s, cdf, n_symbols);
         }
         // if (flags & DAV1D_X86_CPU_FLAG_SSE2) s->symbol_adapt16 =
         // dav1d_msac_decode_symbol_adapt16_sse2: not rebuilt, the C function
         // stays (module documentation).
     }
-    c::dav1d_msac_decode_symbol_adapt_c(s.cast(), cdf, n_symbols)
+    c::dav1d_msac_decode_symbol_adapt_c(s, cdf, n_symbols)
 }
 
 /// `dav1d_msac_decode_hi_tok`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_hi_tok<S>(s: *mut S, cdf: *mut u16) -> c_uint {
+pub unsafe fn dav1d_msac_decode_hi_tok(s: *mut MsacContext, cdf: *mut u16) -> c_uint {
     if asm() {
-        dav1d_msac_decode_hi_tok_sse2(s.cast(), cdf)
+        dav1d_msac_decode_hi_tok_sse2(s, cdf)
     } else {
-        c::dav1d_msac_decode_hi_tok_c(s.cast(), cdf)
+        c::dav1d_msac_decode_hi_tok_c(s, cdf)
     }
 }
 
 /// `dav1d_msac_decode_bool_adapt`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool_adapt<S>(s: *mut S, cdf: *mut u16) -> c_uint {
+pub unsafe fn dav1d_msac_decode_bool_adapt(s: *mut MsacContext, cdf: *mut u16) -> c_uint {
     if asm() {
-        dav1d_msac_decode_bool_adapt_sse2(s.cast(), cdf)
+        dav1d_msac_decode_bool_adapt_sse2(s, cdf)
     } else {
-        c::dav1d_msac_decode_bool_adapt_c(s.cast(), cdf)
+        c::dav1d_msac_decode_bool_adapt_c(s, cdf)
     }
 }
 
 /// `dav1d_msac_decode_bool_equi`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool_equi<S>(s: *mut S) -> c_uint {
+pub unsafe fn dav1d_msac_decode_bool_equi(s: *mut MsacContext) -> c_uint {
     if asm() {
-        dav1d_msac_decode_bool_equi_sse2(s.cast())
+        dav1d_msac_decode_bool_equi_sse2(s)
     } else {
-        c::dav1d_msac_decode_bool_equi_c(s.cast())
+        c::dav1d_msac_decode_bool_equi_c(s)
     }
 }
 
 /// `dav1d_msac_decode_bool`
 #[inline(always)]
-pub unsafe fn dav1d_msac_decode_bool<S>(s: *mut S, f: c_uint) -> c_uint {
+pub unsafe fn dav1d_msac_decode_bool(s: *mut MsacContext, f: c_uint) -> c_uint {
     if asm() {
-        dav1d_msac_decode_bool_sse2(s.cast(), f)
+        dav1d_msac_decode_bool_sse2(s, f)
     } else {
-        c::dav1d_msac_decode_bool_c(s.cast(), f)
+        c::dav1d_msac_decode_bool_c(s, f)
     }
 }
 
@@ -187,30 +186,13 @@ mod tests {
     /// have the same layout (`struc msac` of msac.asm).
     #[test]
     fn context_layout_matches_the_assembly_and_the_translation() {
-        use core::mem::{offset_of, size_of};
-        assert_eq!(offset_of!(MsacContext, buf), 0);
-        assert_eq!(offset_of!(MsacContext, end), 8);
+        use core::mem::offset_of;
+        assert_eq!(offset_of!(MsacContext, buf_pos), 0);
+        assert_eq!(offset_of!(MsacContext, buf_end), 8);
         assert_eq!(offset_of!(MsacContext, dif), 16);
         assert_eq!(offset_of!(MsacContext, rng), 24);
         assert_eq!(offset_of!(MsacContext, cnt), 28);
-        assert_eq!(offset_of!(MsacContext, update_cdf), 32);
-        macro_rules! same {
-            ($($t:ty),*) => {$(
-                assert_eq!(size_of::<$t>(), size_of::<MsacContext>());
-                assert_eq!(offset_of!($t, buf_pos), 0);
-                assert_eq!(offset_of!($t, buf_end), 8);
-                assert_eq!(offset_of!($t, dif), 16);
-                assert_eq!(offset_of!($t, rng), 24);
-                assert_eq!(offset_of!($t, cnt), 28);
-                assert_eq!(offset_of!($t, allow_update_cdf), 32);
-            )*};
-        }
-        same!(
-            crate::common::msac::MsacContext,
-            crate::common::decode::MsacContext,
-            crate::b8::recon_tmpl::MsacContext,
-            crate::b16::recon_tmpl::MsacContext
-        );
+        assert_eq!(offset_of!(MsacContext, allow_update_cdf), 32);
     }
 
     /// Every kernel decodes what the C function decodes from the same
@@ -220,7 +202,8 @@ mod tests {
     /// buffer runs for every kernel.
     #[test]
     fn kernels_follow_the_c_functions() {
-        use crate::common::msac::{dav1d_msac_init, MsacContext as C};
+        use crate::common::msac::dav1d_msac_init;
+        use crate::types::MsacContext as C;
         let avx2 = std::arch::is_x86_feature_detected!("avx2");
         let mut seed = 0x1234_5678u32;
         let mut rnd = || {
@@ -321,7 +304,8 @@ mod tests {
     #[test]
     fn symbol_adapt16_follows_the_cpu_flags() {
         use crate::common::cpu::{dav1d_init_cpu, dav1d_set_cpu_flags_mask};
-        use crate::common::msac::{dav1d_msac_init, MsacContext as C};
+        use crate::common::msac::dav1d_msac_init;
+        use crate::types::MsacContext as C;
         use crate::simd::cpu::DAV1D_X86_CPU_FLAG_SSE2;
         let _guard = crate::simd::cpu::CPU_MASK_TEST_LOCK
             .lock()
