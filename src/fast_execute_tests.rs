@@ -2659,6 +2659,42 @@ fn rows_off_the_unorm16_grid_match_the_reference() {
     }
 }
 
+/// Opaque linear rows are widened unchanged, and a non-finite sample is refused
+/// wherever it is.
+#[test]
+fn linear_rgb_rows_are_copied_and_checked() {
+    let kernels = Kernels::best();
+    let zero_p3 = [[0.0_f32; 3]; 3];
+    let row: Vec<f32> = (0..150_u16 * 3)
+        .map(|i| f32::from(i) * 0.01 - 1.5)
+        .collect();
+    let mut out = vec![7.0_f32; 150 * 4];
+    let mut run = |row: &[f32]| {
+        linearize_row::<3>(
+            DecodedRow::F32(row),
+            Primaries::LinearSrgb,
+            &zero_p3,
+            &kernels,
+            &mut out,
+        )
+        .map(|()| out.clone())
+    };
+    let expected: Vec<f32> = row
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 0.0])
+        .collect();
+    assert_eq!(run(&row).unwrap(), expected);
+    for at in [0, 191, 192, 449] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut row = row.clone();
+            row[at] = bad;
+            assert_eq!(run(&row), Err(Error::NonFinitePixelSample));
+        }
+    }
+}
+
 /// The table is exact for sRGB only: Display P3 rows of 16-bit codes keep the
 /// `f64` matrix path, and non-finite samples are still refused.
 #[test]

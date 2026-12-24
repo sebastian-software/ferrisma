@@ -879,6 +879,9 @@ pub(crate) fn linearize_row<const C: usize>(
 ) -> Result<(), Error> {
     let lut = &tables().decode_u8;
     match row {
+        DecodedRow::F32(samples) if primaries == Primaries::LinearSrgb && C == 3 => {
+            copy_linear_rgb_row(samples, None, kernels, out)?;
+        }
         // Linear input (the ICC adapter's output): copy, check, premultiply.
         DecodedRow::F32(samples) if primaries == Primaries::LinearSrgb => {
             for (pixel, linear) in samples
@@ -890,15 +893,11 @@ pub(crate) fn linearize_row<const C: usize>(
                 if pixel.iter().any(|value| !value.is_finite()) {
                     return Err(Error::NonFinitePixelSample);
                 }
-                if C == 4 {
-                    let alpha = pixel[3];
-                    if !(0.0..=1.0).contains(&alpha) {
-                        return Err(Error::InvalidAlphaValue);
-                    }
-                    *linear = [pixel[0] * alpha, pixel[1] * alpha, pixel[2] * alpha, alpha];
-                } else {
-                    *linear = [pixel[0], pixel[1], pixel[2], 0.0];
+                let alpha = pixel[3];
+                if !(0.0..=1.0).contains(&alpha) {
+                    return Err(Error::InvalidAlphaValue);
                 }
+                *linear = [pixel[0] * alpha, pixel[1] * alpha, pixel[2] * alpha, alpha];
             }
         }
         DecodedRow::U8(samples) if primaries == Primaries::LinearSrgb => {
@@ -1189,72 +1188,85 @@ pub(crate) fn source_row_to_linear<const C: usize>(
         }
         None => row,
     };
-    linearize_row::<C>(row, plan.primaries, &plan.p3, kernels, linear)?;
     match (plan.left_out, row) {
-        (Some(encode), DecodedRow::F32(samples)) => {
-            linearize_extended_samples::<C>(samples, encode, kernels, linear)
+        // Only opaque rows arrive linear (`reads_linear_rows`).
+        (Some(encode), DecodedRow::F32(samples)) if C == 3 => {
+            copy_linear_rgb_row(samples, Some(encode), kernels, linear)
         }
-        _ => Ok(()),
+        (Some(_), _) => Err(Error::PlanInvariant),
+        (None, _) => linearize_row::<C>(row, plan.primaries, &plan.p3, kernels, linear),
     }
 }
 
-/// Replace the color samples beyond `[-1, 1]` of a row that a source emitted
-/// without its encoding step ([`prefer_linear_rows`]) by what the encoded row
-/// linearizes to. libjxl's approximation of the sRGB curve is only close to
-/// the curve in `[-1, 1]`; beyond, its error grows with the value, and the
-/// reference executor, which reads encoded rows, carries that error. A sample's
-/// result does not depend on its neighbors, so crops and threads agree.
-fn linearize_extended_samples<const C: usize>(
+/// Widen a row of linear RGB to four values per pixel and refuse non-finite
+/// samples. With the step that a source `left_out` ([`prefer_linear_rows`]),
+/// replace the samples beyond `[-1, 1]` by what the encoded row linearizes to:
+/// libjxl's approximation of the sRGB curve is only close to the curve in
+/// `[-1, 1]`; beyond, its error grows with the value, and the reference
+/// executor, which reads encoded rows, carries that error. A sample's result
+/// does not depend on its neighbors, so crops and threads agree.
+fn copy_linear_rgb_row(
     samples: &[f32],
-    encode: EncodeSrgbRow,
+    left_out: Option<EncodeSrgbRow>,
     kernels: &Kernels,
     out: &mut [f32],
 ) -> Result<(), Error> {
-    const ONE: u32 = 0x3F80_0000;
-    const INFINITE: u32 = 0x7F80_0000;
-    // The usual row has none and pays for this scan only.
-    if max_abs_bits(samples) <= ONE {
-        return Ok(());
-    }
-    let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
-    let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
     for (chunk_in, chunk_out) in samples
-        .as_chunks::<C>()
+        .as_chunks::<3>()
         .0
         .chunks(TRANSFER_CHUNK_PIXELS)
         .zip(out.as_chunks_mut::<4>().0.chunks_mut(TRANSFER_CHUNK_PIXELS))
     {
-        if max_abs_bits(chunk_in.as_flattened()) <= ONE {
-            continue;
-        }
-        let encoded = &mut encoded_buf[..chunk_in.len() * 3];
-        let decoded = &mut linear_buf[..chunk_in.len() * 3];
-        for (encoded, pixel) in encoded.as_chunks_mut::<3>().0.iter_mut().zip(chunk_in) {
-            *encoded = [pixel[0], pixel[1], pixel[2]];
-        }
-        encode(encoded, 3);
-        if max_abs_bits(encoded) >= INFINITE {
+        let peak = max_abs_bits(chunk_in.as_flattened());
+        if peak >= f32::INFINITY.to_bits() {
             return Err(Error::NonFinitePixelSample);
         }
-        kernels
-            .srgb_to_linear(encoded, decoded)
-            .map_err(kernel_error)?;
-        for (((pixel, encoded), decoded), linear) in chunk_in
-            .iter()
-            .zip(encoded.as_chunks::<3>().0)
-            .zip(decoded.as_chunks::<3>().0)
-            .zip(chunk_out.iter_mut())
+        for (pixel, linear) in chunk_in.iter().zip(chunk_out.iter_mut()) {
+            *linear = [pixel[0], pixel[1], pixel[2], 0.0];
+        }
+        if peak > 1.0_f32.to_bits()
+            && let Some(encode) = left_out
         {
-            let alpha = if C == 4 { f64::from(pixel[3]) } else { 1.0 };
-            for channel in 0..3 {
-                if pixel[channel].to_bits() & 0x7FFF_FFFF > ONE {
-                    linear[channel] =
-                        narrow_srgb_channel(encoded[channel], decoded[channel], alpha);
-                }
+            linearize_extended_samples(chunk_in, encode, kernels, chunk_out)?;
+        }
+    }
+    Ok(())
+}
+
+/// The extended-range correction of [`copy_linear_rgb_row`] for one chunk.
+#[cold]
+#[inline(never)]
+fn linearize_extended_samples(
+    chunk_in: &[[f32; 3]],
+    encode: EncodeSrgbRow,
+    kernels: &Kernels,
+    chunk_out: &mut [[f32; 4]],
+) -> Result<(), Error> {
+    let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
+    let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+    let encoded = &mut encoded_buf[..chunk_in.len() * 3];
+    let decoded = &mut linear_buf[..chunk_in.len() * 3];
+    encoded.copy_from_slice(chunk_in.as_flattened());
+    encode(encoded, 3);
+    if max_abs_bits(encoded) >= f32::INFINITY.to_bits() {
+        return Err(Error::NonFinitePixelSample);
+    }
+    kernels
+        .srgb_to_linear(encoded, decoded)
+        .map_err(kernel_error)?;
+    for (((pixel, encoded), decoded), linear) in chunk_in
+        .iter()
+        .zip(encoded.as_chunks::<3>().0)
+        .zip(decoded.as_chunks::<3>().0)
+        .zip(chunk_out.iter_mut())
+    {
+        for channel in 0..3 {
+            if pixel[channel].to_bits() & 0x7FFF_FFFF > 1.0_f32.to_bits() {
+                linear[channel] = narrow_srgb_channel(encoded[channel], decoded[channel], 1.0);
             }
         }
     }
-    if max_abs_bits(out) >= INFINITE {
+    if max_abs_bits(chunk_out.as_flattened()) >= f32::INFINITY.to_bits() {
         return Err(Error::NonFinitePixelSample);
     }
     Ok(())
