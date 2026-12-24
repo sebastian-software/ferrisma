@@ -106,7 +106,7 @@
           "--disable-sve2"
         ],
         "overlay": "crates/aom/rtcd/arm64.pl",
-        "overlay_sha256": "acebb1f90852ffca1878cf04444a4c7393940f63f524671c82be94495a304051",
+        "overlay_sha256": "2c750277293b79d4929e40c9e5854c3fa2caa2e661995fc24207f9e57fd0b57c",
         "headers": {
           "config/aom_dsp_rtcd.h": "88cd4e153cfd7e3d642980ad1c9ad9b85cc24ed40b72376264993766c5f40a00",
           "config/aom_scale_rtcd.h": "c570ff0504c001c33925ffb1897c9f45812db2d3dcb800c144d1fb5e8101d12c",
@@ -154,7 +154,7 @@
           "--disable-avx512"
         ],
         "overlay": "crates/aom/rtcd/x86_64.pl",
-        "overlay_sha256": "4b6cc9ead745e113d0fd435ff0326cc670f05273fcb4c70e8cc06bffd7fd2e38",
+        "overlay_sha256": "b1435188ee356d8ae4b0288ba955ae835fa421eafd4527859277e8315998d827",
         "headers": {
           "config/aom_dsp_rtcd.h": "474817976f312d5adfd6d8adf0e33ac770a2345a8dd13e33a29f525f49c6460f",
           "config/aom_scale_rtcd.h": "691037710b3c581297ce3d121638764eea39f2f3745ac58f4797e4b1a935cc91",

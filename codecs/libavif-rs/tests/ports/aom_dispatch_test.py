@@ -63,6 +63,10 @@ class AomDispatchTest(unittest.TestCase):
             UNIT.replace(SSE2, '    flags = 0;\n' + SSE2),
             UNIT.replace(SSE2, '    // ' + SSE2.lstrip()),
             UNIT.replace('HAS_SSE2 != 0', 'HAS_SSE2 == 0'),
+            UNIT.replace(assignment('foo_avx2'), assignment('foo_avx2').replace(
+                ';', '.filter(|_| cfg!(debug_assertions)).or(foo);')),
+            UNIT.replace(assignment('foo_c'), f'foo = Some(foo_c as {FTYPE}).or(foo) as Option<{FTYPE}>;'),
+            UNIT.replace(f'as Option<{FTYPE}>;', 'as Option<unsafe extern "C-unwind" fn()>;', 1),
             UNIT.replace('fn setup_rtcd_internal', 'fn other'),
             UNIT + UNIT,
         ):

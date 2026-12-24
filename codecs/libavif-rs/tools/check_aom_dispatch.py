@@ -14,7 +14,7 @@ requires that
 3. no other unit uses the scalar `<function>_c` of a dispatched function,
    except where the original C unit uses that scalar function itself.
 
-`--write-headers` first regenerates the headers and their digests, after a
+`--write-headers` first regenerates the headers and the recorded digests, after a
 change of the lists in `crates/aom/rtcd/*.pl`.
 """
 import argparse
@@ -30,6 +30,16 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'crates/aom/TRANSLATION.json'
 REFERENCE = ROOT / 'crates/aom/reference/one-source'
 TARGETS = {'macos': 'aarch64', 'linux': 'x86_64'}
+GENERATOR = 'upstream/aom/cmake/rtcd.pl'
+# The owner's instruction-set choice: every extension without ported kernels is disabled.
+DISPATCH = {
+    'macos': dict(generator=GENERATOR, arch='arm64', overlay='crates/aom/rtcd/arm64.pl',
+                  options=['--require-c', '--disable-arm_crc32', '--disable-neon_dotprod', '--disable-neon_i8mm',
+                           '--disable-sve', '--disable-sve2']),
+    'linux': dict(generator=GENERATOR, arch='x86_64', overlay='crates/aom/rtcd/x86_64.pl',
+                  options=['--require-c', '--disable-mmx', '--disable-sse', '--disable-sse4_2', '--disable-avx',
+                           '--disable-avx512']),
+}
 # header -> (owned Rust unit, original definitions)
 RTCD_UNITS = {'aom_dsp_rtcd': ('aom_dsp/aom_dsp_rtcd.rs', 'aom_dsp/aom_dsp_rtcd_defs.pl'),
               'av1_rtcd': ('av1/common/av1_rtcd.rs', 'av1/common/av1_rtcd_defs.pl'),
@@ -41,20 +51,21 @@ HEADER_ASSIGN = re.compile(r'(?:if \(flags & (HAS_\w+)\) )?(\w+) = (\w+);')
 
 RUST_SETUP = re.compile(r'\nunsafe extern "C-unwind" fn setup_rtcd_internal\(\) \{\n(.*?)\n\}\n', re.S)
 RUST_CAPS = re.compile(r'let mut flags: core::ffi::c_int = (\w+)\(\);')
-# `name = Some(kernel as <type>) as Option<<type>>;`; the compiler checks the types.
-ASSIGN = r'(\w+) = Some\(\s*(\w+)\s+as unsafe extern "C-unwind" fn\([^;{}]*;'
-RUST_STATEMENT = re.compile(rf'\s*(?:if flags & (HAS_\w+) != 0 \{{\s*{ASSIGN}\s*\}}|{ASSIGN})')
+RUST_STATEMENT = re.compile(r'\s*(?:if flags & (HAS_\w+) != 0 \{([^;{}]*;)\s*\}|([^;{}]*;))')
+# `name = Some(kernel as <type>) as Option<<type>>;` without white space and trailing commas.
+RUST_ASSIGN = re.compile(r'(\w+)=Some\((\w+?)as(unsafeextern"C-unwind"fn\(.*)\)asOption<\3>;')
 
 LITERAL_OR_COMMENT = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*.*?\*/''', re.S)
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
 
 
-def generated_header(name, dispatch, reference):
+def generated_header(name, platform):
     """The dispatch header the original generator writes for the listed kernels."""
+    dispatch = DISPATCH[platform]
     return subprocess.run(
         ['perl', ROOT / dispatch['generator'], f'--arch={dispatch["arch"]}', f'--sym={name}', *dispatch['options'],
-         f'--config={reference / "config/aom_config.h"}', ROOT / 'upstream/aom' / RTCD_UNITS[name][1],
+         f'--config={REFERENCE / platform / "config/aom_config.h"}', ROOT / 'upstream/aom' / RTCD_UNITS[name][1],
          ROOT / dispatch['overlay']], check=True, capture_output=True).stdout
 
 
@@ -86,11 +97,12 @@ def rust_setup(source, label):
     position, assignments = caps.end(), []
     while position < len(body):
         match = RUST_STATEMENT.match(body, position)
-        if not match:
+        statement = re.sub(r',([)>])', r'\1', re.sub(r'\s+', '', match[2] or match[3])) if match else ''
+        assignment = RUST_ASSIGN.fullmatch(statement)
+        if not assignment:
             raise SystemExit(f'{label}: unexpected statement in setup_rtcd_internal: '
                              + ' '.join(body[position:position + 120].split()))
-        guard, guarded, guarded_kernel, name, kernel = match.groups()
-        assignments.append((guard, guarded or name, guarded_kernel or kernel))
+        assignments.append((match[1], assignment[1], assignment[2]))
         position = match.end()
     return caps[1], assignments
 
@@ -145,11 +157,15 @@ def check():
     for platform, arch in TARGETS.items():
         reference = REFERENCE / platform
         dispatch = record['targets'][platform]['rtcd_dispatch']
+        expected = dict(DISPATCH[platform], headers=dispatch['headers'],
+                        overlay_sha256=hashlib.sha256((ROOT / DISPATCH[platform]['overlay']).read_bytes()).hexdigest())
+        if dispatch != expected:
+            problems.append(f'{platform}: the rtcd_dispatch record in TRANSLATION.json differs')
         dispatched, assignments = set(), 0
         for name, (unit, _) in RTCD_UNITS.items():
             content = (reference / f'dispatch/config/{name}.h').read_bytes()
-            if content != generated_header(name, dispatch, reference):
-                problems.append(f'{platform} {name}.h: differs from the output of {dispatch["generator"]}')
+            if content != generated_header(name, platform):
+                problems.append(f'{platform} {name}.h: differs from the output of {GENERATOR}')
             if hashlib.sha256(content).hexdigest() != dispatch['headers'][f'config/{name}.h']:
                 problems.append(f'{platform} {name}.h: differs from the digest in TRANSLATION.json')
             header = content.decode()
@@ -177,8 +193,10 @@ def write_headers():
     record = json.loads(MANIFEST.read_text())
     for platform in TARGETS:
         target = record['targets'][platform]
+        overlay = ROOT / DISPATCH[platform]['overlay']
+        target['rtcd_dispatch']['overlay_sha256'] = hashlib.sha256(overlay.read_bytes()).hexdigest()
         for name in RTCD_UNITS:
-            content = generated_header(name, target['rtcd_dispatch'], REFERENCE / platform)
+            content = generated_header(name, platform)
             (REFERENCE / platform / f'dispatch/config/{name}.h').write_bytes(content)
             digest = hashlib.sha256(content).hexdigest()
             target['rtcd_dispatch']['headers'][f'config/{name}.h'] = digest
