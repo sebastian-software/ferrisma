@@ -13,7 +13,7 @@
 
 use super::base::status::{StatusCode, StatusOr};
 use super::memory_manager::{
-    JxlMemoryManager, default_alloc_zeroed, memory_manager_alloc, memory_manager_free,
+    JxlMemoryManager, memory_manager_alloc, memory_manager_alloc_zeroed, memory_manager_free,
     uses_default_alloc,
 };
 use std::alloc::{Layout, alloc_zeroed, dealloc};
@@ -278,19 +278,17 @@ impl AlignedMemory {
                 (allocation, Backing::Native(layout))
             }
             Kind::Manager(manager) => {
-                // SAFETY: from_raw's caller keeps this manager live and readable.
-                if unsafe { uses_default_alloc(manager.as_ptr()) } {
-                    // The default callback ignores its opaque and has no
-                    // observable history; request the same block already
-                    // zeroed so untouched pages need not become resident.
-                    let allocated = default_alloc_zeroed(allocation_size);
-                    let allocation =
-                        NonNull::new(allocated.cast::<u8>()).ok_or(StatusCode::GenericError)?;
-                    (allocation, Backing::Manager(manager))
+                // Take the block already zeroed where the manager offers it, so
+                // that untouched pages need not become resident.
+                // SAFETY: from_raw's caller keeps this manager live with valid
+                // callbacks. No borrowed view of any block exists across the
+                // call, and the request is the source's exact size.
+                let zeroed =
+                    unsafe { memory_manager_alloc_zeroed(manager.as_ptr(), allocation_size) };
+                let allocation = if let Some(allocated) = zeroed {
+                    NonNull::new(allocated.cast::<u8>()).ok_or(StatusCode::GenericError)?
                 } else {
-                    // SAFETY: from_raw's caller keeps this manager live with valid
-                    // callbacks. No borrowed view of any block exists across the
-                    // call, and the request is the source's exact size.
+                    // SAFETY: As for the zeroed request above.
                     let allocated =
                         unsafe { memory_manager_alloc(manager.as_ptr(), allocation_size) };
                     let allocation =
@@ -300,8 +298,9 @@ impl AlignedMemory {
                     // Zeroing it is the representation's internal initialization
                     // so that the safe slices below never read indeterminate bytes.
                     unsafe { allocation.as_ptr().write_bytes(0, allocation_size) };
-                    (allocation, Backing::Manager(manager))
-                }
+                    allocation
+                };
+                (allocation, Backing::Manager(manager))
             }
         };
 
