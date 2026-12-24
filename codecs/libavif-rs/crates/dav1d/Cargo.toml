@@ -29,7 +29,6 @@ port-test-bridges = []
 
 [dependencies]
 libc = "0.2.191"
-c2rust-bitfields = "0.3.0"
 
 # CDEF and the inverse transforms written from the algorithm on fearless_simd
 # (ADR 0062), installed by src/simd/{arm,x86}/{cdef,itx}.rs.

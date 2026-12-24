@@ -152,6 +152,11 @@ at commit `4b6b3b72` (identical on `aarch64-apple-darwin` and
 | `num-traits` 0.2.19 | 1 block, 0 fns/impls | `moxcms` (`icc`) |
 | `autocfg` 1.5.1 (build-only), `c2rust-bitfields` 0.3.0, `c2rust-bitfields-derive` 0.2.1, `quote` 1.0.47 | 0 `unsafe` blocks, fns, impls, or native sources | `num-traits` (`icc`) and `ferrisma-libaom`/`ferrisma-dav1d` (`avif-read`, `avif-write`) |
 
+Since 2026-12-24 `c2rust-bitfields`, `c2rust-bitfields-derive`, `syn`,
+`quote`, `proc-macro2`, and `unicode-ident` are no longer in this closure:
+the AVIF ports dropped `c2rust-bitfields` (libavif-rs ADR 0059). The
+other six packages of the table remain.
+
 No third-party crate in the shipped closure contains assembly or C/C++
 sources. Historical third-party dependencies from the 2026-11-12 review
 (`rav1e` 0.8.1 with 94 assembly sources, `av-scenechange` 0.14.1, and

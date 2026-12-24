@@ -23,7 +23,7 @@ The pinned Rust nightly (`nightly-2026-09-07`) rejects mixing a crate compiled w
 rustup component add rust-src
 ```
 
-Every Cargo invocation passes `--target <target-triple>` explicitly so host build scripts and proc-macros (`c2rust-bitfields-derive`) are built for the host without target sanitizer flags. Static archives for C-ABI harnesses are built via `cargo rustc --lib --crate-type staticlib` so no unused `cdylib` is linked with conflicting sanitizer runtimes.
+Every Cargo invocation passes `--target <target-triple>` explicitly so host build scripts and proc-macros are built for the host without target sanitizer flags. Static archives for C-ABI harnesses are built via `cargo rustc --lib --crate-type staticlib` so no unused `cdylib` is linked with conflicting sanitizer runtimes.
 
 ### Runtime Linkage Verification
 

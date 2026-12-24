@@ -24,19 +24,6 @@
       "enabled": false
     },
     {
-      "description": "Keep c2rust-bitfields pinned for the frozen C2Rust-translated AVIF codec crates (libavif-rs ADR 0059).",
-      "matchManagers": [
-        "cargo"
-      ],
-      "matchFileNames": [
-        "codecs/libavif-rs/**"
-      ],
-      "matchPackageNames": [
-        "c2rust-bitfields"
-      ],
-      "enabled": false
-    },
-    {
       "description": "Do not rewrite explicit security-range override floors in homepage/pnpm-workspace.yaml; direct dependencies are tracked in homepage/package.json.",
       "matchFileNames": [
         "homepage/pnpm-workspace.yaml"
