@@ -1,0 +1,73 @@
+# JPEG XL and AVIF hot paths for photos
+
+Less work per sample and per block in the decoders, the encoders and the color
+transform. The output of every case is byte-identical to the base, which is
+Ferrisma `66694c0d`.
+
+| Part | Change |
+| --- | --- |
+| JPEG XL decoder | MA tree leaves from sets, a gradient loop without edge checks, both contexts of the next AC coefficient looked up early, runs of zero coefficients and zero IDCT columns skipped, planes from zeroed memory |
+| JPEG XL encoder | AC strategy candidates end once they cannot win, half costs and sub-block DCTs are shared, a shorter chroma-from-luma search |
+| dav1d | `decode_coefs` keeps the entropy decoder's state in registers over a block |
+| libaom | Gradient bins without branches, a vectorized distortion with quantization matrices, the coefficient search ends at the best transform's cost |
+| Engine | One pass over linear rows, a table for 8-bit codes in float rows |
+
+libjxl-rs [ADR 0003](../../codecs/libjxl-rs/docs/adr/0003-rust-representation.md),
+libavif-rs [ADR 0059](../../codecs/libavif-rs/docs/adr/0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)
+and [ADR 0062](../../codecs/libavif-rs/docs/adr/0062-rebuild-dav1d-assembly-kernels-with-intrinsics.md),
+and [ADR-0021](../adr/0021-working-precision-policy.md) describe the loops.
+
+## M1 Ultra
+
+`ferrisma` CLI with `lto = "fat"` and one codegen unit, builds interleaved. CPU
+cycles in billions, the smallest of 7 runs, for the whole process, while other
+jobs ran. The JPEG XL and AVIF inputs are a 12-megapixel version of the
+24-megapixel photo that the JPEG cases read. One transform and one encoder
+thread, except in the last three rows.
+
+A copy of the base binary in the same run was within 1.1% in the cases with one
+thread and within 2.1% in those with four.
+
+| Case | Cycles before | After | Change | Instructions |
+| --- | ---: | ---: | ---: | ---: |
+| JPEG XL distance 1 → JPEG, 1600 px | 1.150 | 1.007 | −12.4% | −12.2% |
+| JPEG XL distance 2, effort 5 → JPEG, 1600 px | 1.249 | 1.138 | −8.9% | −10.0% |
+| JPEG XL lossless, effort 2 → JPEG, 1600 px | 2.192 | 1.839 | −16.1% | −15.4% |
+| JPEG XL lossless, effort 7 → JPEG, 1600 px | 6.912 | 3.959 | −42.7% | −26.3% |
+| AVIF 4:2:0, 8 bits → JPEG, 1600 px | 0.846 | 0.724 | −14.5% | −2.3% |
+| AVIF 4:4:4, 10 bits → JPEG, 1600 px | 1.090 | 0.945 | −13.3% | −3.7% |
+| JPEG → JPEG XL, 1600 px | 2.347 | 1.721 | −26.6% | −31.7% |
+| JPEG → JPEG XL, 400 px | 0.564 | 0.525 | −7.0% | −11.7% |
+| JPEG → JPEG XL lossless, 1600 px | 0.797 | 0.796 | −0.0% | −0.1% |
+| JPEG → AVIF 4:2:0, 8 bits, 1600 px | 2.021 | 1.960 | −3.0% | −1.8% |
+| JPEG → AVIF 4:4:4, 10 bits, 1600 px | 2.370 | 2.297 | −3.0% | −1.9% |
+| JPEG → AVIF, 400 px | 0.559 | 0.558 | −0.2% | −0.5% |
+| JPEG XL distance 1 → AVIF, 1600 px | 2.563 | 2.356 | −8.1% | −7.1% |
+| AVIF 4:2:0 → JPEG XL, 1600 px | 2.634 | 1.868 | −29.1% | −30.9% |
+| JPEG XL distance 1 → JPEG, 4 threads | 1.283 | 1.144 | −10.8% | −12.0% |
+| JPEG → JPEG XL, 4 threads | 2.567 | 1.964 | −23.5% | −31.2% |
+| JPEG → AVIF, 4 threads | 2.111 | 2.077 | −1.6% | −1.7% |
+
+The 400 px AVIF and the lossless JPEG XL encodes do not gain, and the change of
+the AVIF encode with four threads is within the noise.
+
+Peak resident memory of the lossless JPEG XL decodes falls from 304 to 166 MiB
+(effort 2) and from 302 to 165 MiB (effort 7), and of the lossy ones from 180 to
+176 MiB. The other cases stay within 1 MiB, except JPEG XL → AVIF (178 to
+172 MiB).
+
+## Not measured
+
+There are no timings on native x86-64 or on hosted runners. On x86-64 only
+correctness was checked, under Rosetta 2 and QEMU, whose timings say nothing
+about real hardware.
+
+## Tried and not kept
+
+- A pool for the mode contexts of the libaom encoder: 1.2 to 1.7% fewer
+  instructions for an AVIF encode, but it adds a field to a C record, and
+  `check_aom_abi.py` requires the layout of the original.
+- A pool for spare image planes in the JPEG XL decoder: not safe when several
+  threads return planes.
+- A vectorized search for the chromacity maxima in the JPEG XL encoder: within
+  the noise.
