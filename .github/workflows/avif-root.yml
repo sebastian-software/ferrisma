@@ -1,11 +1,8 @@
 # Codec checks share the workspace and keep their original oracle tiers.
-# ADR-0027 (amendment 2026-12-08): daily `nightly` runs the full Linux matrix
-# plus the `default` macOS development and production variants; the Linux
-# optional-engine AddressSanitizer parity (`libgav1-rav1e-svt-libyuv`,
-# `mini-extended-pixi-libgav1-rav1e-svt-libyuv`), extra macOS feature variants
-# (`mini`, `extended-pixi`, `mini-extended-pixi`), and macOS AddressSanitizer
-# parity (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) run weekly
-# in `deep` (and `all` runs every variant on manual dispatch).
+# ADR-0027 (amendments 2026-12-08 and 2026-12-24): daily `nightly` compares the
+# package with the original C library on Linux and macOS (Release and Debug)
+# and under AddressSanitizer on Linux; macOS AddressSanitizer parity runs weekly
+# in `deep` (and `all` runs everything on manual dispatch).
 # Issue #627 (libavif-rs ADRs 0024, 0059): all jobs validate the single owned
 # portable `ferrisma-libavif` tree directly against the matching C reference
 # (`CMAKE_BUILD_TYPE=Debug` / `Release`, `-ffp-contract=off`). The owned
@@ -17,7 +14,7 @@ name: 'AVIF: Root platform validation'
   workflow_dispatch:
     inputs:
       tier:
-        description: 'Validation tier: nightly (Linux all + macOS default), deep (Linux optional-engine ASan + extra macOS variants + macOS ASan), debug (matching C Debug reference parity only), or all'
+        description: 'Validation tier: nightly (Linux and macOS, Linux ASan), deep (macOS ASan), debug (matching C Debug reference parity only), or all'
         type: choice
         options: [nightly, deep, debug, all]
         default: nightly
@@ -35,138 +32,48 @@ concurrency:
 jobs:
   linux-nightly:
     if: (inputs.tier || 'nightly') == 'nightly' || (inputs.tier || 'nightly') == 'all'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant:
-        - default
-        - mini
-        - extended-pixi
-        - mini-extended-pixi
-        - libgav1-rav1e-svt-libyuv
-        - mini-extended-pixi-libgav1-rav1e-svt-libyuv
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       profile: both
-      variant: ${{ matrix.variant }}
       tier: full
     name: 'AVIF: linux-nightly'
   linux-debug-reference:
     if: (inputs.tier || 'nightly') == 'debug'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant:
-        - default
-        - mini
-        - extended-pixi
-        - mini-extended-pixi
-        - libgav1-rav1e-svt-libyuv
-        - mini-extended-pixi-libgav1-rav1e-svt-libyuv
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       profile: debug
-      variant: ${{ matrix.variant }}
       tier: full
     name: 'AVIF: linux-debug-reference'
   linux-asan-nightly:
     if: (inputs.tier || 'nightly') == 'nightly' || (inputs.tier || 'nightly') == 'all'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant:
-        - default
-        - mini
-        - extended-pixi
-        - mini-extended-pixi
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       profile: release
-      variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
     name: 'AVIF: linux-asan-nightly'
-  linux-asan-deep:
-    if: (inputs.tier || 'nightly') == 'deep' || (inputs.tier || 'nightly') == 'all'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant:
-        - libgav1-rav1e-svt-libyuv
-        - mini-extended-pixi-libgav1-rav1e-svt-libyuv
-    uses: ./.github/workflows/avif-root-translate-linux.yml
-    with:
-      profile: release
-      variant: ${{ matrix.variant }}
-      tier: full
-      sanitizer: address
-    name: 'AVIF: linux-asan-deep'
   macos-nightly:
-    if: (inputs.tier || 'nightly') != 'debug'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant: ${{ fromJSON((inputs.tier || 'nightly') == 'deep' && '["mini","extended-pixi","mini-extended-pixi"]' || (inputs.tier || 'nightly') == 'all' && '["default","mini","extended-pixi","mini-extended-pixi"]' || '["default"]') }}
+    if: (inputs.tier || 'nightly') == 'nightly' || (inputs.tier || 'nightly') == 'all'
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       runner: macos-26
       profile: both
-      variant: ${{ matrix.variant }}
       tier: full
     name: 'AVIF: macos-nightly'
   macos-debug-reference:
     if: (inputs.tier || 'nightly') == 'debug'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant:
-        - default
-        - mini
-        - extended-pixi
-        - mini-extended-pixi
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       runner: macos-26
       profile: debug
-      variant: ${{ matrix.variant }}
       tier: full
     name: 'AVIF: macos-debug-reference'
-  macos-production-nightly:
-    if: (inputs.tier || 'nightly') != 'debug'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant: ${{ fromJSON((inputs.tier || 'nightly') == 'deep' && '["mini-extended-pixi"]' || (inputs.tier || 'nightly') == 'all' && '["default","mini-extended-pixi"]' || '["default"]') }}
-    uses: ./.github/workflows/avif-root-translate-linux.yml
-    with:
-      runner: macos-26
-      profile: release
-      variant: ${{ matrix.variant }}
-      tier: full
-    name: 'AVIF: macos-production-nightly'
   macos-asan-deep:
     if: (inputs.tier || 'nightly') == 'deep' || (inputs.tier || 'nightly') == 'all'
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        variant:
-        - default
-        - mini
-        - extended-pixi
-        - mini-extended-pixi
     uses: ./.github/workflows/avif-root-translate-linux.yml
     with:
       runner: macos-26
       profile: release
-      variant: ${{ matrix.variant }}
       tier: full
       sanitizer: address
     name: 'AVIF: macos-asan-deep'

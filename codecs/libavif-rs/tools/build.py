@@ -11,6 +11,7 @@ import shlex
 import sys
 
 import aom_manifest
+from root_production import CARGO_TARGET, CMAKE_OPTIONS, native_target, record_owned_build, verify_root_references
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCIES = {
@@ -20,11 +21,6 @@ DEPENDENCIES = {
 
 
 def run(command, **kwargs):
-    environment = kwargs.setdefault("env", os.environ.copy())
-    local = Path(environment.get("LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT", ROOT)) / "build/deps/pkgconfig"
-    if local.is_dir():
-        existing = environment.get("PKG_CONFIG_PATH", "")
-        environment["PKG_CONFIG_PATH"] = existing + (":" if existing else "") + str(local)
     subprocess.run([str(arg) for arg in command], cwd=ROOT, check=True, **kwargs)
 
 
@@ -102,7 +98,7 @@ def main():
     parser.add_argument("--aom-reference-build", type=Path,
                         help="Link the original C baseline to this complete pinned portable AOM reference")
     parser.add_argument("--native-dependency-root", type=Path, default=ROOT,
-                        help="Read existing pinned test dependencies and optional engines from this checkout")
+                        help="Read existing pinned test dependencies from this checkout")
     parser.add_argument("--debug", action="store_true",
                         help="Build unoptimized Rust and the matching original Debug C reference/consumers")
     parser.add_argument("--upstream-debug", action="store_true",
@@ -117,10 +113,6 @@ def main():
                         help="Link the ASan C baseline to the complete instrumented original AOM closure")
     parser.add_argument("--compiler-default-diagnostic", action="store_true",
                         help="Build a separate original C baseline with compiler-default contraction")
-    parser.add_argument("--mini", action="store_true", help="Enable upstream experimental reduced headers")
-    parser.add_argument("--extended-pixi", action="store_true", help="Enable upstream experimental extended pixel information")
-    for feature in ["libgav1", "rav1e", "svt", "libyuv", "avm"]:
-        parser.add_argument("--" + feature, action="store_true")
     args = parser.parse_args()
     if args.upstream_debug and not args.debug:
         parser.error('--upstream-debug requires --debug')
@@ -133,7 +125,6 @@ def main():
         parser.error('--instrumented-aom-reference requires the ASan original C baseline')
     root_references = args.root_references.resolve() if args.root_references else None
     if root_references:
-        from root_production import verify_root_references
         verify_root_references(root_references, c_profile)
     if args.aom_reference_build:
         if args.implementation != 'baseline' or args.asan:
@@ -154,15 +145,11 @@ def main():
             if hashlib.sha256((args.aom_reference_build / name).read_bytes()).hexdigest() != expected:
                 raise SystemExit(f'The original AOM reference header differs: {name}')
     dependency_root = args.native_dependency_root.resolve()
-    os.environ['LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT'] = str(dependency_root)
     if args.compiler_default_diagnostic and args.implementation != 'baseline':
         parser.error('Compiler-default diagnostics apply only to the original C baseline')
     run(["cargo", "run", "--locked", "-p", "ferrisma-xtask", "--", "provenance", "--codec", "avif"])
     dependencies(args.fetch_deps, dependency_root)
-    features = [name for name, enabled in [("mini", args.mini), ("extended-pixi", args.extended_pixi),
-                ("libgav1", args.libgav1), ("rav1e", args.rav1e), ("svt", args.svt), ("libyuv", args.libyuv), ("avm", args.avm)] if enabled]
-    suffix = (("-" + "-".join(features) if features else "")
-              + ("-aom-reference" if args.aom_reference_build else "")
+    suffix = (("-aom-reference" if args.aom_reference_build else "")
               + ("-debug" if args.debug else "") + ("-asan-llvm16" if args.asan else ""))
     if args.compiler_default_diagnostic:
         suffix += '-compiler-default'
@@ -177,17 +164,10 @@ def main():
         "-DCMAKE_BUILD_TYPE=" + c_profile.title(), "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         "-DCMAKE_C_FLAGS=" + numeric_flags,
         "-DBUILD_SHARED_LIBS=OFF", "-DAVIF_BUILD_TESTS=ON", "-DAVIF_BUILD_APPS=ON",
-        "-DAVIF_CODEC_AOM=SYSTEM", "-DAVIF_CODEC_DAV1D=SYSTEM", f"-DAVIF_LIBYUV={'SYSTEM' if args.libyuv else 'OFF'}",
-        "-DAVIF_LIBSHARPYUV=SYSTEM", "-DAVIF_LIBXML2=SYSTEM", "-DAVIF_GTEST=LOCAL",
+        *(f"-D{option}={value}" for option, value in CMAKE_OPTIONS.items()),
+        "-DAVIF_LIBXML2=SYSTEM", "-DAVIF_GTEST=LOCAL",
         f"-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST={dependency_root}/build/deps/googletest",
         f"-DFETCHCONTENT_SOURCE_DIR_LIBARGPARSE={dependency_root}/build/deps/libargparse",
-        f"-DLIBAVIF_RS_NATIVE_DEPENDENCY_ROOT={dependency_root}",
-        f"-DAVIF_ENABLE_EXPERIMENTAL_MINI={'ON' if args.mini else 'OFF'}",
-        f"-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI={'ON' if args.extended_pixi else 'OFF'}",
-        f"-DAVIF_CODEC_LIBGAV1={'SYSTEM' if args.libgav1 else 'OFF'}",
-        f"-DAVIF_CODEC_RAV1E={'SYSTEM' if args.rav1e else 'OFF'}",
-        f"-DAVIF_CODEC_SVT={'SYSTEM' if args.svt else 'OFF'}",
-        f"-DAVIF_CODEC_AVM={'SYSTEM' if args.avm else 'OFF'}",
         f"-DCMAKE_PROJECT_libavif_INCLUDE={ROOT}/tools/local-dependencies.cmake",
     ]
     if root_references:
@@ -227,12 +207,10 @@ def main():
         cargo = ["cargo", "rustc", "--locked", "--lib", "--crate-type", "staticlib,rlib,cdylib"]
         if not args.debug:
             cargo.append("--release")
-        cargo_features = ["c-abi", *(feature for feature in features if feature != "c-abi")]
-        cargo += ["--features", ",".join(cargo_features)]
+        cargo += ["--features", "c-abi"]
         environment = os.environ.copy()
         # Keep the immutable archives used by running standalone shards.
-        from root_production import cargo_target
-        target = cargo_target(features)
+        target = CARGO_TARGET
         environment['CARGO_TARGET_DIR'] = str(target)
         if args.asan:
             target = target / "asan"
@@ -252,12 +230,11 @@ def main():
         run(cargo, env=environment)
         archive = target / ("debug" if args.debug else "release") / "libavif.a"
         if args.owned_production:
-            from root_production import native_target, record_owned_build
-            proof = record_owned_build(target, "debug" if args.debug else "release", features, cargo,
+            proof = record_owned_build(target, "debug" if args.debug else "release", cargo,
                                        native_target())
             build.mkdir(parents=True, exist_ok=True)
             (build / "production-package.json").write_text(json.dumps(proof, indent=2) + "\n")
-            print(f"Production package compiled the owned {proof['owned_tree']['units']}-unit {proof['variant']} tree")
+            print(f"Production package compiled the owned {proof['owned_tree']['units']}-unit tree")
         command += [f"-DLIBAVIF_RS_ARCHIVE={archive}"]
     run(command)
     run(["cmake", "--build", build, "-j", args.jobs])
@@ -266,8 +243,6 @@ def main():
             build, c_profile, noncontracting_fp=not args.compiler_default_diagnostic
         )
         reference_record.update(
-            variant="-".join(features) or "default",
-            features=features,
             sanitizer="address" if args.asan else None,
             aom_reference_build=str(args.aom_reference_build) if args.aom_reference_build else None,
             root_references=str(root_references) if root_references else None,

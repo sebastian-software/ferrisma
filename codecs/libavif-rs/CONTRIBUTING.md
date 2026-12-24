@@ -16,9 +16,8 @@ Do not replace missing functionality with
 stubs or a C fallback. The original C/C++ tests and applications are deliberately
 retained as independent consumers of the Rust library.
 
-Normal Rust builds always use the workspace AOM, dav1d, and SharpYUV crates.
-They require any selected optional engines, with no system
-AOM implementation fallback. Use the complete pinned portable C AOM reference
+Normal Rust builds always use the workspace AOM, dav1d, and SharpYUV crates,
+with no system implementation as a fallback. Use the complete pinned portable C AOM reference
 for acceptance comparisons:
 
 ```sh
@@ -41,33 +40,8 @@ the translator and its helper tools are gone. The one exception are the x86-64
 AOM kernels that `tools/x86_c2r` prints from the C intrinsics: change the
 printer, not its output, because CI compares the two (ADR 0058).
 Prefer ordinary, safe Rust when you touch a unit, and keep its results
-identical to the C original (ADR 0059). `TRANSLATION.json` and `translations/`
-record where each unit came from.
-
-## Optional native dependencies and the complete configuration
-
-The optional adapters require rav1e 0.8.1 and SVT-AV1 4.2.0 through pkg-config.
-The helper builds pinned libgav1, libyuv, and optionally AVM in `build/deps`:
-
-```sh
-python3 tools/prepare_optional_deps.py --avm
-python3 tools/build.py baseline --mini --extended-pixi --libgav1 --rav1e --svt --libyuv --avm
-python3 tools/run_tests.py build/baseline-mini-extended-pixi-libgav1-rav1e-svt-libyuv-avm
-python3 tools/build.py port --mini --extended-pixi --libgav1 --rav1e --svt --libyuv --avm
-python3 tools/run_tests.py build/port-mini-extended-pixi-libgav1-rav1e-svt-libyuv-avm
-python3 tools/compare_results.py \
-  --baseline build/baseline-mini-extended-pixi-libgav1-rav1e-svt-libyuv-avm-results.xml \
-  --port build/port-mini-extended-pixi-libgav1-rav1e-svt-libyuv-avm-results.xml
-```
-
-Task-local pkg-config files in `build/deps/pkgconfig` supplement the existing
-search path when present. Selecting engines, for example
-`python3 tools/prepare_optional_deps.py --libgav1 --rav1e --svt --libyuv`,
-builds only those; `--rav1e` and `--svt` build rav1e v0.8.1 (with cargo-c)
-and SVT-AV1 v4.2.0 from their pinned sources as shared libraries and record
-every engine identity in `build/deps/optional-engines.json`. Native Linux root
-profiles use these builds; see ADR 0053. The AVM helper repairs only its known stale macOS
-export-list entry; see ADR 0008. AVM's own TensorFlow dependencies remain native.
+identical to the C original (ADR 0059). `TRANSLATION.json`
+records where each unit came from.
 
 ## Sanitizer and differential checks
 
@@ -321,8 +295,8 @@ select them with the runner's `--fixtures` option.
 
 The root harness builds the original C library with the pinned original decoder
 and conversion archives, and compares the original consumers against the Rust
-package (ADRs 0050 to 0054). Prepare Meson 1.7.2, LLVM 16, the pinned Rust
-nightly, and the native development dependencies first. For a native Linux Release default profile:
+package (ADRs 0050, 0052, and 0054). Prepare Meson 1.7.2, LLVM 16, the pinned Rust
+nightly, and the native development dependencies first. For a native Linux Release profile:
 
 ```sh
 python3 tools/build_root_references.py --jobs 2
@@ -336,7 +310,7 @@ python3 tools/build.py port --jobs 2 \
   --owned-production --build-dir build/root-rust-linux-release-default
 python3 tools/validate_root_profile.py --baseline build/root-c-linux-release-default \
   --port build/root-rust-linux-release-default \
-  --profile release --variant default --tier full --jobs 2
+  --profile release --tier full --jobs 2
 ```
 
 Use the Debug counterparts with `--debug` (or `--debug --upstream-debug`, where
@@ -349,28 +323,21 @@ reference pairing (rejecting mismatched Release-vs-Debug C references, missing
 `-ffp-contract=off`, missing `-g` in Debug, or mismatched `NDEBUG` flags) and
 record the exact C reference configuration under `c_reference` in
 `root-validation/*/summary.json`. `tools/root_pipeline.py` runs the same phases
-and documents the AddressSanitizer and engine-variant options. The `smoke` tier selects eight original test
+and documents the AddressSanitizer option. The `smoke` tier selects eight original test
 executables; the `full` tier requires every registration from the native CMake
 inventory and the exact ordered original GoogleTest cases. Both link the
 consumers to the `ferrisma-libavif` package.
 
 The nightly AVIF run calls
 [`avif-root.yml`](../../.github/workflows/avif-root.yml) with `tier: nightly`,
-running the `full` tier for all six Linux production configurations (in Release
-and Debug against their matching C Release and C Debug references), all four
-Linux container configurations under AddressSanitizer in Release, and the
-`default` macOS ARM64 configuration (Release and Debug). Dispatching `tier: debug` runs the dedicated matching C Debug
-reference matrix across all six Linux production configurations and all four
-macOS container configurations. The weekly `deep` tier (and manual `tier: all` dispatches) adds Linux
-optional-engine AddressSanitizer parity (`linux-asan-deep`:
-`libgav1-rav1e-svt-libyuv` and `mini-extended-pixi-libgav1-rav1e-svt-libyuv`
-in Release, ADRs 0052 and 0053), the remaining macOS ARM64 container configurations
-(`mini`, `extended-pixi`, and `mini-extended-pixi` in Release and Debug), and macOS
-ARM64 AddressSanitizer parity (`macos-asan-deep`) across all four container
-configurations (`default`, `mini`, `extended-pixi`, `mini-extended-pixi`) in
-Release (ADRs 0009 and 0052). Dispatch
+running the `full` tier on GNU Linux x86-64 and macOS ARM64 in Release and
+Debug against the matching C references, and on Linux under AddressSanitizer in
+Release. Dispatching `tier: debug` runs only the comparison with the C Debug
+reference on both hosts. The weekly `deep` tier (and manual `tier: all`
+dispatches) adds macOS ARM64 AddressSanitizer parity (`macos-asan-deep`, ADRs
+0009 and 0052). Dispatch
 [`avif-root-translate-linux.yml`](../../.github/workflows/avif-root-translate-linux.yml)
-manually to run one host and configuration. The shared [PR workflow](../../.github/workflows/ci.yml) instead
+manually to run one host and profile. The shared [PR workflow](../../.github/workflows/ci.yml) instead
 selects affected components and runs the bounded Rust, provenance, license, SharpYUV cross-port, and C-confirmed AOM golden checks. The central
 nightly and manual deep runs retain broader reference coverage; some exhaustive
 AOM original-consumer and recovery workflows remain manual. See

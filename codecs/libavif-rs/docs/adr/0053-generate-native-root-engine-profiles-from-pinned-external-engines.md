@@ -2,6 +2,8 @@
 
 Status: Accepted (finalized 2026-11-26 as a living record, owner decision)
 
+> **2026-12-24: superseded by [ADR 0007](0007-optional-codec-boundaries.md).** The features `libgav1`, `rav1e`, `svt`, and `libyuv` are removed, and with them the pinned engine builds and their root configurations.
+
 Extend ADR 0050's native profile parity to the optional AV1 engines of ADR
 0007. Name each root configuration by its container features followed by
 its selected engines, in the order `mini`, `extended-pixi`, `libgav1`,

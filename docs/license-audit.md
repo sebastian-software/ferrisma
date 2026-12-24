@@ -304,8 +304,8 @@ Workspace packages in the `cli` graph and their declared terms:
 
 1. **`libavif-rs` declared too little.** `src/libyuv` contains translated
    libyuv scaling and planar functions (Copyright The LibYuv Project
-   Authors, BSD-3-Clause). `src/modules.rs` compiles them whenever the native
-   `libyuv` feature is off, which is the engine's configuration. The package
+   Authors, BSD-3-Clause). `src/modules.rs` compiles them (until 2026-12-24 only
+   when the since removed `libyuv` feature was off, the engine's configuration). The package
    expression is now `BSD-2-Clause AND BSD-3-Clause`; its `LICENSE` already
    contains the libyuv text. The translated headers mention a libyuv
    `PATENTS` file that the pinned libavif snapshot does not contain; it is

@@ -8,7 +8,6 @@ import unittest
 REPOSITORY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY / 'tools'))
 import root_production as production
-import root_variants
 
 
 class OwnedLibavifLayout(unittest.TestCase):
@@ -16,27 +15,25 @@ class OwnedLibavifLayout(unittest.TestCase):
         self.assertFalse((REPOSITORY / 'src/profiles').exists())
         self.assertFalse((REPOSITORY / 'src/linux_profiles.rs').exists())
         self.assertFalse((REPOSITORY / 'tools/update_production_selection.py').exists())
-        self.assertEqual(list((REPOSITORY / 'translations').glob('root-*.json')), [])
+        self.assertFalse((REPOSITORY / 'src/variants').exists())
+        self.assertFalse((REPOSITORY / 'translations').exists())
 
-    def test_crate_root_includes_single_modules_tree_and_guards_linux_engines(self):
+    def test_crate_root_includes_single_modules_tree(self):
         text = (REPOSITORY / 'src/lib.rs').read_text()
         self.assertIn('\ninclude!("modules.rs");\n', text)
         self.assertNotIn('linux_profiles.rs', text)
         self.assertNotIn('profiles/linux', text)
-        self.assertIn('On Linux, optional external engine features must either all be disabled or', text)
 
     def test_modules_selector_composes_owned_read_sample_access(self):
         text = (REPOSITORY / 'src/modules.rs').read_text()
         for owned in production.OWNED:
             self.assertIn(f'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/{owned}"));', text)
 
-    def test_expected_owned_sources_exist_for_every_admitted_variant(self):
-        for variant in root_variants.LINUX_PRODUCTION:
-            with self.subTest(variant=variant):
-                paths = production.expected_owned_sources(variant)
-                self.assertEqual(len(paths), len(root_variants.sources(variant)))
-                for rel in paths:
-                    self.assertTrue((REPOSITORY / rel).is_file(), f'{variant}: missing {rel}')
+    def test_translation_units_name_existing_sources(self):
+        units = production.translation_units()
+        self.assertEqual((len(units), len(set(units.values()))), (28, 28))
+        for path in [*units, *units.values()]:
+            self.assertTrue((REPOSITORY / path).is_file(), path)
 
     def test_no_os_specific_libc_symbols_remain_in_owned_tree(self):
         forbidden = (
@@ -59,7 +56,7 @@ class OwnedLibavifLayout(unittest.TestCase):
 
 
 class OwnedProductionProof(unittest.TestCase):
-    def make_compiled(self, variant='default'):
+    def make_compiled(self):
         compiled = {
             'src/lib.rs': 'root',
             'src/modules.rs': 'selector',
@@ -67,21 +64,21 @@ class OwnedProductionProof(unittest.TestCase):
             'src/read_sample_access.rs': 'owned',
             'src/safe.rs': 'safe',
         }
-        for rel in sorted(production.expected_owned_sources(variant)):
+        for rel in sorted(production.translation_units().values()):
             compiled[rel] = f'hash-{rel}'
         return compiled
 
-    def test_match_owned_sources_accepts_exact_variant_and_rejects_substitutions(self):
-        compiled = self.make_compiled('mini-extended-pixi')
-        result = production.match_owned_sources(compiled, 'mini-extended-pixi', production.LINUX)
+    def test_match_owned_sources_accepts_exact_units_and_rejects_substitutions(self):
+        compiled = self.make_compiled()
+        result = production.match_owned_sources(compiled, production.LINUX)
         self.assertEqual(result['units'], 28)
         self.assertEqual(result['selector'], 'src/modules.rs')
 
-        # Same-count substitution: default's 28 files must NOT pass as mini-extended-pixi.
-        default_compiled = self.make_compiled('default')
-        self.assertEqual(len(default_compiled), len(compiled))
+        # Another file in place of a unit is rejected although the count is the same.
+        substituted = dict(compiled)
+        substituted['src/other/read.rs'] = substituted.pop('src/read.rs')
         with self.assertRaisesRegex(SystemExit, 'mismatched units'):
-            production.match_owned_sources(default_compiled, 'mini-extended-pixi', production.LINUX)
+            production.match_owned_sources(substituted, production.LINUX)
 
         for bad_kind in ('missing_selector', 'missing_owned', 'retired_profile', 'wrong_count'):
             with self.subTest(bad_kind=bad_kind):
@@ -96,7 +93,7 @@ class OwnedProductionProof(unittest.TestCase):
                 else:
                     altered.pop('src/alpha.rs')
                 with self.assertRaises(SystemExit):
-                    production.match_owned_sources(altered, 'mini-extended-pixi', production.LINUX)
+                    production.match_owned_sources(altered, production.LINUX)
 
     def test_verify_owned_build_requires_explicit_libavif_c_assertions_false(self):
         proof = dict(
@@ -105,12 +102,11 @@ class OwnedProductionProof(unittest.TestCase):
             rust_profile='debug',
             debug_assertions=True,
             libavif_c_assertions=True,
-            variant='default',
             artifacts={},
             compiled_sources={},
         )
         with self.assertRaisesRegex(SystemExit, 'owned production build proof differs'):
-            production.verify_owned_build(proof, production.LINUX, 'debug', 'default')
+            production.verify_owned_build(proof, production.LINUX, 'debug')
 
     def test_dep_info_names_only_sources_below_src(self):
         with tempfile.TemporaryDirectory() as directory:

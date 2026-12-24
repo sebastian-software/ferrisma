@@ -67,7 +67,6 @@ python3 codecs/libavif-rs/tools/run_mp4box_golden.py --jobs 4
 - `--exclude test_cmd_enc_gainmap_boxes_golden`: explicitly skip a suite (recorded in `mp4box-golden-summary.json`).
 - `--build-only` / `--run-only`: split build + linkage verification from CTest execution.
 - `--profile debug`: test unoptimized Rust + Debug CMake build.
-- `--mini`, `--extended-pixi`, `--libyuv`: enable matching Cargo and CMake features.
 
 Results, MP4Box provenance, and linkage audits are written to `<build-dir>/mp4box-golden-summary.json`, with per-suite logs under `<build-dir>/logs/`.
 

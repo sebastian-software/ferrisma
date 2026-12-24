@@ -21,7 +21,6 @@ portable C builds from this repository, not system packages.
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import shlex
@@ -45,7 +44,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=ROOT / "build/baseline")
-    parser.add_argument("--features", default="", help="Comma-separated Cargo features matching the C reference configuration")
     parser.add_argument('--production', action='store_true',
                         help='Probe the single owned production package directly (issue #627)')
     parser.add_argument('--profile', choices=['release', 'debug'], default='release',
@@ -54,25 +52,15 @@ def main():
     entries = [entry for entry in json.loads((args.build / "compile_commands.json").read_text())
                if "avif_obj.dir" in entry["command"]]
     manifest = {unit["source"]: unit for unit in json.loads((ROOT / "TRANSLATION.json").read_text())["units"]}
-    features = [feature for feature in args.features.split(",") if feature]
     rust_profile = 'release'
-    profile = "-".join(feature for feature in ["mini", "extended-pixi", "avm"] if feature in features)
-    if profile:
-        manifest.update({unit["source"]: unit for unit in json.loads((ROOT / "translations" / f"{profile}.json").read_text())["units"]})
-    if any(feature in features for feature in ["libgav1", "rav1e", "svt", "libyuv"]):
-        for unit in json.loads((ROOT / "translations/optional-av1.json").read_text())["units"]:
-            if Path(unit["source"]).stem.startswith("codec_") or "libyuv" in features:
-                manifest[unit["source"]] = unit
     work = ROOT / "build/abi"
     production_target = None
     if args.production:
-        from root_production import cargo_target, native_target
+        from root_production import CARGO_TARGET, native_target
         target = native_target()
-        variant = '-'.join(features) or 'default'
         rust_profile = args.profile
-        work = ROOT / f'build/abi-production-{target}-{rust_profile}-{variant}'
-        production_target = cargo_target(features)
-        os.environ.setdefault('LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT', str(ROOT))
+        work = ROOT / f'build/abi-production-{target}-{rust_profile}'
+        production_target = CARGO_TARGET
     if args.production:
         expected_build_type = 'Debug' if rust_profile == 'debug' else 'Release'
         cache_path = args.build / 'CMakeCache.txt'
@@ -158,23 +146,12 @@ def main():
     (work / "Cargo.toml").write_text(
         '[package]\nname = "libavif-rs-abi-probe"\nversion = "0.0.0"\nedition = "2021"\n'
         '[workspace]\n[[bin]]\nname = "probe"\npath = "probe.rs"\n'
-        f'[dependencies]\navif = {{ package = "ferrisma-libavif", path = {json.dumps(str(ROOT))}, features = {json.dumps(features)} }}\n'
+        f'[dependencies]\navif = {{ package = "ferrisma-libavif", path = {json.dumps(str(ROOT))} }}\n'
         '[profile.dev]\npanic = "unwind"\noverflow-checks = false\n'
         '[profile.release]\npanic = "unwind"\noverflow-checks = false\n'
         # The workspace's dev setting for dav1d's fearless_simd kernels (root
         # Cargo.toml): unoptimized they need megabyte stack frames.
         '[profile.dev.package.ferrisma-dav1d-kernels]\nopt-level=1\ndebug="line-tables-only"\n[profile.dev.package.fearless_simd]\nopt-level=1\ndebug="line-tables-only"\n'
-    )
-    # The probe is a Rust consumer of an rlib, so it owns the runtime search
-    # path for the same locally built AVM dylib that CMake consumers link.
-    local_avm = ROOT / "build/deps/avm-build"
-    links = [f"cargo:rustc-link-arg=-Wl,-rpath,{local_avm}"] if "avm" in features and local_avm.exists() else []
-    if args.production:
-        # Selected shared optional engines likewise resolve through the probe.
-        from root_variants import native_links
-        links += [f"cargo:rustc-link-arg=-Wl,-rpath,{path}" for path in native_links(variant)[1]]
-    (work / "build.rs").write_text(
-        "fn main() {" + "".join(f" println!({json.dumps(link)});" for link in links) + " }\n"
     )
     command = ["cargo", "run", "--offline", "--quiet", "--manifest-path", str(work / "Cargo.toml"),
                "--target-dir", str(production_target or ROOT.parents[1] / 'target')]

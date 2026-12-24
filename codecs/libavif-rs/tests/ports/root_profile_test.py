@@ -18,7 +18,6 @@ import check_aom_root_linkage as linkage
 import root_pipeline as pipeline
 import root_production
 import validate_root_profile as validator
-import root_variants
 
 
 class CTestInventoryGuards(unittest.TestCase):
@@ -112,93 +111,39 @@ class RootReferenceGuards(unittest.TestCase):
         self.assertIn('different target, C profile, or source closure', result.stdout + result.stderr)
 
 
-class RootConfigurationGuards(unittest.TestCase):
-    def test_container_names_keep_their_existing_closure(self):
-        for variant in ['default', 'mini', 'extended-pixi', 'mini-extended-pixi']:
-            with self.subTest(variant=variant):
-                self.assertEqual(len(root_variants.sources(variant)), 28)
-                self.assertEqual(root_variants.name(root_variants.features(variant)), variant)
-
-    def test_external_libyuv_replaces_only_the_bundled_scaler(self):
-        sources = root_variants.sources('libyuv')
-        self.assertEqual(len(sources), 23)
-        self.assertFalse(any('/third_party/libyuv/' in source for source in sources))
-        self.assertIn('upstream/libavif/src/reformat_libyuv.c', sources)
-
-    def test_each_selected_adapter_is_an_original_unit(self):
-        sources = root_variants.sources('mini-extended-pixi-libgav1-rav1e-svt-libyuv')
-        self.assertEqual(len(sources), 26)
-        for adapter in ['codec_libgav1', 'codec_rav1e', 'codec_svt']:
-            self.assertIn(f'upstream/libavif/src/{adapter}.c', sources)
-            self.assertTrue((REPOSITORY / f'upstream/libavif/src/{adapter}.c').is_file())
-        self.assertEqual(root_variants.cargo_features('libgav1-rav1e-svt-libyuv'), 'libgav1,rav1e,svt,libyuv')
-
-    def test_avm_reordered_and_unknown_names_are_rejected(self):
-        for variant in ['avm', 'libgav1-avm', 'svt-rav1e', 'extended-pixi-mini', 'libyuv-', 'mini-mini', '']:
-            with self.subTest(variant=variant), self.assertRaises(ValueError):
-                root_variants.features(variant)
-
-    def test_pipeline_accepts_sanitized_optional_engines_and_plans_commands(self):
-        for variant, expected_features, expected_engines in [
-            ('libgav1-rav1e-svt-libyuv',
-             ['--libgav1', '--rav1e', '--svt', '--libyuv'],
-             ['--libgav1', '--rav1e', '--svt', '--libyuv']),
-            ('mini-extended-pixi-libgav1-rav1e-svt-libyuv',
-             ['--mini', '--extended-pixi', '--libgav1', '--rav1e', '--svt', '--libyuv'],
-             ['--libgav1', '--rav1e', '--svt', '--libyuv']),
-            ('libgav1', ['--libgav1'], ['--libgav1']),
+class PipelineGuards(unittest.TestCase):
+    def test_pipeline_plans_the_sanitized_comparison(self):
+        for system, machine, native, triple in [
+            ('Linux', 'x86_64', 'linux', 'x86_64-unknown-linux-gnu'),
+            ('Darwin', 'arm64', 'macos', 'aarch64-apple-darwin'),
         ]:
-            for system, machine, native, triple in [
-                ('Linux', 'x86_64', 'linux', 'x86_64-unknown-linux-gnu'),
-                ('Darwin', 'arm64', 'macos', 'aarch64-apple-darwin'),
-            ]:
-                with self.subTest(variant=variant, native=native):
-                    args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
-                        ['--phase', 'all', '--profile', 'release', '--tier', 'full',
-                         '--sanitizer', 'address', '--variant', variant, '--jobs', '2'],
-                        system=system, machine=machine,
-                    )
-                    self.assertEqual(resolved_native, native)
-                    self.assertEqual(resolved_triple, triple)
-                    self.assertEqual(selected, root_variants.features(variant))
-                    self.assertEqual(engines, root_variants.engines(variant))
-                    plan = dict((phase, commands) for phase, _, commands in pipeline.plan_commands(
-                        args, selected, engines, resolved_native, resolved_triple))
-                    self.assertEqual(list(plan), ['references', 'consumers', 'validate'])
-                    self.assertIn(['python3', 'tools/prepare_optional_deps.py', '--jobs', 2, *expected_engines],
-                                  plan['references'])
-                    self.assertIn(['python3', 'tools/aom_sanitizer.py', '--root-reference'], plan['references'])
-                    baseline = f'build/root-c-{native}-release-{variant}'
-                    candidate = f'build/root-rust-production-{native}-release-{variant}'
-                    refs = f'build/root-references-{triple}-release'
-                    self.assertIn(['python3', 'tools/build.py', 'baseline', '--asan', '--instrumented-aom-reference',
-                                   '--jobs', 2, *expected_features, '--root-references', refs,
-                                   '--build-dir', baseline + '-asan'], plan['references'])
-                    self.assertEqual(plan['consumers'], [[
-                        'python3', 'tools/build.py', 'port', '--jobs', 2, *expected_features, '--asan',
-                        '--root-references', refs, '--owned-production',
-                        '--build-dir', candidate + '-asan',
-                    ]])
-                    self.assertEqual(plan['validate'], [[
-                        'python3', 'tools/validate_root_profile.py', '--baseline', baseline + '-asan',
-                        '--port', candidate + '-asan', '--reference-baseline', baseline, '--sanitizer', 'address',
-                        '--profile', 'release', '--variant', variant, '--tier', 'full', '--jobs', 2,
-                    ]])
-
-    def test_pipeline_rejects_sanitized_avm_and_production_optional_engines(self):
-        for variant, extra, fragment in [
-            ('avm', [], 'Unknown or noncanonical'),
-            ('libgav1-avm', [], 'Unknown or noncanonical'),
-            ('libgav1-rav1e-svt-libyuv', ['--profile', 'debug'], 'complete original suite'),
-            ('libgav1-rav1e-svt-libyuv', ['--tier', 'smoke'], 'complete original suite'),
-        ]:
-            with self.subTest(variant=variant, extra=extra):
-                result = subprocess.run([sys.executable, str(REPOSITORY / 'tools/root_pipeline.py'), '--phase', 'validate',
-                                         '--sanitizer', 'address', '--profile', 'release', '--tier', 'full',
-                                         '--variant', variant, *extra],
-                                        cwd=REPOSITORY, capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(fragment, result.stderr)
+            with self.subTest(native=native):
+                args, resolved_native, resolved_triple = pipeline.parse_args(
+                    ['--phase', 'all', '--profile', 'release', '--tier', 'full',
+                     '--sanitizer', 'address', '--jobs', '2'],
+                    system=system, machine=machine,
+                )
+                self.assertEqual((resolved_native, resolved_triple), (native, triple))
+                plan = dict((phase, commands) for phase, _, commands in pipeline.plan_commands(
+                    args, resolved_native, resolved_triple))
+                self.assertEqual(list(plan), ['references', 'consumers', 'validate'])
+                self.assertIn(['python3', 'tools/aom_sanitizer.py', '--root-reference'], plan['references'])
+                baseline = f'build/root-c-{native}-release-default'
+                candidate = f'build/root-rust-production-{native}-release-default'
+                refs = f'build/root-references-{triple}-release'
+                self.assertIn(['python3', 'tools/build.py', 'baseline', '--asan', '--instrumented-aom-reference',
+                               '--jobs', 2, '--root-references', refs,
+                               '--build-dir', baseline + '-asan'], plan['references'])
+                self.assertEqual(plan['consumers'], [[
+                    'python3', 'tools/build.py', 'port', '--jobs', 2, '--asan',
+                    '--root-references', refs, '--owned-production',
+                    '--build-dir', candidate + '-asan',
+                ]])
+                self.assertEqual(plan['validate'], [[
+                    'python3', 'tools/validate_root_profile.py', '--baseline', baseline + '-asan',
+                    '--port', candidate + '-asan', '--reference-baseline', baseline, '--sanitizer', 'address',
+                    '--profile', 'release', '--tier', 'full', '--jobs', 2,
+                ]])
 
 
 class SanitizerReferenceGuards(unittest.TestCase):
@@ -247,106 +192,13 @@ class SanitizerReferenceGuards(unittest.TestCase):
         with self.assertRaises(SystemExit):
             validator.library_commands(build, 'address')
 
-    def test_optional_engine_26_unit_closure_matches_sanitized_preprocessing(self):
-        units = len(root_variants.sources('libgav1-rav1e-svt-libyuv'))
-        self.assertEqual(units, 26)
-        reference = validator.library_commands(
-            self.database(self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv', units=units),
-            units=units,
-        )
-        sanitized = self.database(
-            self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv-asan',
-            ['-fsanitize=address', '-fno-omit-frame-pointer'],
-            units=units,
-        )
-        self.assertEqual(validator.library_commands(sanitized, 'address', units=units), reference)
-        incomplete = self.database(
-            self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv-asan-short',
-            ['-fsanitize=address', '-fno-omit-frame-pointer'],
-            units=units - 1,
-        )
-        with self.assertRaises(SystemExit):
-            validator.library_commands(incomplete, 'address', units=units)
-
-    def test_configuration_requires_exact_options_and_pinned_engines(self):
-        deps = self.root / 'build/deps'
-        rav1e = deps / 'rav1e-install/lib/librav1e.so'
-        svt = deps / 'svt-av1-install/lib/libSvtAv1Enc.so'
-        rav1e.parent.mkdir(parents=True)
-        svt.parent.mkdir(parents=True)
-        rav1e.touch()
-        svt.touch()
-        imported = [deps / archive for archive, _ in root_variants.IMPORTED_ENGINES.values()]
-        for archive in imported:
-            archive.parent.mkdir(parents=True)
-            archive.touch()
-
-        def check(cache, variant):
-            settings = validator.parse_cmake_cache(cache)
-            return validator.check_configuration(settings, variant, 'consumer', self.root)
-
-        container_off = (
-            'AVIF_ENABLE_EXPERIMENTAL_MINI:BOOL=OFF\n'
-            'AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI:BOOL=OFF\n'
-            + ''.join(f'{option}:STRING={value}\n' for option, value in root_variants.REQUIRED_OPTIONS.items())
-            + f'LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT:UNINITIALIZED={self.root}\n'
-        )
-        valid = container_off + (
-            'AVIF_CODEC_LIBGAV1:STRING=SYSTEM\n'
-            'AVIF_CODEC_RAV1E:STRING=SYSTEM\n'
-            'AVIF_CODEC_SVT:STRING=SYSTEM\n'
-            'AVIF_LIBYUV:STRING=SYSTEM\n'
-            f'RAV1E_LIBRARY:FILEPATH={rav1e}\n'
-            f'SVT_LIBRARY:FILEPATH={svt}\n'
-        )
-        self.assertEqual(
-            check(valid, 'libgav1-rav1e-svt-libyuv'),
-            ['libgav1', 'rav1e', 'svt', 'libyuv'],
-        )
-        # System rav1e outside build/deps is rejected.
-        system_rav1e = self.root / 'usr/lib/librav1e.so'
-        system_rav1e.parent.mkdir(parents=True)
-        system_rav1e.touch()
-        with self.assertRaisesRegex(SystemExit, 'pinned task-local rav1e'):
-            check(valid.replace(str(rav1e), str(system_rav1e)), 'libgav1-rav1e-svt-libyuv')
-        # A libgav1 or libyuv that CMake found on the host is rejected.
-        for setting in ['LIBGAV1_LIBRARY:FILEPATH=/usr/lib/libgav1.a', 'LIBYUV_LIBRARY:FILEPATH=/usr/lib/libyuv.a']:
-            with self.assertRaisesRegex(SystemExit, 'pinned task-local lib'):
-                check(valid + setting + '\n', 'libgav1-rav1e-svt-libyuv')
-        with self.assertRaisesRegex(SystemExit, 'pinned task-local libgav1'):
-            check(valid.replace(f'ROOT:UNINITIALIZED={self.root}', 'ROOT:UNINITIALIZED=/other'), 'libgav1-rav1e-svt-libyuv')
-        for archive in imported:
-            archive.unlink()
-            with self.assertRaisesRegex(SystemExit, f'pinned task-local {archive.stem}'):
-                check(valid, 'libgav1-rav1e-svt-libyuv')
-            archive.touch()
-        # Disabled engine when requested is rejected.
-        with self.assertRaisesRegex(SystemExit, 'AVIF_CODEC_SVT'):
-            check(valid.replace('AVIF_CODEC_SVT:STRING=SYSTEM', 'AVIF_CODEC_SVT:STRING=OFF'),
-                  'libgav1-rav1e-svt-libyuv')
-        # Container-only variant requires all optional engines OFF.
-        container = container_off + (
-            'AVIF_CODEC_LIBGAV1:STRING=OFF\n'
-            'AVIF_CODEC_RAV1E:STRING=OFF\n'
-            'AVIF_CODEC_SVT:STRING=OFF\n'
-            'AVIF_LIBYUV:STRING=OFF\n'
-        )
-        self.assertEqual(check(container, 'default'), [])
-        with self.assertRaisesRegex(SystemExit, 'AVIF_CODEC_LIBGAV1'):
-            check(container.replace('AVIF_CODEC_LIBGAV1:STRING=OFF', 'AVIF_CODEC_LIBGAV1:STRING=SYSTEM'), 'default')
-        # Container options must be exactly those of the variant, and AVM is separate.
-        mini = container.replace('EXPERIMENTAL_MINI:BOOL=OFF', 'EXPERIMENTAL_MINI:BOOL=ON')
-        self.assertEqual(check(mini, 'mini'), [])
-        for cache, variant, setting in [
-            (container, 'mini', 'EXPERIMENTAL_MINI'),
-            (mini, 'default', 'EXPERIMENTAL_MINI'),
-            (container, 'extended-pixi', 'EXPERIMENTAL_EXTENDED_PIXI'),
-            (container.replace('AVM:STRING=OFF', 'AVM:STRING=SYSTEM'), 'default', 'AVM'),
-            *((container.replace(f'{option}:STRING={value}\n', f'{option}:STRING=OTHER\n'), 'default', option)
-              for option, value in root_variants.REQUIRED_OPTIONS.items()),
-        ]:
-            with self.assertRaisesRegex(SystemExit, setting):
-                check(cache, variant)
+    def test_configuration_requires_each_exact_option(self):
+        options = root_production.CMAKE_OPTIONS
+        validator.check_configuration(options, 'consumer')
+        for option in options:
+            for changed in [dict(options, **{option: 'OTHER'}), {key: options[key] for key in options if key != option}]:
+                with self.subTest(option=option), self.assertRaisesRegex(SystemExit, option):
+                    validator.check_configuration(changed, 'consumer')
 
     def listing(self, *members):
         return ''.join(f'/x/libavif.a:{name}:{line}\n' for name, line in members)
@@ -365,7 +217,7 @@ class SanitizerReferenceGuards(unittest.TestCase):
             self.assertFalse(validator.instrumented(Path('/x/libavif.a'), ('avif.avif.',)))
 
     def test_consumer_requires_a_defined_runtime(self):
-        exe = self.root / 'root-c-linux-release-libgav1-rav1e-svt-libyuv-asan/avifenc'
+        exe = self.root / 'root-c-linux-release-default-asan/avifenc'
         exe.parent.mkdir(parents=True)
         exe.touch()
         runtime = self.root / 'sysroot/lib/rustlib/x86_64-unknown-linux-gnu/lib/librustc-nightly_rt.asan.a'
@@ -387,7 +239,7 @@ class SanitizerReferenceGuards(unittest.TestCase):
             self.assertFalse(validator.runtime_linked(exe, runtime))
 
     def test_elf_static_consumer_rejects_conflicting_dynamic_or_wrong_map_runtime(self):
-        exe = self.root / 'root-rust-linux-release-libgav1-rav1e-svt-libyuv-asan/avifenc'
+        exe = self.root / 'root-rust-linux-release-default-asan/avifenc'
         exe.parent.mkdir(parents=True)
         exe.touch()
         runtime = self.root / 'sysroot/lib/librustc-nightly_rt.asan.a'
@@ -509,7 +361,7 @@ class SanitizerReferenceGuards(unittest.TestCase):
         other = other_dir / 'libasan.so.8'
         runtime.touch()
         other.touch()
-        exe = self.root / 'root-rust-linux-release-libgav1-rav1e-svt-libyuv-asan/avifenc'
+        exe = self.root / 'root-rust-linux-release-default-asan/avifenc'
         exe.parent.mkdir(parents=True)
         exe.touch()
         imported = '                 U __asan_init\n'
@@ -626,12 +478,10 @@ class DebugReferenceGuards(unittest.TestCase):
             f'CMAKE_C_FLAGS:STRING={c_flags}\n'
             f'CMAKE_C_FLAGS_DEBUG:STRING=-g\n'
             f'CMAKE_C_FLAGS_RELEASE:STRING=-O3 -DNDEBUG\n'
-            + ''.join(f'{option}:BOOL=OFF\n' for option in [
-                *root_variants.CONTAINER_OPTIONS.values(), *root_variants.CMAKE_OPTIONS.values()])
             + self.make_references(profile)
-            + ''.join(f'{option}:STRING={value}\n' for option, value in root_variants.REQUIRED_OPTIONS.items())
+            + ''.join(f'{option}:STRING={value}\n' for option, value in root_production.CMAKE_OPTIONS.items())
         )
-        sources = [str(REPOSITORY / source) for source in root_variants.sources('default')]
+        sources = [str(REPOSITORY / source) for source in root_production.translation_units()]
         entries = []
         for index, source in enumerate(sources[:units]):
             flags = ['-I' + str(build / 'include'), *shlex.split(c_flags), *profile_flags, *extra_unit_flags]
@@ -698,7 +548,7 @@ class DebugReferenceGuards(unittest.TestCase):
             with self.subTest(profile=profile):
                 baseline = self.make_build(f'c-{profile}', profile=profile, include_ref_profile=True)
                 port = self.make_build(f'rust-{profile}', profile=profile)
-                record = dict(preprocessing_profile=profile, variant='default', original_translation_units=28)
+                record = dict(preprocessing_profile=profile, original_translation_units=28)
                 provenance = validator.verify_c_reference(baseline, port, record)
                 self.assertEqual(provenance['preprocessing_profile'], profile)
                 self.assertEqual(provenance['cmake_build_type'], expected_build_type)
@@ -717,8 +567,8 @@ class DebugReferenceGuards(unittest.TestCase):
         debug_port = self.make_build('rust-debug-ok', profile='debug')
         release_baseline = self.make_build('c-release-ok', profile='release', include_ref_profile=True)
         release_port = self.make_build('rust-release-ok', profile='release')
-        debug_record = dict(preprocessing_profile='debug', variant='default', original_translation_units=28)
-        release_record = dict(preprocessing_profile='release', variant='default', original_translation_units=28)
+        debug_record = dict(preprocessing_profile='debug', original_translation_units=28)
+        release_record = dict(preprocessing_profile='release', original_translation_units=28)
 
         # Debug profile paired with Release C baseline is rejected.
         with self.assertRaisesRegex(SystemExit, 'CMAKE_BUILD_TYPE'):
@@ -750,23 +600,19 @@ class DebugReferenceGuards(unittest.TestCase):
             validator.verify_c_reference(bad_ref, debug_port, debug_record)
 
     def test_validate_c_reference_rejects_another_configuration(self):
-        record = dict(preprocessing_profile='release', variant='default', original_translation_units=28)
+        record = dict(preprocessing_profile='release', original_translation_units=28)
         baseline = self.make_build('c-release', profile='release')
         port = self.make_build('rust-release', profile='release')
         validator.verify_c_reference(baseline, port, record)
-        # The default reference does not stand in for another container configuration.
-        with self.assertRaisesRegex(SystemExit, 'original C reference container configuration'):
-            validator.verify_c_reference(baseline, port, dict(record, variant='extended-pixi'))
-        # A host engine is rejected without a sanitizer, too.
-        cache = baseline / 'CMakeCache.txt'
-        original = cache.read_text()
-        cache.write_text(original.replace('AVIF_CODEC_RAV1E:BOOL=OFF', 'AVIF_CODEC_RAV1E:STRING=SYSTEM')
-                         + 'RAV1E_LIBRARY:FILEPATH=/usr/lib/librav1e.so\n')
-        engine_units = len(root_variants.sources('rav1e'))
-        with self.assertRaisesRegex(SystemExit, 'pinned task-local rav1e'):
-            validator.verify_c_reference(baseline, port, dict(record, variant='rav1e',
-                                                              original_translation_units=engine_units))
-        cache.write_text(original)
+        # A build with another container option or engine is rejected.
+        for build in [baseline, port]:
+            cache = build / 'CMakeCache.txt'
+            original = cache.read_text()
+            for option, value in [('AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI', 'ON'), ('AVIF_CODEC_RAV1E', 'SYSTEM')]:
+                cache.write_text(original.replace(f'{option}:STRING=OFF', f'{option}:STRING={value}'))
+                with self.assertRaisesRegex(SystemExit, f'configuration differs: {option}'):
+                    validator.verify_c_reference(baseline, port, record)
+            cache.write_text(original)
         # Host libraries in place of the pinned original archives are rejected in both builds.
         for build in [baseline, port]:
             cache = build / 'CMakeCache.txt'
@@ -807,12 +653,11 @@ class DebugReferenceGuards(unittest.TestCase):
             target=root_production.MACOS,
             rust_profile='debug',
             debug_assertions=True,
-            variant='default',
             artifacts={},
             compiled_sources={},
         )
         with self.assertRaisesRegex(SystemExit, 'owned production build proof differs'):
-            root_production.verify_owned_build(proof, root_production.MACOS, 'release', 'default')
+            root_production.verify_owned_build(proof, root_production.MACOS, 'release')
 
     def test_pipeline_plans_matching_debug_reference_on_macos_and_linux(self):
         for system, machine, native, triple in [
@@ -820,14 +665,13 @@ class DebugReferenceGuards(unittest.TestCase):
             ('Linux', 'x86_64', 'linux', 'x86_64-unknown-linux-gnu'),
         ]:
             with self.subTest(native=native):
-                args, selected, engines, resolved_native, resolved_triple = pipeline.parse_args(
-                    ['--phase', 'all', '--profile', 'debug', '--tier', 'smoke',
-                     '--variant', 'default', '--jobs', '2'],
+                args, resolved_native, resolved_triple = pipeline.parse_args(
+                    ['--phase', 'all', '--profile', 'debug', '--tier', 'smoke', '--jobs', '2'],
                     system=system, machine=machine,
                 )
                 self.assertEqual((resolved_native, resolved_triple), (native, triple))
                 plan = dict((phase, commands) for phase, profile, commands in pipeline.plan_commands(
-                    args, selected, engines, resolved_native, resolved_triple) if profile == 'debug')
+                    args, resolved_native, resolved_triple) if profile == 'debug')
                 self.assertEqual(list(plan), ['references', 'consumers', 'validate'])
                 refs = f'build/root-references-{triple}-debug'
                 baseline = f'build/root-c-{native}-debug-default'
@@ -843,7 +687,7 @@ class DebugReferenceGuards(unittest.TestCase):
                 ]])
                 self.assertEqual(plan['validate'], [[
                     'python3', 'tools/validate_root_profile.py', '--baseline', baseline, '--port', candidate,
-                    '--profile', 'debug', '--variant', 'default', '--tier', 'smoke', '--jobs', 2,
+                    '--profile', 'debug', '--tier', 'smoke', '--jobs', 2,
                 ]])
 
     def test_check_abi_rejects_release_c_build_paired_with_debug_profile(self):

@@ -60,7 +60,6 @@ class CliAndPlanningTests(unittest.TestCase):
         self.assertEqual(args.profile, "release")
         self.assertEqual(args.selected_tests, list(subject.UPSTREAM_MP4BOX_GOLDEN_TESTS))
         self.assertEqual(args.skipped_tests, [])
-        self.assertEqual(args.features, [])
 
     def test_parse_defaults_linux_x86_64(self):
         args = subject.parse_args(["--profile", "debug"], system="Linux", machine="x86_64")
@@ -122,7 +121,6 @@ class CliAndPlanningTests(unittest.TestCase):
                 cmake_build_dir=cmake_build,
                 archive_path=archive,
                 profile="release",
-                features=["mini", "extended-pixi"],
                 root=root,
                 libargparse_dir=libargparse,
                 c_compiler="clang",
@@ -138,8 +136,8 @@ class CliAndPlanningTests(unittest.TestCase):
             self.assertIn("-DAVIF_ZLIBPNG=SYSTEM", release_cmd)
             self.assertIn("-DAVIF_JPEG=SYSTEM", release_cmd)
             self.assertIn("-DAVIF_LIBYUV=OFF", release_cmd)
-            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_MINI=ON", release_cmd)
-            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON", release_cmd)
+            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_MINI=OFF", release_cmd)
+            self.assertIn("-DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=OFF", release_cmd)
             self.assertIn("-DLIBAVIF_RS_AOM_IN_RUST=ON", release_cmd)
             self.assertIn(f"-DLIBAVIF_RS_ARCHIVE={archive}", release_cmd)
             self.assertIn(
@@ -156,11 +154,10 @@ class CliAndPlanningTests(unittest.TestCase):
                 cmake_build_dir=cmake_build,
                 archive_path=archive,
                 profile="debug",
-                features=["libyuv"],
                 root=root,
             )
             self.assertIn("-DCMAKE_BUILD_TYPE=Debug", debug_cmd)
-            self.assertIn("-DAVIF_LIBYUV=SYSTEM", debug_cmd)
+            self.assertIn("-DAVIF_LIBYUV=OFF", debug_cmd)
             self.assertNotIn("-DFETCHCONTENT_FULLY_DISCONNECTED=ON", debug_cmd)
 
     def test_stage_upstream_source_preserves_upstream_and_exposes_mp4box(self):
@@ -495,7 +492,6 @@ class SummaryReportingTests(unittest.TestCase):
             host_name="macos",
             target_triple="aarch64-apple-darwin",
             profile="release",
-            features=[],
             mp4box_info={
                 "banner": "MP4Box - GPAC version 2.4-rev0-g5d70253-HEAD",
                 "version": "2.4",
@@ -561,7 +557,7 @@ class SummaryReportingTests(unittest.TestCase):
         self.assertEqual(summary["total_duration_seconds"], 2.346)
 
     def test_cargo_command_builds_staticlib_with_c_abi(self):
-        cmd = subject.build_cargo_command("debug", [], Path("/tmp/target"))
+        cmd = subject.build_cargo_command("debug", Path("/tmp/target"))
         self.assertEqual(cmd[:4], ["cargo", "rustc", "-p", "ferrisma-libavif"])
         self.assertIn("--lib", cmd)
         self.assertIn("--crate-type", cmd)

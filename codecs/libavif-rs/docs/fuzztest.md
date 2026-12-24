@@ -33,7 +33,7 @@ Upstream `upstream/libavif/tests/CMakeLists.txt` defines 9 FuzzTest binaries con
 | `avif_fuzztest_dec_incr` | `DecodeAvifFuzzTest.DecodeIncr` | Required (`.avif`) | Compares non-incremental and incremental decoding |
 | `avif_fuzztest_enc_dec` | `EncodeDecodeAvifFuzzTest.EncodeDecodeValid` | No | Round-trips generated images (including gain maps) |
 | `avif_fuzztest_enc_dec_anim` | `EncodeDecodeAvifFuzzTest.EncodeDecodeAnimation` | No | Round-trips generated multi-frame animations |
-| `avif_fuzztest_enc_dec_layered` | `LayeredEncodeDecodeAvifFuzzTest.EncodeDecodeDimensionChange`, `LayeredEncodeDecodeAvifFuzzTest.EncodeDecodeDimensionChangeExternal` | No | Returns early when `AVIF_LIBYUV=OFF` (`avifLibYUVVersion() == 0`); pass `--libyuv` when optional external `libyuv` is prepared |
+| `avif_fuzztest_enc_dec_layered` | `LayeredEncodeDecodeAvifFuzzTest.EncodeDecodeDimensionChange`, `LayeredEncodeDecodeAvifFuzzTest.EncodeDecodeDimensionChangeExternal` | No | Returns early because the port has no external libyuv (`avifLibYUVVersion() == 0`) |
 | `avif_fuzztest_enc_dec_incr` | `EncodeDecodeAvifFuzzTest.EncodeDecodeGridValid` | No | Encodes grid images and compares incremental vs non-incremental decoding |
 | `avif_fuzztest_properties` | `PropertiesAvifFuzzTest.EncodeDecode` | No | Round-trips custom opaque and UUID item properties |
 | `avif_fuzztest_read_image` | `ReadImageFuzzTest.ReadImageFile` | Required (`.jpg`, `.png`, `.y4m`) | Exercises `avifReadImage` across JPEG/PNG/Y4M inputs and downsampling modes (including SharpYUV) |
@@ -84,7 +84,6 @@ python3 codecs/libavif-rs/tools/run_fuzztest.py \
 - `--profile debug`: test unoptimized Rust + Debug CMake build.
 - `--seed ""`: use a fresh random `FUZZTEST_PRNG_SEED` instead of the default deterministic seed.
 - `--llvm-prefix /opt/homebrew/opt/llvm@16`: select a specific LLVM/Clang installation.
-- `--mini`, `--extended-pixi`, `--libyuv`: enable matching Cargo and CMake features.
 
 Results and linkage audits are written to `<build-dir>/fuzztest-summary.json`, with per-target logs under `<build-dir>/logs/`.
 

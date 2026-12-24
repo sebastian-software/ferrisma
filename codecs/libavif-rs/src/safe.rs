@@ -562,6 +562,9 @@ impl ChromaDownsampling {
 }
 
 /// Underlying AV1/AV2 codec selection (`avifCodecChoice`).
+///
+/// This crate contains libaom and dav1d. The other names exist because
+/// libavif defines them; selecting one reports [`ErrorCode::NoCodecAvailable`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CodecChoice {
     /// Automatic selection (`AVIF_CODEC_CHOICE_AUTO`).

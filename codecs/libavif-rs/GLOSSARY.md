@@ -14,8 +14,8 @@ The compression format used for the image bitstreams in AVIF files.
 _Avoid_: AVIF, container format
 
 **AV2**:
-The codec family following AV1, supported experimentally by the pinned libavif
-configuration through AVM.
+The codec family following AV1. The pinned C libavif supports it experimentally
+through AVM; this port does not.
 _Avoid_: Another AV1 backend
 
 **Codec engine**:

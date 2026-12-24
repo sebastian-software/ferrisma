@@ -18,17 +18,6 @@ name: 'AVIF: Native root profiles'
         - release
         - debug
         default: both
-      variant:
-        description: Original container configuration and optional external engines
-        type: choice
-        options:
-        - default
-        - mini
-        - extended-pixi
-        - mini-extended-pixi
-        - libgav1-rav1e-svt-libyuv
-        - mini-extended-pixi-libgav1-rav1e-svt-libyuv
-        default: default
       tier:
         description: Preparation only, bounded original smoke suite, or complete original root suite
         type: choice
@@ -53,9 +42,6 @@ name: 'AVIF: Native root profiles'
       profile:
         type: string
         default: release
-      variant:
-        type: string
-        default: default
       tier:
         type: string
         default: smoke
@@ -120,40 +106,37 @@ jobs:
     - name: Build complete pinned original root references
       env:
         REQUESTED_PROFILE: ${{ inputs.profile }}
-        REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
       run: |
         python3 tools/root_pipeline.py --phase references --profile "$REQUESTED_PROFILE" \
-          --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
+          --tier "$REQUESTED_TIER" --jobs 2 \
           --sanitizer "$REQUESTED_SANITIZER"
     - name: Build unchanged original consumers against owned Rust package
       if: inputs.tier != 'prepare'
       env:
         REQUESTED_PROFILE: ${{ inputs.profile }}
-        REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
       run: |
         python3 tools/root_pipeline.py --phase consumers --profile "$REQUESTED_PROFILE" \
-          --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
+          --tier "$REQUESTED_TIER" --jobs 2 \
           --sanitizer "$REQUESTED_SANITIZER"
     - name: Run original C/Rust suites, ABI, ownership, and strict bytes
       if: inputs.tier != 'prepare'
       env:
         REQUESTED_PROFILE: ${{ inputs.profile }}
-        REQUESTED_VARIANT: ${{ inputs.variant }}
         REQUESTED_TIER: ${{ inputs.tier }}
         REQUESTED_SANITIZER: ${{ inputs.sanitizer }}
       run: |
         python3 tools/root_pipeline.py --phase validate --profile "$REQUESTED_PROFILE" \
-          --variant "$REQUESTED_VARIANT" --tier "$REQUESTED_TIER" --jobs 2 \
+          --tier "$REQUESTED_TIER" --jobs 2 \
           --sanitizer "$REQUESTED_SANITIZER"
     - name: Preserve the exact C configuration and validation evidence
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: root-${{ startsWith(inputs.runner, 'macos-') && 'macos' || 'linux' }}-production-${{ inputs.tier }}-${{ inputs.profile }}-${{ inputs.variant }}${{ inputs.sanitizer
+        name: root-${{ startsWith(inputs.runner, 'macos-') && 'macos' || 'linux' }}-production-${{ inputs.tier }}-${{ inputs.profile }}${{ inputs.sanitizer
           != 'none' && format('-{0}', inputs.sanitizer) || '' }}
         path: |
           codecs/libavif-rs/build/root-c-*/CMakeCache.txt
@@ -180,8 +163,6 @@ jobs:
           codecs/libavif-rs/build/root-references-*/sharpyuv/scalar-macros.txt
           codecs/libavif-rs/build/aom-native-*/reference-profile.json
           codecs/libavif-rs/build/aom-root-asan-reference-*/build.json
-          codecs/libavif-rs/build/deps/optional-engines.json
-          codecs/libavif-rs/build/deps/pkgconfig/
         if-no-files-found: error
         retention-days: 30
     name: 'AVIF: generate'

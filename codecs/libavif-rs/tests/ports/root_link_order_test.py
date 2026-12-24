@@ -27,7 +27,6 @@ class StaticRuntimeOrder(unittest.TestCase):
             (work / 'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)
 project(root_engine_order C)
 set(LIBAVIF_RS_ARCHIVE "{work}/libroot-fixture.a")
-set(LIBAVIF_RS_NATIVE_DEPENDENCY_ROOT "{work}")
 set(BUILD_SHARED_LIBS OFF)
 include("{ROOT}/tools/local-dependencies.cmake")
 add_library(yuv::yuv STATIC IMPORTED GLOBAL)

@@ -8,6 +8,11 @@ The table records primary project licenses. It is not an exhaustive license
 expression for a future crate: individual files, vendored code, tests, and
 transitive dependencies can carry additional terms.
 
+The rows for libgav1, libyuv, rav1e, SVT-AV1, and AVM and the AVM section
+describe engines that the package could link until 2026-12-24
+([ADR 0007](adr/0007-optional-codec-boundaries.md)). Only the scalar libyuv
+files that libavif bundles are still part of it.
+
 | Library and baseline | Primary license | Versioned upstream source |
 | --- | --- | --- |
 | libavif 1.4.2, `9b07a9d7a874b159bb4e14b80a6f08bb469d06f7` | BSD-2-Clause for the library core | [LICENSE](https://github.com/AOMediaCodec/libavif/blob/9b07a9d7a874b159bb4e14b80a6f08bb469d06f7/LICENSE) |
