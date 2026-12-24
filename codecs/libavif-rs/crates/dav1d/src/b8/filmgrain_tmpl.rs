@@ -28,195 +28,89 @@
 
 // Mechanically translated from upstream/dav1d/src/filmgrain_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_gaussian_sequence")]
-    static dav1d_gaussian_sequence: [int16_t; 2048];
-}
-pub type ptrdiff_t = isize;
-pub type size_t = usize;
-pub type int8_t = i8;
-pub type int16_t = i16;
-pub type uint8_t = u8;
-pub type uint64_t = u64;
-pub type intptr_t = isize;
-pub type pixel = uint8_t;
-pub type Dav1dPixelLayout = core::ffi::c_uint;
-pub const DAV1D_PIXEL_LAYOUT_I444: Dav1dPixelLayout = 3;
-pub const DAV1D_PIXEL_LAYOUT_I422: Dav1dPixelLayout = 2;
-pub const DAV1D_PIXEL_LAYOUT_I420: Dav1dPixelLayout = 1;
-pub const DAV1D_PIXEL_LAYOUT_I400: Dav1dPixelLayout = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dFilmGrainData {
-    pub seed: core::ffi::c_uint,
-    pub num_y_points: core::ffi::c_int,
-    pub y_points: [[uint8_t; 2]; 14],
-    pub chroma_scaling_from_luma: core::ffi::c_int,
-    pub num_uv_points: [core::ffi::c_int; 2],
-    pub uv_points: [[[uint8_t; 2]; 10]; 2],
-    pub scaling_shift: core::ffi::c_int,
-    pub ar_coeff_lag: core::ffi::c_int,
-    pub ar_coeffs_y: [int8_t; 24],
-    pub ar_coeffs_uv: [[int8_t; 28]; 2],
-    pub ar_coeff_shift: uint64_t,
-    pub grain_scale_shift: core::ffi::c_int,
-    pub uv_mult: [core::ffi::c_int; 2],
-    pub uv_luma_mult: [core::ffi::c_int; 2],
-    pub uv_offset: [core::ffi::c_int; 2],
-    pub overlap_flag: core::ffi::c_int,
-    pub clip_to_restricted_range: core::ffi::c_int,
-}
-pub type entry = int8_t;
-pub type generate_grain_y_fn = Option<
-    unsafe extern "C" fn(*mut [entry; 82], *const Dav1dFilmGrainData) -> (),
->;
-pub type generate_grain_uv_fn = Option<
-    unsafe extern "C" fn(
-        *mut [entry; 82],
-        *const [entry; 82],
-        *const Dav1dFilmGrainData,
-        intptr_t,
-    ) -> (),
->;
-pub type fgy_32x32xn_fn = Option<
-    unsafe extern "C" fn(
-        *mut pixel,
-        *const pixel,
-        ptrdiff_t,
-        *const Dav1dFilmGrainData,
-        size_t,
-        *const uint8_t,
-        *const [entry; 82],
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> (),
->;
-pub type fguv_32x32xn_fn = Option<
-    unsafe extern "C" fn(
-        *mut pixel,
-        *const pixel,
-        ptrdiff_t,
-        *const Dav1dFilmGrainData,
-        size_t,
-        *const uint8_t,
-        *const [entry; 82],
-        core::ffi::c_int,
-        core::ffi::c_int,
-        *const pixel,
-        ptrdiff_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dFilmGrainDSPContext {
-    pub generate_grain_y: generate_grain_y_fn,
-    pub generate_grain_uv: [generate_grain_uv_fn; 3],
-    pub fgy_32x32xn: fgy_32x32xn_fn,
-    pub fguv_32x32xn: [fguv_32x32xn_fn; 3],
-}
+
+use super::types::*;
+use crate::common::tables::dav1d_gaussian_sequence;
+use crate::types::*;
+
 #[inline]
-unsafe extern "C" fn imin(a: core::ffi::c_int, b: core::ffi::c_int) -> core::ffi::c_int {
+unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
     return if a < b { a } else { b };
 }
 #[inline]
-unsafe extern "C" fn iclip(
-    v: core::ffi::c_int,
-    min: core::ffi::c_int,
-    max: core::ffi::c_int,
-) -> core::ffi::c_int {
-    return if v < min { min } else if v > max { max } else { v };
+unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
+    return if v < min {
+        min
+    } else if v > max {
+        max
+    } else {
+        v
+    };
 }
 #[inline]
-unsafe extern "C" fn iclip_u8(v: core::ffi::c_int) -> core::ffi::c_int {
-    return iclip(v, 0 as core::ffi::c_int, 255 as core::ffi::c_int);
+unsafe extern "C" fn iclip_u8(v: i32) -> i32 {
+    return iclip(v, 0, 255);
 }
-pub const BITDEPTH_MAX: core::ffi::c_int = 0xff as core::ffi::c_int;
-pub const GRAIN_WIDTH: core::ffi::c_int = 82 as core::ffi::c_int;
-pub const GRAIN_HEIGHT: core::ffi::c_int = 73 as core::ffi::c_int;
-pub const FG_BLOCK_SIZE: core::ffi::c_int = 32 as core::ffi::c_int;
-pub const SUB_GRAIN_WIDTH: core::ffi::c_int = 44 as core::ffi::c_int;
-pub const SUB_GRAIN_HEIGHT: core::ffi::c_int = 38 as core::ffi::c_int;
+pub const SUB_GRAIN_WIDTH: i32 = 44;
+pub const SUB_GRAIN_HEIGHT: i32 = 38;
 #[inline]
-unsafe extern "C" fn get_random_number(
-    bits: core::ffi::c_int,
-    state: *mut core::ffi::c_uint,
-) -> core::ffi::c_int {
-    let r: core::ffi::c_int = *state as core::ffi::c_int;
-    let mut bit: core::ffi::c_uint = ((r >> 0 as core::ffi::c_int
-        ^ r >> 1 as core::ffi::c_int ^ r >> 3 as core::ffi::c_int
-        ^ r >> 12 as core::ffi::c_int) & 1 as core::ffi::c_int) as core::ffi::c_uint;
-    *state = (r >> 1 as core::ffi::c_int) as core::ffi::c_uint
-        | bit << 15 as core::ffi::c_int;
-    return (*state >> 16 as core::ffi::c_int - bits
-        & (((1 as core::ffi::c_int) << bits) - 1 as core::ffi::c_int)
-            as core::ffi::c_uint) as core::ffi::c_int;
+unsafe extern "C" fn get_random_number(bits: i32, state: *mut u32) -> i32 {
+    let r: i32 = *state as i32;
+    let mut bit: u32 = ((r >> 0 ^ r >> 1 ^ r >> 3 ^ r >> 12) & 1) as u32;
+    *state = (r >> 1) as u32 | bit << 15;
+    return (*state >> 16 - bits & ((1 << bits) - 1) as u32) as i32;
 }
 #[inline]
-unsafe extern "C" fn round2(x: core::ffi::c_int, shift: uint64_t) -> core::ffi::c_int {
-    return x + ((1 as core::ffi::c_int) << shift >> 1 as core::ffi::c_int) >> shift;
+unsafe extern "C" fn round2(x: i32, shift: u64) -> i32 {
+    return x + (1 << shift >> 1) >> shift;
 }
 unsafe extern "C" fn generate_grain_y_c(
     mut buf: *mut [entry; 82],
     data: *const Dav1dFilmGrainData,
 ) {
-    let bitdepth_min_8: core::ffi::c_int = 8 as core::ffi::c_int - 8 as core::ffi::c_int;
-    let mut seed: core::ffi::c_uint = (*data).seed;
-    let shift: core::ffi::c_int = 4 as core::ffi::c_int - bitdepth_min_8
-        + (*data).grain_scale_shift;
-    let grain_ctr: core::ffi::c_int = (128 as core::ffi::c_int) << bitdepth_min_8;
-    let grain_min: core::ffi::c_int = -grain_ctr;
-    let grain_max: core::ffi::c_int = grain_ctr - 1 as core::ffi::c_int;
-    let mut y: core::ffi::c_int = 0 as core::ffi::c_int;
+    let bitdepth_min_8: i32 = 8 - 8;
+    let mut seed: u32 = (*data).seed;
+    let shift: i32 = 4 - bitdepth_min_8 + (*data).grain_scale_shift;
+    let grain_ctr: i32 = 128 << bitdepth_min_8;
+    let grain_min: i32 = -grain_ctr;
+    let grain_max: i32 = grain_ctr - 1;
+    let mut y: i32 = 0;
     while y < GRAIN_HEIGHT {
-        let mut x: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut x: i32 = 0;
         while x < GRAIN_WIDTH {
-            let value: core::ffi::c_int = get_random_number(
-                11 as core::ffi::c_int,
-                &raw mut seed,
-            ) as core::ffi::c_int;
-            (*buf.offset(y as isize))[x as usize] = round2(
-                dav1d_gaussian_sequence[value as usize] as core::ffi::c_int,
-                shift as uint64_t,
-            ) as entry;
+            let value: i32 = get_random_number(11, &raw mut seed) as i32;
+            (*buf.offset(y as isize))[x as usize] =
+                round2(dav1d_gaussian_sequence[value as usize] as i32, shift as u64) as entry;
             x += 1;
         }
         y += 1;
     }
-    let ar_pad: core::ffi::c_int = 3 as core::ffi::c_int;
-    let ar_lag: core::ffi::c_int = (*data).ar_coeff_lag;
-    let mut y_0: core::ffi::c_int = ar_pad;
+    let ar_pad: i32 = 3;
+    let ar_lag: i32 = (*data).ar_coeff_lag;
+    let mut y_0: i32 = ar_pad;
     while y_0 < GRAIN_HEIGHT {
-        let mut x_0: core::ffi::c_int = ar_pad;
+        let mut x_0: i32 = ar_pad;
         while x_0 < GRAIN_WIDTH - ar_pad {
-            let mut coeff: *const int8_t = ((*data).ar_coeffs_y).as_ptr();
-            let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-            let mut dy: core::ffi::c_int = -ar_lag;
-            while dy <= 0 as core::ffi::c_int {
-                let mut dx: core::ffi::c_int = -ar_lag;
+            let mut coeff: *const i8 = ((*data).ar_coeffs_y).as_ptr();
+            let mut sum: i32 = 0;
+            let mut dy: i32 = -ar_lag;
+            while dy <= 0 {
+                let mut dx: i32 = -ar_lag;
                 while dx <= ar_lag {
                     if dx == 0 && dy == 0 {
                         break;
                     }
                     let fresh1 = coeff;
                     coeff = coeff.offset(1);
-                    sum
-                        += *fresh1 as core::ffi::c_int
-                            * (*buf.offset((y_0 + dy) as isize))[(x_0 + dx) as usize]
-                                as core::ffi::c_int;
+                    sum += *fresh1 as i32
+                        * (*buf.offset((y_0 + dy) as isize))[(x_0 + dx) as usize] as i32;
                     dx += 1;
                 }
                 dy += 1;
             }
-            let grain: core::ffi::c_int = (*buf.offset(y_0 as isize))[x_0 as usize]
-                as core::ffi::c_int
-                + round2(sum, (*data).ar_coeff_shift) as core::ffi::c_int;
-            (*buf.offset(y_0 as isize))[x_0 as usize] = iclip(
-                grain,
-                grain_min,
-                grain_max,
-            ) as entry;
+            let grain: i32 = (*buf.offset(y_0 as isize))[x_0 as usize] as i32
+                + round2(sum, (*data).ar_coeff_shift) as i32;
+            (*buf.offset(y_0 as isize))[x_0 as usize] = iclip(grain, grain_min, grain_max) as entry;
             x_0 += 1;
         }
         y_0 += 1;
@@ -227,99 +121,82 @@ unsafe extern "C" fn generate_grain_uv_c(
     mut buf: *mut [entry; 82],
     mut buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
-    uv: intptr_t,
-    subx: core::ffi::c_int,
-    suby: core::ffi::c_int,
+    uv: isize,
+    subx: i32,
+    suby: i32,
 ) {
-    let bitdepth_min_8: core::ffi::c_int = 8 as core::ffi::c_int - 8 as core::ffi::c_int;
-    let mut seed: core::ffi::c_uint = (*data).seed
-        ^ (if uv != 0 { 0x49d8 as core::ffi::c_int } else { 0xb524 as core::ffi::c_int })
-            as core::ffi::c_uint;
-    let shift: core::ffi::c_int = 4 as core::ffi::c_int - bitdepth_min_8
-        + (*data).grain_scale_shift;
-    let grain_ctr: core::ffi::c_int = (128 as core::ffi::c_int) << bitdepth_min_8;
-    let grain_min: core::ffi::c_int = -grain_ctr;
-    let grain_max: core::ffi::c_int = grain_ctr - 1 as core::ffi::c_int;
-    let chromaW: core::ffi::c_int = if subx != 0 {
+    let bitdepth_min_8: i32 = 8 - 8;
+    let mut seed: u32 = (*data).seed ^ (if uv != 0 { 0x49d8 } else { 0xb524 }) as u32;
+    let shift: i32 = 4 - bitdepth_min_8 + (*data).grain_scale_shift;
+    let grain_ctr: i32 = 128 << bitdepth_min_8;
+    let grain_min: i32 = -grain_ctr;
+    let grain_max: i32 = grain_ctr - 1;
+    let chromaW: i32 = if subx != 0 {
         SUB_GRAIN_WIDTH
     } else {
         GRAIN_WIDTH
     };
-    let chromaH: core::ffi::c_int = if suby != 0 {
+    let chromaH: i32 = if suby != 0 {
         SUB_GRAIN_HEIGHT
     } else {
         GRAIN_HEIGHT
     };
-    let mut y: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut y: i32 = 0;
     while y < chromaH {
-        let mut x: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut x: i32 = 0;
         while x < chromaW {
-            let value: core::ffi::c_int = get_random_number(
-                11 as core::ffi::c_int,
-                &raw mut seed,
-            ) as core::ffi::c_int;
-            (*buf.offset(y as isize))[x as usize] = round2(
-                dav1d_gaussian_sequence[value as usize] as core::ffi::c_int,
-                shift as uint64_t,
-            ) as entry;
+            let value: i32 = get_random_number(11, &raw mut seed) as i32;
+            (*buf.offset(y as isize))[x as usize] =
+                round2(dav1d_gaussian_sequence[value as usize] as i32, shift as u64) as entry;
             x += 1;
         }
         y += 1;
     }
-    let ar_pad: core::ffi::c_int = 3 as core::ffi::c_int;
-    let ar_lag: core::ffi::c_int = (*data).ar_coeff_lag;
-    let mut y_0: core::ffi::c_int = ar_pad;
+    let ar_pad: i32 = 3;
+    let ar_lag: i32 = (*data).ar_coeff_lag;
+    let mut y_0: i32 = ar_pad;
     while y_0 < chromaH {
-        let mut x_0: core::ffi::c_int = ar_pad;
+        let mut x_0: i32 = ar_pad;
         while x_0 < chromaW - ar_pad {
-            let mut coeff: *const int8_t = ((*data).ar_coeffs_uv[uv as usize]).as_ptr();
-            let mut sum: core::ffi::c_int = 0 as core::ffi::c_int;
-            let mut dy: core::ffi::c_int = -ar_lag;
-            while dy <= 0 as core::ffi::c_int {
-                let mut dx: core::ffi::c_int = -ar_lag;
+            let mut coeff: *const i8 = ((*data).ar_coeffs_uv[uv as usize]).as_ptr();
+            let mut sum: i32 = 0;
+            let mut dy: i32 = -ar_lag;
+            while dy <= 0 {
+                let mut dx: i32 = -ar_lag;
                 while dx <= ar_lag {
                     if dx == 0 && dy == 0 {
                         if (*data).num_y_points == 0 {
                             break;
                         }
-                        let mut luma: core::ffi::c_int = 0 as core::ffi::c_int;
-                        let lumaX: core::ffi::c_int = (x_0 - ar_pad << subx) + ar_pad;
-                        let lumaY: core::ffi::c_int = (y_0 - ar_pad << suby) + ar_pad;
-                        let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+                        let mut luma: i32 = 0;
+                        let lumaX: i32 = (x_0 - ar_pad << subx) + ar_pad;
+                        let lumaY: i32 = (y_0 - ar_pad << suby) + ar_pad;
+                        let mut i: i32 = 0;
                         while i <= suby {
-                            let mut j: core::ffi::c_int = 0 as core::ffi::c_int;
+                            let mut j: i32 = 0;
                             while j <= subx {
-                                luma
-                                    += (*buf_y
-                                        .offset((lumaY + i) as isize))[(lumaX + j) as usize]
-                                        as core::ffi::c_int;
+                                luma += (*buf_y.offset((lumaY + i) as isize))[(lumaX + j) as usize]
+                                    as i32;
                                 j += 1;
                             }
                             i += 1;
                         }
-                        luma = round2(luma, (subx + suby) as uint64_t);
-                        sum += luma * *coeff as core::ffi::c_int;
+                        luma = round2(luma, (subx + suby) as u64);
+                        sum += luma * *coeff as i32;
                         break;
                     } else {
                         let fresh0 = coeff;
                         coeff = coeff.offset(1);
-                        sum
-                            += *fresh0 as core::ffi::c_int
-                                * (*buf.offset((y_0 + dy) as isize))[(x_0 + dx) as usize]
-                                    as core::ffi::c_int;
+                        sum += *fresh0 as i32
+                            * (*buf.offset((y_0 + dy) as isize))[(x_0 + dx) as usize] as i32;
                         dx += 1;
                     }
                 }
                 dy += 1;
             }
-            let grain: core::ffi::c_int = (*buf.offset(y_0 as isize))[x_0 as usize]
-                as core::ffi::c_int
-                + round2(sum, (*data).ar_coeff_shift) as core::ffi::c_int;
-            (*buf.offset(y_0 as isize))[x_0 as usize] = iclip(
-                grain,
-                grain_min,
-                grain_max,
-            ) as entry;
+            let grain: i32 = (*buf.offset(y_0 as isize))[x_0 as usize] as i32
+                + round2(sum, (*data).ar_coeff_shift) as i32;
+            (*buf.offset(y_0 as isize))[x_0 as usize] = iclip(grain, grain_min, grain_max) as entry;
             x_0 += 1;
         }
         y_0 += 1;
@@ -329,809 +206,668 @@ unsafe extern "C" fn generate_grain_uv_420_c(
     mut buf: *mut [entry; 82],
     mut buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
-    uv: intptr_t,
+    uv: isize,
 ) {
-    generate_grain_uv_c(
-        buf,
-        buf_y,
-        data,
-        uv,
-        1 as core::ffi::c_int,
-        1 as core::ffi::c_int,
-    );
+    generate_grain_uv_c(buf, buf_y, data, uv, 1, 1);
 }
 unsafe extern "C" fn generate_grain_uv_422_c(
     mut buf: *mut [entry; 82],
     mut buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
-    uv: intptr_t,
+    uv: isize,
 ) {
-    generate_grain_uv_c(
-        buf,
-        buf_y,
-        data,
-        uv,
-        1 as core::ffi::c_int,
-        0 as core::ffi::c_int,
-    );
+    generate_grain_uv_c(buf, buf_y, data, uv, 1, 0);
 }
 unsafe extern "C" fn generate_grain_uv_444_c(
     mut buf: *mut [entry; 82],
     mut buf_y: *const [entry; 82],
     data: *const Dav1dFilmGrainData,
-    uv: intptr_t,
+    uv: isize,
 ) {
-    generate_grain_uv_c(
-        buf,
-        buf_y,
-        data,
-        uv,
-        0 as core::ffi::c_int,
-        0 as core::ffi::c_int,
-    );
+    generate_grain_uv_c(buf, buf_y, data, uv, 0, 0);
 }
 #[inline]
 unsafe extern "C" fn sample_lut(
     mut grain_lut: *const [entry; 82],
-    mut offsets: *const [core::ffi::c_int; 2],
-    subx: core::ffi::c_int,
-    suby: core::ffi::c_int,
-    bx: core::ffi::c_int,
-    by: core::ffi::c_int,
-    x: core::ffi::c_int,
-    y: core::ffi::c_int,
+    mut offsets: *const [i32; 2],
+    subx: i32,
+    suby: i32,
+    bx: i32,
+    by: i32,
+    x: i32,
+    y: i32,
 ) -> entry {
-    let randval: core::ffi::c_int = (*offsets.offset(bx as isize))[by as usize];
-    let offx: core::ffi::c_int = 3 as core::ffi::c_int
-        + (2 as core::ffi::c_int >> subx)
-            * (3 as core::ffi::c_int + (randval >> 4 as core::ffi::c_int));
-    let offy: core::ffi::c_int = 3 as core::ffi::c_int
-        + (2 as core::ffi::c_int >> suby)
-            * (3 as core::ffi::c_int + (randval & 0xf as core::ffi::c_int));
-    return (*grain_lut
-        .offset(
-            (offy + y + (FG_BLOCK_SIZE >> suby) * by) as isize,
-        ))[(offx + x + (FG_BLOCK_SIZE >> subx) * bx) as usize];
+    let randval: i32 = (*offsets.offset(bx as isize))[by as usize];
+    let offx: i32 = 3 + (2 >> subx) * (3 + (randval >> 4));
+    let offy: i32 = 3 + (2 >> suby) * (3 + (randval & 0xf));
+    return (*grain_lut.offset((offy + y + (FG_BLOCK_SIZE >> suby) * by) as isize))
+        [(offx + x + (FG_BLOCK_SIZE >> subx) * bx) as usize];
 }
 unsafe extern "C" fn fgy_32x32xn_c(
     dst_row: *mut pixel,
     src_row: *const pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     data: *const Dav1dFilmGrainData,
-    pw: size_t,
-    mut scaling: *const uint8_t,
+    pw: usize,
+    mut scaling: *const u8,
     mut grain_lut: *const [entry; 82],
-    bh: core::ffi::c_int,
-    row_num: core::ffi::c_int,
+    bh: i32,
+    row_num: i32,
 ) {
-    let rows: core::ffi::c_int = 1 as core::ffi::c_int
-        + ((*data).overlap_flag != 0 && row_num > 0 as core::ffi::c_int)
-            as core::ffi::c_int;
-    let bitdepth_min_8: core::ffi::c_int = 8 as core::ffi::c_int - 8 as core::ffi::c_int;
-    let grain_ctr: core::ffi::c_int = (128 as core::ffi::c_int) << bitdepth_min_8;
-    let grain_min: core::ffi::c_int = -grain_ctr;
-    let grain_max: core::ffi::c_int = grain_ctr - 1 as core::ffi::c_int;
-    let mut min_value: core::ffi::c_int = 0;
-    let mut max_value: core::ffi::c_int = 0;
+    let rows: i32 = 1 + ((*data).overlap_flag != 0 && row_num > 0) as i32;
+    let bitdepth_min_8: i32 = 8 - 8;
+    let grain_ctr: i32 = 128 << bitdepth_min_8;
+    let grain_min: i32 = -grain_ctr;
+    let grain_max: i32 = grain_ctr - 1;
+    let mut min_value: i32 = 0;
+    let mut max_value: i32 = 0;
     if (*data).clip_to_restricted_range != 0 {
-        min_value = (16 as core::ffi::c_int) << bitdepth_min_8;
-        max_value = (235 as core::ffi::c_int) << bitdepth_min_8;
+        min_value = 16 << bitdepth_min_8;
+        max_value = 235 << bitdepth_min_8;
     } else {
-        min_value = 0 as core::ffi::c_int;
+        min_value = 0;
         max_value = BITDEPTH_MAX;
     }
-    let mut seed: [core::ffi::c_uint; 2] = [0; 2];
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut seed: [u32; 2] = [0; 2];
+    let mut i: i32 = 0;
     while i < rows {
         seed[i as usize] = (*data).seed;
-        seed[i as usize]
-            ^= (((row_num - i) * 37 as core::ffi::c_int + 178 as core::ffi::c_int
-                & 0xff as core::ffi::c_int) << 8 as core::ffi::c_int)
-                as core::ffi::c_uint;
-        seed[i as usize]
-            ^= ((row_num - i) * 173 as core::ffi::c_int + 105 as core::ffi::c_int
-                & 0xff as core::ffi::c_int) as core::ffi::c_uint;
+        seed[i as usize] ^= (((row_num - i) * 37 + 178 & 0xff) << 8) as u32;
+        seed[i as usize] ^= ((row_num - i) * 173 + 105 & 0xff) as u32;
         i += 1;
     }
     if !((stride as usize)
-        .wrapping_rem(
-            (32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize),
-        ) == 0 as usize) as core::ffi::c_int as core::ffi::c_long != 0
+        .wrapping_rem((32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize))
+        == 0 as usize) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 14],
-                [core::ffi::c_char; 14],
-            >(*b"fgy_32x32xn_c\0"))
+            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"fgy_32x32xn_c\0"))
                 .as_ptr(),
             b"filmgrain_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            198 as core::ffi::c_int,
+            198,
             b"stride % (FG_BLOCK_SIZE * sizeof(pixel)) == 0\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
-    let mut offsets: [[core::ffi::c_int; 2]; 2] = [[0; 2]; 2];
-    let mut bx: core::ffi::c_uint = 0 as core::ffi::c_uint;
-    while (bx as size_t) < pw {
-        let bw: core::ffi::c_int = imin(
-            FG_BLOCK_SIZE,
-            (pw as core::ffi::c_int as core::ffi::c_uint).wrapping_sub(bx)
-                as core::ffi::c_int,
-        ) as core::ffi::c_int;
+    } else {
+    };
+    let mut offsets: [[i32; 2]; 2] = [[0; 2]; 2];
+    let mut bx: u32 = 0 as u32;
+    while (bx as usize) < pw {
+        let bw: i32 = imin(FG_BLOCK_SIZE, (pw as i32 as u32).wrapping_sub(bx) as i32) as i32;
         if (*data).overlap_flag != 0 && bx != 0 {
-            let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut i_0: i32 = 0;
             while i_0 < rows {
-                offsets[1 as core::ffi::c_int as usize][i_0 as usize] = offsets[0
-                    as core::ffi::c_int as usize][i_0 as usize];
+                offsets[1][i_0 as usize] = offsets[0][i_0 as usize];
                 i_0 += 1;
             }
         }
-        let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_1: i32 = 0;
         while i_1 < rows {
-            offsets[0 as core::ffi::c_int as usize][i_1 as usize] = get_random_number(
-                8 as core::ffi::c_int,
-                &raw mut *seed.as_mut_ptr().offset(i_1 as isize),
-            );
+            offsets[0][i_1 as usize] =
+                get_random_number(8, &raw mut *seed.as_mut_ptr().offset(i_1 as isize));
             i_1 += 1;
         }
-        let ystart: core::ffi::c_int = if (*data).overlap_flag != 0 && row_num != 0 {
-            imin(2 as core::ffi::c_int, bh) as core::ffi::c_int
+        let ystart: i32 = if (*data).overlap_flag != 0 && row_num != 0 {
+            imin(2, bh) as i32
         } else {
-            0 as core::ffi::c_int
+            0
         };
-        let xstart: core::ffi::c_int = if (*data).overlap_flag != 0 && bx != 0 {
-            imin(2 as core::ffi::c_int, bw) as core::ffi::c_int
+        let xstart: i32 = if (*data).overlap_flag != 0 && bx != 0 {
+            imin(2, bw) as i32
         } else {
-            0 as core::ffi::c_int
+            0
         };
-        static mut w: [[core::ffi::c_int; 2]; 2] = [
-            [27 as core::ffi::c_int, 17 as core::ffi::c_int],
-            [17 as core::ffi::c_int, 27 as core::ffi::c_int],
-        ];
-        let mut y: core::ffi::c_int = ystart;
+        static w: [[i32; 2]; 2] = [[27, 17], [17, 27]];
+        let mut y: i32 = ystart;
         while y < bh {
-            let mut x: core::ffi::c_int = xstart;
+            let mut x: i32 = xstart;
             while x < bw {
-                let mut grain: core::ffi::c_int = sample_lut(
+                let mut grain: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    0,
+                    0,
                     x,
                     y,
-                ) as core::ffi::c_int;
+                ) as i32;
                 let src: *const pixel = src_row
-                    .offset((y as ptrdiff_t * stride) as isize)
+                    .offset((y as isize * stride) as isize)
                     .offset(x as isize)
                     .offset(bx as isize);
                 let dst: *mut pixel = dst_row
-                    .offset((y as ptrdiff_t * stride) as isize)
+                    .offset((y as isize * stride) as isize)
                     .offset(x as isize)
                     .offset(bx as isize);
-                let noise: core::ffi::c_int = round2(
-                    *scaling.offset(*src as isize) as core::ffi::c_int * grain,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst = iclip(*src as core::ffi::c_int + noise, min_value, max_value)
-                    as pixel;
+                let noise: i32 = round2(
+                    *scaling.offset(*src as isize) as i32 * grain,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst = iclip(*src as i32 + noise, min_value, max_value) as pixel;
                 x += 1;
             }
-            let mut x_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut x_0: i32 = 0;
             while x_0 < xstart {
-                let mut grain_0: core::ffi::c_int = sample_lut(
+                let mut grain_0: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    0,
+                    0,
                     x_0,
                     y,
-                ) as core::ffi::c_int;
-                let mut old: core::ffi::c_int = sample_lut(
+                ) as i32;
+                let mut old: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    1,
+                    0,
                     x_0,
                     y,
-                ) as core::ffi::c_int;
+                ) as i32;
                 grain_0 = round2(
-                    old * w[x_0 as usize][0 as core::ffi::c_int as usize]
-                        + grain_0 * w[x_0 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old * w[x_0 as usize][0] + grain_0 * w[x_0 as usize][1],
+                    5 as u64,
                 );
                 grain_0 = iclip(grain_0, grain_min, grain_max);
                 let src_0: *const pixel = src_row
-                    .offset((y as ptrdiff_t * stride) as isize)
+                    .offset((y as isize * stride) as isize)
                     .offset(x_0 as isize)
                     .offset(bx as isize);
                 let dst_0: *mut pixel = dst_row
-                    .offset((y as ptrdiff_t * stride) as isize)
+                    .offset((y as isize * stride) as isize)
                     .offset(x_0 as isize)
                     .offset(bx as isize);
-                let noise_0: core::ffi::c_int = round2(
-                    *scaling.offset(*src_0 as isize) as core::ffi::c_int * grain_0,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst_0 = iclip(
-                    *src_0 as core::ffi::c_int + noise_0,
-                    min_value,
-                    max_value,
-                ) as pixel;
+                let noise_0: i32 = round2(
+                    *scaling.offset(*src_0 as isize) as i32 * grain_0,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst_0 = iclip(*src_0 as i32 + noise_0, min_value, max_value) as pixel;
                 x_0 += 1;
             }
             y += 1;
         }
-        let mut y_0: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut y_0: i32 = 0;
         while y_0 < ystart {
-            let mut x_1: core::ffi::c_int = xstart;
+            let mut x_1: i32 = xstart;
             while x_1 < bw {
-                let mut grain_1: core::ffi::c_int = sample_lut(
+                let mut grain_1: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    0,
+                    0,
                     x_1,
                     y_0,
-                ) as core::ffi::c_int;
-                let mut old_0: core::ffi::c_int = sample_lut(
+                ) as i32;
+                let mut old_0: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    0,
+                    1,
                     x_1,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 grain_1 = round2(
-                    old_0 * w[y_0 as usize][0 as core::ffi::c_int as usize]
-                        + grain_1 * w[y_0 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old_0 * w[y_0 as usize][0] + grain_1 * w[y_0 as usize][1],
+                    5 as u64,
                 );
                 grain_1 = iclip(grain_1, grain_min, grain_max);
                 let src_1: *const pixel = src_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
+                    .offset((y_0 as isize * stride) as isize)
                     .offset(x_1 as isize)
                     .offset(bx as isize);
                 let dst_1: *mut pixel = dst_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
+                    .offset((y_0 as isize * stride) as isize)
                     .offset(x_1 as isize)
                     .offset(bx as isize);
-                let noise_1: core::ffi::c_int = round2(
-                    *scaling.offset(*src_1 as isize) as core::ffi::c_int * grain_1,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst_1 = iclip(
-                    *src_1 as core::ffi::c_int + noise_1,
-                    min_value,
-                    max_value,
-                ) as pixel;
+                let noise_1: i32 = round2(
+                    *scaling.offset(*src_1 as isize) as i32 * grain_1,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst_1 = iclip(*src_1 as i32 + noise_1, min_value, max_value) as pixel;
                 x_1 += 1;
             }
-            let mut x_2: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut x_2: i32 = 0;
             while x_2 < xstart {
-                let mut top: core::ffi::c_int = sample_lut(
+                let mut top: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    0,
+                    1,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
-                let mut old_1: core::ffi::c_int = sample_lut(
+                ) as i32;
+                let mut old_1: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    1,
+                    1,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 top = round2(
-                    old_1 * w[x_2 as usize][0 as core::ffi::c_int as usize]
-                        + top * w[x_2 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old_1 * w[x_2 as usize][0] + top * w[x_2 as usize][1],
+                    5 as u64,
                 );
                 top = iclip(top, grain_min, grain_max);
-                let mut grain_2: core::ffi::c_int = sample_lut(
+                let mut grain_2: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    0,
+                    0,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 old_1 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    offsets.as_mut_ptr() as *const [i32; 2],
+                    0,
+                    0,
+                    1,
+                    0,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 grain_2 = round2(
-                    old_1 * w[x_2 as usize][0 as core::ffi::c_int as usize]
-                        + grain_2 * w[x_2 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old_1 * w[x_2 as usize][0] + grain_2 * w[x_2 as usize][1],
+                    5 as u64,
                 );
                 grain_2 = iclip(grain_2, grain_min, grain_max);
                 grain_2 = round2(
-                    top * w[y_0 as usize][0 as core::ffi::c_int as usize]
-                        + grain_2 * w[y_0 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    top * w[y_0 as usize][0] + grain_2 * w[y_0 as usize][1],
+                    5 as u64,
                 );
                 grain_2 = iclip(grain_2, grain_min, grain_max);
                 let src_2: *const pixel = src_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
+                    .offset((y_0 as isize * stride) as isize)
                     .offset(x_2 as isize)
                     .offset(bx as isize);
                 let dst_2: *mut pixel = dst_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
+                    .offset((y_0 as isize * stride) as isize)
                     .offset(x_2 as isize)
                     .offset(bx as isize);
-                let noise_2: core::ffi::c_int = round2(
-                    *scaling.offset(*src_2 as isize) as core::ffi::c_int * grain_2,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst_2 = iclip(
-                    *src_2 as core::ffi::c_int + noise_2,
-                    min_value,
-                    max_value,
-                ) as pixel;
+                let noise_2: i32 = round2(
+                    *scaling.offset(*src_2 as isize) as i32 * grain_2,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst_2 = iclip(*src_2 as i32 + noise_2, min_value, max_value) as pixel;
                 x_2 += 1;
             }
             y_0 += 1;
         }
-        bx = bx.wrapping_add(FG_BLOCK_SIZE as core::ffi::c_uint);
+        bx = bx.wrapping_add(FG_BLOCK_SIZE as u32);
     }
 }
 #[inline(never)]
 unsafe extern "C" fn fguv_32x32xn_c(
     dst_row: *mut pixel,
     src_row: *const pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     data: *const Dav1dFilmGrainData,
-    pw: size_t,
-    mut scaling: *const uint8_t,
+    pw: usize,
+    mut scaling: *const u8,
     mut grain_lut: *const [entry; 82],
-    bh: core::ffi::c_int,
-    row_num: core::ffi::c_int,
+    bh: i32,
+    row_num: i32,
     luma_row: *const pixel,
-    luma_stride: ptrdiff_t,
-    uv: core::ffi::c_int,
-    is_id: core::ffi::c_int,
-    sx: core::ffi::c_int,
-    sy: core::ffi::c_int,
+    luma_stride: isize,
+    uv: i32,
+    is_id: i32,
+    sx: i32,
+    sy: i32,
 ) {
-    let rows: core::ffi::c_int = 1 as core::ffi::c_int
-        + ((*data).overlap_flag != 0 && row_num > 0 as core::ffi::c_int)
-            as core::ffi::c_int;
-    let bitdepth_min_8: core::ffi::c_int = 8 as core::ffi::c_int - 8 as core::ffi::c_int;
-    let grain_ctr: core::ffi::c_int = (128 as core::ffi::c_int) << bitdepth_min_8;
-    let grain_min: core::ffi::c_int = -grain_ctr;
-    let grain_max: core::ffi::c_int = grain_ctr - 1 as core::ffi::c_int;
-    let mut min_value: core::ffi::c_int = 0;
-    let mut max_value: core::ffi::c_int = 0;
+    let rows: i32 = 1 + ((*data).overlap_flag != 0 && row_num > 0) as i32;
+    let bitdepth_min_8: i32 = 8 - 8;
+    let grain_ctr: i32 = 128 << bitdepth_min_8;
+    let grain_min: i32 = -grain_ctr;
+    let grain_max: i32 = grain_ctr - 1;
+    let mut min_value: i32 = 0;
+    let mut max_value: i32 = 0;
     if (*data).clip_to_restricted_range != 0 {
-        min_value = (16 as core::ffi::c_int) << bitdepth_min_8;
-        max_value = (if is_id != 0 {
-            235 as core::ffi::c_int
-        } else {
-            240 as core::ffi::c_int
-        }) << bitdepth_min_8;
+        min_value = 16 << bitdepth_min_8;
+        max_value = (if is_id != 0 { 235 } else { 240 }) << bitdepth_min_8;
     } else {
-        min_value = 0 as core::ffi::c_int;
+        min_value = 0;
         max_value = BITDEPTH_MAX;
     }
-    let mut seed: [core::ffi::c_uint; 2] = [0; 2];
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut seed: [u32; 2] = [0; 2];
+    let mut i: i32 = 0;
     while i < rows {
         seed[i as usize] = (*data).seed;
-        seed[i as usize]
-            ^= (((row_num - i) * 37 as core::ffi::c_int + 178 as core::ffi::c_int
-                & 0xff as core::ffi::c_int) << 8 as core::ffi::c_int)
-                as core::ffi::c_uint;
-        seed[i as usize]
-            ^= ((row_num - i) * 173 as core::ffi::c_int + 105 as core::ffi::c_int
-                & 0xff as core::ffi::c_int) as core::ffi::c_uint;
+        seed[i as usize] ^= (((row_num - i) * 37 + 178 & 0xff) << 8) as u32;
+        seed[i as usize] ^= ((row_num - i) * 173 + 105 & 0xff) as u32;
         i += 1;
     }
     if !((stride as usize)
-        .wrapping_rem(
-            (32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize),
-        ) == 0 as usize) as core::ffi::c_int as core::ffi::c_long != 0
+        .wrapping_rem((32 as usize).wrapping_mul(::core::mem::size_of::<pixel>() as usize))
+        == 0 as usize) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 15],
-                [core::ffi::c_char; 15],
-            >(*b"fguv_32x32xn_c\0"))
+            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"fguv_32x32xn_c\0"))
                 .as_ptr(),
             b"filmgrain_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            309 as core::ffi::c_int,
+            309,
             b"stride % (FG_BLOCK_SIZE * sizeof(pixel)) == 0\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
-    let mut offsets: [[core::ffi::c_int; 2]; 2] = [[0; 2]; 2];
-    let mut bx: core::ffi::c_uint = 0 as core::ffi::c_uint;
-    while (bx as size_t) < pw {
-        let bw: core::ffi::c_int = imin(
-            FG_BLOCK_SIZE >> sx,
-            pw.wrapping_sub(bx as size_t) as core::ffi::c_int,
-        ) as core::ffi::c_int;
+    } else {
+    };
+    let mut offsets: [[i32; 2]; 2] = [[0; 2]; 2];
+    let mut bx: u32 = 0 as u32;
+    while (bx as usize) < pw {
+        let bw: i32 = imin(FG_BLOCK_SIZE >> sx, pw.wrapping_sub(bx as usize) as i32) as i32;
         if (*data).overlap_flag != 0 && bx != 0 {
-            let mut i_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut i_0: i32 = 0;
             while i_0 < rows {
-                offsets[1 as core::ffi::c_int as usize][i_0 as usize] = offsets[0
-                    as core::ffi::c_int as usize][i_0 as usize];
+                offsets[1][i_0 as usize] = offsets[0][i_0 as usize];
                 i_0 += 1;
             }
         }
-        let mut i_1: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut i_1: i32 = 0;
         while i_1 < rows {
-            offsets[0 as core::ffi::c_int as usize][i_1 as usize] = get_random_number(
-                8 as core::ffi::c_int,
-                &raw mut *seed.as_mut_ptr().offset(i_1 as isize),
-            );
+            offsets[0][i_1 as usize] =
+                get_random_number(8, &raw mut *seed.as_mut_ptr().offset(i_1 as isize));
             i_1 += 1;
         }
-        let ystart: core::ffi::c_int = if (*data).overlap_flag != 0 && row_num != 0 {
-            imin(2 as core::ffi::c_int >> sy, bh) as core::ffi::c_int
+        let ystart: i32 = if (*data).overlap_flag != 0 && row_num != 0 {
+            imin(2 >> sy, bh) as i32
         } else {
-            0 as core::ffi::c_int
+            0
         };
-        let xstart: core::ffi::c_int = if (*data).overlap_flag != 0 && bx != 0 {
-            imin(2 as core::ffi::c_int >> sx, bw) as core::ffi::c_int
+        let xstart: i32 = if (*data).overlap_flag != 0 && bx != 0 {
+            imin(2 >> sx, bw) as i32
         } else {
-            0 as core::ffi::c_int
+            0
         };
-        static mut w: [[[core::ffi::c_int; 2]; 2]; 2] = [
-            [
-                [27 as core::ffi::c_int, 17 as core::ffi::c_int],
-                [17 as core::ffi::c_int, 27 as core::ffi::c_int],
-            ],
-            [[23 as core::ffi::c_int, 22 as core::ffi::c_int], [0; 2]],
-        ];
-        let mut y: core::ffi::c_int = ystart;
+        static w: [[[i32; 2]; 2]; 2] = [[[27, 17], [17, 27]], [[23, 22], [0; 2]]];
+        let mut y: i32 = ystart;
         while y < bh {
-            let mut x: core::ffi::c_int = xstart;
+            let mut x: i32 = xstart;
             while x < bw {
-                let mut grain: core::ffi::c_int = sample_lut(
+                let mut grain: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    0,
+                    0,
                     x,
                     y,
-                ) as core::ffi::c_int;
-                let lx: core::ffi::c_int = (bx.wrapping_add(x as core::ffi::c_uint)
-                    << sx) as core::ffi::c_int;
-                let ly: core::ffi::c_int = y << sy;
+                ) as i32;
+                let lx: i32 = (bx.wrapping_add(x as u32) << sx) as i32;
+                let ly: i32 = y << sy;
                 let luma: *const pixel = luma_row
-                    .offset((ly as ptrdiff_t * luma_stride) as isize)
+                    .offset((ly as isize * luma_stride) as isize)
                     .offset(lx as isize);
-                let mut avg: pixel = *luma.offset(0 as core::ffi::c_int as isize);
+                let mut avg: pixel = *luma.offset(0);
                 if sx != 0 {
-                    avg = (avg as core::ffi::c_int
-                        + *luma.offset(1 as core::ffi::c_int as isize)
-                            as core::ffi::c_int + 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as pixel;
+                    avg = (avg as i32 + *luma.offset(1) as i32 + 1 >> 1) as pixel;
                 }
                 let src: *const pixel = src_row
-                    .offset((y as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x as core::ffi::c_uint) as isize);
+                    .offset((y as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x as u32) as isize);
                 let dst: *mut pixel = dst_row
-                    .offset((y as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x as core::ffi::c_uint) as isize);
-                let mut val: core::ffi::c_int = avg as core::ffi::c_int;
+                    .offset((y as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x as u32) as isize);
+                let mut val: i32 = avg as i32;
                 if (*data).chroma_scaling_from_luma == 0 {
-                    let combined: core::ffi::c_int = avg as core::ffi::c_int
-                        * (*data).uv_luma_mult[uv as usize]
-                        + *src as core::ffi::c_int * (*data).uv_mult[uv as usize];
+                    let combined: i32 = avg as i32 * (*data).uv_luma_mult[uv as usize]
+                        + *src as i32 * (*data).uv_mult[uv as usize];
                     val = iclip_u8(
-                        (combined >> 6 as core::ffi::c_int)
-                            + (*data).uv_offset[uv as usize]
-                                * ((1 as core::ffi::c_int) << bitdepth_min_8),
+                        (combined >> 6) + (*data).uv_offset[uv as usize] * (1 << bitdepth_min_8),
                     );
                 }
-                let noise: core::ffi::c_int = round2(
-                    *scaling.offset(val as isize) as core::ffi::c_int * grain,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst = iclip(*src as core::ffi::c_int + noise, min_value, max_value)
-                    as pixel;
+                let noise: i32 = round2(
+                    *scaling.offset(val as isize) as i32 * grain,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst = iclip(*src as i32 + noise, min_value, max_value) as pixel;
                 x += 1;
             }
-            let mut x_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut x_0: i32 = 0;
             while x_0 < xstart {
-                let mut grain_0: core::ffi::c_int = sample_lut(
+                let mut grain_0: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    0,
+                    0,
                     x_0,
                     y,
-                ) as core::ffi::c_int;
-                let mut old: core::ffi::c_int = sample_lut(
+                ) as i32;
+                let mut old: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    1 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    1,
+                    0,
                     x_0,
                     y,
-                ) as core::ffi::c_int;
+                ) as i32;
                 grain_0 = round2(
-                    old * w[sx as usize][x_0 as usize][0 as core::ffi::c_int as usize]
-                        + grain_0
-                            * w[sx
-                                as usize][x_0 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old * w[sx as usize][x_0 as usize][0]
+                        + grain_0 * w[sx as usize][x_0 as usize][1],
+                    5 as u64,
                 );
                 grain_0 = iclip(grain_0, grain_min, grain_max);
-                let lx_0: core::ffi::c_int = (bx.wrapping_add(x_0 as core::ffi::c_uint)
-                    << sx) as core::ffi::c_int;
-                let ly_0: core::ffi::c_int = y << sy;
+                let lx_0: i32 = (bx.wrapping_add(x_0 as u32) << sx) as i32;
+                let ly_0: i32 = y << sy;
                 let luma_0: *const pixel = luma_row
-                    .offset((ly_0 as ptrdiff_t * luma_stride) as isize)
+                    .offset((ly_0 as isize * luma_stride) as isize)
                     .offset(lx_0 as isize);
-                let mut avg_0: pixel = *luma_0.offset(0 as core::ffi::c_int as isize);
+                let mut avg_0: pixel = *luma_0.offset(0);
                 if sx != 0 {
-                    avg_0 = (avg_0 as core::ffi::c_int
-                        + *luma_0.offset(1 as core::ffi::c_int as isize)
-                            as core::ffi::c_int + 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as pixel;
+                    avg_0 = (avg_0 as i32 + *luma_0.offset(1) as i32 + 1 >> 1) as pixel;
                 }
                 let src_0: *const pixel = src_row
-                    .offset((y as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x_0 as core::ffi::c_uint) as isize);
+                    .offset((y as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x_0 as u32) as isize);
                 let dst_0: *mut pixel = dst_row
-                    .offset((y as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x_0 as core::ffi::c_uint) as isize);
-                let mut val_0: core::ffi::c_int = avg_0 as core::ffi::c_int;
+                    .offset((y as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x_0 as u32) as isize);
+                let mut val_0: i32 = avg_0 as i32;
                 if (*data).chroma_scaling_from_luma == 0 {
-                    let combined_0: core::ffi::c_int = avg_0 as core::ffi::c_int
-                        * (*data).uv_luma_mult[uv as usize]
-                        + *src_0 as core::ffi::c_int * (*data).uv_mult[uv as usize];
+                    let combined_0: i32 = avg_0 as i32 * (*data).uv_luma_mult[uv as usize]
+                        + *src_0 as i32 * (*data).uv_mult[uv as usize];
                     val_0 = iclip_u8(
-                        (combined_0 >> 6 as core::ffi::c_int)
-                            + (*data).uv_offset[uv as usize]
-                                * ((1 as core::ffi::c_int) << bitdepth_min_8),
+                        (combined_0 >> 6) + (*data).uv_offset[uv as usize] * (1 << bitdepth_min_8),
                     );
                 }
-                let noise_0: core::ffi::c_int = round2(
-                    *scaling.offset(val_0 as isize) as core::ffi::c_int * grain_0,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst_0 = iclip(
-                    *src_0 as core::ffi::c_int + noise_0,
-                    min_value,
-                    max_value,
-                ) as pixel;
+                let noise_0: i32 = round2(
+                    *scaling.offset(val_0 as isize) as i32 * grain_0,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst_0 = iclip(*src_0 as i32 + noise_0, min_value, max_value) as pixel;
                 x_0 += 1;
             }
             y += 1;
         }
-        let mut y_0: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut y_0: i32 = 0;
         while y_0 < ystart {
-            let mut x_1: core::ffi::c_int = xstart;
+            let mut x_1: i32 = xstart;
             while x_1 < bw {
-                let mut grain_1: core::ffi::c_int = sample_lut(
+                let mut grain_1: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    0,
+                    0,
                     x_1,
                     y_0,
-                ) as core::ffi::c_int;
-                let mut old_0: core::ffi::c_int = sample_lut(
+                ) as i32;
+                let mut old_0: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    0 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
+                    0,
+                    1,
                     x_1,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 grain_1 = round2(
-                    old_0 * w[sy as usize][y_0 as usize][0 as core::ffi::c_int as usize]
-                        + grain_1
-                            * w[sy
-                                as usize][y_0 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old_0 * w[sy as usize][y_0 as usize][0]
+                        + grain_1 * w[sy as usize][y_0 as usize][1],
+                    5 as u64,
                 );
                 grain_1 = iclip(grain_1, grain_min, grain_max);
-                let lx_1: core::ffi::c_int = (bx.wrapping_add(x_1 as core::ffi::c_uint)
-                    << sx) as core::ffi::c_int;
-                let ly_1: core::ffi::c_int = y_0 << sy;
+                let lx_1: i32 = (bx.wrapping_add(x_1 as u32) << sx) as i32;
+                let ly_1: i32 = y_0 << sy;
                 let luma_1: *const pixel = luma_row
-                    .offset((ly_1 as ptrdiff_t * luma_stride) as isize)
+                    .offset((ly_1 as isize * luma_stride) as isize)
                     .offset(lx_1 as isize);
-                let mut avg_1: pixel = *luma_1.offset(0 as core::ffi::c_int as isize);
+                let mut avg_1: pixel = *luma_1.offset(0);
                 if sx != 0 {
-                    avg_1 = (avg_1 as core::ffi::c_int
-                        + *luma_1.offset(1 as core::ffi::c_int as isize)
-                            as core::ffi::c_int + 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as pixel;
+                    avg_1 = (avg_1 as i32 + *luma_1.offset(1) as i32 + 1 >> 1) as pixel;
                 }
                 let src_1: *const pixel = src_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x_1 as core::ffi::c_uint) as isize);
+                    .offset((y_0 as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x_1 as u32) as isize);
                 let dst_1: *mut pixel = dst_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x_1 as core::ffi::c_uint) as isize);
-                let mut val_1: core::ffi::c_int = avg_1 as core::ffi::c_int;
+                    .offset((y_0 as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x_1 as u32) as isize);
+                let mut val_1: i32 = avg_1 as i32;
                 if (*data).chroma_scaling_from_luma == 0 {
-                    let combined_1: core::ffi::c_int = avg_1 as core::ffi::c_int
-                        * (*data).uv_luma_mult[uv as usize]
-                        + *src_1 as core::ffi::c_int * (*data).uv_mult[uv as usize];
+                    let combined_1: i32 = avg_1 as i32 * (*data).uv_luma_mult[uv as usize]
+                        + *src_1 as i32 * (*data).uv_mult[uv as usize];
                     val_1 = iclip_u8(
-                        (combined_1 >> 6 as core::ffi::c_int)
-                            + (*data).uv_offset[uv as usize]
-                                * ((1 as core::ffi::c_int) << bitdepth_min_8),
+                        (combined_1 >> 6) + (*data).uv_offset[uv as usize] * (1 << bitdepth_min_8),
                     );
                 }
-                let noise_1: core::ffi::c_int = round2(
-                    *scaling.offset(val_1 as isize) as core::ffi::c_int * grain_1,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst_1 = iclip(
-                    *src_1 as core::ffi::c_int + noise_1,
-                    min_value,
-                    max_value,
-                ) as pixel;
+                let noise_1: i32 = round2(
+                    *scaling.offset(val_1 as isize) as i32 * grain_1,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst_1 = iclip(*src_1 as i32 + noise_1, min_value, max_value) as pixel;
                 x_1 += 1;
             }
-            let mut x_2: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut x_2: i32 = 0;
             while x_2 < xstart {
-                let mut top: core::ffi::c_int = sample_lut(
+                let mut top: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    0 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
+                    0,
+                    1,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
-                let mut old_1: core::ffi::c_int = sample_lut(
+                ) as i32;
+                let mut old_1: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    1 as core::ffi::c_int,
-                    1 as core::ffi::c_int,
+                    1,
+                    1,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 top = round2(
-                    old_1 * w[sx as usize][x_2 as usize][0 as core::ffi::c_int as usize]
-                        + top
-                            * w[sx
-                                as usize][x_2 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old_1 * w[sx as usize][x_2 as usize][0] + top * w[sx as usize][x_2 as usize][1],
+                    5 as u64,
                 );
                 top = iclip(top, grain_min, grain_max);
-                let mut grain_2: core::ffi::c_int = sample_lut(
+                let mut grain_2: i32 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    0 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    0,
+                    0,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 old_1 = sample_lut(
                     grain_lut,
-                    offsets.as_mut_ptr() as *const [core::ffi::c_int; 2],
+                    offsets.as_mut_ptr() as *const [i32; 2],
                     sx,
                     sy,
-                    1 as core::ffi::c_int,
-                    0 as core::ffi::c_int,
+                    1,
+                    0,
                     x_2,
                     y_0,
-                ) as core::ffi::c_int;
+                ) as i32;
                 grain_2 = round2(
-                    old_1 * w[sx as usize][x_2 as usize][0 as core::ffi::c_int as usize]
-                        + grain_2
-                            * w[sx
-                                as usize][x_2 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    old_1 * w[sx as usize][x_2 as usize][0]
+                        + grain_2 * w[sx as usize][x_2 as usize][1],
+                    5 as u64,
                 );
                 grain_2 = iclip(grain_2, grain_min, grain_max);
                 grain_2 = round2(
-                    top * w[sy as usize][y_0 as usize][0 as core::ffi::c_int as usize]
-                        + grain_2
-                            * w[sy
-                                as usize][y_0 as usize][1 as core::ffi::c_int as usize],
-                    5 as uint64_t,
+                    top * w[sy as usize][y_0 as usize][0]
+                        + grain_2 * w[sy as usize][y_0 as usize][1],
+                    5 as u64,
                 );
                 grain_2 = iclip(grain_2, grain_min, grain_max);
-                let lx_2: core::ffi::c_int = (bx.wrapping_add(x_2 as core::ffi::c_uint)
-                    << sx) as core::ffi::c_int;
-                let ly_2: core::ffi::c_int = y_0 << sy;
+                let lx_2: i32 = (bx.wrapping_add(x_2 as u32) << sx) as i32;
+                let ly_2: i32 = y_0 << sy;
                 let luma_2: *const pixel = luma_row
-                    .offset((ly_2 as ptrdiff_t * luma_stride) as isize)
+                    .offset((ly_2 as isize * luma_stride) as isize)
                     .offset(lx_2 as isize);
-                let mut avg_2: pixel = *luma_2.offset(0 as core::ffi::c_int as isize);
+                let mut avg_2: pixel = *luma_2.offset(0);
                 if sx != 0 {
-                    avg_2 = (avg_2 as core::ffi::c_int
-                        + *luma_2.offset(1 as core::ffi::c_int as isize)
-                            as core::ffi::c_int + 1 as core::ffi::c_int
-                        >> 1 as core::ffi::c_int) as pixel;
+                    avg_2 = (avg_2 as i32 + *luma_2.offset(1) as i32 + 1 >> 1) as pixel;
                 }
                 let src_2: *const pixel = src_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x_2 as core::ffi::c_uint) as isize);
+                    .offset((y_0 as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x_2 as u32) as isize);
                 let dst_2: *mut pixel = dst_row
-                    .offset((y_0 as ptrdiff_t * stride) as isize)
-                    .offset(bx.wrapping_add(x_2 as core::ffi::c_uint) as isize);
-                let mut val_2: core::ffi::c_int = avg_2 as core::ffi::c_int;
+                    .offset((y_0 as isize * stride) as isize)
+                    .offset(bx.wrapping_add(x_2 as u32) as isize);
+                let mut val_2: i32 = avg_2 as i32;
                 if (*data).chroma_scaling_from_luma == 0 {
-                    let combined_2: core::ffi::c_int = avg_2 as core::ffi::c_int
-                        * (*data).uv_luma_mult[uv as usize]
-                        + *src_2 as core::ffi::c_int * (*data).uv_mult[uv as usize];
+                    let combined_2: i32 = avg_2 as i32 * (*data).uv_luma_mult[uv as usize]
+                        + *src_2 as i32 * (*data).uv_mult[uv as usize];
                     val_2 = iclip_u8(
-                        (combined_2 >> 6 as core::ffi::c_int)
-                            + (*data).uv_offset[uv as usize]
-                                * ((1 as core::ffi::c_int) << bitdepth_min_8),
+                        (combined_2 >> 6) + (*data).uv_offset[uv as usize] * (1 << bitdepth_min_8),
                     );
                 }
-                let noise_2: core::ffi::c_int = round2(
-                    *scaling.offset(val_2 as isize) as core::ffi::c_int * grain_2,
-                    (*data).scaling_shift as uint64_t,
-                ) as core::ffi::c_int;
-                *dst_2 = iclip(
-                    *src_2 as core::ffi::c_int + noise_2,
-                    min_value,
-                    max_value,
-                ) as pixel;
+                let noise_2: i32 = round2(
+                    *scaling.offset(val_2 as isize) as i32 * grain_2,
+                    (*data).scaling_shift as u64,
+                ) as i32;
+                *dst_2 = iclip(*src_2 as i32 + noise_2, min_value, max_value) as pixel;
                 x_2 += 1;
             }
             y_0 += 1;
         }
-        bx = bx.wrapping_add((FG_BLOCK_SIZE >> sx) as core::ffi::c_uint);
+        bx = bx.wrapping_add((FG_BLOCK_SIZE >> sx) as u32);
     }
 }
 unsafe extern "C" fn fguv_32x32xn_420_c(
     mut dst_row: *mut pixel,
     mut src_row: *const pixel,
-    mut stride: ptrdiff_t,
+    mut stride: isize,
     mut data: *const Dav1dFilmGrainData,
-    mut pw: size_t,
-    mut scaling: *const uint8_t,
+    mut pw: usize,
+    mut scaling: *const u8,
     mut grain_lut: *const [entry; 82],
-    mut bh: core::ffi::c_int,
-    mut row_num: core::ffi::c_int,
+    mut bh: i32,
+    mut row_num: i32,
     mut luma_row: *const pixel,
-    mut luma_stride: ptrdiff_t,
-    mut uv_pl: core::ffi::c_int,
-    mut is_id: core::ffi::c_int,
+    mut luma_stride: isize,
+    mut uv_pl: i32,
+    mut is_id: i32,
 ) {
     fguv_32x32xn_c(
         dst_row,
@@ -1147,24 +883,24 @@ unsafe extern "C" fn fguv_32x32xn_420_c(
         luma_stride,
         uv_pl,
         is_id,
-        1 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        1,
+        1,
     );
 }
 unsafe extern "C" fn fguv_32x32xn_422_c(
     mut dst_row: *mut pixel,
     mut src_row: *const pixel,
-    mut stride: ptrdiff_t,
+    mut stride: isize,
     mut data: *const Dav1dFilmGrainData,
-    mut pw: size_t,
-    mut scaling: *const uint8_t,
+    mut pw: usize,
+    mut scaling: *const u8,
     mut grain_lut: *const [entry; 82],
-    mut bh: core::ffi::c_int,
-    mut row_num: core::ffi::c_int,
+    mut bh: i32,
+    mut row_num: i32,
     mut luma_row: *const pixel,
-    mut luma_stride: ptrdiff_t,
-    mut uv_pl: core::ffi::c_int,
-    mut is_id: core::ffi::c_int,
+    mut luma_stride: isize,
+    mut uv_pl: i32,
+    mut is_id: i32,
 ) {
     fguv_32x32xn_c(
         dst_row,
@@ -1180,24 +916,24 @@ unsafe extern "C" fn fguv_32x32xn_422_c(
         luma_stride,
         uv_pl,
         is_id,
-        1 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        1,
+        0,
     );
 }
 unsafe extern "C" fn fguv_32x32xn_444_c(
     mut dst_row: *mut pixel,
     mut src_row: *const pixel,
-    mut stride: ptrdiff_t,
+    mut stride: isize,
     mut data: *const Dav1dFilmGrainData,
-    mut pw: size_t,
-    mut scaling: *const uint8_t,
+    mut pw: usize,
+    mut scaling: *const u8,
     mut grain_lut: *const [entry; 82],
-    mut bh: core::ffi::c_int,
-    mut row_num: core::ffi::c_int,
+    mut bh: i32,
+    mut row_num: i32,
     mut luma_row: *const pixel,
-    mut luma_stride: ptrdiff_t,
-    mut uv_pl: core::ffi::c_int,
-    mut is_id: core::ffi::c_int,
+    mut luma_stride: isize,
+    mut uv_pl: i32,
+    mut is_id: i32,
 ) {
     fguv_32x32xn_c(
         dst_row,
@@ -1213,125 +949,26 @@ unsafe extern "C" fn fguv_32x32xn_444_c(
         luma_stride,
         uv_pl,
         is_id,
-        0 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        0,
+        0,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_film_grain_dsp_init_8bpc")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_dav1d_film_grain_dsp_init_8bpc"
+)]
 #[cold]
-pub unsafe extern "C" fn dav1d_film_grain_dsp_init_8bpc(
-    c: *mut Dav1dFilmGrainDSPContext,
-) {
-    (*c).generate_grain_y = Some(
-        generate_grain_y_c
-            as unsafe extern "C" fn(*mut [entry; 82], *const Dav1dFilmGrainData) -> (),
-    ) as generate_grain_y_fn;
-    (*c)
-        .generate_grain_uv[(DAV1D_PIXEL_LAYOUT_I420 as core::ffi::c_int
-        - 1 as core::ffi::c_int) as usize] = Some(
-        generate_grain_uv_420_c
-            as unsafe extern "C" fn(
-                *mut [entry; 82],
-                *const [entry; 82],
-                *const Dav1dFilmGrainData,
-                intptr_t,
-            ) -> (),
-    ) as generate_grain_uv_fn;
-    (*c)
-        .generate_grain_uv[(DAV1D_PIXEL_LAYOUT_I422 as core::ffi::c_int
-        - 1 as core::ffi::c_int) as usize] = Some(
-        generate_grain_uv_422_c
-            as unsafe extern "C" fn(
-                *mut [entry; 82],
-                *const [entry; 82],
-                *const Dav1dFilmGrainData,
-                intptr_t,
-            ) -> (),
-    ) as generate_grain_uv_fn;
-    (*c)
-        .generate_grain_uv[(DAV1D_PIXEL_LAYOUT_I444 as core::ffi::c_int
-        - 1 as core::ffi::c_int) as usize] = Some(
-        generate_grain_uv_444_c
-            as unsafe extern "C" fn(
-                *mut [entry; 82],
-                *const [entry; 82],
-                *const Dav1dFilmGrainData,
-                intptr_t,
-            ) -> (),
-    ) as generate_grain_uv_fn;
-    (*c).fgy_32x32xn = Some(
-        fgy_32x32xn_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                *const pixel,
-                ptrdiff_t,
-                *const Dav1dFilmGrainData,
-                size_t,
-                *const uint8_t,
-                *const [entry; 82],
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as fgy_32x32xn_fn;
-    (*c)
-        .fguv_32x32xn[(DAV1D_PIXEL_LAYOUT_I420 as core::ffi::c_int
-        - 1 as core::ffi::c_int) as usize] = Some(
-        fguv_32x32xn_420_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                *const pixel,
-                ptrdiff_t,
-                *const Dav1dFilmGrainData,
-                size_t,
-                *const uint8_t,
-                *const [entry; 82],
-                core::ffi::c_int,
-                core::ffi::c_int,
-                *const pixel,
-                ptrdiff_t,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as fguv_32x32xn_fn;
-    (*c)
-        .fguv_32x32xn[(DAV1D_PIXEL_LAYOUT_I422 as core::ffi::c_int
-        - 1 as core::ffi::c_int) as usize] = Some(
-        fguv_32x32xn_422_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                *const pixel,
-                ptrdiff_t,
-                *const Dav1dFilmGrainData,
-                size_t,
-                *const uint8_t,
-                *const [entry; 82],
-                core::ffi::c_int,
-                core::ffi::c_int,
-                *const pixel,
-                ptrdiff_t,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as fguv_32x32xn_fn;
-    (*c)
-        .fguv_32x32xn[(DAV1D_PIXEL_LAYOUT_I444 as core::ffi::c_int
-        - 1 as core::ffi::c_int) as usize] = Some(
-        fguv_32x32xn_444_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                *const pixel,
-                ptrdiff_t,
-                *const Dav1dFilmGrainData,
-                size_t,
-                *const uint8_t,
-                *const [entry; 82],
-                core::ffi::c_int,
-                core::ffi::c_int,
-                *const pixel,
-                ptrdiff_t,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as fguv_32x32xn_fn;
+pub unsafe extern "C" fn dav1d_film_grain_dsp_init_8bpc(c: *mut Dav1dFilmGrainDSPContext) {
+    (*c).generate_grain_y = Some(generate_grain_y_c);
+    (*c).generate_grain_uv[(DAV1D_PIXEL_LAYOUT_I420 as i32 - 1) as usize] =
+        Some(generate_grain_uv_420_c);
+    (*c).generate_grain_uv[(DAV1D_PIXEL_LAYOUT_I422 as i32 - 1) as usize] =
+        Some(generate_grain_uv_422_c);
+    (*c).generate_grain_uv[(DAV1D_PIXEL_LAYOUT_I444 as i32 - 1) as usize] =
+        Some(generate_grain_uv_444_c);
+    (*c).fgy_32x32xn = Some(fgy_32x32xn_c);
+    (*c).fguv_32x32xn[(DAV1D_PIXEL_LAYOUT_I420 as i32 - 1) as usize] = Some(fguv_32x32xn_420_c);
+    (*c).fguv_32x32xn[(DAV1D_PIXEL_LAYOUT_I422 as i32 - 1) as usize] = Some(fguv_32x32xn_422_c);
+    (*c).fguv_32x32xn[(DAV1D_PIXEL_LAYOUT_I444 as i32 - 1) as usize] = Some(fguv_32x32xn_444_c);
 }

@@ -27,222 +27,106 @@
 
 // Mechanically translated from upstream/dav1d/src/itx_tmpl.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: core::ffi::c_int,
-        __len: size_t,
-    ) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_tx1d_fns")]
-    static dav1d_tx1d_fns: [[itx_1d_fn; 4]; 5];
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_tx1d_types")]
-    static dav1d_tx1d_types: [[uint8_t; 2]; 16];
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_inv_wht4_1d_c")]
-    fn dav1d_inv_wht4_1d_c(c: *mut int32_t, stride: ptrdiff_t);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_last_nonzero_col_from_eob")]
-    static dav1d_last_nonzero_col_from_eob: [*const uint8_t; 19];
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_init_last_nonzero_col_from_eob_tables")]
-    fn dav1d_init_last_nonzero_col_from_eob_tables();
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_txfm_dimensions")]
-    static dav1d_txfm_dimensions: [TxfmInfo; 19];
-}
-pub type ptrdiff_t = isize;
-pub type size_t = usize;
-pub type int32_t = i32;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type pixel = uint16_t;
-pub type coef = int32_t;
-pub type TxfmSize = core::ffi::c_uint;
-pub const N_TX_SIZES: TxfmSize = 5;
-pub const TX_64X64: TxfmSize = 4;
-pub const TX_32X32: TxfmSize = 3;
-pub const TX_16X16: TxfmSize = 2;
-pub const TX_8X8: TxfmSize = 1;
-pub const TX_4X4: TxfmSize = 0;
-pub type RectTxfmSize = core::ffi::c_uint;
-pub const N_RECT_TX_SIZES: RectTxfmSize = 19;
-pub const RTX_64X16: RectTxfmSize = 18;
-pub const RTX_16X64: RectTxfmSize = 17;
-pub const RTX_32X8: RectTxfmSize = 16;
-pub const RTX_8X32: RectTxfmSize = 15;
-pub const RTX_16X4: RectTxfmSize = 14;
-pub const RTX_4X16: RectTxfmSize = 13;
-pub const RTX_64X32: RectTxfmSize = 12;
-pub const RTX_32X64: RectTxfmSize = 11;
-pub const RTX_32X16: RectTxfmSize = 10;
-pub const RTX_16X32: RectTxfmSize = 9;
-pub const RTX_16X8: RectTxfmSize = 8;
-pub const RTX_8X16: RectTxfmSize = 7;
-pub const RTX_8X4: RectTxfmSize = 6;
-pub const RTX_4X8: RectTxfmSize = 5;
-pub type TxfmType = core::ffi::c_uint;
-pub const N_TX_TYPES_PLUS_LL: TxfmType = 17;
-pub const WHT_WHT: TxfmType = 16;
-pub const N_TX_TYPES: TxfmType = 16;
-pub const H_FLIPADST: TxfmType = 15;
-pub const V_FLIPADST: TxfmType = 14;
-pub const H_ADST: TxfmType = 13;
-pub const V_ADST: TxfmType = 12;
-pub const H_DCT: TxfmType = 11;
-pub const V_DCT: TxfmType = 10;
-pub const IDTX: TxfmType = 9;
-pub const FLIPADST_ADST: TxfmType = 8;
-pub const ADST_FLIPADST: TxfmType = 7;
-pub const FLIPADST_FLIPADST: TxfmType = 6;
-pub const DCT_FLIPADST: TxfmType = 5;
-pub const FLIPADST_DCT: TxfmType = 4;
-pub const ADST_ADST: TxfmType = 3;
-pub const DCT_ADST: TxfmType = 2;
-pub const ADST_DCT: TxfmType = 1;
-pub const DCT_DCT: TxfmType = 0;
-pub type itxfm_fn = Option<
-    unsafe extern "C" fn(
-        *mut pixel,
-        ptrdiff_t,
-        *mut coef,
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dInvTxfmDSPContext {
-    pub itxfm_add: [[itxfm_fn; 17]; 19],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct TxfmInfo {
-    pub w: uint8_t,
-    pub h: uint8_t,
-    pub lw: uint8_t,
-    pub lh: uint8_t,
-    pub min: uint8_t,
-    pub max: uint8_t,
-    pub sub: uint8_t,
-    pub ctx: uint8_t,
-}
-pub type itx_1d_fn = Option<
-    unsafe extern "C" fn(
-        *mut int32_t,
-        ptrdiff_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> (),
->;
-pub const IDENTITY: Tx1dType = 2;
-pub type Tx1dType = core::ffi::c_uint;
-pub const N_TX_1D_TYPES: Tx1dType = 4;
-pub const FLIPADST: Tx1dType = 3;
-pub const ADST: Tx1dType = 1;
-pub const DCT: Tx1dType = 0;
+
+use super::types::*;
+use crate::common::itx_1d::{dav1d_inv_wht4_1d_c, dav1d_tx1d_fns, dav1d_tx1d_types};
+use crate::common::scan::{
+    dav1d_init_last_nonzero_col_from_eob_tables, dav1d_last_nonzero_col_from_eob,
+};
+use crate::common::tables::dav1d_txfm_dimensions;
+use crate::types::*;
+use libc::memset;
+
 #[inline]
-unsafe extern "C" fn imin(a: core::ffi::c_int, b: core::ffi::c_int) -> core::ffi::c_int {
+unsafe extern "C" fn imin(a: i32, b: i32) -> i32 {
     return if a < b { a } else { b };
 }
 #[inline]
-unsafe extern "C" fn iclip(
-    v: core::ffi::c_int,
-    min: core::ffi::c_int,
-    max: core::ffi::c_int,
-) -> core::ffi::c_int {
-    return if v < min { min } else if v > max { max } else { v };
+unsafe extern "C" fn iclip(v: i32, min: i32, max: i32) -> i32 {
+    return if v < min {
+        min
+    } else if v > max {
+        max
+    } else {
+        v
+    };
 }
 #[inline]
-unsafe extern "C" fn PXSTRIDE(x: ptrdiff_t) -> ptrdiff_t {
-    if (x & 1 as ptrdiff_t != 0) as core::ffi::c_int as core::ffi::c_long != 0 {
+unsafe extern "C" fn PXSTRIDE(x: isize) -> isize {
+    if (x & 1 as isize != 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"PXSTRIDE\0")).as_ptr(),
             b"bitdepth.h\0" as *const u8 as *const core::ffi::c_char,
-            80 as core::ffi::c_int,
+            80,
             b"!(x & 1)\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    return x >> 1 as core::ffi::c_int;
+    } else {
+    };
+    return x >> 1;
 }
 #[inline(never)]
 unsafe extern "C" fn inv_txfm_add_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    tx: core::ffi::c_int,
-    shift: core::ffi::c_int,
+    eob: i32,
+    tx: i32,
+    shift: i32,
     txtp: TxfmType,
-    bitdepth_max: core::ffi::c_int,
+    bitdepth_max: i32,
 ) {
-    let t_dim: *const TxfmInfo = &*dav1d_txfm_dimensions.as_ptr().offset(tx as isize)
-        as *const TxfmInfo;
-    let w: core::ffi::c_int = 4 as core::ffi::c_int * (*t_dim).w as core::ffi::c_int;
-    let h: core::ffi::c_int = 4 as core::ffi::c_int * (*t_dim).h as core::ffi::c_int;
-    let has_dconly: core::ffi::c_int = (txtp as core::ffi::c_uint
-        == DCT_DCT as core::ffi::c_int as core::ffi::c_uint) as core::ffi::c_int;
-    if !(w >= 4 as core::ffi::c_int && w <= 64 as core::ffi::c_int) as core::ffi::c_int
-        as core::ffi::c_long != 0
-    {
+    let t_dim: *const TxfmInfo =
+        &*dav1d_txfm_dimensions.as_ptr().offset(tx as isize) as *const TxfmInfo;
+    let w: i32 = 4 * (*t_dim).w as i32;
+    let h: i32 = 4 * (*t_dim).h as i32;
+    let has_dconly: i32 = (txtp as u32 == DCT_DCT as i32 as u32) as i32;
+    if !(w >= 4 && w <= 64) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 15],
-                [core::ffi::c_char; 15],
-            >(*b"inv_txfm_add_c\0"))
+            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"inv_txfm_add_c\0"))
                 .as_ptr(),
             b"itx_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            51 as core::ffi::c_int,
+            51,
             b"w >= 4 && w <= 64\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(h >= 4 as core::ffi::c_int && h <= 64 as core::ffi::c_int) as core::ffi::c_int
-        as core::ffi::c_long != 0
-    {
+    } else {
+    };
+    if !(h >= 4 && h <= 64) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 15],
-                [core::ffi::c_char; 15],
-            >(*b"inv_txfm_add_c\0"))
+            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"inv_txfm_add_c\0"))
                 .as_ptr(),
             b"itx_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            52 as core::ffi::c_int,
+            52,
             b"h >= 4 && h <= 64\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(eob >= 0 as core::ffi::c_int) as core::ffi::c_int as core::ffi::c_long != 0 {
+    } else {
+    };
+    if !(eob >= 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 15],
-                [core::ffi::c_char; 15],
-            >(*b"inv_txfm_add_c\0"))
+            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"inv_txfm_add_c\0"))
                 .as_ptr(),
             b"itx_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            53 as core::ffi::c_int,
+            53,
             b"eob >= 0\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    let is_rect2: core::ffi::c_int = (w * 2 as core::ffi::c_int == h
-        || h * 2 as core::ffi::c_int == w) as core::ffi::c_int;
-    let rnd: core::ffi::c_int = (1 as core::ffi::c_int) << shift
-        >> 1 as core::ffi::c_int;
+    } else {
+    };
+    let is_rect2: i32 = (w * 2 == h || h * 2 == w) as i32;
+    let rnd: i32 = 1 << shift >> 1;
     if eob < has_dconly {
-        let mut dc: core::ffi::c_int = *coeff.offset(0 as core::ffi::c_int as isize);
-        *coeff.offset(0 as core::ffi::c_int as isize) = 0 as core::ffi::c_int as coef;
+        let mut dc: i32 = *coeff.offset(0);
+        *coeff.offset(0) = 0 as coef;
         if is_rect2 != 0 {
-            dc = dc * 181 as core::ffi::c_int + 128 as core::ffi::c_int
-                >> 8 as core::ffi::c_int;
+            dc = dc * 181 + 128 >> 8;
         }
-        dc = dc * 181 as core::ffi::c_int + 128 as core::ffi::c_int
-            >> 8 as core::ffi::c_int;
+        dc = dc * 181 + 128 >> 8;
         dc = dc + rnd >> shift;
-        dc = dc * 181 as core::ffi::c_int + 128 as core::ffi::c_int
-            + 2048 as core::ffi::c_int >> 12 as core::ffi::c_int;
-        let mut y: core::ffi::c_int = 0 as core::ffi::c_int;
+        dc = dc * 181 + 128 + 2048 >> 12;
+        let mut y: i32 = 0;
         while y < h {
-            let mut x: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut x: i32 = 0;
             while x < w {
-                *dst.offset(x as isize) = iclip(
-                    *dst.offset(x as isize) as core::ffi::c_int + dc,
-                    0 as core::ffi::c_int,
-                    bitdepth_max,
-                ) as pixel;
+                *dst.offset(x as isize) =
+                    iclip(*dst.offset(x as isize) as i32 + dc, 0, bitdepth_max) as pixel;
                 x += 1;
             }
             y += 1;
@@ -250,124 +134,100 @@ unsafe extern "C" fn inv_txfm_add_c(
         }
         return;
     }
-    let txtps: *const uint8_t = (dav1d_tx1d_types[txtp as usize]).as_ptr();
-    let first_1d_fn: itx_1d_fn = dav1d_tx1d_fns[(*t_dim).lw
-        as usize][*txtps.offset(0 as core::ffi::c_int as isize) as usize];
-    let second_1d_fn: itx_1d_fn = dav1d_tx1d_fns[(*t_dim).lh
-        as usize][*txtps.offset(1 as core::ffi::c_int as isize) as usize];
-    let sh: core::ffi::c_int = imin(h, 32 as core::ffi::c_int) as core::ffi::c_int;
-    let sw: core::ffi::c_int = imin(w, 32 as core::ffi::c_int) as core::ffi::c_int;
-    let row_clip_min: core::ffi::c_int = ((!bitdepth_max as core::ffi::c_uint)
-        << 7 as core::ffi::c_int) as core::ffi::c_int;
-    let col_clip_min: core::ffi::c_int = ((!bitdepth_max as core::ffi::c_uint)
-        << 5 as core::ffi::c_int) as core::ffi::c_int;
-    let row_clip_max: core::ffi::c_int = !row_clip_min;
-    let col_clip_max: core::ffi::c_int = !col_clip_min;
-    let mut tmp: [int32_t; 4096] = [0; 4096];
-    let mut c: *mut int32_t = tmp.as_mut_ptr();
-    let mut last_nonzero_col: core::ffi::c_int = 0;
-    if *txtps.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int
-        == IDENTITY as core::ffi::c_int
-        && *txtps.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-            != IDENTITY as core::ffi::c_int
+    let txtps: *const u8 = (dav1d_tx1d_types[txtp as usize]).as_ptr();
+    let first_1d_fn: itx_1d_fn = dav1d_tx1d_fns[(*t_dim).lw as usize][*txtps.offset(0) as usize];
+    let second_1d_fn: itx_1d_fn = dav1d_tx1d_fns[(*t_dim).lh as usize][*txtps.offset(1) as usize];
+    let sh: i32 = imin(h, 32) as i32;
+    let sw: i32 = imin(w, 32) as i32;
+    let row_clip_min: i32 = ((!bitdepth_max as u32) << 7) as i32;
+    let col_clip_min: i32 = ((!bitdepth_max as u32) << 5) as i32;
+    let row_clip_max: i32 = !row_clip_min;
+    let col_clip_max: i32 = !col_clip_min;
+    let mut tmp: [i32; 4096] = [0; 4096];
+    let mut c: *mut i32 = tmp.as_mut_ptr();
+    let mut last_nonzero_col: i32 = 0;
+    if *txtps.offset(1) as i32 == IDENTITY as i32 && *txtps.offset(0) as i32 != IDENTITY as i32 {
+        last_nonzero_col = imin(sh - 1, eob);
+    } else if *txtps.offset(0) as i32 == IDENTITY as i32
+        && *txtps.offset(1) as i32 != IDENTITY as i32
     {
-        last_nonzero_col = imin(sh - 1 as core::ffi::c_int, eob);
-    } else if *txtps.offset(0 as core::ffi::c_int as isize) as core::ffi::c_int
-        == IDENTITY as core::ffi::c_int
-        && *txtps.offset(1 as core::ffi::c_int as isize) as core::ffi::c_int
-            != IDENTITY as core::ffi::c_int
-    {
-        last_nonzero_col = eob
-            >> (*t_dim).lw as core::ffi::c_int + 2 as core::ffi::c_int;
+        last_nonzero_col = eob >> (*t_dim).lw as i32 + 2;
     } else {
-        last_nonzero_col = *(dav1d_last_nonzero_col_from_eob[tx as usize])
-            .offset(eob as isize) as core::ffi::c_int;
+        last_nonzero_col =
+            *(dav1d_last_nonzero_col_from_eob[tx as usize]).offset(eob as isize) as i32;
     }
-    if !(last_nonzero_col < sh) as core::ffi::c_int as core::ffi::c_long != 0 {
+    if !(last_nonzero_col < sh) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 15],
-                [core::ffi::c_char; 15],
-            >(*b"inv_txfm_add_c\0"))
+            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"inv_txfm_add_c\0"))
                 .as_ptr(),
             b"itx_tmpl.c\0" as *const u8 as *const core::ffi::c_char,
-            95 as core::ffi::c_int,
+            95,
             b"last_nonzero_col < sh\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    let mut y_0: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else {
+    };
+    let mut y_0: i32 = 0;
     while y_0 <= last_nonzero_col {
         if is_rect2 != 0 {
-            let mut x_0: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut x_0: i32 = 0;
             while x_0 < sw {
-                *c.offset(x_0 as isize) = (*coeff.offset((y_0 + x_0 * sh) as isize)
-                    * 181 as coef + 128 as coef >> 8 as core::ffi::c_int) as int32_t;
+                *c.offset(x_0 as isize) = (*coeff.offset((y_0 + x_0 * sh) as isize) * 181 as coef
+                    + 128 as coef
+                    >> 8) as i32;
                 x_0 += 1;
             }
         } else {
-            let mut x_1: core::ffi::c_int = 0 as core::ffi::c_int;
+            let mut x_1: i32 = 0;
             while x_1 < sw {
-                *c.offset(x_1 as isize) = *coeff.offset((y_0 + x_1 * sh) as isize)
-                    as int32_t;
+                *c.offset(x_1 as isize) = *coeff.offset((y_0 + x_1 * sh) as isize) as i32;
                 x_1 += 1;
             }
         }
-        first_1d_fn
-            .expect(
-                "non-null function pointer",
-            )(c, 1 as ptrdiff_t, row_clip_min, row_clip_max);
+        first_1d_fn.expect("non-null function pointer")(c, 1 as isize, row_clip_min, row_clip_max);
         y_0 += 1;
         c = c.offset(w as isize);
     }
-    if (last_nonzero_col + 1 as core::ffi::c_int) < sh {
+    if (last_nonzero_col + 1) < sh {
         memset(
             c as *mut core::ffi::c_void,
-            0 as core::ffi::c_int,
-            (::core::mem::size_of::<int32_t>() as size_t)
-                .wrapping_mul((sh - last_nonzero_col - 1 as core::ffi::c_int) as size_t)
-                .wrapping_mul(w as size_t),
+            0,
+            (::core::mem::size_of::<i32>() as usize)
+                .wrapping_mul((sh - last_nonzero_col - 1) as usize)
+                .wrapping_mul(w as usize),
         );
     }
     memset(
         coeff as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (::core::mem::size_of::<coef>() as size_t)
-            .wrapping_mul(sw as size_t)
-            .wrapping_mul(sh as size_t),
+        0,
+        (::core::mem::size_of::<coef>() as usize)
+            .wrapping_mul(sw as usize)
+            .wrapping_mul(sh as usize),
     );
-    let mut i: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut i: i32 = 0;
     while i < w * sh {
-        tmp[i as usize] = iclip(
-            tmp[i as usize] + rnd >> shift,
-            col_clip_min,
-            col_clip_max,
-        ) as int32_t;
+        tmp[i as usize] = iclip(tmp[i as usize] + rnd >> shift, col_clip_min, col_clip_max) as i32;
         i += 1;
     }
-    let mut x_2: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut x_2: i32 = 0;
     while x_2 < w {
-        second_1d_fn
-            .expect(
-                "non-null function pointer",
-            )(
+        second_1d_fn.expect("non-null function pointer")(
             &raw mut *tmp.as_mut_ptr().offset(x_2 as isize),
-            w as ptrdiff_t,
+            w as isize,
             col_clip_min,
             col_clip_max,
         );
         x_2 += 1;
     }
     c = tmp.as_mut_ptr();
-    let mut y_1: core::ffi::c_int = 0 as core::ffi::c_int;
+    let mut y_1: i32 = 0;
     while y_1 < h {
-        let mut x_3: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut x_3: i32 = 0;
         while x_3 < w {
             let fresh0 = c;
             c = c.offset(1);
             *dst.offset(x_3 as isize) = iclip(
-                *dst.offset(x_3 as isize) as core::ffi::c_int
-                    + (*fresh0 + 8 as core::ffi::c_int >> 4 as core::ffi::c_int),
-                0 as core::ffi::c_int,
+                *dst.offset(x_3 as isize) as i32 + (*fresh0 + 8 >> 4),
+                0,
                 bitdepth_max,
             ) as pixel;
             x_3 += 1;
@@ -378,2840 +238,2835 @@ unsafe extern "C" fn inv_txfm_add_c(
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_4X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        TX_4X4 as i32,
+        0,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_4x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X8 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_4X8 as i32,
+        0,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_4x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_4X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_4X16 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X4 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        RTX_8X4 as i32,
+        0,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_8X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        TX_8X8 as i32,
+        1,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_8x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_8X16 as i32,
+        1,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_8x32_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X32 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        RTX_8X32 as i32,
+        2,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_8x32_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_8X32 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        RTX_8X32 as i32,
+        2,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_16x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X4 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X4 as i32,
+        1,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_identity_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         V_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_identity_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         V_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_adst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         H_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_flipadst_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         H_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_16x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X8 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X8 as i32,
+        1,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_dct_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         H_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_identity_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         V_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_flipadst_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         FLIPADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_adst_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         FLIPADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_adst_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         ADST_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_dct_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         ADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_adst_flipadst_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         ADST_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_flipadst_dct_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         FLIPADST_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_adst_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         DCT_ADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_flipadst_16x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_16X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_16X16 as i32,
+        2,
         DCT_FLIPADST,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_16x32_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X32 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X32 as i32,
+        1,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x32_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X32 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_16X32 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_16x64_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_16X64 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        RTX_16X64 as i32,
+        2,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_32X8 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        RTX_32X8 as i32,
+        2,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_32x8_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_32X8 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        RTX_32X8 as i32,
+        2,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_32x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_32X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_32X16 as i32,
+        1,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_32X16 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_32X16 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x32_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_32X32 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_32X32 as i32,
+        2,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_identity_identity_32x32_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_32X32 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_32X32 as i32,
+        2,
         IDTX,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_32x64_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_32X64 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_32X64 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_64x16_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_64X16 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        RTX_64X16 as i32,
+        2,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_64x32_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        RTX_64X32 as core::ffi::c_int,
-        1 as core::ffi::c_int,
+        RTX_64X32 as i32,
+        1,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_dct_dct_64x64_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
     inv_txfm_add_c(
         dst,
         stride,
         coeff,
         eob,
-        TX_64X64 as core::ffi::c_int,
-        2 as core::ffi::c_int,
+        TX_64X64 as i32,
+        2,
         DCT_DCT,
         bitdepth_max,
     );
 }
 unsafe extern "C" fn inv_txfm_add_wht_wht_4x4_c(
     mut dst: *mut pixel,
-    stride: ptrdiff_t,
+    stride: isize,
     coeff: *mut coef,
-    eob: core::ffi::c_int,
-    bitdepth_max: core::ffi::c_int,
+    eob: i32,
+    bitdepth_max: i32,
 ) {
-    let mut tmp: [int32_t; 16] = [0; 16];
-    let mut c: *mut int32_t = tmp.as_mut_ptr();
-    let mut y: core::ffi::c_int = 0 as core::ffi::c_int;
-    while y < 4 as core::ffi::c_int {
-        let mut x: core::ffi::c_int = 0 as core::ffi::c_int;
-        while x < 4 as core::ffi::c_int {
-            *c.offset(x as isize) = (*coeff
-                .offset((y + x * 4 as core::ffi::c_int) as isize)
-                >> 2 as core::ffi::c_int) as int32_t;
+    let mut tmp: [i32; 16] = [0; 16];
+    let mut c: *mut i32 = tmp.as_mut_ptr();
+    let mut y: i32 = 0;
+    while y < 4 {
+        let mut x: i32 = 0;
+        while x < 4 {
+            *c.offset(x as isize) = (*coeff.offset((y + x * 4) as isize) >> 2) as i32;
             x += 1;
         }
-        dav1d_inv_wht4_1d_c(c, 1 as ptrdiff_t);
+        dav1d_inv_wht4_1d_c(c, 1 as isize);
         y += 1;
-        c = c.offset(4 as core::ffi::c_int as isize);
+        c = c.offset(4);
     }
     memset(
         coeff as *mut core::ffi::c_void,
-        0 as core::ffi::c_int,
-        (::core::mem::size_of::<coef>() as size_t)
-            .wrapping_mul(4 as size_t)
-            .wrapping_mul(4 as size_t),
+        0,
+        (::core::mem::size_of::<coef>() as usize)
+            .wrapping_mul(4 as usize)
+            .wrapping_mul(4 as usize),
     );
-    let mut x_0: core::ffi::c_int = 0 as core::ffi::c_int;
-    while x_0 < 4 as core::ffi::c_int {
-        dav1d_inv_wht4_1d_c(&raw mut *tmp.as_mut_ptr().offset(x_0 as isize), 4 as ptrdiff_t);
+    let mut x_0: i32 = 0;
+    while x_0 < 4 {
+        dav1d_inv_wht4_1d_c(&raw mut *tmp.as_mut_ptr().offset(x_0 as isize), 4 as isize);
         x_0 += 1;
     }
     c = tmp.as_mut_ptr();
-    let mut y_0: core::ffi::c_int = 0 as core::ffi::c_int;
-    while y_0 < 4 as core::ffi::c_int {
-        let mut x_1: core::ffi::c_int = 0 as core::ffi::c_int;
-        while x_1 < 4 as core::ffi::c_int {
+    let mut y_0: i32 = 0;
+    while y_0 < 4 {
+        let mut x_1: i32 = 0;
+        while x_1 < 4 {
             let fresh1 = c;
             c = c.offset(1);
-            *dst.offset(x_1 as isize) = iclip(
-                *dst.offset(x_1 as isize) as core::ffi::c_int + *fresh1,
-                0 as core::ffi::c_int,
-                bitdepth_max,
-            ) as pixel;
+            *dst.offset(x_1 as isize) =
+                iclip(*dst.offset(x_1 as isize) as i32 + *fresh1, 0, bitdepth_max) as pixel;
             x_1 += 1;
         }
         y_0 += 1;
@@ -3219,1885 +3074,325 @@ unsafe extern "C" fn inv_txfm_add_wht_wht_4x4_c(
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_itx_dsp_init_16bpc")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_dav1d_itx_dsp_init_16bpc"
+)]
 #[cold]
-pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(
-    c: *mut Dav1dInvTxfmDSPContext,
-    mut bpc: core::ffi::c_int,
-) {
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][WHT_WHT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_wht_wht_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_4X4 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_4x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X8 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_4x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_4X16 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_4x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X4 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_8x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_8X8 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_8x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X16 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_8x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X32 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_8x32_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_8X32 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_8x32_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X4 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_16x4_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][H_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_identity_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][V_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_flipadst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][H_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_identity_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X8 as core::ffi::c_int
-        as usize][V_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_adst_16x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][DCT_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_dct_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][ADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_adst_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][ADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_adst_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][ADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_adst_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][FLIPADST_ADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_adst_flipadst_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][DCT_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_dct_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][FLIPADST_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_flipadst_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][FLIPADST_FLIPADST as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_flipadst_flipadst_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][H_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_identity_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_16X16 as core::ffi::c_int
-        as usize][V_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_dct_16x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X32 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_16x32_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X32 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_16x32_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_16X64 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_16x64_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_32X8 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_32x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_32X8 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_32x8_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_32X16 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_32x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_32X16 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_32x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_32X32 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_32x32_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_32X32 as core::ffi::c_int
-        as usize][IDTX as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_identity_identity_32x32_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_32X64 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_32x64_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_64X16 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_64x16_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[RTX_64X32 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_64x32_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    (*c)
-        .itxfm_add[TX_64X64 as core::ffi::c_int
-        as usize][DCT_DCT as core::ffi::c_int as usize] = Some(
-        inv_txfm_add_dct_dct_64x64_c
-            as unsafe extern "C" fn(
-                *mut pixel,
-                ptrdiff_t,
-                *mut coef,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as itxfm_fn;
-    let mut all_simd: core::ffi::c_int = 0 as core::ffi::c_int;
+pub unsafe extern "C" fn dav1d_itx_dsp_init_16bpc(c: *mut Dav1dInvTxfmDSPContext, mut bpc: i32) {
+    (*c).itxfm_add[TX_4X4 as i32 as usize][WHT_WHT as i32 as usize] =
+        Some(inv_txfm_add_wht_wht_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_4x4_c);
+    (*c).itxfm_add[TX_4X4 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_4x4_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_4x8_c);
+    (*c).itxfm_add[RTX_4X8 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_4x8_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_4x16_c);
+    (*c).itxfm_add[RTX_4X16 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_4x16_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_8x4_c);
+    (*c).itxfm_add[RTX_8X4 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_8x4_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_8x8_c);
+    (*c).itxfm_add[TX_8X8 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_8x8_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_8x16_c);
+    (*c).itxfm_add[RTX_8X16 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_8x16_c);
+    (*c).itxfm_add[RTX_8X32 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_8x32_c);
+    (*c).itxfm_add[RTX_8X32 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_8x32_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_16x4_c);
+    (*c).itxfm_add[RTX_16X4 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_16x4_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][H_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_identity_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][V_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_identity_flipadst_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][H_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_identity_16x8_c);
+    (*c).itxfm_add[RTX_16X8 as i32 as usize][V_ADST as i32 as usize] =
+        Some(inv_txfm_add_identity_adst_16x8_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][DCT_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_dct_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][ADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_adst_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][ADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_adst_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][ADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_adst_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][FLIPADST_ADST as i32 as usize] =
+        Some(inv_txfm_add_adst_flipadst_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][DCT_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_dct_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][FLIPADST_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_flipadst_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][FLIPADST_FLIPADST as i32 as usize] =
+        Some(inv_txfm_add_flipadst_flipadst_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][H_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_identity_16x16_c);
+    (*c).itxfm_add[TX_16X16 as i32 as usize][V_DCT as i32 as usize] =
+        Some(inv_txfm_add_identity_dct_16x16_c);
+    (*c).itxfm_add[RTX_16X32 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_16x32_c);
+    (*c).itxfm_add[RTX_16X32 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_16x32_c);
+    (*c).itxfm_add[RTX_16X64 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_16x64_c);
+    (*c).itxfm_add[RTX_32X8 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_32x8_c);
+    (*c).itxfm_add[RTX_32X8 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_32x8_c);
+    (*c).itxfm_add[RTX_32X16 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_32x16_c);
+    (*c).itxfm_add[RTX_32X16 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_32x16_c);
+    (*c).itxfm_add[TX_32X32 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_32x32_c);
+    (*c).itxfm_add[TX_32X32 as i32 as usize][IDTX as i32 as usize] =
+        Some(inv_txfm_add_identity_identity_32x32_c);
+    (*c).itxfm_add[RTX_32X64 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_32x64_c);
+    (*c).itxfm_add[RTX_64X16 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_64x16_c);
+    (*c).itxfm_add[RTX_64X32 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_64x32_c);
+    (*c).itxfm_add[TX_64X64 as i32 as usize][DCT_DCT as i32 as usize] =
+        Some(inv_txfm_add_dct_dct_64x64_c);
+    let mut all_simd: i32 = 0;
     #[cfg(target_arch = "aarch64")]
     crate::simd::arm::itx::itx_dsp_init_arm_16bpc(c.cast(), bpc, &raw mut all_simd); // dav1d-dispatch
     #[cfg(target_arch = "x86_64")]

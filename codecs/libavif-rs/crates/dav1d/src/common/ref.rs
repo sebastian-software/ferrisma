@@ -27,105 +27,60 @@
 
 // Mechanically translated from upstream/dav1d/src/ref.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    fn free(_: *mut core::ffi::c_void);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_push")]
-    fn dav1d_mem_pool_push(pool: *mut Dav1dMemPool, ptr: *mut core::ffi::c_void);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_dav1d_mem_pool_pop")]
-    fn dav1d_mem_pool_pop(
-        pool: *mut Dav1dMemPool,
-        size: size_t,
-    ) -> *mut core::ffi::c_void;
-}
-pub type size_t = usize;
-pub type uint8_t = u8;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dRef {
-    pub data: *mut core::ffi::c_void,
-    pub const_data: *const core::ffi::c_void,
-    pub ref_cnt: atomic_int,
-    pub free_ref: core::ffi::c_int,
-    pub free_callback: Option<
-        unsafe extern "C" fn(*const uint8_t, *mut core::ffi::c_void) -> (),
-    >,
-    pub user_data: *mut core::ffi::c_void,
-}
-pub type atomic_int = core::ffi::c_int;
-pub type pthread_mutex_t = crate::platform::pthread_mutex_t;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMemPoolBuffer {
-    pub next: *mut Dav1dMemPoolBuffer,
-    pub size: size_t,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dMemPool {
-    pub lock: pthread_mutex_t,
-    pub buf: *mut Dav1dMemPoolBuffer,
-    pub ref_cnt: core::ffi::c_int,
-    pub end: core::ffi::c_int,
-}
-pub const __ATOMIC_SEQ_CST: core::ffi::c_int = 5 as core::ffi::c_int;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
+
+use crate::common::mem::{dav1d_mem_pool_pop, dav1d_mem_pool_push};
+use crate::types::*;
+use libc::free;
+
 #[inline]
 unsafe extern "C" fn dav1d_alloc_aligned_internal(
-    sz: size_t,
-    align: size_t,
+    sz: usize,
+    align: usize,
 ) -> *mut core::ffi::c_void {
-    if (align & align.wrapping_sub(1 as size_t) != 0) as core::ffi::c_int
-        as core::ffi::c_long != 0
-    {
+    if (align & align.wrapping_sub(1 as usize) != 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 29],
-                [core::ffi::c_char; 29],
-            >(*b"dav1d_alloc_aligned_internal\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
+                *b"dav1d_alloc_aligned_internal\0",
+            ))
+            .as_ptr(),
             b"mem.h\0" as *const u8 as *const core::ffi::c_char,
-            90 as core::ffi::c_int,
+            90,
             b"!(align & (align - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
     return crate::platform::alloc_aligned(sz, align);
 }
 #[inline]
 unsafe extern "C" fn dav1d_free_aligned_internal(mut ptr: *mut core::ffi::c_void) {
     crate::platform::free_aligned(ptr);
 }
-unsafe extern "C" fn default_free_callback(
-    data: *const uint8_t,
-    user_data: *mut core::ffi::c_void,
-) {
-    if !(data == user_data as *const uint8_t) as core::ffi::c_int as core::ffi::c_long
-        != 0
-    {
+unsafe extern "C" fn default_free_callback(data: *const u8, user_data: *mut core::ffi::c_void) {
+    if !(data == user_data as *const u8) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"default_free_callback\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
+                *b"default_free_callback\0",
+            ))
+            .as_ptr(),
             b"ref.c\0" as *const u8 as *const core::ffi::c_char,
-            33 as core::ffi::c_int,
+            33,
             b"data == user_data\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
     dav1d_free_aligned_internal(user_data);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_ref_create")]
-pub unsafe extern "C" fn dav1d_ref_create(mut size: size_t) -> *mut Dav1dRef {
+pub unsafe extern "C" fn dav1d_ref_create(mut size: usize) -> *mut Dav1dRef {
     size = size
-        .wrapping_add(::core::mem::size_of::<*mut core::ffi::c_void>() as size_t)
-        .wrapping_sub(1 as size_t)
-        & !(::core::mem::size_of::<*mut core::ffi::c_void>() as size_t)
-            .wrapping_sub(1 as size_t);
-    let data: *mut uint8_t = dav1d_alloc_aligned_internal(
-        size.wrapping_add(::core::mem::size_of::<Dav1dRef>() as size_t),
-        64 as size_t,
-    ) as *mut uint8_t;
+        .wrapping_add(::core::mem::size_of::<*mut core::ffi::c_void>() as usize)
+        .wrapping_sub(1 as usize)
+        & !(::core::mem::size_of::<*mut core::ffi::c_void>() as usize).wrapping_sub(1 as usize);
+    let data: *mut u8 = dav1d_alloc_aligned_internal(
+        size.wrapping_add(::core::mem::size_of::<Dav1dRef>() as usize),
+        64 as usize,
+    ) as *mut u8;
     if data.is_null() {
         return 0 as *mut Dav1dRef;
     }
@@ -133,90 +88,77 @@ pub unsafe extern "C" fn dav1d_ref_create(mut size: size_t) -> *mut Dav1dRef {
     (*res).data = data as *mut core::ffi::c_void;
     (*res).user_data = (*res).data;
     (*res).const_data = (*res).user_data;
-    *&raw mut (*res).ref_cnt = 1 as core::ffi::c_int;
-    (*res).free_ref = 0 as core::ffi::c_int;
-    (*res).free_callback = Some(
-        default_free_callback
-            as unsafe extern "C" fn(*const uint8_t, *mut core::ffi::c_void) -> (),
-    ) as Option<unsafe extern "C" fn(*const uint8_t, *mut core::ffi::c_void) -> ()>;
+    *&raw mut (*res).ref_cnt = 1;
+    (*res).free_ref = 0;
+    (*res).free_callback = Some(default_free_callback);
     return res;
 }
-unsafe extern "C" fn pool_free_callback(
-    data: *const uint8_t,
-    user_data: *mut core::ffi::c_void,
-) {
+unsafe extern "C" fn pool_free_callback(data: *const u8, user_data: *mut core::ffi::c_void) {
     dav1d_mem_pool_push(data as *mut Dav1dMemPool, user_data);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_ref_create_using_pool")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_dav1d_ref_create_using_pool"
+)]
 pub unsafe extern "C" fn dav1d_ref_create_using_pool(
     pool: *mut Dav1dMemPool,
-    mut size: size_t,
+    mut size: usize,
 ) -> *mut Dav1dRef {
-    let buf: *mut core::ffi::c_void = dav1d_mem_pool_pop(pool, size)
-        as *mut core::ffi::c_void;
+    let buf: *mut core::ffi::c_void = dav1d_mem_pool_pop(pool, size) as *mut core::ffi::c_void;
     if buf.is_null() {
         return 0 as *mut Dav1dRef;
     }
     if !((::core::mem::size_of::<Dav1dMemPoolBuffer>() as usize)
-        .wrapping_add(::core::mem::size_of::<Dav1dRef>() as usize) <= 64 as usize)
-        as core::ffi::c_int as core::ffi::c_long != 0
+        .wrapping_add(::core::mem::size_of::<Dav1dRef>() as usize)
+        <= 64 as usize) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 28],
-                [core::ffi::c_char; 28],
-            >(*b"dav1d_ref_create_using_pool\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
+                *b"dav1d_ref_create_using_pool\0",
+            ))
+            .as_ptr(),
             b"ref.c\0" as *const u8 as *const core::ffi::c_char,
-            61 as core::ffi::c_int,
+            61,
             b"sizeof(Dav1dMemPoolBuffer) + sizeof(Dav1dRef) <= 64\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
-    let res: *mut Dav1dRef = &raw mut *(buf as *mut Dav1dRef)
-        .offset(-(1 as core::ffi::c_int) as isize) as *mut Dav1dRef;
+    } else {
+    };
+    let res: *mut Dav1dRef = &raw mut *(buf as *mut Dav1dRef).offset(-1 as isize) as *mut Dav1dRef;
     (*res).data = buf;
     (*res).const_data = pool as *const core::ffi::c_void;
-    *&raw mut (*res).ref_cnt = 1 as core::ffi::c_int;
-    (*res).free_ref = 0 as core::ffi::c_int;
-    (*res).free_callback = Some(
-        pool_free_callback
-            as unsafe extern "C" fn(*const uint8_t, *mut core::ffi::c_void) -> (),
-    ) as Option<unsafe extern "C" fn(*const uint8_t, *mut core::ffi::c_void) -> ()>;
+    *&raw mut (*res).ref_cnt = 1;
+    (*res).free_ref = 0;
+    (*res).free_callback = Some(pool_free_callback);
     (*res).user_data = buf;
     return res;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_ref_dec")]
 pub unsafe extern "C" fn dav1d_ref_dec(pref: *mut *mut Dav1dRef) {
-    if pref.is_null() as core::ffi::c_int as core::ffi::c_long != 0 {
+    if pref.is_null() as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 14],
-                [core::ffi::c_char; 14],
-            >(*b"dav1d_ref_dec\0"))
+            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"dav1d_ref_dec\0"))
                 .as_ptr(),
             b"ref.c\0" as *const u8 as *const core::ffi::c_char,
-            74 as core::ffi::c_int,
+            74,
             b"pref != NULL\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
     let ref_0: *mut Dav1dRef = *pref;
     if ref_0.is_null() {
         return;
     }
     *pref = 0 as *mut Dav1dRef;
-    if crate::platform::atomic_xsub_seqcst(
-        &raw mut (*ref_0).ref_cnt as *mut atomic_int,
-        1 as core::ffi::c_int,
-    ) == 1 as core::ffi::c_int
-    {
-        let free_ref: core::ffi::c_int = (*ref_0).free_ref;
-        ((*ref_0).free_callback)
-            .expect(
-                "non-null function pointer",
-            )((*ref_0).const_data as *const uint8_t, (*ref_0).user_data);
+    if crate::platform::atomic_xsub_seqcst(&raw mut (*ref_0).ref_cnt as *mut atomic_int, 1) == 1 {
+        let free_ref: i32 = (*ref_0).free_ref;
+        ((*ref_0).free_callback).expect("non-null function pointer")(
+            (*ref_0).const_data as *const u8,
+            (*ref_0).user_data,
+        );
         if free_ref != 0 {
             free(ref_0 as *mut core::ffi::c_void);
         }

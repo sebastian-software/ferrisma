@@ -27,45 +27,12 @@
 
 // Mechanically translated from upstream/dav1d/src/intra_edge.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-}
-pub type uintptr_t = usize;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type EdgeFlags = core::ffi::c_uint;
-pub const EDGE_ALL_TR_AND_BL: EdgeFlags = 63;
-pub const EDGE_ALL_LEFT_HAS_BOTTOM: EdgeFlags = 56;
-pub const EDGE_ALL_TOP_HAS_RIGHT: EdgeFlags = 7;
-pub const EDGE_I420_LEFT_HAS_BOTTOM: EdgeFlags = 32;
-pub const EDGE_I422_LEFT_HAS_BOTTOM: EdgeFlags = 16;
-pub const EDGE_I444_LEFT_HAS_BOTTOM: EdgeFlags = 8;
-pub const EDGE_I420_TOP_HAS_RIGHT: EdgeFlags = 4;
-pub const EDGE_I422_TOP_HAS_RIGHT: EdgeFlags = 2;
-pub const EDGE_I444_TOP_HAS_RIGHT: EdgeFlags = 1;
+
+use crate::types::*;
+
 #[derive(Copy, Clone)]
 #[repr(C)]
-pub struct EdgeNode {
-    pub o: uint8_t,
-    pub h: [uint8_t; 2],
-    pub v: [uint8_t; 2],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct EdgeTip {
-    pub node: EdgeNode,
-    pub split: [uint8_t; 3],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct EdgeBranch {
-    pub node: EdgeNode,
-    pub h4: uint8_t,
-    pub v4: uint8_t,
-    pub split_offset: [uint16_t; 4],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct C2RustUnnamed {
+pub struct EdgeNodes {
     pub branch_sb128: [EdgeBranch; 85],
     pub tip_sb128: [EdgeTip; 256],
     pub branch_sb64: [EdgeBranch; 21],
@@ -77,15 +44,7 @@ pub struct ModeSelMem {
     pub nwc: [*mut EdgeBranch; 3],
     pub nt: *mut EdgeTip,
 }
-pub const BL_32X32: BlockLevel = 2;
-pub const BL_64X64: BlockLevel = 1;
-pub type BlockLevel = core::ffi::c_uint;
-pub const N_BL_LEVELS: BlockLevel = 5;
-pub const BL_8X8: BlockLevel = 4;
-pub const BL_16X16: BlockLevel = 3;
-pub const BL_128X128: BlockLevel = 0;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-static mut nodes: crate::platform::Aligned16<C2RustUnnamed> = crate::platform::Aligned16(C2RustUnnamed {
+static mut nodes: crate::platform::Aligned16<EdgeNodes> = crate::platform::Aligned16(EdgeNodes {
     branch_sb128: [EdgeBranch {
         node: EdgeNode {
             o: 0,
@@ -127,59 +86,40 @@ static mut nodes: crate::platform::Aligned16<C2RustUnnamed> = crate::platform::A
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_intra_edge_tree")]
 pub static mut dav1d_intra_edge_tree: [*const EdgeNode; 2] = [0 as *const EdgeNode; 2];
 #[cold]
-unsafe extern "C" fn init_edges(
-    node: *mut EdgeNode,
-    bl: BlockLevel,
-    edge_flags: EdgeFlags,
-) {
-    (*node).o = edge_flags as uint8_t;
-    (*node).h[0 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-        | EDGE_ALL_LEFT_HAS_BOTTOM as core::ffi::c_int as core::ffi::c_uint) as uint8_t;
-    (*node).v[0 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-        | EDGE_ALL_TOP_HAS_RIGHT as core::ffi::c_int as core::ffi::c_uint) as uint8_t;
-    if bl as core::ffi::c_uint == BL_8X8 as core::ffi::c_int as core::ffi::c_uint {
+unsafe extern "C" fn init_edges(node: *mut EdgeNode, bl: BlockLevel, edge_flags: EdgeFlags) {
+    (*node).o = edge_flags as u8;
+    (*node).h[0] = (edge_flags as u32 | EDGE_ALL_LEFT_HAS_BOTTOM as i32 as u32) as u8;
+    (*node).v[0] = (edge_flags as u32 | EDGE_ALL_TOP_HAS_RIGHT as i32 as u32) as u8;
+    if bl as u32 == BL_8X8 as i32 as u32 {
         let nt: *mut EdgeTip = node as *mut EdgeTip;
-        (*node).h[1 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-            & (EDGE_ALL_LEFT_HAS_BOTTOM as core::ffi::c_int
-                | EDGE_I420_TOP_HAS_RIGHT as core::ffi::c_int) as core::ffi::c_uint)
-            as uint8_t;
-        (*node).v[1 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-            & (EDGE_ALL_TOP_HAS_RIGHT as core::ffi::c_int
-                | EDGE_I420_LEFT_HAS_BOTTOM as core::ffi::c_int
-                | EDGE_I422_LEFT_HAS_BOTTOM as core::ffi::c_int) as core::ffi::c_uint)
-            as uint8_t;
-        (*nt).split[0 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-            & EDGE_ALL_TOP_HAS_RIGHT as core::ffi::c_int as core::ffi::c_uint
-            | EDGE_I422_LEFT_HAS_BOTTOM as core::ffi::c_int as core::ffi::c_uint)
-            as uint8_t;
-        (*nt).split[1 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-            | EDGE_I444_TOP_HAS_RIGHT as core::ffi::c_int as core::ffi::c_uint)
-            as uint8_t;
-        (*nt).split[2 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-            & (EDGE_I420_TOP_HAS_RIGHT as core::ffi::c_int
-                | EDGE_I420_LEFT_HAS_BOTTOM as core::ffi::c_int
-                | EDGE_I422_LEFT_HAS_BOTTOM as core::ffi::c_int) as core::ffi::c_uint)
-            as uint8_t;
+        (*node).h[1] = (edge_flags as u32
+            & (EDGE_ALL_LEFT_HAS_BOTTOM as i32 | EDGE_I420_TOP_HAS_RIGHT as i32) as u32)
+            as u8;
+        (*node).v[1] = (edge_flags as u32
+            & (EDGE_ALL_TOP_HAS_RIGHT as i32
+                | EDGE_I420_LEFT_HAS_BOTTOM as i32
+                | EDGE_I422_LEFT_HAS_BOTTOM as i32) as u32) as u8;
+        (*nt).split[0] = (edge_flags as u32 & EDGE_ALL_TOP_HAS_RIGHT as i32 as u32
+            | EDGE_I422_LEFT_HAS_BOTTOM as i32 as u32) as u8;
+        (*nt).split[1] = (edge_flags as u32 | EDGE_I444_TOP_HAS_RIGHT as i32 as u32) as u8;
+        (*nt).split[2] = (edge_flags as u32
+            & (EDGE_I420_TOP_HAS_RIGHT as i32
+                | EDGE_I420_LEFT_HAS_BOTTOM as i32
+                | EDGE_I422_LEFT_HAS_BOTTOM as i32) as u32) as u8;
     } else {
         let nwc: *mut EdgeBranch = node as *mut EdgeBranch;
-        (*node).h[1 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-            & EDGE_ALL_LEFT_HAS_BOTTOM as core::ffi::c_int as core::ffi::c_uint)
-            as uint8_t;
-        (*node).v[1 as core::ffi::c_int as usize] = (edge_flags as core::ffi::c_uint
-            & EDGE_ALL_TOP_HAS_RIGHT as core::ffi::c_int as core::ffi::c_uint)
-            as uint8_t;
-        (*nwc).h4 = EDGE_ALL_LEFT_HAS_BOTTOM as core::ffi::c_int as uint8_t;
-        (*nwc).v4 = EDGE_ALL_TOP_HAS_RIGHT as core::ffi::c_int as uint8_t;
-        if bl as core::ffi::c_uint == BL_16X16 as core::ffi::c_int as core::ffi::c_uint {
-            (*nwc).h4 = ((*nwc).h4 as core::ffi::c_uint
-                | edge_flags as core::ffi::c_uint
-                    & EDGE_I420_TOP_HAS_RIGHT as core::ffi::c_int as core::ffi::c_uint)
-                as uint8_t;
-            (*nwc).v4 = ((*nwc).v4 as core::ffi::c_uint
-                | edge_flags as core::ffi::c_uint
-                    & (EDGE_I420_LEFT_HAS_BOTTOM as core::ffi::c_int
-                        | EDGE_I422_LEFT_HAS_BOTTOM as core::ffi::c_int)
-                        as core::ffi::c_uint) as uint8_t;
+        (*node).h[1] = (edge_flags as u32 & EDGE_ALL_LEFT_HAS_BOTTOM as i32 as u32) as u8;
+        (*node).v[1] = (edge_flags as u32 & EDGE_ALL_TOP_HAS_RIGHT as i32 as u32) as u8;
+        (*nwc).h4 = EDGE_ALL_LEFT_HAS_BOTTOM as i32 as u8;
+        (*nwc).v4 = EDGE_ALL_TOP_HAS_RIGHT as i32 as u8;
+        if bl as u32 == BL_16X16 as i32 as u32 {
+            (*nwc).h4 = ((*nwc).h4 as u32
+                | edge_flags as u32 & EDGE_I420_TOP_HAS_RIGHT as i32 as u32)
+                as u8;
+            (*nwc).v4 = ((*nwc).v4 as u32
+                | edge_flags as u32
+                    & (EDGE_I420_LEFT_HAS_BOTTOM as i32 | EDGE_I422_LEFT_HAS_BOTTOM as i32) as u32)
+                as u8;
         }
     };
 }
@@ -188,242 +128,238 @@ unsafe extern "C" fn init_mode_node(
     nwc: *mut EdgeBranch,
     bl: BlockLevel,
     mem: *mut ModeSelMem,
-    top_has_right: core::ffi::c_int,
-    left_has_bottom: core::ffi::c_int,
+    top_has_right: i32,
+    left_has_bottom: i32,
 ) {
     init_edges(
         &raw mut (*nwc).node,
         bl,
         ((if top_has_right != 0 {
-            EDGE_ALL_TOP_HAS_RIGHT as core::ffi::c_int
+            EDGE_ALL_TOP_HAS_RIGHT as i32
         } else {
-            0 as core::ffi::c_int
-        })
-            | (if left_has_bottom != 0 {
-                EDGE_ALL_LEFT_HAS_BOTTOM as core::ffi::c_int
-            } else {
-                0 as core::ffi::c_int
-            })) as EdgeFlags,
+            0
+        }) | (if left_has_bottom != 0 {
+            EDGE_ALL_LEFT_HAS_BOTTOM as i32
+        } else {
+            0
+        })) as EdgeFlags,
     );
-    if bl as core::ffi::c_uint == BL_16X16 as core::ffi::c_int as core::ffi::c_uint {
-        let mut n: core::ffi::c_int = 0 as core::ffi::c_int;
-        while n < 4 as core::ffi::c_int {
+    if bl as u32 == BL_16X16 as i32 as u32 {
+        let mut n: i32 = 0;
+        while n < 4 {
             let fresh0 = (*mem).nt;
             (*mem).nt = ((*mem).nt).offset(1);
             let nt: *mut EdgeTip = fresh0;
-            (*nwc).split_offset[n as usize] = (nt as uintptr_t)
-                .wrapping_sub(nwc as uintptr_t) as uint16_t;
+            (*nwc).split_offset[n as usize] = (nt as usize).wrapping_sub(nwc as usize) as u16;
             init_edges(
                 &raw mut (*nt).node,
-                (bl as core::ffi::c_uint).wrapping_add(1 as core::ffi::c_uint)
-                    as BlockLevel,
-                ((if n == 3 as core::ffi::c_int
-                    || n == 1 as core::ffi::c_int && top_has_right == 0
-                {
-                    0 as core::ffi::c_int
+                (bl as u32).wrapping_add(1 as u32) as BlockLevel,
+                ((if n == 3 || n == 1 && top_has_right == 0 {
+                    0
                 } else {
-                    EDGE_ALL_TOP_HAS_RIGHT as core::ffi::c_int
-                })
-                    | (if !(n == 0 as core::ffi::c_int
-                        || n == 2 as core::ffi::c_int && left_has_bottom != 0)
-                    {
-                        0 as core::ffi::c_int
-                    } else {
-                        EDGE_ALL_LEFT_HAS_BOTTOM as core::ffi::c_int
-                    })) as EdgeFlags,
+                    EDGE_ALL_TOP_HAS_RIGHT as i32
+                }) | (if !(n == 0 || n == 2 && left_has_bottom != 0) {
+                    0
+                } else {
+                    EDGE_ALL_LEFT_HAS_BOTTOM as i32
+                })) as EdgeFlags,
             );
             n += 1;
         }
     } else {
-        let mut n_0: core::ffi::c_int = 0 as core::ffi::c_int;
-        while n_0 < 4 as core::ffi::c_int {
+        let mut n_0: i32 = 0;
+        while n_0 < 4 {
             let fresh1 = (*mem).nwc[bl as usize];
             (*mem).nwc[bl as usize] = ((*mem).nwc[bl as usize]).offset(1);
             let nwc_child: *mut EdgeBranch = fresh1;
-            (*nwc).split_offset[n_0 as usize] = (nwc_child as uintptr_t)
-                .wrapping_sub(nwc as uintptr_t) as uint16_t;
+            (*nwc).split_offset[n_0 as usize] =
+                (nwc_child as usize).wrapping_sub(nwc as usize) as u16;
             init_mode_node(
                 nwc_child,
-                (bl as core::ffi::c_uint).wrapping_add(1 as core::ffi::c_uint)
-                    as BlockLevel,
+                (bl as u32).wrapping_add(1 as u32) as BlockLevel,
                 mem,
-                !(n_0 == 3 as core::ffi::c_int
-                    || n_0 == 1 as core::ffi::c_int && top_has_right == 0)
-                    as core::ffi::c_int,
-                (n_0 == 0 as core::ffi::c_int
-                    || n_0 == 2 as core::ffi::c_int && left_has_bottom != 0)
-                    as core::ffi::c_int,
+                !(n_0 == 3 || n_0 == 1 && top_has_right == 0) as i32,
+                (n_0 == 0 || n_0 == 2 && left_has_bottom != 0) as i32,
             );
             n_0 += 1;
         }
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_init_intra_edge_tree")]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_dav1d_init_intra_edge_tree"
+)]
 #[cold]
 pub unsafe extern "C" fn dav1d_init_intra_edge_tree() {
     let mut mem: ModeSelMem = ModeSelMem {
         nwc: [0 as *mut EdgeBranch; 3],
         nt: 0 as *mut EdgeTip,
     };
-    mem.nwc[BL_128X128 as core::ffi::c_int as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
-        .offset(1 as core::ffi::c_int as isize) as *mut EdgeBranch;
-    mem.nwc[BL_64X64 as core::ffi::c_int as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
-        .offset((1 as core::ffi::c_int + 4 as core::ffi::c_int) as isize)
-        as *mut EdgeBranch;
-    mem.nwc[BL_32X32 as core::ffi::c_int as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
-        .offset(
-            (1 as core::ffi::c_int + 4 as core::ffi::c_int + 16 as core::ffi::c_int)
-                as isize,
-        ) as *mut EdgeBranch;
+    mem.nwc[BL_128X128 as i32 as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128)
+        .cast::<EdgeBranch>()
+        .offset(1) as *mut EdgeBranch;
+    mem.nwc[BL_64X64 as i32 as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128)
+        .cast::<EdgeBranch>()
+        .offset((1 + 4) as isize) as *mut EdgeBranch;
+    mem.nwc[BL_32X32 as i32 as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128)
+        .cast::<EdgeBranch>()
+        .offset((1 + 4 + 16) as isize) as *mut EdgeBranch;
     mem.nt = core::ptr::addr_of_mut!(nodes.0.tip_sb128).cast::<EdgeTip>();
     init_mode_node(
         core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>(),
         BL_128X128,
         &raw mut mem,
-        1 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        1,
+        0,
     );
-    if !(mem.nwc[BL_128X128 as core::ffi::c_int as usize]
-        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
-            .offset((1 as core::ffi::c_int + 4 as core::ffi::c_int) as isize)
-            as *mut EdgeBranch) as core::ffi::c_int as core::ffi::c_long != 0
+    if !(mem.nwc[BL_128X128 as i32 as usize]
+        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128)
+            .cast::<EdgeBranch>()
+            .offset((1 + 4) as isize) as *mut EdgeBranch) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_init_intra_edge_tree\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
+                *b"dav1d_init_intra_edge_tree\0",
+            ))
+            .as_ptr(),
             b"intra_edge.c\0" as *const u8 as *const core::ffi::c_char,
-            135 as core::ffi::c_int,
+            135,
             b"mem.nwc[BL_128X128] == &raw const nodes.branch_sb128[1 + 4]\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(mem.nwc[BL_64X64 as core::ffi::c_int as usize]
-        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
-            .offset(
-                (1 as core::ffi::c_int + 4 as core::ffi::c_int + 16 as core::ffi::c_int)
-                    as isize,
-            ) as *mut EdgeBranch) as core::ffi::c_int as core::ffi::c_long != 0
+    } else {
+    };
+    if !(mem.nwc[BL_64X64 as i32 as usize]
+        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128)
+            .cast::<EdgeBranch>()
+            .offset((1 + 4 + 16) as isize) as *mut EdgeBranch) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_init_intra_edge_tree\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
+                *b"dav1d_init_intra_edge_tree\0",
+            ))
+            .as_ptr(),
             b"intra_edge.c\0" as *const u8 as *const core::ffi::c_char,
-            136 as core::ffi::c_int,
+            136,
             b"mem.nwc[BL_64X64] == &raw const nodes.branch_sb128[1 + 4 + 16]\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(mem.nwc[BL_32X32 as core::ffi::c_int as usize]
-        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>()
-            .offset(
-                (1 as core::ffi::c_int + 4 as core::ffi::c_int + 16 as core::ffi::c_int
-                    + 64 as core::ffi::c_int) as isize,
-            ) as *mut EdgeBranch) as core::ffi::c_int as core::ffi::c_long != 0
+    } else {
+    };
+    if !(mem.nwc[BL_32X32 as i32 as usize]
+        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb128)
+            .cast::<EdgeBranch>()
+            .offset((1 + 4 + 16 + 64) as isize) as *mut EdgeBranch) as i32
+        as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_init_intra_edge_tree\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
+                *b"dav1d_init_intra_edge_tree\0",
+            ))
+            .as_ptr(),
             b"intra_edge.c\0" as *const u8 as *const core::ffi::c_char,
-            137 as core::ffi::c_int,
+            137,
             b"mem.nwc[BL_32X32] == &raw const nodes.branch_sb128[1 + 4 + 16 + 64]\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
     if !(mem.nt
-        == &raw mut *core::ptr::addr_of_mut!(nodes.0.tip_sb128).cast::<EdgeTip>().offset(256 as core::ffi::c_int as isize)
-            as *mut EdgeTip) as core::ffi::c_int as core::ffi::c_long != 0
+        == &raw mut *core::ptr::addr_of_mut!(nodes.0.tip_sb128)
+            .cast::<EdgeTip>()
+            .offset(256) as *mut EdgeTip) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_init_intra_edge_tree\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
+                *b"dav1d_init_intra_edge_tree\0",
+            ))
+            .as_ptr(),
             b"intra_edge.c\0" as *const u8 as *const core::ffi::c_char,
-            138 as core::ffi::c_int,
+            138,
             b"mem.nt == &raw const nodes.tip_sb128[256]\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    mem.nwc[BL_128X128 as core::ffi::c_int as usize] = 0 as *mut EdgeBranch;
-    mem.nwc[BL_64X64 as core::ffi::c_int as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>()
-        .offset(1 as core::ffi::c_int as isize) as *mut EdgeBranch;
-    mem.nwc[BL_32X32 as core::ffi::c_int as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>()
-        .offset((1 as core::ffi::c_int + 4 as core::ffi::c_int) as isize)
-        as *mut EdgeBranch;
+    } else {
+    };
+    mem.nwc[BL_128X128 as i32 as usize] = 0 as *mut EdgeBranch;
+    mem.nwc[BL_64X64 as i32 as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64)
+        .cast::<EdgeBranch>()
+        .offset(1) as *mut EdgeBranch;
+    mem.nwc[BL_32X32 as i32 as usize] = &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64)
+        .cast::<EdgeBranch>()
+        .offset((1 + 4) as isize) as *mut EdgeBranch;
     mem.nt = core::ptr::addr_of_mut!(nodes.0.tip_sb64).cast::<EdgeTip>();
     init_mode_node(
         core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>(),
         BL_64X64,
         &raw mut mem,
-        1 as core::ffi::c_int,
-        0 as core::ffi::c_int,
+        1,
+        0,
     );
-    if !(mem.nwc[BL_64X64 as core::ffi::c_int as usize]
-        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>()
-            .offset((1 as core::ffi::c_int + 4 as core::ffi::c_int) as isize)
-            as *mut EdgeBranch) as core::ffi::c_int as core::ffi::c_long != 0
+    if !(mem.nwc[BL_64X64 as i32 as usize]
+        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64)
+            .cast::<EdgeBranch>()
+            .offset((1 + 4) as isize) as *mut EdgeBranch) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_init_intra_edge_tree\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
+                *b"dav1d_init_intra_edge_tree\0",
+            ))
+            .as_ptr(),
             b"intra_edge.c\0" as *const u8 as *const core::ffi::c_char,
-            145 as core::ffi::c_int,
+            145,
             b"mem.nwc[BL_64X64] == &raw const nodes.branch_sb64[1 + 4]\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(mem.nwc[BL_32X32 as core::ffi::c_int as usize]
-        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>()
-            .offset(
-                (1 as core::ffi::c_int + 4 as core::ffi::c_int + 16 as core::ffi::c_int)
-                    as isize,
-            ) as *mut EdgeBranch) as core::ffi::c_int as core::ffi::c_long != 0
+    } else {
+    };
+    if !(mem.nwc[BL_32X32 as i32 as usize]
+        == &raw mut *core::ptr::addr_of_mut!(nodes.0.branch_sb64)
+            .cast::<EdgeBranch>()
+            .offset((1 + 4 + 16) as isize) as *mut EdgeBranch) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_init_intra_edge_tree\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
+                *b"dav1d_init_intra_edge_tree\0",
+            ))
+            .as_ptr(),
             b"intra_edge.c\0" as *const u8 as *const core::ffi::c_char,
-            146 as core::ffi::c_int,
+            146,
             b"mem.nwc[BL_32X32] == &raw const nodes.branch_sb64[1 + 4 + 16]\0" as *const u8
                 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
     if !(mem.nt
-        == &raw mut *core::ptr::addr_of_mut!(nodes.0.tip_sb64).cast::<EdgeTip>().offset(64 as core::ffi::c_int as isize)
-            as *mut EdgeTip) as core::ffi::c_int as core::ffi::c_long != 0
+        == &raw mut *core::ptr::addr_of_mut!(nodes.0.tip_sb64)
+            .cast::<EdgeTip>()
+            .offset(64) as *mut EdgeTip) as i32 as core::ffi::c_long
+        != 0
     {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"dav1d_init_intra_edge_tree\0"))
-                .as_ptr(),
+            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
+                *b"dav1d_init_intra_edge_tree\0",
+            ))
+            .as_ptr(),
             b"intra_edge.c\0" as *const u8 as *const core::ffi::c_char,
-            147 as core::ffi::c_int,
+            147,
             b"mem.nt == &raw const nodes.tip_sb64[64]\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
+    } else {
+    };
 }
 unsafe extern "C" fn run_static_initializers() {
     dav1d_intra_edge_tree = [
-        core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>() as *mut EdgeNode as *const EdgeNode,
-        core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>() as *mut EdgeNode as *const EdgeNode,
+        core::ptr::addr_of_mut!(nodes.0.branch_sb128).cast::<EdgeBranch>() as *mut EdgeNode
+            as *const EdgeNode,
+        core::ptr::addr_of_mut!(nodes.0.branch_sb64).cast::<EdgeBranch>() as *mut EdgeNode
+            as *const EdgeNode,
     ];
 }
 #[used]

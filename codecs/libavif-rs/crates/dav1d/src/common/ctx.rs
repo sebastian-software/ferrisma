@@ -27,110 +27,48 @@
 
 // Mechanically translated from upstream/dav1d/src/ctx.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: core::ffi::c_int,
-        __len: size_t,
-    ) -> *mut core::ffi::c_void;
+
+use crate::types::*;
+use libc::memset;
+
+unsafe extern "C" fn memset_w1(ptr: *mut core::ffi::c_void, value: i32) {
+    (*(&raw mut *(ptr as *mut u8).offset(0) as *mut u8 as *mut alias8)).u8_0 = (value * 0x1) as u8;
 }
-pub type __darwin_size_t = usize;
-pub type size_t = __darwin_size_t;
-pub type uint8_t = u8;
-pub type uint16_t = u16;
-pub type uint32_t = u32;
-pub type uint64_t = u64;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias64 {
-    pub u64_0: uint64_t,
-    pub u8_0: [uint8_t; 8],
+unsafe extern "C" fn memset_w2(ptr: *mut core::ffi::c_void, value: i32) {
+    (*(&raw mut *(ptr as *mut u8).offset(0) as *mut u8 as *mut alias16)).u16_0 =
+        (value * 0x101) as u16;
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias32 {
-    pub u32_0: uint32_t,
-    pub u8_0: [uint8_t; 4],
+unsafe extern "C" fn memset_w4(ptr: *mut core::ffi::c_void, value: i32) {
+    (*(&raw mut *(ptr as *mut u8).offset(0) as *mut u8 as *mut alias32)).u32_0 =
+        (value as u32).wrapping_mul(0x1010101 as u32) as u32;
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias16 {
-    pub u16_0: uint16_t,
-    pub u8_0: [uint8_t; 2],
+unsafe extern "C" fn memset_w8(ptr: *mut core::ffi::c_void, value: i32) {
+    (*(&raw mut *(ptr as *mut u8).offset(0) as *mut u8 as *mut alias64)).u64_0 =
+        (value as u64).wrapping_mul(0x101010101010101 as u64) as u64;
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union alias8 {
-    pub u8_0: uint8_t,
-}
-pub type dav1d_memset_pow2_fn = Option<
-    unsafe extern "C" fn(*mut core::ffi::c_void, core::ffi::c_int) -> (),
->;
-unsafe extern "C" fn memset_w1(ptr: *mut core::ffi::c_void, value: core::ffi::c_int) {
-    (*(&raw mut *(ptr as *mut uint8_t).offset(0 as core::ffi::c_int as isize) as *mut uint8_t
-        as *mut alias8))
-        .u8_0 = (value * 0x1 as core::ffi::c_int) as uint8_t;
-}
-unsafe extern "C" fn memset_w2(ptr: *mut core::ffi::c_void, value: core::ffi::c_int) {
-    (*(&raw mut *(ptr as *mut uint8_t).offset(0 as core::ffi::c_int as isize) as *mut uint8_t
-        as *mut alias16))
-        .u16_0 = (value * 0x101 as core::ffi::c_int) as uint16_t;
-}
-unsafe extern "C" fn memset_w4(ptr: *mut core::ffi::c_void, value: core::ffi::c_int) {
-    (*(&raw mut *(ptr as *mut uint8_t).offset(0 as core::ffi::c_int as isize) as *mut uint8_t
-        as *mut alias32))
-        .u32_0 = (value as core::ffi::c_uint)
-        .wrapping_mul(0x1010101 as core::ffi::c_uint) as uint32_t;
-}
-unsafe extern "C" fn memset_w8(ptr: *mut core::ffi::c_void, value: core::ffi::c_int) {
-    (*(&raw mut *(ptr as *mut uint8_t).offset(0 as core::ffi::c_int as isize) as *mut uint8_t
-        as *mut alias64))
-        .u64_0 = (value as core::ffi::c_ulonglong)
-        .wrapping_mul(0x101010101010101 as core::ffi::c_ulonglong) as uint64_t;
-}
-unsafe extern "C" fn memset_w16(ptr: *mut core::ffi::c_void, value: core::ffi::c_int) {
+unsafe extern "C" fn memset_w16(ptr: *mut core::ffi::c_void, value: i32) {
     memset(
-        &raw mut *(ptr as *mut uint8_t).offset(0 as core::ffi::c_int as isize)
-            as *mut uint8_t as *mut core::ffi::c_void,
+        &raw mut *(ptr as *mut u8).offset(0) as *mut u8 as *mut core::ffi::c_void,
         value,
-        16 as size_t,
+        16 as usize,
     );
 }
-unsafe extern "C" fn memset_w32(ptr: *mut core::ffi::c_void, value: core::ffi::c_int) {
+unsafe extern "C" fn memset_w32(ptr: *mut core::ffi::c_void, value: i32) {
     memset(
-        &raw mut *(ptr as *mut uint8_t).offset(0 as core::ffi::c_int as isize)
-            as *mut uint8_t as *mut core::ffi::c_void,
+        &raw mut *(ptr as *mut u8).offset(0) as *mut u8 as *mut core::ffi::c_void,
         value,
-        32 as size_t,
+        32 as usize,
     );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_memset_pow2")]
-pub static mut dav1d_memset_pow2: [dav1d_memset_pow2_fn; 6] = unsafe {
+pub static dav1d_memset_pow2: [dav1d_memset_pow2_fn; 6] = unsafe {
     [
-        Some(
-            memset_w1
-                as unsafe extern "C" fn(*mut core::ffi::c_void, core::ffi::c_int) -> (),
-        ),
-        Some(
-            memset_w2
-                as unsafe extern "C" fn(*mut core::ffi::c_void, core::ffi::c_int) -> (),
-        ),
-        Some(
-            memset_w4
-                as unsafe extern "C" fn(*mut core::ffi::c_void, core::ffi::c_int) -> (),
-        ),
-        Some(
-            memset_w8
-                as unsafe extern "C" fn(*mut core::ffi::c_void, core::ffi::c_int) -> (),
-        ),
-        Some(
-            memset_w16
-                as unsafe extern "C" fn(*mut core::ffi::c_void, core::ffi::c_int) -> (),
-        ),
-        Some(
-            memset_w32
-                as unsafe extern "C" fn(*mut core::ffi::c_void, core::ffi::c_int) -> (),
-        ),
+        Some(memset_w1),
+        Some(memset_w2),
+        Some(memset_w4),
+        Some(memset_w8),
+        Some(memset_w16),
+        Some(memset_w32),
     ]
 };

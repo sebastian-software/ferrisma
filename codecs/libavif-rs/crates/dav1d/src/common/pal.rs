@@ -27,124 +27,74 @@
 
 // Mechanically translated from upstream/dav1d/src/pal.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    fn memcpy(
-        __dst: *mut core::ffi::c_void,
-        __src: *const core::ffi::c_void,
-        __n: size_t,
-    ) -> *mut core::ffi::c_void;
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: core::ffi::c_int,
-        __len: size_t,
-    ) -> *mut core::ffi::c_void;
-}
-pub type __darwin_size_t = usize;
-pub type size_t = __darwin_size_t;
-pub type uint8_t = u8;
-pub type pal_idx_finish_fn = Option<
-    unsafe extern "C" fn(
-        *mut uint8_t,
-        *const uint8_t,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-        core::ffi::c_int,
-    ) -> (),
->;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct Dav1dPalDSPContext {
-    pub pal_idx_finish: pal_idx_finish_fn,
-}
+
+use crate::types::*;
+use libc::{memcpy, memset};
+
 unsafe extern "C" fn pal_idx_finish_c(
-    mut dst: *mut uint8_t,
-    mut src: *const uint8_t,
-    bw: core::ffi::c_int,
-    bh: core::ffi::c_int,
-    w: core::ffi::c_int,
-    h: core::ffi::c_int,
+    mut dst: *mut u8,
+    mut src: *const u8,
+    bw: i32,
+    bh: i32,
+    w: i32,
+    h: i32,
 ) {
-    if !(bw >= 4 as core::ffi::c_int && bw <= 64 as core::ffi::c_int
-        && bw & bw - 1 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
-        != 0
-    {
+    if !(bw >= 4 && bw <= 64 && bw & bw - 1 == 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"pal_idx_finish_c\0"))
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
                 .as_ptr(),
             b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            41 as core::ffi::c_int,
-            b"bw >= 4 && bw <= 64 && !(bw & (bw - 1))\0" as *const u8
-                as *const core::ffi::c_char,
+            41,
+            b"bw >= 4 && bw <= 64 && !(bw & (bw - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(bh >= 4 as core::ffi::c_int && bh <= 64 as core::ffi::c_int
-        && bh & bh - 1 as core::ffi::c_int == 0) as core::ffi::c_int as core::ffi::c_long
-        != 0
-    {
+    } else {
+    };
+    if !(bh >= 4 && bh <= 64 && bh & bh - 1 == 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"pal_idx_finish_c\0"))
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
                 .as_ptr(),
             b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            42 as core::ffi::c_int,
-            b"bh >= 4 && bh <= 64 && !(bh & (bh - 1))\0" as *const u8
-                as *const core::ffi::c_char,
+            42,
+            b"bh >= 4 && bh <= 64 && !(bh & (bh - 1))\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(w >= 4 as core::ffi::c_int && w <= bw && w & 3 as core::ffi::c_int == 0)
-        as core::ffi::c_int as core::ffi::c_long != 0
-    {
+    } else {
+    };
+    if !(w >= 4 && w <= bw && w & 3 == 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"pal_idx_finish_c\0"))
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
                 .as_ptr(),
             b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            43 as core::ffi::c_int,
+            43,
             b"w >= 4 && w <= bw && !(w & 3)\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    if !(h >= 4 as core::ffi::c_int && h <= bh && h & 3 as core::ffi::c_int == 0)
-        as core::ffi::c_int as core::ffi::c_long != 0
-    {
+    } else {
+    };
+    if !(h >= 4 && h <= bh && h & 3 == 0) as i32 as core::ffi::c_long != 0 {
         crate::platform::assertion(
-            (::core::mem::transmute::<
-                [u8; 17],
-                [core::ffi::c_char; 17],
-            >(*b"pal_idx_finish_c\0"))
+            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"pal_idx_finish_c\0"))
                 .as_ptr(),
             b"pal.c\0" as *const u8 as *const core::ffi::c_char,
-            44 as core::ffi::c_int,
+            44,
             b"h >= 4 && h <= bh && !(h & 3)\0" as *const u8 as *const core::ffi::c_char,
         );
-    } else {};
-    let dst_w: core::ffi::c_int = w / 2 as core::ffi::c_int;
-    let dst_bw: core::ffi::c_int = bw / 2 as core::ffi::c_int;
-    let mut y: core::ffi::c_int = 0 as core::ffi::c_int;
+    } else {
+    };
+    let dst_w: i32 = w / 2;
+    let dst_bw: i32 = bw / 2;
+    let mut y: i32 = 0;
     while y < h {
-        let mut x: core::ffi::c_int = 0 as core::ffi::c_int;
+        let mut x: i32 = 0;
         while x < dst_w {
-            *dst.offset(x as isize) = (*src
-                .offset((x * 2 as core::ffi::c_int + 0 as core::ffi::c_int) as isize)
-                as core::ffi::c_int
-                | (*src
-                    .offset((x * 2 as core::ffi::c_int + 1 as core::ffi::c_int) as isize)
-                    as core::ffi::c_int) << 4 as core::ffi::c_int) as uint8_t;
+            *dst.offset(x as isize) = (*src.offset((x * 2 + 0) as isize) as i32
+                | (*src.offset((x * 2 + 1) as isize) as i32) << 4)
+                as u8;
             x += 1;
         }
         if dst_w < dst_bw {
             memset(
                 dst.offset(dst_w as isize) as *mut core::ffi::c_void,
-                *src.offset((w - 1 as core::ffi::c_int) as isize) as core::ffi::c_int
-                    * 0x11 as core::ffi::c_int,
-                (dst_bw - dst_w) as size_t,
+                *src.offset((w - 1) as isize) as i32 * 0x11,
+                (dst_bw - dst_w) as usize,
             );
         }
         y += 1;
@@ -152,14 +102,13 @@ unsafe extern "C" fn pal_idx_finish_c(
         dst = dst.offset(dst_bw as isize);
     }
     if h < bh {
-        let last_row: *const uint8_t = &raw mut *dst.offset(-dst_bw as isize)
-            as *mut uint8_t;
-        let mut y_0: core::ffi::c_int = h;
+        let last_row: *const u8 = &raw mut *dst.offset(-dst_bw as isize) as *mut u8;
+        let mut y_0: i32 = h;
         while y_0 < bh {
             memcpy(
                 dst as *mut core::ffi::c_void,
                 last_row as *const core::ffi::c_void,
-                dst_bw as size_t,
+                dst_bw as usize,
             );
             y_0 += 1;
             dst = dst.offset(dst_bw as isize);
@@ -170,15 +119,5 @@ unsafe extern "C" fn pal_idx_finish_c(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_dav1d_pal_dsp_init")]
 #[cold]
 pub unsafe extern "C" fn dav1d_pal_dsp_init(c: *mut Dav1dPalDSPContext) {
-    (*c).pal_idx_finish = Some(
-        pal_idx_finish_c
-            as unsafe extern "C" fn(
-                *mut uint8_t,
-                *const uint8_t,
-                core::ffi::c_int,
-                core::ffi::c_int,
-                core::ffi::c_int,
-                core::ffi::c_int,
-            ) -> (),
-    ) as pal_idx_finish_fn;
+    (*c).pal_idx_finish = Some(pal_idx_finish_c);
 }
