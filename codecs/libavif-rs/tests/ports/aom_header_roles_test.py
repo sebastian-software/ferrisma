@@ -15,6 +15,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 import audit_aom_header_roles  # noqa: E402
 import check_aom_oracles  # noqa: E402
+import source_text  # noqa: E402
 
 
 class AomHeaderRoleHelpersTest(unittest.TestCase):
@@ -100,7 +101,7 @@ class AomRawApiTest(unittest.TestCase):
         original = {name: rust.get(' '.join(kind.split()))
                     for name, kind in re.findall(r'(?m)^AOM_CTRL_USE_TYPE\(\s*(\w+)\s*,\s*([^)]*?)\s*\)', header)}
         aliases = re.findall(r'pub type aom_codec_control_type_(\w+) = ([^;]+);',
-                             audit_aom_header_roles.strip_c_comments((PORT_ROOT / 'crates/aom/src/api.rs').read_text()))
+                             source_text.blank((PORT_ROOT / 'crates/aom/src/api.rs').read_text(), literals=True))
         self.assertEqual(len(aliases), 140)
         self.assertEqual(len(UNNAMED_CONTROLS), 24)
         self.assertEqual({name: kind for name, kind in original.items() if name not in UNNAMED_CONTROLS}, dict(aliases))

@@ -11,11 +11,12 @@ requires that
    `crates/aom/rtcd/*.pl`;
 2. each `setup_rtcd_internal` holds exactly the assignments of its header, in
    order and with the same CPU guard, and nothing else; the unit imports each
-   kernel once, by its own name, and exports exactly the dispatched functions as empty pointers
+   kernel once, by its own name, which one function of the crate has, and exports exactly the dispatched functions as empty pointers
    with the type of the scalar definition; every `HAS_*` flag has the value of
    the original header;
-3. no other unit uses the scalar `<function>_c` of a dispatched function,
-   except where the original C unit uses that scalar function itself.
+3. no other unit and no shared module uses the scalar `<function>_c` of a
+   dispatched function, except where the original C unit uses that scalar
+   function itself. The SIMD kernels may call it, but not pass it on by another name.
 
 `--write-headers` first regenerates the headers and the recorded digests, after a
 change of the lists in `crates/aom/rtcd/*.pl`.
@@ -79,6 +80,18 @@ FLAG = re.compile(r'\bHAS_\w+')
 FLAG_IMPORT = re.compile(r'(?m)^use crate::types::\*;')
 PARAMETER_NAME = re.compile(r'(?:^|(?<=,))(?:mut)?\w+:(?!:)')
 
+KERNEL = r'\w+_(?:c|neon|mmx|sse|sse2|sse3|ssse3|sse4_1|sse4_2|avx|avx2)'
+# A function, or the function that a macro of the module writes under the name it is given.
+# Declarations without a body count only if they are public: no other module can import a private one.
+KERNEL_FUNCTION = re.compile(rf'(\bpub\b[^;{{}}()]*(?:\([^)]*\)[^;{{}}()]*)?)?\bfn\s+({KERNEL})\b((?:\[[^\]]*\]|[^;{{\[])*)([;{{])')
+KERNEL_MACRO = re.compile(r'(?m)^\w+!\s*[({]([^;]*)[)}];?$')
+# Any other item with a kernel's name, and any import that renames, also in a macro.
+KERNEL_ITEM = re.compile(rf'\b(?:const|static|static\s+mut|type|mod|macro_rules!)\s+({KERNEL})\b')
+RENAMING = re.compile(r'\buse\b[^;]*?\bas\b[^;]*;')
+REEXPORT = re.compile(r'\bpub(?:\([^)]*\))?\s+use\b[^;]*;')
+# A constant that holds a function.
+HOLDER = re.compile(r'\b(?:const|static)\s+(?!fn\b)[^;]*;')
+
 SCALAR_USE = re.compile(r'(?<!fn )\b(\w+)_c\b')
 C_SCALAR_NAME = re.compile(r'\b\w+(?:\s*##\s*\w+)*\s*##\s*_c\b|\b\w+_c\b')
 
@@ -101,6 +114,12 @@ def scalar_types(source):
         parameters = PARAMETER_NAME.sub('', normalized(parameters))
         types[name] = normalized(f'unsafe extern "C-unwind" fn({parameters}) {result or "-> ()"}')
     return types
+
+
+@lru_cache(maxsize=None)
+def code(source, arch):
+    """What one target compiles of a module, without comments and literals."""
+    return blank(project(source, arch), literals=True)
 
 
 def cpu_flags(definitions):
@@ -208,6 +227,41 @@ def setup_problems(source, header, label, types):
     return problems
 
 
+@lru_cache(maxsize=None)
+def kernel_names(source):
+    """The kernel names a module gives to functions and to other items, and whether a macro renames an import."""
+    functions = Counter(name for public, name, _, end in KERNEL_FUNCTION.findall(source) if public or end == '{')
+    for arguments in KERNEL_MACRO.findall(source):
+        functions.update({name for name in re.findall(r'\w+', arguments) if re.fullmatch(KERNEL, name)})
+    renamed = {name for item in RENAMING.findall(source) for name in re.findall(r'\bas\s+(\$?\w+)', item)}
+    return functions, renamed.union(KERNEL_ITEM.findall(source)), any(name[0] == '$' for name in renamed)
+
+
+def kernel_problems(sources, kernels):
+    """Kernels whose name does not stand for exactly one function in all `{module: source}` of a target.
+
+    An import of such a name then means that function, whatever path it takes.
+    """
+    functions, others = Counter(), set()
+    for source in sources.values():
+        named, items, any_name = kernel_names(source)
+        functions += named
+        others |= kernels if any_name else items
+    return sorted(kernel for kernel in kernels if functions[kernel] != 1 or kernel in others)
+
+
+@lru_cache(maxsize=None)
+def scalar_uses(source):
+    return frozenset(SCALAR_USE.findall(source))
+
+
+@lru_cache(maxsize=None)
+def scalar_aliases(source):
+    """Functions whose scalar version a module renames, exports again, or keeps in a constant."""
+    return frozenset(name for pattern in (RENAMING, HOLDER, REEXPORT) for item in pattern.findall(source)
+                     for name in SCALAR_USE.findall(item))
+
+
 def scalar_names(c_source):
     """A pattern for the `_c` functions a C unit uses, also through token pasting.
 
@@ -240,9 +294,11 @@ def check():
     tree = 'crates/aom/src/libaom'
     problems, counts = [], {}
     texts = {unit['rust']: (ROOT / unit['rust']).read_text() for unit in units}
+    others = {path.relative_to(ROOT).as_posix(): path.read_text() for path in sorted((ROOT / 'crates/aom/src').rglob('*.rs'))
+              if path.relative_to(ROOT).as_posix() not in texts}
     for platform, arch in TARGETS.items():
         reference = REFERENCE / platform
-        dispatched, assignments, digests, types = set(), 0, {}, {}
+        dispatched, kernels, assignments, digests, types = set(), set(), 0, {}, {}
         for text in texts.values():
             if DEFINITION.search(text):
                 types.update(scalar_types(blank(project(text, arch))))
@@ -263,6 +319,7 @@ def check():
             problems += setup_problems(source, header, f'{unit} ({arch})', types)
             entries = header_setup(header)[1]
             dispatched |= {function for _, function, _ in entries}
+            kernels |= {kernel for _, _, kernel in entries}
             assignments += len(entries)
         target = record['targets'][platform]
         presented = {name: digest for name, digest in target['presentation_headers'].items() if name.startswith('dispatch/')}
@@ -270,6 +327,13 @@ def check():
         if target['rtcd_dispatch'] != dict(DISPATCH[platform], overlay_sha256=overlay, headers=digests) \
                 or presented != {f'dispatch/{name}': digest for name, digest in digests.items()}:
             problems.append(f'{platform}: the dispatch record in TRANSLATION.json differs')
+        sources = {module: code(text, arch if 'target_arch' in text else None) for module, text in {**texts, **others}.items()}
+        if ambiguous := kernel_problems(sources, kernels):
+            problems.append(f'{arch}: these kernels are not exactly one function of the crate: {ambiguous[:5]}')
+        for module in others:
+            find = scalar_aliases if module.startswith('crates/aom/src/simd/') else scalar_uses
+            used = sorted(find(sources[module]) & dispatched)
+            problems += [f'{module} ({arch}): uses {function}_c directly instead of the dispatched {function}' for function in used]
         # Also in units without a guarded assignment: the CPU detection sets the flags.
         problems += [f'{rust} ({arch}): the CPU flags do not all come from types.rs' for rust, text in texts.items()
                      if 'HAS_' in text and not flags_are_shared(project(text, arch))]
@@ -278,9 +342,9 @@ def check():
             if rust.removeprefix(tree + '/') in [unit for unit, _ in RTCD_UNITS.values()]:
                 continue
             text = texts[rust]
-            if not dispatched & {match[1] for match in SCALAR_USE.finditer(text)}:
+            if not dispatched & scalar_uses(sources[rust]):
                 continue
-            for function in bypassed(project(text, arch), (ROOT / unit['source']).read_text(), dispatched):
+            for function in bypassed(sources[rust], (ROOT / unit['source']).read_text(), dispatched):
                 problems.append(f'{rust} ({arch}): uses {function}_c directly instead of the dispatched {function}')
         counts[arch] = (len(dispatched), assignments)
     if problems:

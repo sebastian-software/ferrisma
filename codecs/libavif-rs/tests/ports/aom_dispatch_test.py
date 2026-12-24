@@ -154,6 +154,36 @@ class AomDispatchTest(unittest.TestCase):
 
             self.assertIn(f'{module} ({arch}): the CPU flags differ', self.check_with(module, change))
 
+    def test_a_kernel_name_stands_for_one_function(self):
+        kernels = {'foo_c', 'foo_neon'}
+        crate = {'scalar.rs': 'pub unsafe extern "C-unwind" fn foo_c(a: [u8; 4]) -> i32 {\n}\n', 'neon.rs': 'sized!(foo_neon, helper, 8);\n',
+                 'user.rs': 'extern "C-unwind" {\n    fn foo_c(a: [u8; 4]) -> i32;\n}\nfn f() { check!(foo_neon); foo_neon() }\n'}
+        self.assertEqual(dispatch.kernel_problems(crate, kernels), [])
+        for other, expected in (
+            ('pub use crate::neon::bar_neon as foo_neon;', ['foo_neon']),
+            ('pub use crate::neon::{a, bar_neon as foo_neon};', ['foo_neon']),
+            ('pub fn foo_neon() {}', ['foo_neon']), ('other!(bar, foo_neon);', ['foo_neon']),
+            ('pub const foo_c: F = bar_c;', ['foo_c']), ('pub static mut foo_c: F = bar_c;', ['foo_c']),
+            ('extern "C-unwind" {\n    pub fn foo_c(a: [u8; 4]) -> i32;\n}', ['foo_c']),
+            ('macro_rules! m { ($a:ident, $b:ident) => { pub use crate::neon::$a as $b; } }', ['foo_c', 'foo_neon']),
+        ):
+            self.assertEqual(dispatch.kernel_problems({**crate, 'other.rs': other + '\n'}, kernels), expected, other)
+        self.assertEqual(dispatch.kernel_problems({'scalar.rs': crate['scalar.rs']}, kernels), ['foo_neon'])
+
+    def test_kernels_and_scalar_versions_cannot_pass_through_other_modules(self):
+        alias = 'pub use self::aom_dsp__arm__hadamard_neon::aom_hadamard_4x4_neon as aom_hadamard_8x8_neon;\n'
+        message = self.check_with('crates/aom/src/simd/mod.rs', lambda text: text + alias)
+        self.assertIn("aarch64: these kernels are not exactly one function of the crate: ['aom_hadamard_8x8_neon']", message)
+        holder = 'pub const H: Option<unsafe fn()> = Some(crate::aom_dsp::avg::aom_hadamard_8x8_c);\n'
+        modules = [f'crates/aom/src/{name}.rs' for name in
+                   ('libaom/types', 'libaom/av1/encoder/types', 'libaom/av1/decoder/types', 'fast_paths', 'simd/mod')]
+        for module in modules:
+            message = self.check_with(module, lambda text: text + holder)
+            for arch in ('aarch64', 'x86_64'):
+                self.assertIn(f'{module} ({arch}): uses aom_hadamard_8x8_c directly', message)
+        message = self.check_with(modules[-1], lambda text: text + 'pub use crate::aom_dsp::avg::aom_hadamard_8x8_c;\n')
+        self.assertIn('uses aom_hadamard_8x8_c directly', message)
+
     def test_flag_definitions_are_read_completely(self):
         module = 'pub const HAS_AVX: i32 = 0x40;\npub const HAS_NEON: c_int = 1 << 0;\nfn f() { flags |= HAS_AVX as u32; }\n'
         self.assertEqual(dispatch.defined_flags(module, {'HAS_NEON'}), {'HAS_AVX': 0x40, 'HAS_NEON': 1})
