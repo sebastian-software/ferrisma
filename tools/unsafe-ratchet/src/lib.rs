@@ -348,7 +348,8 @@ fn measure_at(root: &Path, revision: &str) -> Result<Tree, String> {
 }
 
 /// Fails when `now`, which `tree` gives, is worse than the baseline `before`
-/// of `revision`. If the plain comparison finds something worse, the copies
+/// of `revision`, or when a function lost a `SAFETY:` comment as its copies
+/// were merged. If the plain comparison finds something worse, the copies
 /// that the change has merged are merged in `before` too, provided that the
 /// crate has fewer `unsafe` regions than at `revision`.
 fn no_worse(
@@ -358,40 +359,35 @@ fn no_worse(
     now: &Baseline,
     tree: &Tree,
 ) -> Result<Option<Merged>, String> {
-    // An older baseline does not list the copies; its sources have them.
-    let mut before = before.clone();
-    let mut sources = None;
-    if before.copies.is_none() {
-        let tree = measure_at(root, revision)?;
-        before.copies = Baseline::of(&tree).copies;
-        sources = Some(tree);
-    }
-    let worse = before.regressions(now);
-    if worse.is_empty() {
-        return Ok(None);
-    }
     let refused = |worse: &[String], why: &str| {
         Err(format!(
             "worse than {BASELINE} at `{revision}`{why}:\n{}{RULE}",
             listed(worse)
         ))
     };
-    if now.regions() >= before.regions() {
-        return refused(&worse, "");
+    let sources = measure_at(root, revision)?;
+    let measured = Baseline::of(&sources);
+    let mut before = before.clone();
+    // An older baseline does not list the copies; its sources have them.
+    if before.copies.is_none() {
+        before.copies.clone_from(&measured.copies);
     }
-    let sources = match sources {
-        Some(tree) => tree,
-        None => measure_at(root, revision)?,
-    };
+    let worse = before.regressions(now);
+    // The totals of a module can hide a lost comment, so this comes first.
     let (mut allowed, merged) = match with_merges(&sources, tree) {
         Ok(result) => result,
-        Err(lost) => return refused(&lost, ", also with the identical copies merged"),
+        Err(mut lost) => {
+            lost.extend(worse);
+            return refused(&lost, "");
+        }
     };
-    if merged.functions == 0 {
+    if worse.is_empty() {
+        return Ok(None);
+    }
+    if merged.functions == 0 || now.regions() >= before.regions() {
         return refused(&worse, "");
     }
     // The credit starts from the sources, so they must give the baseline.
-    let measured = Baseline::of(&sources);
     if (
         measured.safe_lines,
         measured.unsafe_lines,
@@ -883,7 +879,27 @@ mod tests {
                 "{error}"
             );
         }
-        fixture.put("src/c.rs", &format!("{other}{}", blocks(said, said)));
+        // Neither do regions that are gone from that module.
+        fixture.put(
+            "src/c.rs",
+            &format!("{other}{}", other.replace("other", "more")),
+        );
+        fixture.put("src/a.rs", &blocks(said, "//"));
+        fixture.put("src/b.rs", &blocks("//", said));
+        fs::remove_file(fixture.0.join(BASELINE)).unwrap();
+        fixture.write().unwrap();
+        fixture.commit("more to remove");
+        fixture.put("src/a.rs", "use crate::c::both;\n");
+        fixture.put("src/b.rs", "use crate::c::both;\n");
+        fixture.put("src/c.rs", &blocks("//", "//"));
+        fixture.write().unwrap();
+        for error in [
+            fixture.write_from("HEAD").unwrap_err(),
+            fixture.against("HEAD").unwrap_err(),
+        ] {
+            assert!(error.contains("where a copy of it had one"), "{error}");
+        }
+        fixture.put("src/c.rs", &blocks(said, said));
         fixture.write_from("HEAD").unwrap();
     }
 

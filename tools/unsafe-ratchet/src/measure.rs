@@ -379,8 +379,9 @@ impl PlainText {
     ///
     /// Only a name that a `let fresh12 =` of the item binds is renumbered,
     /// from the end of that statement to the end of the block around it.
-    /// Inside a macro call (`literal`) no name is.
-    fn tokens(&mut self, stream: TokenStream, literal: bool) {
+    /// The same name stays as it is where it is not that variable: in a path,
+    /// as a field or a macro, and in the input of a macro (`literal`).
+    fn tokens(&mut self, stream: TokenStream, literal: bool, braces: bool) {
         let scope = self.fresh.len();
         let mut bound = None;
         let trees: Vec<TokenTree> = stream.into_iter().collect();
@@ -398,7 +399,11 @@ impl PlainText {
                         && is_punct(trees.get(at - 1), '!')
                         && matches!(&trees[at - 2], TokenTree::Ident(_));
                     self.word(open);
-                    self.tokens(group.stream(), literal || call);
+                    self.tokens(
+                        group.stream(),
+                        literal || call,
+                        group.delimiter() == Delimiter::Brace,
+                    );
                     self.word(close);
                 }
                 // `///` is `#[doc = ".."]` to the tokenizer.
@@ -423,13 +428,21 @@ impl PlainText {
                     let binds = at >= 1
                         && is_word(trees.get(at - 1), &["let"])
                         && is_punct(trees.get(at + 1), '=');
+                    let (last, next) = (at.checked_sub(1).map(|i| &trees[i]), trees.get(at + 1));
+                    let edge = |tree: Option<&TokenTree>| tree.is_none() || is_punct(tree, ',');
+                    let elsewhere = is_punct(last, '.')
+                        || is_punct(last, ':')
+                        || is_punct(next, ':')
+                        || is_punct(next, '!')
+                        // `S { fresh12 }` also names the field.
+                        || (braces && edge(last) && edge(next));
                     let known = self.fresh.iter().rev().find(|(known, _)| *known == name);
                     if binds {
                         self.count += 1;
                         bound = Some((name, self.count));
                         self.word(&format!("fresh #{}", self.count));
                     } else if let Some((_, number)) = known
-                        && !(at >= 1 && is_punct(trees.get(at - 1), '.'))
+                        && !elsewhere
                     {
                         let number = *number;
                         self.word(&format!("fresh #{number}"));
@@ -644,7 +657,7 @@ impl<'ast> Walker<'_, 'ast> {
     ) {
         let mut text = PlainText::default();
         for part in parts {
-            text.tokens(part.to_token_stream(), false);
+            text.tokens(part.to_token_stream(), false, false);
         }
         self.items.push(Standing {
             name: name.to_string(),
@@ -1773,6 +1786,15 @@ mod tests {
                 "{ let fresh2 = a; } fresh2();",
             ),
             ("let fresh1 = a; a.fresh1;", "let fresh2 = a; a.fresh2;"),
+            (
+                "let fresh1 = a; crate::fresh1(a);",
+                "let fresh2 = a; crate::fresh2(a);",
+            ),
+            (
+                "let fresh1 = a; S { fresh1 };",
+                "let fresh2 = a; S { fresh2 };",
+            ),
+            ("let fresh1 = a; fresh1!(a);", "let fresh2 = a; fresh2!(a);"),
             (
                 "let fresh1 = a; g(stringify!(fresh1));",
                 "let fresh2 = a; g(stringify!(fresh2));",

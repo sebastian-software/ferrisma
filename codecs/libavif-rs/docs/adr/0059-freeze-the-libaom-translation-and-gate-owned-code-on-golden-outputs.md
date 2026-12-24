@@ -505,10 +505,11 @@ merged, and requires the change to be no worse than the result:
   at least one is left, and at most one is in a module that had none.
 - The lines and regions of each copy that is gone are taken from its module.
   Those of the copy that moved are given to its new module, and nothing else
-  is: other new `unsafe` code there still fails, and so does safe code that is
-  deleted without being a copy.
+  is. The result is held like any baseline: the safe share of the crate and the
+  counts of each module, not each function.
 - If a region had a `SAFETY:` comment in one of the copies, the same region
-  needs one in the copy that moved.
+  needs one in the copy that moved. This is checked whenever copies are merged,
+  also when the numbers got no worse.
 - A copy gets no credit when its numbers are not its own: when a module has two
   of them, or when it shares a source line with other code.
 
@@ -517,7 +518,7 @@ visibility are the same. Comments, line breaks and attributes do not matter,
 except `#[target_feature]`: the SSE4.1 and the AVX2 version of a kernel are two
 functions. Two more differences are ignored, both syntactic: the last comma of
 a parameter list or of a table, and the number in the name of a C2Rust
-temporary (`let fresh12 = ..`) within its scope and outside macro calls. The
+temporary (`let fresh12 = ..`) where the name stands for that variable. The
 tokens do not say whether a name means the same item in two modules; that is
 review.
 
@@ -1137,7 +1138,9 @@ Resolved:
   the encoder went through a mutable reference, which a table that the decoder
   shares must not have. Two functions were changed for it: `av1_zero_above_context` lost a
   cast to the type the value already had, in two of its four copies, and
-  `approx_exp` is safe Rust now, with `f32::from_bits` in the place of a union.
+  `approx_exp` is safe Rust now, with `f32::from_bits` in the place of a union;
+  the public `FloatBits`, `A`, `B` and `C` that `ml` and `temporal_filter` had
+  for it are gone.
   The crate has 8,743 `unsafe` regions (9,768 before). The safe share is 1.05 %
   (1.43 % before), because 1,620 safe lines went with the copies.
 - 2026-12-24 — The libaom modules share the tables of the C headers and the
