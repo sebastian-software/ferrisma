@@ -36,6 +36,8 @@
 //!   apply a primaries matrix and alpha premultiplication before narrowing once.
 //! - [`Kernels::linear_to_srgb_u16`]: sRGB OETF and half-away-from-zero
 //!   quantization to `0..=max` (`u16`), computed in `f64` lanes.
+//! - [`Kernels::linear_rgba_to_srgb8_opaque`]: the same encoding at 8 bits for
+//!   rows of opaque RGBA pixels, computed in `f32` lanes.
 //! - [`Kernels::pq_eotf_unit`], [`Kernels::pq_eotf_unit_f64`],
 //!   [`Kernels::pq_oetf_unit_f64`], [`Kernels::hlg_inverse_oetf`], and
 //!   [`Kernels::pow_positive_f64`]: high-precision `f64`-lane SMPTE ST 2084
@@ -49,8 +51,8 @@
 //!   nearest-neighbor `avifImageYUVToRGB` at every ISA level.
 //!
 //! Equivalence: `axpy`, `vertical_rgba`, `vertical_rgba_add`,
-//! `linear_to_srgb_u16`, `linear_to_pq_u16`, and `linear_to_hlg_u16` are
-//! bit-identical at every ISA level (`vertical_rgba` and chunked
+//! `linear_to_srgb_u16`, `linear_rgba_to_srgb8_opaque`, `linear_to_pq_u16`, and
+//! `linear_to_hlg_u16` are bit-identical at every ISA level (`vertical_rgba` and chunked
 //! `vertical_rgba_add` also match zeroing `out` followed by per-tap `axpy`
 //! bit for bit, and the `linear_to_*_u16` kernels match the exact `f64` OETF
 //! on every finite `f32` and `max`). The `f64`-output HDR kernels
@@ -763,6 +765,39 @@ impl Kernels {
             return Err(KernelError::NonFiniteSample);
         }
         (self.table.linear_to_srgb_u16)(linear, max, out);
+        Ok(())
+    }
+
+    /// Encode rows of opaque linear-light RGBA samples to sRGB8 RGBA: clamp the
+    /// color channels to `[0, 1]`, apply the sRGB OETF, scale by 255, round half
+    /// away from zero, and set alpha to 255. The fourth input channel must be
+    /// finite; its value is ignored.
+    ///
+    /// The SIMD levels evaluate a polynomial in `f32` lanes and hand every lane
+    /// that is near a code boundary to the `f64` reference, so the output is
+    /// bit-identical at every ISA level and to the reference.
+    ///
+    /// # Errors
+    /// [`KernelError::LengthMismatch`] if `linear` and `out` differ in length
+    /// or do not hold whole pixels.
+    /// [`KernelError::NonFiniteSample`] if any sample in `linear` is `NaN` or
+    /// infinite.
+    pub fn linear_rgba_to_srgb8_opaque(
+        &self,
+        linear: &[f32],
+        out: &mut [u8],
+    ) -> Result<(), KernelError> {
+        if linear.len() != out.len() || !linear.len().is_multiple_of(4) {
+            return Err(KernelError::LengthMismatch);
+        }
+        let mut max_bits = 0_u32;
+        for &sample in linear {
+            max_bits = max_bits.max(sample.to_bits() & 0x7FFF_FFFF);
+        }
+        if max_bits >= 0x7F80_0000 {
+            return Err(KernelError::NonFiniteSample);
+        }
+        (self.table.linear_rgba_to_srgb8_opaque)(linear, out);
         Ok(())
     }
 

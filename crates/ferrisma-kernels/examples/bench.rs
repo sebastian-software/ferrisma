@@ -9,7 +9,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use ferrisma_kernels::{Kernels, Taps};
+use ferrisma_kernels::{IsaLevel, Kernels, Taps};
 
 const SOURCE_WIDTH: usize = 6000;
 const SOURCE_HEIGHT: usize = 4000;
@@ -564,6 +564,7 @@ fn main() {
 
     bench_shapes(&available, &source, &rows);
     bench_extra_kernels(&available, &source, &eotf_src, &oetf_src);
+    bench_srgb8(&available);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -681,5 +682,99 @@ fn bench_extra_kernels(available: &[Kernels], source: &[f32], eotf_src: &[f32], 
             ms(hlg_e),
             ms(hlg_o),
         );
+    }
+}
+
+/// 8-bit sRGB encoding of opaque RGBA rows. `table-ref` is the table of the
+/// engine (`Tables` in `src/fast_execute.rs`): the same contents, storage and
+/// lookup.
+fn bench_srgb8(available: &[Kernels]) {
+    const BUCKETS: u16 = 4096;
+    let scalar = Kernels::for_level(IsaLevel::Scalar).unwrap();
+    let reference = |value: f32| {
+        let mut code = [0_u8; 4];
+        scalar
+            .linear_rgba_to_srgb8_opaque(&[value, value, value, 1.0], &mut code)
+            .unwrap();
+        code[0]
+    };
+    // The smallest `f32` that the reference encodes to at least `code`.
+    let mut threshold = [0.0_f32; 257];
+    threshold[256] = f32::INFINITY;
+    for code in 1..=u8::MAX {
+        let (mut low, mut high) = (0_u32, 1.0_f32.to_bits());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if reference(f32::from_bits(middle)) >= code {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        threshold[usize::from(code)] = f32::from_bits(low);
+    }
+    let bucket_code: Vec<u8> = (0..=BUCKETS)
+        .map(|bucket| reference(f32::from(bucket) / f32::from(BUCKETS)))
+        .collect();
+    let encode = |value: f32| {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let bucket = ((value * f32::from(BUCKETS)) as usize).min(usize::from(BUCKETS));
+        let mut code = usize::from(bucket_code[bucket]);
+        code += usize::from(value >= threshold[code + 1]);
+        u8::try_from(code).unwrap_or(u8::MAX)
+    };
+    // Squared noise: neighboring codes are unpredictable, as in a photo.
+    let mut state = 0x2545_F491_u32;
+    let linear: Vec<f32> = (0..OUTPUT_WIDTH * 4)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let unit = f32::from(u16::try_from(state >> 16).unwrap()) / 65_535.0;
+            unit * unit
+        })
+        .collect();
+    let mut out = vec![0_u8; linear.len()];
+    let ns = |d: Duration| {
+        #[allow(clippy::cast_precision_loss)]
+        let pixels = (OUTPUT_WIDTH * OUTPUT_HEIGHT) as f64;
+        d.as_secs_f64() * 1e9 / pixels
+    };
+    println!();
+    println!("| level | sRGB8 opaque RGBA ns/px |");
+    println!("| --- | ---: |");
+    let table = best_of(9, || {
+        for _ in 0..OUTPUT_HEIGHT {
+            for (pixel, codes) in black_box(&linear)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<4>().0)
+            {
+                assert!(pixel.iter().all(|sample| sample.is_finite()));
+                for channel in 0..3 {
+                    codes[channel] = encode(pixel[channel].clamp(0.0, 1.0));
+                }
+                codes[3] = u8::MAX;
+            }
+            black_box(&out);
+        }
+    });
+    println!("| table-ref | {:.2} |", ns(table));
+    let expected = out.clone();
+    for kernels in available {
+        kernels
+            .linear_rgba_to_srgb8_opaque(&linear, &mut out)
+            .unwrap();
+        assert_eq!(out, expected, "{} differs from the table", kernels.level());
+        let time = best_of(9, || {
+            for _ in 0..OUTPUT_HEIGHT {
+                kernels
+                    .linear_rgba_to_srgb8_opaque(black_box(&linear), &mut out)
+                    .unwrap();
+                black_box(&out);
+            }
+        });
+        println!("| {} | {:.2} |", kernels.level(), ns(time));
     }
 }

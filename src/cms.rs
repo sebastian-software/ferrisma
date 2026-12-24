@@ -914,17 +914,14 @@ impl ChannelTable {
         [r[0] + g[0] + b[0], r[1] + g[1] + b[1], r[2] + g[2] + b[2]]
     }
 
+    /// The fourth lane of every entry is 0, and so is the sum: adding whole
+    /// entries is one vector operation, inserting a constant is not.
     #[inline]
     fn apply_rgba(&self, [r, g, b]: [u8; 3]) -> [f32; 4] {
         let r = self.entries[usize::from(r)];
         let g = self.entries[256 + usize::from(g)];
         let b = self.entries[512 + usize::from(b)];
-        [
-            r[0] + g[0] + b[0],
-            r[1] + g[1] + b[1],
-            r[2] + g[2] + b[2],
-            0.0,
-        ]
+        std::array::from_fn(|lane| r[lane] + g[lane] + b[lane])
     }
 }
 

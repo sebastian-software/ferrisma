@@ -23,7 +23,7 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use ferrisma_kernels::{KernelError, Kernels, Taps};
+use ferrisma_kernels::{IsaLevel, KernelError, Kernels, Taps};
 
 use crate::color::{AlphaMode, ColorEncoding};
 use crate::composite::CompositePlanF32;
@@ -1458,6 +1458,16 @@ pub(crate) fn quantize_row_deep<const C: usize>(
     Ok(())
 }
 
+/// Whether `Kernels::linear_rgba_to_srgb8_opaque` is faster than [`Tables`].
+/// Both have the same output. The kernel needs two vector square roots per
+/// sample, which are fast on x86-64 and on Apple cores but cost more than the
+/// table on Arm Neoverse-V3, and its scalar body is the slow reference
+/// (docs/benchmarks/resize-row-stages-2026-12-24.md).
+fn srgb8_kernel_beats_table(level: IsaLevel) -> bool {
+    let slow_neon = level == IsaLevel::Neon && !cfg!(target_vendor = "apple");
+    level != IsaLevel::Scalar && !slow_neon
+}
+
 /// Quantize one row into `output` at its depth and output transfer encoding.
 pub(crate) fn quantize_into<const C: usize>(
     acc: &[f32],
@@ -1470,6 +1480,11 @@ pub(crate) fn quantize_into<const C: usize>(
 ) -> Result<(), Error> {
     match output_transfer {
         crate::hdr::OutputTransfer::Srgb => match output {
+            OutputBuffer::U8(bytes) if C == 3 && srgb8_kernel_beats_table(kernels.level()) => {
+                kernels
+                    .linear_rgba_to_srgb8_opaque(acc, bytes.as_mut_slice())
+                    .map_err(kernel_error)
+            }
             OutputBuffer::U8(bytes) => {
                 quantize_row::<C>(acc, bytes.as_mut_slice(), flatten, tables)
             }
