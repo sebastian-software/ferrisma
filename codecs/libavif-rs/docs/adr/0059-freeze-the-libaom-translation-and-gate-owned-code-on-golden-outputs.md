@@ -1068,6 +1068,21 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-24 — The libaom modules share the tables of the C headers and the
+  first part of their `static inline` functions. Each stands once, in the module
+  named after its header; `filter.rs`, `mv.rs`, `mathutils.rs`, and
+  `rdopt_utils.rs` are new because their headers have no C file. Only copies
+  with the same text that also mean the same items by their names were merged:
+  70 tables and constants and 91 functions, about 16,000 lines less. The ratchet
+  decided which functions: it counts a region that moves to another module as a
+  new one there, so only functions whose header module already had a copy were
+  merged. No module gained a region, the crate has 9,768 (10,139 before), and
+  the safe share is 1.43 %. The other shared functions keep their copies until
+  the owner decides whether a region may move. `aom_once` keeps one copy per
+  module on purpose, because each copy has its own `Once`.
+  `tools/check_aom_abi.py` now fails for a record in a module that no C unit is
+  compared with; it used to skip it. Seven oracle suites that no workflow ran
+  are part of `avif-aom-translate-linux.yml`.
 - 2026-12-24 — libaom shares its C-ABI types as well. `types.rs` holds the
   definitions of the original headers once, ordered by header; what only the
   encoder or the decoder uses is in `av1/encoder/types.rs` and

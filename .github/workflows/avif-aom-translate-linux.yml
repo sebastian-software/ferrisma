@@ -322,6 +322,13 @@ jobs:
           python3 tools/check_aom_oracles.py --debug --suite "$aom_suite"
           python3 tools/check_aom_oracles.py --suite "$aom_suite"
         done
+    - name: Compare supplementary scaling, averaging, restoration, and high bit-depth warp references
+      if: ${{ !cancelled() && steps.subjects.outcome == 'success' }}
+      run: |
+        for aom_suite in av1-scale avg-quad comp-mask-pred frame-resize pickrst reconinter warp-affine-highbd; do
+          python3 tools/check_aom_oracles.py --debug --suite "$aom_suite"
+          python3 tools/check_aom_oracles.py --suite "$aom_suite"
+        done
     - name: Preserve oracle evidence
       if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
