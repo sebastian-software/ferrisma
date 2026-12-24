@@ -59,16 +59,20 @@ impl AliasTable {
         entry_size_minus_1: usize,
     ) -> Symbol {
         let i = value >> log_entry_size;
-        let pos = value & entry_size_minus_1;
+        Self::lookup_entry(&table[i], i, value & entry_size_minus_1)
+    }
+
+    /// [`Self::lookup`] at position `pos` of `entry`, which has index `i` in
+    /// its histogram's table.
+    #[inline(always)]
+    pub(super) fn lookup_entry(entry: &Entry, i: usize, pos: usize) -> Symbol {
         #[cfg(target_endian = "little")]
         let (cutoff, right_value, freq0, offsets1_or_0, freq1_xor_freq0_or_0) = {
-            let entry_ref = &table[i];
             // SAFETY: repr(C, packed) gives Entry exactly eight initialized
-            // bytes with no padding. The indexed shared borrow is live and
-            // bounds-checked. read_unaligned permits its alignment of one and
+            // bytes with no padding. The shared borrow is live.
+            // read_unaligned permits its alignment of one and
             // copies the bits without creating a misaligned u64 reference.
-            let entry =
-                unsafe { std::ptr::read_unaligned((entry_ref as *const Entry).cast::<u64>()) };
+            let entry = unsafe { std::ptr::read_unaligned((entry as *const Entry).cast::<u64>()) };
             let cutoff = (entry & 0xFF) as usize;
             let right_value = ((entry >> 8) & 0xFF) as usize;
             let freq0 = ((entry >> 16) & 0xFFFF) as usize;
@@ -84,7 +88,6 @@ impl AliasTable {
         };
         #[cfg(not(target_endian = "little"))]
         let (cutoff, right_value, freq0, offsets1_or_0, freq1_xor_freq0_or_0) = {
-            let entry = table[i];
             let greater = pos >= usize::from(entry.cutoff);
             (
                 usize::from(entry.cutoff),

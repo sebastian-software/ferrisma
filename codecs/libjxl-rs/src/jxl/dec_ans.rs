@@ -833,6 +833,47 @@ impl ANSSymbolReaderState {
     }
 }
 
+/// The fields of an [`ANSSymbolReader`] and its bit reader that plain ANS
+/// decoding touches, held by value so that a symbol loop keeps them in
+/// registers instead of storing and reloading them for every symbol.
+pub(super) struct AnsRun<'a, 'i> {
+    entries: &'a [Entry],
+    uint_config: &'a [HybridUintConfig],
+    log_alpha_size: u32,
+    log_entry_size: u32,
+    entry_size_minus_1: u32,
+    state: u32,
+    br: BitReader<'i>,
+}
+
+impl AnsRun<'_, '_> {
+    /// ReadHybridUintClustered without LZ77. The source's prefetch is left
+    /// out: it hints the histogram just used, and the next coefficient
+    /// usually has another one.
+    #[inline(always)]
+    pub(super) fn read_hybrid_uint(&mut self, histo_idx: usize) -> usize {
+        self.br.refill();
+        let res = self.state & (ANS_TAB_SIZE - 1);
+        let i = res as usize >> self.log_entry_size;
+        let symbol = AliasTable::lookup_entry(
+            &self.entries[(histo_idx << self.log_alpha_size) + i],
+            i,
+            (res & self.entry_size_minus_1) as usize,
+        );
+        let state =
+            (symbol.freq * (self.state >> ANS_LOG_TAB_SIZE) as usize + symbol.offset) as u32;
+        let refilled = (state << 16) | self.br.peek_fixed_bits::<16>() as u32;
+        let normalize = state < 1 << 16;
+        self.state = select_unpredictable(normalize, refilled, state);
+        self.br.consume(select_unpredictable(normalize, 16, 0));
+        ANSSymbolReader::read_hybrid_uint_config(
+            self.uint_config[histo_idx],
+            symbol.value,
+            &mut self.br,
+        ) as usize
+    }
+}
+
 pub struct ANSSymbolReader<'a> {
     code: &'a ANSCode,
     use_prefix_code: bool,
@@ -1008,6 +1049,33 @@ impl<'a> ANSSymbolReader<'a> {
     pub fn read_symbol(&mut self, histo_idx: usize, br: &mut BitReader<'_>) -> usize {
         br.refill();
         self.read_symbol_without_refill(histo_idx, br)
+    }
+
+    /// Whether every symbol is a plain ANS one: no prefix codes, no LZ77.
+    pub(super) fn is_plain_ans(&self) -> bool {
+        !self.use_prefix_code && self.lz77_window.is_none()
+    }
+
+    /// Lends the ANS state and `br` to a loop of [`AnsRun::read_hybrid_uint`]
+    /// calls; [`Self::end_run`] takes them back. Requires `is_plain_ans`.
+    #[inline(always)]
+    pub(super) fn begin_run<'i>(&self, br: &mut BitReader<'i>) -> AnsRun<'a, 'i> {
+        debug_assert!(self.is_plain_ans());
+        AnsRun {
+            entries: self.code.alias_tables(),
+            uint_config: &self.code.uint_config,
+            log_alpha_size: self.log_alpha_size,
+            log_entry_size: self.log_entry_size,
+            entry_size_minus_1: self.entry_size_minus_1,
+            state: self.state,
+            br: std::mem::take(br),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn end_run<'i>(&mut self, run: AnsRun<'a, 'i>, br: &mut BitReader<'i>) {
+        self.state = run.state;
+        *br = run.br;
     }
 
     pub fn check_ans_final_state(&self) -> bool {
