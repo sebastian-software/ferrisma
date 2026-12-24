@@ -1,136 +1,15 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Mechanically translated from upstream/libavif/src/stream.c.
+// Ported from upstream/libavif/src/stream.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataRealloc")]
-    fn avifRWDataRealloc(raw: *mut avifRWData, newSize: usize) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRWDataFree")]
-    fn avifRWDataFree(raw: *mut avifRWData);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifHTONS")]
-    fn avifHTONS(s: u16) -> u16;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifNTOHS")]
-    fn avifNTOHS(s: u16) -> u16;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCTOHS")]
-    fn avifCTOHS(s: u16) -> u16;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifHTONL")]
-    fn avifHTONL(l: u32) -> u32;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifNTOHL")]
-    fn avifNTOHL(l: u32) -> u32;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCTOHL")]
-    fn avifCTOHL(l: u32) -> u32;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifHTON64")]
-    fn avifHTON64(l: u64) -> u64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifNTOH64")]
-    fn avifNTOH64(l: u64) -> u64;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifDiagnosticsPrintf")]
-    fn avifDiagnosticsPrintf(
-        diag: *mut avifDiagnostics,
-        format: *const core::ffi::c_char,
-        ...
-    );
-    fn memcmp(
-        __s1: *const core::ffi::c_void,
-        __s2: *const core::ffi::c_void,
-        __n: usize,
-    ) -> i32;
-    fn memcpy(
-        __dst: *mut core::ffi::c_void,
-        __src: *const core::ffi::c_void,
-        __n: usize,
-    ) -> *mut core::ffi::c_void;
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: i32,
-        __len: usize,
-    ) -> *mut core::ffi::c_void;
-    fn strlen(__s: *const core::ffi::c_char) -> usize;
-}
-pub type avifBool = i32;
-pub type avifResult = u32;
-pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
-pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
-pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
-pub const AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE: avifResult = 32;
-pub const AVIF_RESULT_DECODE_GAIN_MAP_FAILED: avifResult = 31;
-pub const AVIF_RESULT_ENCODE_GAIN_MAP_FAILED: avifResult = 30;
-pub const AVIF_RESULT_INTERNAL_ERROR: avifResult = 29;
-pub const AVIF_RESULT_INCOMPATIBLE_IMAGE: avifResult = 28;
-pub const AVIF_RESULT_CANNOT_CHANGE_SETTING: avifResult = 27;
-pub const AVIF_RESULT_OUT_OF_MEMORY: avifResult = 26;
-pub const AVIF_RESULT_NOT_IMPLEMENTED: avifResult = 25;
-pub const AVIF_RESULT_INVALID_ARGUMENT: avifResult = 24;
-pub const AVIF_RESULT_WAITING_ON_IO: avifResult = 23;
-pub const AVIF_RESULT_IO_ERROR: avifResult = 22;
-pub const AVIF_RESULT_IO_NOT_SET: avifResult = 21;
-pub const AVIF_RESULT_TRUNCATED_DATA: avifResult = 20;
-pub const AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION: avifResult = 19;
-pub const AVIF_RESULT_INVALID_IMAGE_GRID: avifResult = 18;
-pub const AVIF_RESULT_INVALID_EXIF_PAYLOAD: avifResult = 17;
-pub const AVIF_RESULT_NO_IMAGES_REMAINING: avifResult = 16;
-pub const AVIF_RESULT_NO_CODEC_AVAILABLE: avifResult = 15;
-pub const AVIF_RESULT_ISPE_SIZE_MISMATCH: avifResult = 14;
-pub const AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH: avifResult = 13;
-pub const AVIF_RESULT_DECODE_ALPHA_FAILED: avifResult = 12;
-pub const AVIF_RESULT_DECODE_COLOR_FAILED: avifResult = 11;
-pub const AVIF_RESULT_MISSING_IMAGE_ITEM: avifResult = 10;
-pub const AVIF_RESULT_BMFF_PARSE_FAILED: avifResult = 9;
-pub const AVIF_RESULT_ENCODE_ALPHA_FAILED: avifResult = 8;
-pub const AVIF_RESULT_ENCODE_COLOR_FAILED: avifResult = 7;
-pub const AVIF_RESULT_UNSUPPORTED_DEPTH: avifResult = 6;
-pub const AVIF_RESULT_REFORMAT_FAILED: avifResult = 5;
-pub const AVIF_RESULT_NO_YUV_FORMAT_SELECTED: avifResult = 4;
-pub const AVIF_RESULT_NO_CONTENT: avifResult = 3;
-pub const AVIF_RESULT_INVALID_FTYP: avifResult = 2;
-pub const AVIF_RESULT_UNKNOWN_ERROR: avifResult = 1;
-pub const AVIF_RESULT_OK: avifResult = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifROData {
-    pub data: *const u8,
-    pub size: usize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRWData {
-    pub data: *mut u8,
-    pub size: usize,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifDiagnostics {
-    pub error: [core::ffi::c_char; 256],
-}
-pub type avifBoxMarker = usize;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifBoxHeader {
-    pub isSizeZeroBox: avifBool,
-    pub size: usize,
-    pub type_0: [u8; 4],
-    pub usertype: [u8; 16],
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifROStream {
-    pub raw: *mut avifROData,
-    pub offset: usize,
-    pub numUsedBitsInPartialByte: usize,
-    pub diag: *mut avifDiagnostics,
-    pub diagContext: *const core::ffi::c_char,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRWStream {
-    pub raw: *mut avifRWData,
-    pub offset: usize,
-    pub numUsedBitsInPartialByte: usize,
-}
-pub const UINTPTR_MAX: usize = usize::MAX;
-pub const SIZE_MAX: usize = UINTPTR_MAX;
-pub const AVIF_TRUE: i32 = 1 as i32;
-pub const AVIF_FALSE: i32 = 0 as i32;
+
+use crate::types::*;
+use crate::diag::avifDiagnosticsPrintf;
+use crate::rawdata::{avifRWDataFree, avifRWDataRealloc};
+use crate::utils::{avifCTOHL, avifCTOHS, avifHTON64, avifHTONL, avifHTONS, avifNTOH64, avifNTOHL, avifNTOHS};
+use libc::{memcmp, memcpy, memset, strlen};
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamCurrent")]
 pub unsafe extern "C" fn avifROStreamCurrent(
@@ -488,7 +367,7 @@ pub unsafe extern "C" fn avifROStreamReadString(
     let mut i: usize = 0 as usize;
     while i < remainingBytes {
         if *p.offset(i as isize) as i32 == 0 as i32 {
-            foundNullTerminator = AVIF_TRUE as avifBool;
+            foundNullTerminator = AVIF_TRUE;
             break;
         } else {
             i = i.wrapping_add(1);
@@ -569,12 +448,12 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
             );
             return AVIF_FALSE;
         }
-        (*header).isSizeZeroBox = AVIF_TRUE as avifBool;
+        (*header).isSizeZeroBox = AVIF_TRUE;
         (*header).size = 0 as usize;
         return AVIF_TRUE;
     }
     if size < bytesRead as u64
-        || size.wrapping_sub(bytesRead as u64) > SIZE_MAX as u64
+        || size.wrapping_sub(bytesRead as u64) > usize::MAX as u64
     {
         avifDiagnosticsPrintf(
             (*stream).diag,
@@ -584,7 +463,7 @@ pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
         );
         return AVIF_FALSE;
     }
-    (*header).isSizeZeroBox = AVIF_FALSE as avifBool;
+    (*header).isSizeZeroBox = AVIF_FALSE;
     (*header).size = size.wrapping_sub(bytesRead as u64) as usize;
     return AVIF_TRUE;
 }

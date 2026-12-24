@@ -37,7 +37,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use crate::{alpha, avif, exif, io as avif_io, rawdata, read, reformat, scale, write};
+use crate::{alpha, avif, exif, rawdata, read, reformat, scale, types, write};
 
 /// Result alias returned by safe libavif operations.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -152,42 +152,42 @@ pub enum ErrorCode {
 impl ErrorCode {
     /// Convert a raw non-OK `avifResult` to [`ErrorCode`].
     #[must_use]
-    pub fn from_raw(result: avif::avifResult) -> Self {
+    pub fn from_raw(result: types::avifResult) -> Self {
         match result {
-            avif::AVIF_RESULT_UNKNOWN_ERROR => Self::UnknownError,
-            avif::AVIF_RESULT_INVALID_FTYP => Self::InvalidFtyp,
-            avif::AVIF_RESULT_NO_CONTENT => Self::NoContent,
-            avif::AVIF_RESULT_NO_YUV_FORMAT_SELECTED => Self::NoYuvFormatSelected,
-            avif::AVIF_RESULT_REFORMAT_FAILED => Self::ReformatFailed,
-            avif::AVIF_RESULT_UNSUPPORTED_DEPTH => Self::UnsupportedDepth,
-            avif::AVIF_RESULT_ENCODE_COLOR_FAILED => Self::EncodeColorFailed,
-            avif::AVIF_RESULT_ENCODE_ALPHA_FAILED => Self::EncodeAlphaFailed,
-            avif::AVIF_RESULT_BMFF_PARSE_FAILED => Self::BmffParseFailed,
-            avif::AVIF_RESULT_MISSING_IMAGE_ITEM => Self::MissingImageItem,
-            avif::AVIF_RESULT_DECODE_COLOR_FAILED => Self::DecodeColorFailed,
-            avif::AVIF_RESULT_DECODE_ALPHA_FAILED => Self::DecodeAlphaFailed,
-            avif::AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH => Self::ColorAlphaSizeMismatch,
-            avif::AVIF_RESULT_ISPE_SIZE_MISMATCH => Self::IspeSizeMismatch,
-            avif::AVIF_RESULT_NO_CODEC_AVAILABLE => Self::NoCodecAvailable,
-            avif::AVIF_RESULT_NO_IMAGES_REMAINING => Self::NoImagesRemaining,
-            avif::AVIF_RESULT_INVALID_EXIF_PAYLOAD => Self::InvalidExifPayload,
-            avif::AVIF_RESULT_INVALID_IMAGE_GRID => Self::InvalidImageGrid,
-            avif::AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION => Self::InvalidCodecSpecificOption,
-            avif::AVIF_RESULT_TRUNCATED_DATA => Self::TruncatedData,
-            avif::AVIF_RESULT_IO_NOT_SET => Self::IoNotSet,
-            avif::AVIF_RESULT_IO_ERROR => Self::IoError,
-            avif::AVIF_RESULT_WAITING_ON_IO => Self::WaitingOnIo,
-            avif::AVIF_RESULT_INVALID_ARGUMENT => Self::InvalidArgument,
-            avif::AVIF_RESULT_NOT_IMPLEMENTED => Self::NotImplemented,
-            avif::AVIF_RESULT_OUT_OF_MEMORY => Self::OutOfMemory,
-            avif::AVIF_RESULT_CANNOT_CHANGE_SETTING => Self::CannotChangeSetting,
-            avif::AVIF_RESULT_INCOMPATIBLE_IMAGE => Self::IncompatibleImage,
-            avif::AVIF_RESULT_INTERNAL_ERROR => Self::InternalError,
-            avif::AVIF_RESULT_ENCODE_GAIN_MAP_FAILED => Self::EncodeGainMapFailed,
-            avif::AVIF_RESULT_DECODE_GAIN_MAP_FAILED => Self::DecodeGainMapFailed,
-            avif::AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE => Self::InvalidToneMappedImage,
-            avif::AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED => Self::EncodeSampleTransformFailed,
-            avif::AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED => Self::DecodeSampleTransformFailed,
+            types::AVIF_RESULT_UNKNOWN_ERROR => Self::UnknownError,
+            types::AVIF_RESULT_INVALID_FTYP => Self::InvalidFtyp,
+            types::AVIF_RESULT_NO_CONTENT => Self::NoContent,
+            types::AVIF_RESULT_NO_YUV_FORMAT_SELECTED => Self::NoYuvFormatSelected,
+            types::AVIF_RESULT_REFORMAT_FAILED => Self::ReformatFailed,
+            types::AVIF_RESULT_UNSUPPORTED_DEPTH => Self::UnsupportedDepth,
+            types::AVIF_RESULT_ENCODE_COLOR_FAILED => Self::EncodeColorFailed,
+            types::AVIF_RESULT_ENCODE_ALPHA_FAILED => Self::EncodeAlphaFailed,
+            types::AVIF_RESULT_BMFF_PARSE_FAILED => Self::BmffParseFailed,
+            types::AVIF_RESULT_MISSING_IMAGE_ITEM => Self::MissingImageItem,
+            types::AVIF_RESULT_DECODE_COLOR_FAILED => Self::DecodeColorFailed,
+            types::AVIF_RESULT_DECODE_ALPHA_FAILED => Self::DecodeAlphaFailed,
+            types::AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH => Self::ColorAlphaSizeMismatch,
+            types::AVIF_RESULT_ISPE_SIZE_MISMATCH => Self::IspeSizeMismatch,
+            types::AVIF_RESULT_NO_CODEC_AVAILABLE => Self::NoCodecAvailable,
+            types::AVIF_RESULT_NO_IMAGES_REMAINING => Self::NoImagesRemaining,
+            types::AVIF_RESULT_INVALID_EXIF_PAYLOAD => Self::InvalidExifPayload,
+            types::AVIF_RESULT_INVALID_IMAGE_GRID => Self::InvalidImageGrid,
+            types::AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION => Self::InvalidCodecSpecificOption,
+            types::AVIF_RESULT_TRUNCATED_DATA => Self::TruncatedData,
+            types::AVIF_RESULT_IO_NOT_SET => Self::IoNotSet,
+            types::AVIF_RESULT_IO_ERROR => Self::IoError,
+            types::AVIF_RESULT_WAITING_ON_IO => Self::WaitingOnIo,
+            types::AVIF_RESULT_INVALID_ARGUMENT => Self::InvalidArgument,
+            types::AVIF_RESULT_NOT_IMPLEMENTED => Self::NotImplemented,
+            types::AVIF_RESULT_OUT_OF_MEMORY => Self::OutOfMemory,
+            types::AVIF_RESULT_CANNOT_CHANGE_SETTING => Self::CannotChangeSetting,
+            types::AVIF_RESULT_INCOMPATIBLE_IMAGE => Self::IncompatibleImage,
+            types::AVIF_RESULT_INTERNAL_ERROR => Self::InternalError,
+            types::AVIF_RESULT_ENCODE_GAIN_MAP_FAILED => Self::EncodeGainMapFailed,
+            types::AVIF_RESULT_DECODE_GAIN_MAP_FAILED => Self::DecodeGainMapFailed,
+            types::AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE => Self::InvalidToneMappedImage,
+            types::AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED => Self::EncodeSampleTransformFailed,
+            types::AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED => Self::DecodeSampleTransformFailed,
             other => Self::Other(other),
         }
     }
@@ -202,7 +202,7 @@ impl ErrorCode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     code: ErrorCode,
-    raw_result: avif::avifResult,
+    raw_result: types::avifResult,
     diagnostics: Option<String>,
 }
 
@@ -215,7 +215,7 @@ impl Error {
 
     /// Raw numeric `avifResult` value returned by libavif.
     #[must_use]
-    pub fn raw_result(&self) -> avif::avifResult {
+    pub fn raw_result(&self) -> types::avifResult {
         self.raw_result
     }
 
@@ -242,7 +242,7 @@ impl Error {
         self.diagnostics.as_deref()
     }
 
-    fn from_result(result: avif::avifResult) -> Self {
+    fn from_result(result: types::avifResult) -> Self {
         Self {
             code: ErrorCode::from_raw(result),
             raw_result: result,
@@ -250,7 +250,7 @@ impl Error {
         }
     }
 
-    fn from_result_with_diag(result: avif::avifResult, diagnostics: Option<String>) -> Self {
+    fn from_result_with_diag(result: types::avifResult, diagnostics: Option<String>) -> Self {
         Self {
             code: ErrorCode::from_raw(result),
             raw_result: result,
@@ -259,11 +259,11 @@ impl Error {
     }
 
     fn invalid_argument(message: impl Into<String>) -> Self {
-        Self::from_result_with_diag(avif::AVIF_RESULT_INVALID_ARGUMENT, Some(message.into()))
+        Self::from_result_with_diag(types::AVIF_RESULT_INVALID_ARGUMENT, Some(message.into()))
     }
 
     fn out_of_memory(message: impl Into<String>) -> Self {
-        Self::from_result_with_diag(avif::AVIF_RESULT_OUT_OF_MEMORY, Some(message.into()))
+        Self::from_result_with_diag(types::AVIF_RESULT_OUT_OF_MEMORY, Some(message.into()))
     }
 }
 
@@ -292,8 +292,8 @@ fn read_diagnostics_buf(error_buf: &[c_char; 256]) -> Option<String> {
     }
 }
 
-fn check_result(result: avif::avifResult) -> Result<()> {
-    if result == avif::AVIF_RESULT_OK {
+fn check_result(result: types::avifResult) -> Result<()> {
+    if result == types::AVIF_RESULT_OK {
         Ok(())
     } else {
         Err(Error::from_result(result))
@@ -319,22 +319,22 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
-    fn to_raw(self) -> avif::avifPixelFormat {
+    fn to_raw(self) -> types::avifPixelFormat {
         match self {
-            Self::None => avif::AVIF_PIXEL_FORMAT_NONE,
-            Self::Yuv444 => avif::AVIF_PIXEL_FORMAT_YUV444,
-            Self::Yuv422 => avif::AVIF_PIXEL_FORMAT_YUV422,
-            Self::Yuv420 => avif::AVIF_PIXEL_FORMAT_YUV420,
-            Self::Yuv400 => avif::AVIF_PIXEL_FORMAT_YUV400,
+            Self::None => types::AVIF_PIXEL_FORMAT_NONE,
+            Self::Yuv444 => types::AVIF_PIXEL_FORMAT_YUV444,
+            Self::Yuv422 => types::AVIF_PIXEL_FORMAT_YUV422,
+            Self::Yuv420 => types::AVIF_PIXEL_FORMAT_YUV420,
+            Self::Yuv400 => types::AVIF_PIXEL_FORMAT_YUV400,
         }
     }
 
-    fn from_raw(raw: avif::avifPixelFormat) -> Self {
+    fn from_raw(raw: types::avifPixelFormat) -> Self {
         match raw {
-            avif::AVIF_PIXEL_FORMAT_YUV444 => Self::Yuv444,
-            avif::AVIF_PIXEL_FORMAT_YUV422 => Self::Yuv422,
-            avif::AVIF_PIXEL_FORMAT_YUV420 => Self::Yuv420,
-            avif::AVIF_PIXEL_FORMAT_YUV400 => Self::Yuv400,
+            types::AVIF_PIXEL_FORMAT_YUV444 => Self::Yuv444,
+            types::AVIF_PIXEL_FORMAT_YUV422 => Self::Yuv422,
+            types::AVIF_PIXEL_FORMAT_YUV420 => Self::Yuv420,
+            types::AVIF_PIXEL_FORMAT_YUV400 => Self::Yuv400,
             _ => Self::None,
         }
     }
@@ -366,33 +366,33 @@ pub enum RgbFormat {
 }
 
 impl RgbFormat {
-    fn to_raw(self) -> avif::avifRGBFormat {
+    fn to_raw(self) -> types::avifRGBFormat {
         match self {
-            Self::Rgb => avif::AVIF_RGB_FORMAT_RGB,
-            Self::Rgba => avif::AVIF_RGB_FORMAT_RGBA,
-            Self::Argb => avif::AVIF_RGB_FORMAT_ARGB,
-            Self::Bgr => avif::AVIF_RGB_FORMAT_BGR,
-            Self::Bgra => avif::AVIF_RGB_FORMAT_BGRA,
-            Self::Abgr => avif::AVIF_RGB_FORMAT_ABGR,
-            Self::Rgb565 => avif::AVIF_RGB_FORMAT_RGB_565,
-            Self::Gray => avif::AVIF_RGB_FORMAT_GRAY,
-            Self::GrayAlpha => avif::AVIF_RGB_FORMAT_GRAYA,
-            Self::AGray => avif::AVIF_RGB_FORMAT_AGRAY,
+            Self::Rgb => types::AVIF_RGB_FORMAT_RGB,
+            Self::Rgba => types::AVIF_RGB_FORMAT_RGBA,
+            Self::Argb => types::AVIF_RGB_FORMAT_ARGB,
+            Self::Bgr => types::AVIF_RGB_FORMAT_BGR,
+            Self::Bgra => types::AVIF_RGB_FORMAT_BGRA,
+            Self::Abgr => types::AVIF_RGB_FORMAT_ABGR,
+            Self::Rgb565 => types::AVIF_RGB_FORMAT_RGB_565,
+            Self::Gray => types::AVIF_RGB_FORMAT_GRAY,
+            Self::GrayAlpha => types::AVIF_RGB_FORMAT_GRAYA,
+            Self::AGray => types::AVIF_RGB_FORMAT_AGRAY,
         }
     }
 
-    fn from_raw(raw: avif::avifRGBFormat) -> Self {
+    fn from_raw(raw: types::avifRGBFormat) -> Self {
         match raw {
-            avif::AVIF_RGB_FORMAT_RGB => Self::Rgb,
-            avif::AVIF_RGB_FORMAT_RGBA => Self::Rgba,
-            avif::AVIF_RGB_FORMAT_ARGB => Self::Argb,
-            avif::AVIF_RGB_FORMAT_BGR => Self::Bgr,
-            avif::AVIF_RGB_FORMAT_BGRA => Self::Bgra,
-            avif::AVIF_RGB_FORMAT_ABGR => Self::Abgr,
-            avif::AVIF_RGB_FORMAT_RGB_565 => Self::Rgb565,
-            avif::AVIF_RGB_FORMAT_GRAY => Self::Gray,
-            avif::AVIF_RGB_FORMAT_GRAYA => Self::GrayAlpha,
-            avif::AVIF_RGB_FORMAT_AGRAY => Self::AGray,
+            types::AVIF_RGB_FORMAT_RGB => Self::Rgb,
+            types::AVIF_RGB_FORMAT_RGBA => Self::Rgba,
+            types::AVIF_RGB_FORMAT_ARGB => Self::Argb,
+            types::AVIF_RGB_FORMAT_BGR => Self::Bgr,
+            types::AVIF_RGB_FORMAT_BGRA => Self::Bgra,
+            types::AVIF_RGB_FORMAT_ABGR => Self::Abgr,
+            types::AVIF_RGB_FORMAT_RGB_565 => Self::Rgb565,
+            types::AVIF_RGB_FORMAT_GRAY => Self::Gray,
+            types::AVIF_RGB_FORMAT_GRAYA => Self::GrayAlpha,
+            types::AVIF_RGB_FORMAT_AGRAY => Self::AGray,
             _ => Self::Rgba,
         }
     }
@@ -439,16 +439,16 @@ pub enum YuvRange {
 }
 
 impl YuvRange {
-    fn to_raw(self) -> avif::avifRange {
+    fn to_raw(self) -> types::avifRange {
         match self {
-            Self::Limited => avif::AVIF_RANGE_LIMITED,
-            Self::Full => avif::AVIF_RANGE_FULL,
+            Self::Limited => types::AVIF_RANGE_LIMITED,
+            Self::Full => types::AVIF_RANGE_FULL,
         }
     }
 
-    fn from_raw(raw: avif::avifRange) -> Self {
+    fn from_raw(raw: types::avifRange) -> Self {
         match raw {
-            avif::AVIF_RANGE_LIMITED => Self::Limited,
+            types::AVIF_RANGE_LIMITED => Self::Limited,
             _ => Self::Full,
         }
     }
@@ -468,20 +468,20 @@ pub enum ChromaSamplePosition {
 }
 
 impl ChromaSamplePosition {
-    fn to_raw(self) -> avif::avifChromaSamplePosition {
+    fn to_raw(self) -> types::avifChromaSamplePosition {
         match self {
-            Self::Unknown => avif::AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
-            Self::Vertical => avif::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL,
-            Self::Colocated => avif::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED,
-            Self::Reserved => avif::AVIF_CHROMA_SAMPLE_POSITION_RESERVED,
+            Self::Unknown => types::AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
+            Self::Vertical => types::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL,
+            Self::Colocated => types::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED,
+            Self::Reserved => types::AVIF_CHROMA_SAMPLE_POSITION_RESERVED,
         }
     }
 
-    fn from_raw(raw: avif::avifChromaSamplePosition) -> Self {
+    fn from_raw(raw: types::avifChromaSamplePosition) -> Self {
         match raw {
-            avif::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => Self::Vertical,
-            avif::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => Self::Colocated,
-            avif::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => Self::Reserved,
+            types::AVIF_CHROMA_SAMPLE_POSITION_VERTICAL => Self::Vertical,
+            types::AVIF_CHROMA_SAMPLE_POSITION_COLOCATED => Self::Colocated,
+            types::AVIF_CHROMA_SAMPLE_POSITION_RESERVED => Self::Reserved,
             _ => Self::Unknown,
         }
     }
@@ -503,22 +503,22 @@ pub enum ChromaUpsampling {
 }
 
 impl ChromaUpsampling {
-    fn to_raw(self) -> avif::avifChromaUpsampling {
+    fn to_raw(self) -> types::avifChromaUpsampling {
         match self {
-            Self::Automatic => avif::AVIF_CHROMA_UPSAMPLING_AUTOMATIC,
-            Self::Fastest => avif::AVIF_CHROMA_UPSAMPLING_FASTEST,
-            Self::BestQuality => avif::AVIF_CHROMA_UPSAMPLING_BEST_QUALITY,
-            Self::Nearest => avif::AVIF_CHROMA_UPSAMPLING_NEAREST,
-            Self::Bilinear => avif::AVIF_CHROMA_UPSAMPLING_BILINEAR,
+            Self::Automatic => types::AVIF_CHROMA_UPSAMPLING_AUTOMATIC,
+            Self::Fastest => types::AVIF_CHROMA_UPSAMPLING_FASTEST,
+            Self::BestQuality => types::AVIF_CHROMA_UPSAMPLING_BEST_QUALITY,
+            Self::Nearest => types::AVIF_CHROMA_UPSAMPLING_NEAREST,
+            Self::Bilinear => types::AVIF_CHROMA_UPSAMPLING_BILINEAR,
         }
     }
 
-    fn from_raw(raw: avif::avifChromaUpsampling) -> Self {
+    fn from_raw(raw: types::avifChromaUpsampling) -> Self {
         match raw {
-            avif::AVIF_CHROMA_UPSAMPLING_FASTEST => Self::Fastest,
-            avif::AVIF_CHROMA_UPSAMPLING_BEST_QUALITY => Self::BestQuality,
-            avif::AVIF_CHROMA_UPSAMPLING_NEAREST => Self::Nearest,
-            avif::AVIF_CHROMA_UPSAMPLING_BILINEAR => Self::Bilinear,
+            types::AVIF_CHROMA_UPSAMPLING_FASTEST => Self::Fastest,
+            types::AVIF_CHROMA_UPSAMPLING_BEST_QUALITY => Self::BestQuality,
+            types::AVIF_CHROMA_UPSAMPLING_NEAREST => Self::Nearest,
+            types::AVIF_CHROMA_UPSAMPLING_BILINEAR => Self::Bilinear,
             _ => Self::Automatic,
         }
     }
@@ -540,22 +540,22 @@ pub enum ChromaDownsampling {
 }
 
 impl ChromaDownsampling {
-    fn to_raw(self) -> avif::avifChromaDownsampling {
+    fn to_raw(self) -> types::avifChromaDownsampling {
         match self {
-            Self::Automatic => avif::AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
-            Self::Fastest => avif::AVIF_CHROMA_DOWNSAMPLING_FASTEST,
-            Self::BestQuality => avif::AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY,
-            Self::Average => avif::AVIF_CHROMA_DOWNSAMPLING_AVERAGE,
-            Self::SharpYuv => avif::AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV,
+            Self::Automatic => types::AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
+            Self::Fastest => types::AVIF_CHROMA_DOWNSAMPLING_FASTEST,
+            Self::BestQuality => types::AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY,
+            Self::Average => types::AVIF_CHROMA_DOWNSAMPLING_AVERAGE,
+            Self::SharpYuv => types::AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV,
         }
     }
 
-    fn from_raw(raw: avif::avifChromaDownsampling) -> Self {
+    fn from_raw(raw: types::avifChromaDownsampling) -> Self {
         match raw {
-            avif::AVIF_CHROMA_DOWNSAMPLING_FASTEST => Self::Fastest,
-            avif::AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY => Self::BestQuality,
-            avif::AVIF_CHROMA_DOWNSAMPLING_AVERAGE => Self::Average,
-            avif::AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV => Self::SharpYuv,
+            types::AVIF_CHROMA_DOWNSAMPLING_FASTEST => Self::Fastest,
+            types::AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY => Self::BestQuality,
+            types::AVIF_CHROMA_DOWNSAMPLING_AVERAGE => Self::Average,
+            types::AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV => Self::SharpYuv,
             _ => Self::Automatic,
         }
     }
@@ -585,26 +585,26 @@ pub enum CodecChoice {
 }
 
 impl CodecChoice {
-    fn to_raw(self) -> avif::avifCodecChoice {
+    fn to_raw(self) -> types::avifCodecChoice {
         match self {
-            Self::Auto => avif::AVIF_CODEC_CHOICE_AUTO,
-            Self::Aom => avif::AVIF_CODEC_CHOICE_AOM,
-            Self::Dav1d => avif::AVIF_CODEC_CHOICE_DAV1D,
-            Self::Libgav1 => avif::AVIF_CODEC_CHOICE_LIBGAV1,
-            Self::Rav1e => avif::AVIF_CODEC_CHOICE_RAV1E,
-            Self::Svt => avif::AVIF_CODEC_CHOICE_SVT,
-            Self::Avm => avif::AVIF_CODEC_CHOICE_AVM,
+            Self::Auto => types::AVIF_CODEC_CHOICE_AUTO,
+            Self::Aom => types::AVIF_CODEC_CHOICE_AOM,
+            Self::Dav1d => types::AVIF_CODEC_CHOICE_DAV1D,
+            Self::Libgav1 => types::AVIF_CODEC_CHOICE_LIBGAV1,
+            Self::Rav1e => types::AVIF_CODEC_CHOICE_RAV1E,
+            Self::Svt => types::AVIF_CODEC_CHOICE_SVT,
+            Self::Avm => types::AVIF_CODEC_CHOICE_AVM,
         }
     }
 
-    fn from_raw(raw: avif::avifCodecChoice) -> Self {
+    fn from_raw(raw: types::avifCodecChoice) -> Self {
         match raw {
-            avif::AVIF_CODEC_CHOICE_AOM => Self::Aom,
-            avif::AVIF_CODEC_CHOICE_DAV1D => Self::Dav1d,
-            avif::AVIF_CODEC_CHOICE_LIBGAV1 => Self::Libgav1,
-            avif::AVIF_CODEC_CHOICE_RAV1E => Self::Rav1e,
-            avif::AVIF_CODEC_CHOICE_SVT => Self::Svt,
-            avif::AVIF_CODEC_CHOICE_AVM => Self::Avm,
+            types::AVIF_CODEC_CHOICE_AOM => Self::Aom,
+            types::AVIF_CODEC_CHOICE_DAV1D => Self::Dav1d,
+            types::AVIF_CODEC_CHOICE_LIBGAV1 => Self::Libgav1,
+            types::AVIF_CODEC_CHOICE_RAV1E => Self::Rav1e,
+            types::AVIF_CODEC_CHOICE_SVT => Self::Svt,
+            types::AVIF_CODEC_CHOICE_AVM => Self::Avm,
             _ => Self::Auto,
         }
     }
@@ -614,7 +614,7 @@ impl CodecChoice {
     pub fn decode_name(self) -> Option<&'static str> {
         // SAFETY: `avifCodecName` returns either null or a pointer to a static
         // NUL-terminated ASCII string.
-        let ptr = unsafe { avif::avifCodecName(self.to_raw(), avif::AVIF_CODEC_FLAG_CAN_DECODE) };
+        let ptr = unsafe { avif::avifCodecName(self.to_raw(), types::AVIF_CODEC_FLAG_CAN_DECODE) };
         if ptr.is_null() {
             None
         } else {
@@ -628,7 +628,7 @@ impl CodecChoice {
     pub fn encode_name(self) -> Option<&'static str> {
         // SAFETY: `avifCodecName` returns either null or a pointer to a static
         // NUL-terminated ASCII string.
-        let ptr = unsafe { avif::avifCodecName(self.to_raw(), avif::AVIF_CODEC_FLAG_CAN_ENCODE) };
+        let ptr = unsafe { avif::avifCodecName(self.to_raw(), types::AVIF_CODEC_FLAG_CAN_ENCODE) };
         if ptr.is_null() {
             None
         } else {
@@ -651,11 +651,11 @@ pub enum DecoderSource {
 }
 
 impl DecoderSource {
-    fn to_raw(self) -> read::avifDecoderSource {
+    fn to_raw(self) -> types::avifDecoderSource {
         match self {
-            Self::Auto => read::AVIF_DECODER_SOURCE_AUTO,
-            Self::PrimaryItem => read::AVIF_DECODER_SOURCE_PRIMARY_ITEM,
-            Self::Tracks => read::AVIF_DECODER_SOURCE_TRACKS,
+            Self::Auto => types::AVIF_DECODER_SOURCE_AUTO,
+            Self::PrimaryItem => types::AVIF_DECODER_SOURCE_PRIMARY_ITEM,
+            Self::Tracks => types::AVIF_DECODER_SOURCE_TRACKS,
         }
     }
 }
@@ -672,10 +672,10 @@ pub enum ProgressiveState {
 }
 
 impl ProgressiveState {
-    fn from_raw(raw: read::avifProgressiveState) -> Self {
+    fn from_raw(raw: types::avifProgressiveState) -> Self {
         match raw {
-            read::AVIF_PROGRESSIVE_STATE_AVAILABLE => Self::Available,
-            read::AVIF_PROGRESSIVE_STATE_ACTIVE => Self::Active,
+            types::AVIF_PROGRESSIVE_STATE_AVAILABLE => Self::Available,
+            types::AVIF_PROGRESSIVE_STATE_ACTIVE => Self::Active,
             _ => Self::Unavailable,
         }
     }
@@ -687,11 +687,11 @@ pub struct Planes(u32);
 
 impl Planes {
     /// YUV color planes (`AVIF_PLANES_YUV`).
-    pub const YUV: Self = Self(avif::AVIF_PLANES_YUV);
+    pub const YUV: Self = Self(types::AVIF_PLANES_YUV);
     /// Alpha plane (`AVIF_PLANES_A`).
-    pub const ALPHA: Self = Self(avif::AVIF_PLANES_A);
+    pub const ALPHA: Self = Self(types::AVIF_PLANES_A);
     /// All planes (`AVIF_PLANES_ALL`).
-    pub const ALL: Self = Self(avif::AVIF_PLANES_ALL);
+    pub const ALL: Self = Self(types::AVIF_PLANES_ALL);
 
     /// Raw `avifPlanesFlags` bitmask.
     #[must_use]
@@ -732,10 +732,10 @@ pub enum Channel {
 impl Channel {
     fn to_raw(self) -> c_int {
         match self {
-            Self::Y => avif::AVIF_CHAN_Y as c_int,
-            Self::U => avif::AVIF_CHAN_U as c_int,
-            Self::V => avif::AVIF_CHAN_V as c_int,
-            Self::A => avif::AVIF_CHAN_A as c_int,
+            Self::Y => types::AVIF_CHAN_Y as c_int,
+            Self::U => types::AVIF_CHAN_U as c_int,
+            Self::V => types::AVIF_CHAN_V as c_int,
+            Self::A => types::AVIF_CHAN_A as c_int,
         }
     }
 }
@@ -746,15 +746,15 @@ pub struct StrictFlags(u32);
 
 impl StrictFlags {
     /// Disable all strict checks (`AVIF_STRICT_DISABLED`).
-    pub const DISABLED: Self = Self(read::AVIF_STRICT_DISABLED);
+    pub const DISABLED: Self = Self(types::AVIF_STRICT_DISABLED);
     /// Require `pixi` property (`AVIF_STRICT_PIXI_REQUIRED`).
-    pub const PIXI_REQUIRED: Self = Self(read::AVIF_STRICT_PIXI_REQUIRED);
+    pub const PIXI_REQUIRED: Self = Self(types::AVIF_STRICT_PIXI_REQUIRED);
     /// Require valid `clap` box (`AVIF_STRICT_CLAP_VALID`).
-    pub const CLAP_VALID: Self = Self(read::AVIF_STRICT_CLAP_VALID);
+    pub const CLAP_VALID: Self = Self(types::AVIF_STRICT_CLAP_VALID);
     /// Require `ispe` property on alpha auxiliary items (`AVIF_STRICT_ALPHA_ISPE_REQUIRED`).
-    pub const ALPHA_ISPE_REQUIRED: Self = Self(read::AVIF_STRICT_ALPHA_ISPE_REQUIRED);
+    pub const ALPHA_ISPE_REQUIRED: Self = Self(types::AVIF_STRICT_ALPHA_ISPE_REQUIRED);
     /// All strict checks enabled (`AVIF_STRICT_ENABLED`, decoder default).
-    pub const ENABLED: Self = Self(read::AVIF_STRICT_ENABLED);
+    pub const ENABLED: Self = Self(types::AVIF_STRICT_ENABLED);
 
     /// Construct from raw `avifStrictFlags` bits.
     #[must_use]
@@ -791,11 +791,11 @@ pub struct AddImageFlags(u32);
 
 impl AddImageFlags {
     /// No special flags (`AVIF_ADD_IMAGE_FLAG_NONE`).
-    pub const NONE: Self = Self(write::AVIF_ADD_IMAGE_FLAG_NONE);
+    pub const NONE: Self = Self(types::AVIF_ADD_IMAGE_FLAG_NONE);
     /// Force this frame to be a keyframe (`AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME`).
-    pub const FORCE_KEYFRAME: Self = Self(write::AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME);
+    pub const FORCE_KEYFRAME: Self = Self(types::AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME);
     /// Single still image (`AVIF_ADD_IMAGE_FLAG_SINGLE`).
-    pub const SINGLE: Self = Self(write::AVIF_ADD_IMAGE_FLAG_SINGLE);
+    pub const SINGLE: Self = Self(types::AVIF_ADD_IMAGE_FLAG_SINGLE);
 
     /// Raw `avifAddImageFlags` bitmask.
     #[must_use]
@@ -818,15 +818,15 @@ pub struct TransformFlags(u32);
 
 impl TransformFlags {
     /// No transformations (`AVIF_TRANSFORM_NONE`).
-    pub const NONE: Self = Self(read::AVIF_TRANSFORM_NONE);
+    pub const NONE: Self = Self(types::AVIF_TRANSFORM_NONE);
     /// Pixel aspect ratio (`AVIF_TRANSFORM_PASP`).
-    pub const PASP: Self = Self(read::AVIF_TRANSFORM_PASP);
+    pub const PASP: Self = Self(types::AVIF_TRANSFORM_PASP);
     /// Clean aperture crop (`AVIF_TRANSFORM_CLAP`).
-    pub const CLAP: Self = Self(read::AVIF_TRANSFORM_CLAP);
+    pub const CLAP: Self = Self(types::AVIF_TRANSFORM_CLAP);
     /// Rotation (`AVIF_TRANSFORM_IROT`).
-    pub const IROT: Self = Self(read::AVIF_TRANSFORM_IROT);
+    pub const IROT: Self = Self(types::AVIF_TRANSFORM_IROT);
     /// Mirroring (`AVIF_TRANSFORM_IMIR`).
-    pub const IMIR: Self = Self(read::AVIF_TRANSFORM_IMIR);
+    pub const IMIR: Self = Self(types::AVIF_TRANSFORM_IMIR);
 
     /// Raw `avifTransformFlags` bitmask.
     #[must_use]
@@ -1049,7 +1049,7 @@ pub struct Extent {
 ///
 /// Freed automatically via `avifRWDataFree` on [`Drop`].
 pub struct RwData {
-    raw: rawdata::avifRWData,
+    raw: types::avifRWData,
 }
 
 // SAFETY: `RwData` uniquely owns a heap byte buffer allocated via `avifAlloc`
@@ -1069,7 +1069,7 @@ impl RwData {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            raw: rawdata::avifRWData {
+            raw: types::avifRWData {
                 data: ptr::null_mut(),
                 size: 0,
             },
@@ -1208,8 +1208,8 @@ impl Drop for RwData {
 /// `avifImage` while the view is live.
 #[derive(Clone, Copy)]
 pub struct ImageRef<'a> {
-    raw: NonNull<avif::avifImage>,
-    _owner: PhantomData<&'a avif::avifImage>,
+    raw: NonNull<types::avifImage>,
+    _owner: PhantomData<&'a types::avifImage>,
 }
 
 impl<'a> ImageRef<'a> {
@@ -1217,14 +1217,14 @@ impl<'a> ImageRef<'a> {
     ///
     /// # Safety
     /// `raw` must remain valid and unmodified for the entire lifetime `'a`.
-    unsafe fn from_raw(raw: NonNull<avif::avifImage>) -> Self {
+    unsafe fn from_raw(raw: NonNull<types::avifImage>) -> Self {
         Self {
             raw,
             _owner: PhantomData,
         }
     }
 
-    fn as_raw(&self) -> &avif::avifImage {
+    fn as_raw(&self) -> &types::avifImage {
         // SAFETY: `self.raw` is valid for `'a` by construction invariant.
         unsafe { self.raw.as_ref() }
     }
@@ -1329,7 +1329,7 @@ impl<'a> ImageRef<'a> {
     #[must_use]
     pub fn rotation(&self) -> Option<u8> {
         let raw = self.as_raw();
-        if (raw.transformFlags & read::AVIF_TRANSFORM_IROT) != 0 {
+        if (raw.transformFlags & types::AVIF_TRANSFORM_IROT) != 0 {
             Some(raw.irot.angle)
         } else {
             None
@@ -1340,7 +1340,7 @@ impl<'a> ImageRef<'a> {
     #[must_use]
     pub fn mirror(&self) -> Option<u8> {
         let raw = self.as_raw();
-        if (raw.transformFlags & read::AVIF_TRANSFORM_IMIR) != 0 {
+        if (raw.transformFlags & types::AVIF_TRANSFORM_IMIR) != 0 {
             Some(raw.imir.axis)
         } else {
             None
@@ -1469,8 +1469,8 @@ impl<'a> ImageRef<'a> {
             )));
         }
         rgb.with_raw_mut(|raw_rgb| {
-            // SAFETY: `self.raw` is a valid `avifImage` (`avif::avifImage` and
-            // `reformat::avifImage` share identical C layout); `raw_rgb` points
+            // SAFETY: `self.raw` is a valid `avifImage` (`types::avifImage` and
+            // `types::avifImage` share identical C layout); `raw_rgb` points
             // to a valid `avifRGBImage` with a writable, appropriately aligned
             // and sized pixel buffer of `rowBytes * height` bytes.
             let result = unsafe { reformat::avifImageYUVToRGB(self.raw.as_ptr().cast(), raw_rgb) };
@@ -1500,7 +1500,7 @@ impl fmt::Debug for ImageRef<'_> {
     }
 }
 
-fn rwdata_as_opt_slice<'a>(raw: &avif::avifRWData) -> Option<&'a [u8]> {
+fn rwdata_as_opt_slice<'a>(raw: &types::avifRWData) -> Option<&'a [u8]> {
     if raw.size == 0 || raw.data.is_null() {
         None
     } else {
@@ -1516,7 +1516,7 @@ fn rwdata_as_opt_slice<'a>(raw: &avif::avifRWData) -> Option<&'a [u8]> {
 /// [`Image::from_rgb`] or [`Image::allocate_planes`]), or obtain one from
 /// [`Decoder::read`] / [`ImageRef::to_owned_image`].
 pub struct Image {
-    raw: NonNull<avif::avifImage>,
+    raw: NonNull<types::avifImage>,
 }
 
 // SAFETY: `Image` uniquely owns its `avifImage` and its `avifAlloc`-allocated
@@ -1537,7 +1537,7 @@ impl Image {
         }
         if !matches!(depth, 8 | 10 | 12) {
             return Err(Error::from_result_with_diag(
-                avif::AVIF_RESULT_UNSUPPORTED_DEPTH,
+                types::AVIF_RESULT_UNSUPPORTED_DEPTH,
                 Some(format!("unsupported AVIF image depth {depth}; expected 8, 10, or 12")),
             ));
         }
@@ -1741,8 +1741,8 @@ impl Image {
     /// Note: libavif parses the EXIF orientation tag if valid and updates
     /// `transformFlags`, `irot`, and `imir` accordingly.
     pub fn set_exif(&mut self, exif_bytes: &[u8]) -> Result<&mut Self> {
-        // SAFETY: `self.raw` is uniquely owned by `self`; `avif::avifImage` and
-        // `exif::avifImage` share identical C layout; `exif_bytes.as_ptr()` is
+        // SAFETY: `self.raw` is uniquely owned by `self`; `types::avifImage` and
+        // `types::avifImage` share identical C layout; `exif_bytes.as_ptr()` is
         // valid for `exif_bytes.len()` bytes.
         let result = unsafe {
             exif::avifImageSetMetadataExif(
@@ -1790,7 +1790,7 @@ impl Image {
         let had = self.plane_presence();
         // SAFETY: `self.raw` is uniquely owned by `self`.
         let result = unsafe { avif::avifImageAllocatePlanes(self.raw.as_ptr(), planes.bits()) };
-        if result != avif::AVIF_RESULT_OK {
+        if result != types::AVIF_RESULT_OK {
             self.free_newly_allocated_planes(had);
             return Err(Error::from_result(result));
         }
@@ -1839,10 +1839,10 @@ impl Image {
         let mut to_free = 0u32;
         let now = self.plane_presence();
         if (!had[0] && now[0]) || (!had[1] && now[1]) || (!had[2] && now[2]) {
-            to_free |= avif::AVIF_PLANES_YUV;
+            to_free |= types::AVIF_PLANES_YUV;
         }
         if !had[3] && now[3] {
-            to_free |= avif::AVIF_PLANES_A;
+            to_free |= types::AVIF_PLANES_A;
         }
         if to_free != 0 {
             // SAFETY: `self.raw` is uniquely owned by `self` and only newly
@@ -1946,13 +1946,13 @@ impl Image {
         }
         let had = self.plane_presence();
         let result = rgb.with_raw_const(|raw_rgb| {
-            // SAFETY: `self.raw` is uniquely owned by `self` (`avif::avifImage`
-            // and `reformat::avifImage` have identical C layout); `raw_rgb` is
+            // SAFETY: `self.raw` is uniquely owned by `self` (`types::avifImage`
+            // and `types::avifImage` have identical C layout); `raw_rgb` is
             // a valid `avifRGBImage` with readable pixel memory of size
             // `rowBytes * height` and valid alignment for its depth.
             unsafe { reformat::avifImageRGBToYUV(self.raw.as_ptr().cast(), raw_rgb) }
         });
-        if result != avif::AVIF_RESULT_OK {
+        if result != types::AVIF_RESULT_OK {
             self.free_newly_allocated_planes(had);
             return Err(Error::from_result(result));
         }
@@ -1972,9 +1972,9 @@ impl Image {
 
     /// Scale this image's YUV/A planes in place.
     pub fn scale(&mut self, dst_width: u32, dst_height: u32) -> Result<()> {
-        let mut diag = scale::avifDiagnostics { error: [0; 256] };
-        // SAFETY: `self.raw` is uniquely owned by `self` (`avif::avifImage` and
-        // `scale::avifImage` share identical C layout); `diag` is valid and
+        let mut diag = types::avifDiagnostics { error: [0; 256] };
+        // SAFETY: `self.raw` is uniquely owned by `self` (`types::avifImage` and
+        // `types::avifImage` share identical C layout); `diag` is valid and
         // zero-initialized.
         let result = unsafe {
             scale::avifImageScale(
@@ -1984,7 +1984,7 @@ impl Image {
                 &raw mut diag,
             )
         };
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             Ok(())
         } else {
             Err(Error::from_result_with_diag(
@@ -2050,7 +2050,7 @@ enum RgbStorage<'a> {
 /// - Borrowed views (`RgbImage<'a>`) validate buffer length, row stride, depth,
 ///   and `u16` alignment at construction time and never free caller memory.
 pub struct RgbImage<'a> {
-    raw: reformat::avifRGBImage,
+    raw: types::avifRGBImage,
     storage: RgbStorage<'a>,
 }
 
@@ -2062,7 +2062,7 @@ unsafe impl Send for RgbImage<'_> {}
 fn validate_rgb_depth_and_format(depth: u32, format: RgbFormat) -> Result<()> {
     if !matches!(depth, 8 | 10 | 12 | 16) {
         return Err(Error::from_result_with_diag(
-            avif::AVIF_RESULT_UNSUPPORTED_DEPTH,
+            types::AVIF_RESULT_UNSUPPORTED_DEPTH,
             Some(format!(
                 "unsupported RGB depth {depth}; expected 8, 10, 12, or 16"
             )),
@@ -2076,14 +2076,14 @@ fn validate_rgb_depth_and_format(depth: u32, format: RgbFormat) -> Result<()> {
     Ok(())
 }
 
-fn default_raw_rgb(width: u32, height: u32, depth: u32, format: RgbFormat) -> reformat::avifRGBImage {
-    reformat::avifRGBImage {
+fn default_raw_rgb(width: u32, height: u32, depth: u32, format: RgbFormat) -> types::avifRGBImage {
+    types::avifRGBImage {
         width,
         height,
         depth,
         format: format.to_raw(),
-        chromaUpsampling: avif::AVIF_CHROMA_UPSAMPLING_AUTOMATIC,
-        chromaDownsampling: avif::AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
+        chromaUpsampling: types::AVIF_CHROMA_UPSAMPLING_AUTOMATIC,
+        chromaDownsampling: types::AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
         avoidLibYUV: 0,
         ignoreAlpha: 0,
         alphaPremultiplied: 0,
@@ -2149,8 +2149,8 @@ impl RgbImage<'static> {
         }
         validate_rgb_depth_and_format(depth, format)?;
         let mut raw = default_raw_rgb(width, height, depth, format);
-        // SAFETY: `raw` is a valid `avifRGBImage` (`reformat::avifRGBImage` and
-        // `avif::avifRGBImage` share identical C layout) with null `pixels`.
+        // SAFETY: `raw` is a valid `avifRGBImage` (`types::avifRGBImage` and
+        // `types::avifRGBImage` share identical C layout) with null `pixels`.
         let result = unsafe { avif::avifRGBImageAllocatePixels((&raw mut raw).cast()) };
         check_result(result)?;
         let byte_len = (raw.rowBytes as usize)
@@ -2175,7 +2175,7 @@ impl RgbImage<'static> {
     pub fn from_image(image: ImageRef<'_>, format: RgbFormat) -> Result<Self> {
         let mut raw = default_raw_rgb(0, 0, 0, format);
         // SAFETY: `raw` is writable and `image.raw` is a valid `avifImage`.
-        // `reformat::avifRGBImage` and `avif::avifRGBImage` share identical C layout.
+        // `types::avifRGBImage` and `types::avifRGBImage` share identical C layout.
         unsafe { avif::avifRGBImageSetDefaults((&raw mut raw).cast(), image.raw.as_ptr()) };
         raw.format = format.to_raw();
         if raw.width == 0 || raw.height == 0 {
@@ -2552,7 +2552,7 @@ impl<'a> RgbImage<'a> {
     pub fn premultiply_alpha(&mut self) -> Result<()> {
         self.with_raw_mut(|raw| {
             // SAFETY: `raw` is a valid mutable `avifRGBImage` with writable
-            // pixel storage (`reformat::avifRGBImage` and `alpha::avifRGBImage`
+            // pixel storage (`types::avifRGBImage` and `types::avifRGBImage`
             // share identical C layout).
             let result = unsafe { alpha::avifRGBImagePremultiplyAlpha(raw.cast()) };
             check_result(result)
@@ -2565,7 +2565,7 @@ impl<'a> RgbImage<'a> {
     pub fn unpremultiply_alpha(&mut self) -> Result<()> {
         self.with_raw_mut(|raw| {
             // SAFETY: `raw` is a valid mutable `avifRGBImage` with writable
-            // pixel storage (`reformat::avifRGBImage` and `alpha::avifRGBImage`
+            // pixel storage (`types::avifRGBImage` and `types::avifRGBImage`
             // share identical C layout).
             let result = unsafe { alpha::avifRGBImageUnpremultiplyAlpha(raw.cast()) };
             check_result(result)
@@ -2574,7 +2574,7 @@ impl<'a> RgbImage<'a> {
         Ok(())
     }
 
-    fn with_raw_const<R>(&self, f: impl FnOnce(*const reformat::avifRGBImage) -> R) -> R {
+    fn with_raw_const<R>(&self, f: impl FnOnce(*const types::avifRGBImage) -> R) -> R {
         let mut transient = self.raw;
         transient.pixels = match &self.storage {
             RgbStorage::Owned { .. } => self.raw.pixels,
@@ -2586,7 +2586,7 @@ impl<'a> RgbImage<'a> {
         f(&raw const transient)
     }
 
-    fn with_raw_mut<R>(&mut self, f: impl FnOnce(*mut reformat::avifRGBImage) -> Result<R>) -> Result<R> {
+    fn with_raw_mut<R>(&mut self, f: impl FnOnce(*mut types::avifRGBImage) -> Result<R>) -> Result<R> {
         let pixels = match &mut self.storage {
             RgbStorage::Owned { .. } => self.raw.pixels,
             RgbStorage::BorrowedU8Mut(s) => s.as_mut_ptr(),
@@ -2769,7 +2769,7 @@ struct IoState<'io> {
 /// [`Decoder`] destroys `avifDecoder` first and then drops `CustomIo` in normal
 /// Rust code (eliminating cross-FFI drop unwinding and dangling pointers).
 struct CustomIo<'io> {
-    io: NonNull<avif_io::avifIO>,
+    io: NonNull<types::avifIO>,
     state: NonNull<IoState<'io>>,
     _marker: PhantomData<Box<dyn IoSource + 'io>>,
 }
@@ -2784,7 +2784,7 @@ impl<'io> CustomIo<'io> {
             panic: None,
         });
         let state = NonNull::from(Box::leak(state_box));
-        let io_box = Box::new(avif_io::avifIO {
+        let io_box = Box::new(types::avifIO {
             // Owned explicitly by `Decoder<'io>`, not by libavif.
             destroy: None,
             read: Some(io_read_trampoline),
@@ -2803,7 +2803,7 @@ impl<'io> CustomIo<'io> {
         }
     }
 
-    fn io_ptr(&self) -> *mut read::avifIO {
+    fn io_ptr(&self) -> *mut types::avifIO {
         self.io.as_ptr().cast()
     }
 
@@ -2833,14 +2833,14 @@ impl Drop for CustomIo<'_> {
 }
 
 unsafe extern "C" fn io_read_trampoline(
-    io: *mut avif_io::avifIO,
+    io: *mut types::avifIO,
     read_flags: u32,
     offset: u64,
     size: usize,
-    out: *mut avif_io::avifROData,
-) -> avif_io::avifResult {
+    out: *mut types::avifROData,
+) -> types::avifResult {
     if out.is_null() {
-        return avif_io::AVIF_RESULT_IO_ERROR;
+        return types::AVIF_RESULT_IO_ERROR;
     }
     // SAFETY: `out` was checked non-null and points to caller-owned output struct.
     unsafe {
@@ -2848,12 +2848,12 @@ unsafe extern "C" fn io_read_trampoline(
         (*out).size = 0;
     }
     if io.is_null() || read_flags != 0 {
-        return avif_io::AVIF_RESULT_IO_ERROR;
+        return types::AVIF_RESULT_IO_ERROR;
     }
     // SAFETY: `io` was checked non-null and created by `CustomIo::new`.
     let state_ptr = unsafe { (*io).data }.cast::<IoState<'_>>();
     if state_ptr.is_null() {
-        return avif_io::AVIF_RESULT_IO_ERROR;
+        return types::AVIF_RESULT_IO_ERROR;
     }
     // SAFETY: `state_ptr` came from `CustomIo::new`, is live for the entire
     // duration of the `avifDecoder` call, and is only accessed sequentially by
@@ -2870,12 +2870,12 @@ unsafe extern "C" fn io_read_trampoline(
                 (*out).data = state.buffer.as_ptr();
                 (*out).size = bytes_read;
             }
-            avif_io::AVIF_RESULT_OK
+            types::AVIF_RESULT_OK
         }
         Ok(Err(code)) => code,
         Err(payload) => {
             state.panic = Some(payload);
-            avif_io::AVIF_RESULT_IO_ERROR
+            types::AVIF_RESULT_IO_ERROR
         }
     }
 }
@@ -2884,7 +2884,7 @@ fn io_read_inner(
     state: &mut IoState<'_>,
     offset: u64,
     size: usize,
-) -> std::result::Result<usize, avif_io::avifResult> {
+) -> std::result::Result<usize, types::avifResult> {
     state.buffer.clear();
 
     if size == 0 {
@@ -2892,12 +2892,12 @@ fn io_read_inner(
             Ok(IoReadStatus::Read(0)) => return Ok(0),
             Ok(IoReadStatus::Read(_)) => {
                 state.last_io_error = Some("IoSource returned nonzero bytes for empty read".into());
-                return Err(avif_io::AVIF_RESULT_IO_ERROR);
+                return Err(types::AVIF_RESULT_IO_ERROR);
             }
-            Ok(IoReadStatus::WaitingOnIo) => return Err(avif_io::AVIF_RESULT_WAITING_ON_IO),
+            Ok(IoReadStatus::WaitingOnIo) => return Err(types::AVIF_RESULT_WAITING_ON_IO),
             Err(err) => {
                 state.last_io_error = Some(err.to_string());
-                return Err(avif_io::AVIF_RESULT_IO_ERROR);
+                return Err(types::AVIF_RESULT_IO_ERROR);
             }
         }
     }
@@ -2908,16 +2908,16 @@ fn io_read_inner(
         let chunk_len = remaining.min(IO_CHUNK_BYTES);
         let cur_offset = offset
             .checked_add(total_read as u64)
-            .ok_or(avif_io::AVIF_RESULT_IO_ERROR)?;
+            .ok_or(types::AVIF_RESULT_IO_ERROR)?;
 
         let target_len = total_read
             .checked_add(chunk_len)
-            .ok_or(avif_io::AVIF_RESULT_OUT_OF_MEMORY)?;
+            .ok_or(types::AVIF_RESULT_OUT_OF_MEMORY)?;
         if state.buffer.len() < target_len {
             state
                 .buffer
                 .try_reserve(target_len - state.buffer.len())
-                .map_err(|_| avif_io::AVIF_RESULT_OUT_OF_MEMORY)?;
+                .map_err(|_| types::AVIF_RESULT_OUT_OF_MEMORY)?;
             state.buffer.resize(target_len, 0);
         }
 
@@ -2932,14 +2932,14 @@ fn io_read_inner(
                     state.last_io_error = Some(format!(
                         "IoSource reported {n} bytes read into a {chunk_len}-byte buffer"
                     ));
-                    return Err(avif_io::AVIF_RESULT_IO_ERROR);
+                    return Err(types::AVIF_RESULT_IO_ERROR);
                 }
                 total_read += n;
             }
-            Ok(IoReadStatus::WaitingOnIo) => return Err(avif_io::AVIF_RESULT_WAITING_ON_IO),
+            Ok(IoReadStatus::WaitingOnIo) => return Err(types::AVIF_RESULT_WAITING_ON_IO),
             Err(err) => {
                 state.last_io_error = Some(err.to_string());
-                return Err(avif_io::AVIF_RESULT_IO_ERROR);
+                return Err(types::AVIF_RESULT_IO_ERROR);
             }
         }
     }
@@ -2967,7 +2967,7 @@ fn io_read_inner(
 /// drop(decoder);
 /// ```
 pub struct Decoder<'io> {
-    raw: NonNull<read::avifDecoder>,
+    raw: NonNull<types::avifDecoder>,
     custom_io: Option<CustomIo<'io>>,
     parsed: bool,
     _io_borrow: PhantomData<&'io [u8]>,
@@ -3047,11 +3047,11 @@ impl<'io> Decoder<'io> {
         // SAFETY: `self.raw` is live and owned by `self`.
         if unsafe { self.raw.as_ref().io.is_null() } {
             self.parsed = false;
-            return Err(Error::from_result(avif::AVIF_RESULT_IO_NOT_SET));
+            return Err(Error::from_result(types::AVIF_RESULT_IO_NOT_SET));
         }
         // SAFETY: `self.raw` is uniquely owned, parsed, and has an attached IO.
         let result = unsafe { read::avifDecoderSetSource(self.raw.as_ptr(), source.to_raw()) };
-        if result != avif::AVIF_RESULT_OK {
+        if result != types::AVIF_RESULT_OK {
             self.parsed = false;
         }
         self.check_decoder_result(result)?;
@@ -3214,7 +3214,7 @@ impl<'io> Decoder<'io> {
         // any prior IO and parsed state.
         let result =
             unsafe { read::avifDecoderSetIOMemory(self.raw.as_ptr(), data.as_ptr(), data.len()) };
-        if result != avif::AVIF_RESULT_OK {
+        if result != types::AVIF_RESULT_OK {
             return Err(Error::from_result(result));
         }
         Ok(self)
@@ -3240,7 +3240,7 @@ impl<'io> Decoder<'io> {
     /// parsed container state while preserving decoder settings.
     pub fn clear_io(&mut self) {
         self.try_clear_io().unwrap_or_else(|_| {
-            handle_alloc_error(Layout::new::<read::avifDecoder>());
+            handle_alloc_error(Layout::new::<types::avifDecoder>());
         });
     }
 
@@ -3251,7 +3251,7 @@ impl<'io> Decoder<'io> {
         // source is valid for the duration of this call.
         let result = unsafe { read::avifDecoderParse(self.raw.as_ptr()) };
         self.resume_if_io_panicked();
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             self.parsed = true;
             Ok(())
         } else {
@@ -3297,11 +3297,11 @@ impl<'io> Decoder<'io> {
         // SAFETY: `self.raw` is live and owned by `self`.
         if unsafe { self.raw.as_ref().io.is_null() } {
             self.parsed = false;
-            return Err(Error::from_result(avif::AVIF_RESULT_IO_NOT_SET));
+            return Err(Error::from_result(types::AVIF_RESULT_IO_NOT_SET));
         }
         // SAFETY: `self.raw` is uniquely owned, parsed, and has an attached IO.
         let result = unsafe { read::avifDecoderReset(self.raw.as_ptr()) };
-        if result != avif::AVIF_RESULT_OK {
+        if result != types::AVIF_RESULT_OK {
             self.parsed = false;
         }
         self.check_decoder_result(result)
@@ -3313,7 +3313,7 @@ impl<'io> Decoder<'io> {
         let dst = Image::new_empty()?;
         self.parsed = false;
         // SAFETY: `self.raw` and `dst.raw` are distinct valid live objects
-        // (`avif::avifImage` and `read::avifImage` share identical C layout).
+        // (`types::avifImage` and `types::avifImage` share identical C layout).
         let result = unsafe { read::avifDecoderRead(self.raw.as_ptr(), dst.raw.as_ptr().cast()) };
         self.check_decoder_result(result)?;
         self.parsed = true;
@@ -3333,7 +3333,7 @@ impl<'io> Decoder<'io> {
         let dst = Image::new_empty()?;
 
         struct TempDecoder {
-            raw: NonNull<read::avifDecoder>,
+            raw: NonNull<types::avifDecoder>,
         }
         impl Drop for TempDecoder {
             fn drop(&mut self) {
@@ -3352,7 +3352,7 @@ impl<'io> Decoder<'io> {
         // entirety of this function and `temp` is destroyed before returning.
         let set_result =
             unsafe { read::avifDecoderSetIOMemory(temp.raw.as_ptr(), data.as_ptr(), data.len()) };
-        if set_result != avif::AVIF_RESULT_OK {
+        if set_result != types::AVIF_RESULT_OK {
             return Err(Error::from_result(set_result));
         }
 
@@ -3367,12 +3367,12 @@ impl<'io> Decoder<'io> {
             let self_raw = self.raw.as_mut();
             let temp_raw = temp.raw.as_ref();
             self_raw.diag = temp_raw.diag;
-            if result == avif::AVIF_RESULT_OK {
+            if result == types::AVIF_RESULT_OK {
                 self_raw.ioStats = temp_raw.ioStats;
             }
         }
 
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             Ok(dst)
         } else {
             Err(self.error_from_result(result))
@@ -3388,7 +3388,7 @@ impl<'io> Decoder<'io> {
             return None;
         }
         // SAFETY: `self.raw` is live and owned by `self`.
-        let img_ptr = unsafe { self.raw.as_ref().image }.cast::<avif::avifImage>();
+        let img_ptr = unsafe { self.raw.as_ref().image }.cast::<types::avifImage>();
         let non_null = NonNull::new(img_ptr)?;
         // SAFETY: `decoder->image` is owned by `self` and stays unmodified for
         // the duration of the `&self` borrow.
@@ -3530,7 +3530,7 @@ impl<'io> Decoder<'io> {
                 "Decoder::parse must succeed before calling nth_image_timing",
             ));
         }
-        let mut timing = read::avifImageTiming {
+        let mut timing = types::avifImageTiming {
             timescale: 0,
             pts: 0.0,
             ptsInTimescales: 0,
@@ -3557,7 +3557,7 @@ impl<'io> Decoder<'io> {
                 "Decoder::parse must succeed before calling nth_image_max_extent",
             ));
         }
-        let mut extent = read::avifExtent { offset: 0, size: 0 };
+        let mut extent = types::avifExtent { offset: 0, size: 0 };
         // SAFETY: `self.raw` is live and parsed; `extent` is a valid output struct.
         let result = unsafe {
             read::avifDecoderNthImageMaxExtent(self.raw.as_ptr(), frame_index, &raw mut extent)
@@ -3577,7 +3577,7 @@ impl<'io> Decoder<'io> {
         read_diagnostics_buf(error_buf)
     }
 
-    fn copy_settings(src: &read::avifDecoder, dst: &mut read::avifDecoder) {
+    fn copy_settings(src: &types::avifDecoder, dst: &mut types::avifDecoder) {
         dst.codecChoice = src.codecChoice;
         dst.maxThreads = src.maxThreads;
         dst.requestedSource = src.requestedSource;
@@ -3593,7 +3593,7 @@ impl<'io> Decoder<'io> {
         dst.ignoreICC = src.ignoreICC;
     }
 
-    fn create_raw_with_settings(&self) -> Result<NonNull<read::avifDecoder>> {
+    fn create_raw_with_settings(&self) -> Result<NonNull<types::avifDecoder>> {
         // SAFETY: `avifDecoderCreate` takes no arguments; null is checked.
         let ptr = unsafe { read::avifDecoderCreate() };
         let mut raw = NonNull::new(ptr)
@@ -3644,7 +3644,7 @@ impl<'io> Decoder<'io> {
         }
     }
 
-    fn error_from_result(&mut self, result: avif::avifResult) -> Error {
+    fn error_from_result(&mut self, result: types::avifResult) -> Error {
         let io_err = self
             .custom_io
             .as_mut()
@@ -3653,9 +3653,9 @@ impl<'io> Decoder<'io> {
         Error::from_result_with_diag(result, diag)
     }
 
-    fn check_decoder_result(&mut self, result: avif::avifResult) -> Result<()> {
+    fn check_decoder_result(&mut self, result: types::avifResult) -> Result<()> {
         self.resume_if_io_panicked();
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             Ok(())
         } else {
             Err(self.error_from_result(result))
@@ -3705,7 +3705,7 @@ impl Drop for Decoder<'_> {
 /// let _ = enc.write(&img);
 /// ```
 pub struct Encoder {
-    raw: NonNull<write::avifEncoder>,
+    raw: NonNull<types::avifEncoder>,
 }
 
 // SAFETY: `Encoder` uniquely owns its `avifEncoder` allocation and internal
@@ -3971,7 +3971,7 @@ impl Encoder {
         let result = unsafe {
             write::avifEncoderSetCodecSpecificOption(self.raw.as_ptr(), c_key.as_ptr(), value_ptr)
         };
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             Ok(self)
         } else {
             Err(self.error_from_result(result))
@@ -3997,7 +3997,7 @@ impl Encoder {
         flags: AddImageFlags,
     ) -> Result<()> {
         // SAFETY: `self.raw` is uniquely owned by `self` and `image.raw` is a
-        // valid `avifImage` (`avif::avifImage` and `write::avifImage` share
+        // valid `avifImage` (`types::avifImage` and `types::avifImage` share
         // identical C layout).
         let result = unsafe {
             write::avifEncoderAddImage(
@@ -4007,7 +4007,7 @@ impl Encoder {
                 flags.bits(),
             )
         };
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             Ok(())
         } else {
             Err(self.error_from_result(result))
@@ -4028,11 +4028,11 @@ impl Encoder {
     pub fn finish_with_stats(self) -> Result<(RwData, IoStats)> {
         let mut output = RwData::new();
         // SAFETY: `self.raw` is uniquely owned by `self`; `output.raw` is a
-        // zero-initialized `avifRWData` (`rawdata::avifRWData` and
-        // `write::avifRWData` share identical C layout).
+        // zero-initialized `avifRWData` (`types::avifRWData` and
+        // `types::avifRWData` share identical C layout).
         let result =
             unsafe { write::avifEncoderFinish(self.raw.as_ptr(), (&raw mut output.raw).cast()) };
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             let stats = self.io_stats();
             Ok((output, stats))
         } else {
@@ -4073,7 +4073,7 @@ impl Encoder {
                 (&raw mut output.raw).cast(),
             )
         };
-        if result == avif::AVIF_RESULT_OK {
+        if result == types::AVIF_RESULT_OK {
             let stats = self.io_stats();
             Ok((output, stats))
         } else {
@@ -4100,7 +4100,7 @@ impl Encoder {
         read_diagnostics_buf(error_buf)
     }
 
-    fn error_from_result(&self, result: avif::avifResult) -> Error {
+    fn error_from_result(&self, result: types::avifResult) -> Error {
         Error::from_result_with_diag(result, self.diagnostics())
     }
 }
@@ -4132,7 +4132,7 @@ impl Drop for Encoder {
 /// allocating.
 #[must_use]
 pub fn peek_compatible_file_type(input: &[u8]) -> bool {
-    let ro = read::avifROData {
+    let ro = types::avifROData {
         data: input.as_ptr(),
         size: input.len(),
     };
@@ -4185,17 +4185,17 @@ mod layout_tests {
             };
         }
 
-        same_layout!(rawdata::avifRWData, write::avifRWData, [data, size]);
-        same_layout!(rawdata::avifRWData, avif::avifRWData, [data, size]);
-        same_layout!(avif_io::avifROData, read::avifROData, [data, size]);
+        same_layout!(types::avifRWData, types::avifRWData, [data, size]);
+        same_layout!(types::avifRWData, types::avifRWData, [data, size]);
+        same_layout!(types::avifROData, types::avifROData, [data, size]);
         same_layout!(
-            avif_io::avifIO,
-            read::avifIO,
+            types::avifIO,
+            types::avifIO,
             [destroy, read, write, sizeHint, persistent, data]
         );
         same_layout!(
-            reformat::avifRGBImage,
-            avif::avifRGBImage,
+            types::avifRGBImage,
+            types::avifRGBImage,
             [
                 width,
                 height,
@@ -4213,8 +4213,8 @@ mod layout_tests {
             ]
         );
         same_layout!(
-            reformat::avifRGBImage,
-            alpha::avifRGBImage,
+            types::avifRGBImage,
+            types::avifRGBImage,
             [
                 width,
                 height,
@@ -4235,7 +4235,7 @@ mod layout_tests {
         macro_rules! check_image {
             ($other:ty) => {
                 same_layout!(
-                    avif::avifImage,
+                    types::avifImage,
                     $other,
                     [
                         width,
@@ -4270,10 +4270,10 @@ mod layout_tests {
                 );
             };
         }
-        check_image!(read::avifImage);
-        check_image!(write::avifImage);
-        check_image!(reformat::avifImage);
-        check_image!(exif::avifImage);
-        check_image!(scale::avifImage);
+        check_image!(types::avifImage);
+        check_image!(types::avifImage);
+        check_image!(types::avifImage);
+        check_image!(types::avifImage);
+        check_image!(types::avifImage);
     }
 }

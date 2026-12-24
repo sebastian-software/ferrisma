@@ -8,38 +8,11 @@
  *  be found in the AUTHORS file in the root of the source tree.
  */
 
-// Mechanically translated from upstream/libavif/third_party/libyuv/source/scale_any.c.
+// Ported from upstream/libavif/third_party/libyuv/source/scale_any.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Linear_C")]
-    fn ScaleRowUp2_Linear_C(
-        src_ptr: *const u8,
-        dst_ptr: *mut u8,
-        dst_width: i32,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Bilinear_C")]
-    fn ScaleRowUp2_Bilinear_C(
-        src_ptr: *const u8,
-        src_stride: isize,
-        dst_ptr: *mut u8,
-        dst_stride: isize,
-        dst_width: i32,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Linear_16_C")]
-    fn ScaleRowUp2_Linear_16_C(
-        src_ptr: *const u16,
-        dst_ptr: *mut u16,
-        dst_width: i32,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_ScaleRowUp2_Bilinear_16_C")]
-    fn ScaleRowUp2_Bilinear_16_C(
-        src_ptr: *const u16,
-        src_stride: isize,
-        dst_ptr: *mut u16,
-        dst_stride: isize,
-        dst_width: i32,
-    );
-}
+
+use crate::libyuv::scale_common::{ScaleRowUp2_Bilinear_16_C, ScaleRowUp2_Bilinear_C, ScaleRowUp2_Linear_16_C, ScaleRowUp2_Linear_C};
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_ScaleRowUp2_Linear_Any_C")]
 pub unsafe extern "C" fn ScaleRowUp2_Linear_Any_C(

@@ -1,23 +1,17 @@
 // Copyright 2024 Brad Hards. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Mechanically translated from upstream/libavif/src/properties.c.
+// Ported from upstream/libavif/src/properties.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    fn memcmp(
-        __s1: *const core::ffi::c_void,
-        __s2: *const core::ffi::c_void,
-        __n: usize,
-    ) -> i32;
-}
-pub type avifBool = i32;
+
+use crate::types::*;
+use libc::memcmp;
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifKnownProperty {
     pub fourcc: [u8; 4],
 }
-pub const AVIF_TRUE: i32 = 1 as i32;
-pub const AVIF_FALSE: i32 = 0 as i32;
 static mut knownProperties: [avifKnownProperty; 45] = [
     {
         let mut init = avifKnownProperty {

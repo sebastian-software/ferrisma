@@ -1,46 +1,18 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Mechanically translated from upstream/libavif/src/utils.c.
+// Ported from upstream/libavif/src/utils.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+use crate::types::*;
+use crate::mem::{avifAlloc, avifFree};
+use libc::{memcpy, memset};
+
 extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
-    fn avifAlloc(size: usize) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
-    fn avifFree(p: *mut core::ffi::c_void);
     fn fabs(_: f64) -> f64;
     fn floorf(_: f32) -> f32;
     fn floor(_: f64) -> f64;
     fn round(_: f64) -> f64;
-    fn memcpy(
-        __dst: *mut core::ffi::c_void,
-        __src: *const core::ffi::c_void,
-        __n: usize,
-    ) -> *mut core::ffi::c_void;
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: i32,
-        __len: usize,
-    ) -> *mut core::ffi::c_void;
-}
-pub type avifBool = i32;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifFraction {
-    pub n: i32,
-    pub d: i32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifSignedFraction {
-    pub n: i32,
-    pub d: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifUnsignedFraction {
-    pub n: u32,
-    pub d: u32,
 }
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -50,14 +22,6 @@ pub struct avifArrayInternal {
     pub count: u32,
     pub capacity: u32,
 }
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const INT32_MAX: i32 = 2147483647 as i32;
-pub const INT32_MIN: i32 = -INT32_MAX - 1 as i32;
-pub const UINT32_MAX: u32 = 4294967295 as u32;
-pub const UINTPTR_MAX: usize = usize::MAX;
-pub const SIZE_MAX: usize = UINTPTR_MAX;
-pub const AVIF_TRUE: i32 = 1 as i32;
-pub const AVIF_FALSE: i32 = 0 as i32;
 #[inline(always)]
 unsafe extern "C" fn __inline_isnanf(mut __x: f32) -> i32 {
     return (__x != __x) as i32;
@@ -201,7 +165,7 @@ pub unsafe extern "C" fn avifArrayCreate(
     (*arr).count = 0 as u32;
     (*arr).capacity = initialCapacity;
     if (*arr).capacity as usize
-        > SIZE_MAX.wrapping_div((*arr).elementSize as usize)
+        > usize::MAX.wrapping_div((*arr).elementSize as usize)
     {
         (*arr).ptr = 0 as *mut u8;
         (*arr).capacity = 0 as u32;
@@ -227,15 +191,15 @@ pub unsafe extern "C" fn avifArrayPush(
         let mut oldPtr: *mut u8 = (*arr).ptr;
         let mut oldByteCount: usize = ((*arr).elementSize as usize)
             .wrapping_mul((*arr).capacity as usize);
-        if oldByteCount > (SIZE_MAX as usize).wrapping_div(2 as usize)
-            || (*arr).capacity > (UINT32_MAX as u32).wrapping_div(2 as u32)
+        if oldByteCount > (usize::MAX as usize).wrapping_div(2 as usize)
+            || (*arr).capacity > u32::MAX.wrapping_div(2 as u32)
         {
-            return NULL;
+            return core::ptr::null_mut();
         }
         let mut newByteCount: usize = oldByteCount.wrapping_mul(2 as usize);
         let mut newPtr: *mut u8 = avifAlloc(newByteCount) as *mut u8;
         if newPtr.is_null() {
-            return NULL;
+            return core::ptr::null_mut();
         }
         (*arr).ptr = newPtr;
         memset(
@@ -311,7 +275,7 @@ pub unsafe extern "C" fn avifFractionSimplify(mut f: *mut avifFraction) {
     }
 }
 unsafe extern "C" fn overflowsInt32(mut x: i64) -> avifBool {
-    return (x < INT32_MIN as i64 || x > INT32_MAX as i64) as i32;
+    return (x < i32::MIN as i64 || x > i32::MAX as i64) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFractionCD")]
@@ -402,7 +366,7 @@ unsafe extern "C" fn avifDoubleToUnsignedFractionImpl(
         return AVIF_FALSE;
     }
     let maxD: u32 = if v <= 1 as i32 as f64 {
-        UINT32_MAX as u32
+        u32::MAX
     } else {
         floor(maxNumerator as f64 / v) as u32
     };
@@ -442,7 +406,7 @@ pub unsafe extern "C" fn avifDoubleToSignedFraction(
     let mut positive_numerator: u32 = 0;
     if avifDoubleToUnsignedFractionImpl(
         fabs(v),
-        INT32_MAX as u32,
+        i32::MAX as u32,
         &mut positive_numerator,
         &mut (*fraction).d,
     ) == 0
@@ -464,7 +428,7 @@ pub unsafe extern "C" fn avifDoubleToUnsignedFraction(
 ) -> avifBool {
     return avifDoubleToUnsignedFractionImpl(
         v,
-        UINT32_MAX as u32,
+        u32::MAX,
         &mut (*fraction).n,
         &mut (*fraction).d,
     );

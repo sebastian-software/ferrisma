@@ -8,26 +8,11 @@
  *  be found in the AUTHORS file in the root of the source tree.
  */
 
-// Mechanically translated from upstream/libavif/third_party/libyuv/source/scale_common.c.
+// Ported from upstream/libavif/third_party/libyuv/source/scale_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_InterpolateRow_C")]
-    fn InterpolateRow_C(
-        dst_ptr: *mut u8,
-        src_ptr: *const u8,
-        src_stride: isize,
-        width: i32,
-        source_y_fraction: i32,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_InterpolateRow_16_C")]
-    fn InterpolateRow_16_C(
-        dst_ptr: *mut u16,
-        src_ptr: *const u16,
-        src_stride: isize,
-        width: i32,
-        source_y_fraction: i32,
-    );
-}
+
+use crate::libyuv::row_common::{InterpolateRow_16_C, InterpolateRow_C};
+
 pub type FilterMode = u32;
 pub const kFilterBox: FilterMode = 3;
 pub const kFilterBilinear: FilterMode = 2;

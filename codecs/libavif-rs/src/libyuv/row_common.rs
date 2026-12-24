@@ -8,15 +8,11 @@
  *  be found in the AUTHORS file in the root of the source tree.
  */
 
-// Mechanically translated from upstream/libavif/third_party/libyuv/source/row_common.c.
+// Ported from upstream/libavif/third_party/libyuv/source/row_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    fn memcpy(
-        __dst: *mut core::ffi::c_void,
-        __src: *const core::ffi::c_void,
-        __n: usize,
-    ) -> *mut core::ffi::c_void;
-}
+
+use libc::memcpy;
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyRow_C")]
 pub unsafe extern "C" fn CopyRow_C(

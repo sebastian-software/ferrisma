@@ -1,22 +1,17 @@
 // Copyright 2023 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Mechanically translated from upstream/libavif/src/colrconvert.c.
+// Ported from upstream/libavif/src/colrconvert.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
+
+use crate::types::*;
+use crate::colr::avifColorPrimariesGetValues;
+
 use crate::platform::fabsf;
 
 extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifColorPrimariesGetValues")]
-    fn avifColorPrimariesGetValues(
-        acp: avifColorPrimaries,
-        outPrimaries: *mut f32,
-    );
     fn fabs(_: f64) -> f64;
 }
-pub type avifBool = i32;
-pub type avifColorPrimaries = u16;
-pub const AVIF_TRUE: i32 = 1 as i32;
-pub const AVIF_FALSE: i32 = 0 as i32;
 static mut epsilon: f64 = 1e-12f64;
 unsafe extern "C" fn avifXyToXYZ(
     mut xy: *const f32,

@@ -1,392 +1,20 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
-// Mechanically translated from upstream/libavif/src/reformat.c.
+// Ported from upstream/libavif/src/reformat.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-use crate::platform::{pthread_create, pthread_join};
-extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifAlloc")]
-    fn avifAlloc(size: usize) -> *mut core::ffi::c_void;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFree")]
-    fn avifFree(p: *mut core::ffi::c_void);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifGetPixelFormatInfo")]
-    fn avifGetPixelFormatInfo(format: avifPixelFormat, info: *mut avifPixelFormatInfo);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageSetViewRect")]
-    fn avifImageSetViewRect(
-        dstImage: *mut avifImage,
-        srcImage: *const avifImage,
-        rect: *const avifCropRect,
-    ) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageAllocatePlanes")]
-    fn avifImageAllocatePlanes(
-        image: *mut avifImage,
-        planes: avifPlanesFlags,
-    ) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatChannelCount")]
-    fn avifRGBFormatChannelCount(format: avifRGBFormat) -> u32;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatHasAlpha")]
-    fn avifRGBFormatHasAlpha(format: avifRGBFormat) -> avifBool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBFormatIsGray")]
-    fn avifRGBFormatIsGray(format: avifRGBFormat) -> avifBool;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImagePixelSize")]
-    fn avifRGBImagePixelSize(rgb: *const avifRGBImage) -> u32;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImagePremultiplyAlpha")]
-    fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImageUnpremultiplyAlpha")]
-    fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRoundf")]
-    fn avifRoundf(v: f32) -> f32;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifCalcYUVCoefficients")]
-    fn avifCalcYUVCoefficients(
-        image: *const avifImage,
-        outR: *mut f32,
-        outG: *mut f32,
-        outB: *mut f32,
-    );
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifFillAlpha")]
-    fn avifFillAlpha(params: *const avifAlphaParams);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifReformatAlpha")]
-    fn avifReformatAlpha(params: *const avifAlphaParams);
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageRGBToYUVLibYUV")]
-    fn avifImageRGBToYUVLibYUV(
-        image: *mut avifImage,
-        rgb: *const avifRGBImage,
-    ) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageYUVToRGBLibYUV")]
-    fn avifImageYUVToRGBLibYUV(
-        image: *const avifImage,
-        rgb: *mut avifRGBImage,
-        reformatAlpha: avifBool,
-        alphaReformattedWithLibYUV: *mut avifBool,
-    ) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifImageRGBToYUVLibSharpYUV")]
-    fn avifImageRGBToYUVLibSharpYUV(
-        image: *mut avifImage,
-        rgb: *const avifRGBImage,
-        state: *const avifReformatState,
-    ) -> avifResult;
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_avifRGBImageToF16LibYUV")]
-    fn avifRGBImageToF16LibYUV(rgb: *mut avifRGBImage) -> avifResult;
-    fn memset(
-        __b: *mut core::ffi::c_void,
-        __c: i32,
-        __len: usize,
-    ) -> *mut core::ffi::c_void;
-}
-pub type avifBool = i32;
-pub type avifPlanesFlag = u32;
-pub const AVIF_PLANES_ALL: avifPlanesFlag = 255;
-pub const AVIF_PLANES_A: avifPlanesFlag = 2;
-pub const AVIF_PLANES_YUV: avifPlanesFlag = 1;
-pub type avifPlanesFlags = u32;
-pub type avifChannelIndex = u32;
-pub const AVIF_CHAN_A: avifChannelIndex = 3;
-pub const AVIF_CHAN_V: avifChannelIndex = 2;
-pub const AVIF_CHAN_U: avifChannelIndex = 1;
-pub const AVIF_CHAN_Y: avifChannelIndex = 0;
-pub type avifResult = u32;
-pub const AVIF_RESULT_NO_AV1_ITEMS_FOUND: avifResult = 10;
-pub const AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED: avifResult = 34;
-pub const AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED: avifResult = 33;
-pub const AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE: avifResult = 32;
-pub const AVIF_RESULT_DECODE_GAIN_MAP_FAILED: avifResult = 31;
-pub const AVIF_RESULT_ENCODE_GAIN_MAP_FAILED: avifResult = 30;
-pub const AVIF_RESULT_INTERNAL_ERROR: avifResult = 29;
-pub const AVIF_RESULT_INCOMPATIBLE_IMAGE: avifResult = 28;
-pub const AVIF_RESULT_CANNOT_CHANGE_SETTING: avifResult = 27;
-pub const AVIF_RESULT_OUT_OF_MEMORY: avifResult = 26;
-pub const AVIF_RESULT_NOT_IMPLEMENTED: avifResult = 25;
-pub const AVIF_RESULT_INVALID_ARGUMENT: avifResult = 24;
-pub const AVIF_RESULT_WAITING_ON_IO: avifResult = 23;
-pub const AVIF_RESULT_IO_ERROR: avifResult = 22;
-pub const AVIF_RESULT_IO_NOT_SET: avifResult = 21;
-pub const AVIF_RESULT_TRUNCATED_DATA: avifResult = 20;
-pub const AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION: avifResult = 19;
-pub const AVIF_RESULT_INVALID_IMAGE_GRID: avifResult = 18;
-pub const AVIF_RESULT_INVALID_EXIF_PAYLOAD: avifResult = 17;
-pub const AVIF_RESULT_NO_IMAGES_REMAINING: avifResult = 16;
-pub const AVIF_RESULT_NO_CODEC_AVAILABLE: avifResult = 15;
-pub const AVIF_RESULT_ISPE_SIZE_MISMATCH: avifResult = 14;
-pub const AVIF_RESULT_COLOR_ALPHA_SIZE_MISMATCH: avifResult = 13;
-pub const AVIF_RESULT_DECODE_ALPHA_FAILED: avifResult = 12;
-pub const AVIF_RESULT_DECODE_COLOR_FAILED: avifResult = 11;
-pub const AVIF_RESULT_MISSING_IMAGE_ITEM: avifResult = 10;
-pub const AVIF_RESULT_BMFF_PARSE_FAILED: avifResult = 9;
-pub const AVIF_RESULT_ENCODE_ALPHA_FAILED: avifResult = 8;
-pub const AVIF_RESULT_ENCODE_COLOR_FAILED: avifResult = 7;
-pub const AVIF_RESULT_UNSUPPORTED_DEPTH: avifResult = 6;
-pub const AVIF_RESULT_REFORMAT_FAILED: avifResult = 5;
-pub const AVIF_RESULT_NO_YUV_FORMAT_SELECTED: avifResult = 4;
-pub const AVIF_RESULT_NO_CONTENT: avifResult = 3;
-pub const AVIF_RESULT_INVALID_FTYP: avifResult = 2;
-pub const AVIF_RESULT_UNKNOWN_ERROR: avifResult = 1;
-pub const AVIF_RESULT_OK: avifResult = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRWData {
-    pub data: *mut u8,
-    pub size: usize,
-}
-pub type avifPixelFormat = u32;
-pub const AVIF_PIXEL_FORMAT_COUNT: avifPixelFormat = 5;
-pub const AVIF_PIXEL_FORMAT_YUV400: avifPixelFormat = 4;
-pub const AVIF_PIXEL_FORMAT_YUV420: avifPixelFormat = 3;
-pub const AVIF_PIXEL_FORMAT_YUV422: avifPixelFormat = 2;
-pub const AVIF_PIXEL_FORMAT_YUV444: avifPixelFormat = 1;
-pub const AVIF_PIXEL_FORMAT_NONE: avifPixelFormat = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifPixelFormatInfo {
-    pub monochrome: avifBool,
-    pub chromaShiftX: i32,
-    pub chromaShiftY: i32,
-}
-pub type avifChromaSamplePosition = u32;
-pub const AVIF_CHROMA_SAMPLE_POSITION_RESERVED: avifChromaSamplePosition = 3;
-pub const AVIF_CHROMA_SAMPLE_POSITION_COLOCATED: avifChromaSamplePosition = 2;
-pub const AVIF_CHROMA_SAMPLE_POSITION_VERTICAL: avifChromaSamplePosition = 1;
-pub const AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN: avifChromaSamplePosition = 0;
-pub type avifRange = u32;
-pub const AVIF_RANGE_FULL: avifRange = 1;
-pub const AVIF_RANGE_LIMITED: avifRange = 0;
-pub type avifColorPrimaries = u16;
-pub type avifTransferCharacteristics = u16;
-pub const AVIF_MATRIX_COEFFICIENTS_LAST: avifMatrixCoefficients = 18;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RO: avifMatrixCoefficients = 17;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO_RE: avifMatrixCoefficients = 16;
-pub const AVIF_MATRIX_COEFFICIENTS_ICTCP: avifMatrixCoefficients = 14;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL: avifMatrixCoefficients = 13;
-pub const AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL: avifMatrixCoefficients = 12;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE2085: avifMatrixCoefficients = 11;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_CL: avifMatrixCoefficients = 10;
-pub const AVIF_MATRIX_COEFFICIENTS_BT2020_NCL: avifMatrixCoefficients = 9;
-pub const AVIF_MATRIX_COEFFICIENTS_YCGCO: avifMatrixCoefficients = 8;
-pub const AVIF_MATRIX_COEFFICIENTS_SMPTE240: avifMatrixCoefficients = 7;
-pub const AVIF_MATRIX_COEFFICIENTS_BT601: avifMatrixCoefficients = 6;
-pub const AVIF_MATRIX_COEFFICIENTS_BT470BG: avifMatrixCoefficients = 5;
-pub const AVIF_MATRIX_COEFFICIENTS_FCC: avifMatrixCoefficients = 4;
-pub const AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED: avifMatrixCoefficients = 2;
-pub const AVIF_MATRIX_COEFFICIENTS_BT709: avifMatrixCoefficients = 1;
-pub const AVIF_MATRIX_COEFFICIENTS_IDENTITY: avifMatrixCoefficients = 0;
-pub type avifMatrixCoefficients = u16;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifSignedFraction {
-    pub n: i32,
-    pub d: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifUnsignedFraction {
-    pub n: u32,
-    pub d: u32,
-}
-pub type avifTransformFlags = u32;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifPixelAspectRatioBox {
-    pub hSpacing: u32,
-    pub vSpacing: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCleanApertureBox {
-    pub widthN: u32,
-    pub widthD: u32,
-    pub heightN: u32,
-    pub heightD: u32,
-    pub horizOffN: u32,
-    pub horizOffD: u32,
-    pub vertOffN: u32,
-    pub vertOffD: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageRotation {
-    pub angle: u8,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageMirror {
-    pub axis: u8,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCropRect {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifContentLightLevelInformationBox {
-    pub maxCLL: u16,
-    pub maxPALL: u16,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImage {
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub yuvFormat: avifPixelFormat,
-    pub yuvRange: avifRange,
-    pub yuvChromaSamplePosition: avifChromaSamplePosition,
-    pub yuvPlanes: [*mut u8; 3],
-    pub yuvRowBytes: [u32; 3],
-    pub imageOwnsYUVPlanes: avifBool,
-    pub alphaPlane: *mut u8,
-    pub alphaRowBytes: u32,
-    pub imageOwnsAlphaPlane: avifBool,
-    pub alphaPremultiplied: avifBool,
-    pub icc: avifRWData,
-    pub colorPrimaries: avifColorPrimaries,
-    pub transferCharacteristics: avifTransferCharacteristics,
-    pub matrixCoefficients: avifMatrixCoefficients,
-    pub clli: avifContentLightLevelInformationBox,
-    pub transformFlags: avifTransformFlags,
-    pub pasp: avifPixelAspectRatioBox,
-    pub clap: avifCleanApertureBox,
-    pub irot: avifImageRotation,
-    pub imir: avifImageMirror,
-    pub exif: avifRWData,
-    pub xmp: avifRWData,
-    pub properties: *mut avifImageItemProperty,
-    pub numProperties: usize,
-    pub gainMap: *mut avifGainMap,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifGainMap {
-    pub image: *mut avifImage,
-    pub gainMapMin: [avifSignedFraction; 3],
-    pub gainMapMax: [avifSignedFraction; 3],
-    pub gainMapGamma: [avifUnsignedFraction; 3],
-    pub baseOffset: [avifSignedFraction; 3],
-    pub alternateOffset: [avifSignedFraction; 3],
-    pub baseHdrHeadroom: avifUnsignedFraction,
-    pub alternateHdrHeadroom: avifUnsignedFraction,
-    pub useBaseColorSpace: avifBool,
-    pub altICC: avifRWData,
-    pub altColorPrimaries: avifColorPrimaries,
-    pub altTransferCharacteristics: avifTransferCharacteristics,
-    pub altMatrixCoefficients: avifMatrixCoefficients,
-    pub altYUVRange: avifRange,
-    pub altDepth: u32,
-    pub altPlaneCount: u32,
-    pub altCLLI: avifContentLightLevelInformationBox,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifImageItemProperty {
-    pub boxtype: [u8; 4],
-    pub usertype: [u8; 16],
-    pub boxPayload: avifRWData,
-}
-pub type avifRGBFormat = u32;
-pub const AVIF_RGB_FORMAT_COUNT: avifRGBFormat = 10;
-pub const AVIF_RGB_FORMAT_AGRAY: avifRGBFormat = 9;
-pub const AVIF_RGB_FORMAT_GRAYA: avifRGBFormat = 8;
-pub const AVIF_RGB_FORMAT_GRAY: avifRGBFormat = 7;
-pub const AVIF_RGB_FORMAT_RGB_565: avifRGBFormat = 6;
-pub const AVIF_RGB_FORMAT_ABGR: avifRGBFormat = 5;
-pub const AVIF_RGB_FORMAT_BGRA: avifRGBFormat = 4;
-pub const AVIF_RGB_FORMAT_BGR: avifRGBFormat = 3;
-pub const AVIF_RGB_FORMAT_ARGB: avifRGBFormat = 2;
-pub const AVIF_RGB_FORMAT_RGBA: avifRGBFormat = 1;
-pub const AVIF_RGB_FORMAT_RGB: avifRGBFormat = 0;
-pub type avifChromaUpsampling = u32;
-pub const AVIF_CHROMA_UPSAMPLING_BILINEAR: avifChromaUpsampling = 4;
-pub const AVIF_CHROMA_UPSAMPLING_NEAREST: avifChromaUpsampling = 3;
-pub const AVIF_CHROMA_UPSAMPLING_BEST_QUALITY: avifChromaUpsampling = 2;
-pub const AVIF_CHROMA_UPSAMPLING_FASTEST: avifChromaUpsampling = 1;
-pub const AVIF_CHROMA_UPSAMPLING_AUTOMATIC: avifChromaUpsampling = 0;
-pub type avifChromaDownsampling = u32;
-pub const AVIF_CHROMA_DOWNSAMPLING_SHARP_YUV: avifChromaDownsampling = 4;
-pub const AVIF_CHROMA_DOWNSAMPLING_AVERAGE: avifChromaDownsampling = 3;
-pub const AVIF_CHROMA_DOWNSAMPLING_BEST_QUALITY: avifChromaDownsampling = 2;
-pub const AVIF_CHROMA_DOWNSAMPLING_FASTEST: avifChromaDownsampling = 1;
-pub const AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC: avifChromaDownsampling = 0;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRGBImage {
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub format: avifRGBFormat,
-    pub chromaUpsampling: avifChromaUpsampling,
-    pub chromaDownsampling: avifChromaDownsampling,
-    pub avoidLibYUV: avifBool,
-    pub ignoreAlpha: avifBool,
-    pub alphaPremultiplied: avifBool,
-    pub isFloat: avifBool,
-    pub maxThreads: i32,
-    pub pixels: *mut u8,
-    pub rowBytes: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifAlphaParams {
-    pub width: u32,
-    pub height: u32,
-    pub srcDepth: u32,
-    pub srcPlane: *const u8,
-    pub srcRowBytes: u32,
-    pub srcOffsetBytes: u32,
-    pub srcPixelBytes: u32,
-    pub dstDepth: u32,
-    pub dstPlane: *mut u8,
-    pub dstRowBytes: u32,
-    pub dstOffsetBytes: u32,
-    pub dstPixelBytes: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifRGBColorSpaceInfo {
-    pub channelBytes: u32,
-    pub pixelBytes: u32,
-    pub offsetBytesR: u32,
-    pub offsetBytesG: u32,
-    pub offsetBytesB: u32,
-    pub offsetBytesA: u32,
-    pub offsetBytesGray: u32,
-    pub maxChannel: i32,
-    pub maxChannelF: f32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifReformatState {
-    pub rgb: avifRGBColorSpaceInfo,
-    pub yuv: avifYUVColorSpaceInfo,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifYUVColorSpaceInfo {
-    pub kr: f32,
-    pub kg: f32,
-    pub kb: f32,
-    pub channelBytes: u32,
-    pub depth: u32,
-    pub range: avifRange,
-    pub maxChannel: i32,
-    pub biasY: f32,
-    pub biasUV: f32,
-    pub rangeY: f32,
-    pub rangeUV: f32,
-    pub formatInfo: avifPixelFormatInfo,
-    pub mode: avifReformatMode,
-}
-pub type avifReformatMode = u32;
-pub const AVIF_REFORMAT_MODE_YCGCO_RO: avifReformatMode = 4;
-pub const AVIF_REFORMAT_MODE_YCGCO_RE: avifReformatMode = 3;
-pub const AVIF_REFORMAT_MODE_YCGCO: avifReformatMode = 2;
-pub const AVIF_REFORMAT_MODE_IDENTITY: avifReformatMode = 1;
-pub const AVIF_REFORMAT_MODE_YUV_COEFFICIENTS: avifReformatMode = 0;
-pub const AVIF_ALPHA_MULTIPLY_MODE_MULTIPLY: avifAlphaMultiplyMode = 1;
-pub type avifAlphaMultiplyMode = u32;
-pub const AVIF_ALPHA_MULTIPLY_MODE_UNMULTIPLY: avifAlphaMultiplyMode = 2;
-pub const AVIF_ALPHA_MULTIPLY_MODE_NO_OP: avifAlphaMultiplyMode = 0;
+
+use crate::types::*;
+use crate::alpha::{avifFillAlpha, avifRGBImagePremultiplyAlpha, avifRGBImageUnpremultiplyAlpha, avifReformatAlpha};
+use crate::avif::{avifGetPixelFormatInfo, avifImageAllocatePlanes, avifImageSetViewRect, avifRGBFormatChannelCount, avifRGBFormatHasAlpha, avifRGBFormatIsGray, avifRGBImagePixelSize};
+use crate::colr::avifCalcYUVCoefficients;
+use crate::mem::{avifAlloc, avifFree};
+use crate::platform::{pthread_attr_t, pthread_create, pthread_join, pthread_t};
+use crate::reformat_libsharpyuv::avifImageRGBToYUVLibSharpYUV;
+use crate::reformat_libyuv::{avifImageRGBToYUVLibYUV, avifImageYUVToRGBLibYUV, avifRGBImageToF16LibYUV};
+use crate::utils::avifRoundf;
+use libc::memset;
+
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct YUVBlock {
@@ -405,17 +33,12 @@ pub struct YUVToRGBThreadData {
     pub result: avifResult,
     pub threadCreated: avifBool,
 }
-pub type pthread_t = crate::platform::pthread_t;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub union avifF16 {
     pub f: f32,
     pub u32_0: u32,
 }
-pub type pthread_attr_t = crate::platform::pthread_attr_t;
-pub const NULL: *mut core::ffi::c_void = 0 as *mut core::ffi::c_void;
-pub const AVIF_TRUE: i32 = 1 as i32;
-pub const AVIF_FALSE: i32 = 0 as i32;
 unsafe extern "C" fn avifMemset16(
     mut dest: *mut core::ffi::c_void,
     mut val: i32,
@@ -800,7 +423,7 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
             {
                 return libSharpYUVResult;
             }
-            converted = AVIF_TRUE as avifBool;
+            converted = AVIF_TRUE;
         }
         if converted == 0 && (*rgb).avoidLibYUV == 0
             && alphaMode as u32
@@ -811,7 +434,7 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
             if libyuvResult as u32
                 == AVIF_RESULT_OK as i32 as u32
             {
-                converted = AVIF_TRUE as avifBool;
+                converted = AVIF_TRUE;
             } else if libyuvResult as u32
                 != AVIF_RESULT_NOT_IMPLEMENTED as i32 as u32
             {
@@ -3228,7 +2851,7 @@ unsafe extern "C" fn avifImageYUVToRGBImpl(
         if libyuvResult as u32
             == AVIF_RESULT_OK as i32 as u32
         {
-            convertedWithLibYUV = AVIF_TRUE as avifBool;
+            convertedWithLibYUV = AVIF_TRUE;
         } else if libyuvResult as u32
             != AVIF_RESULT_NOT_IMPLEMENTED as i32 as u32
         {
@@ -3390,7 +3013,7 @@ unsafe extern "C" fn avifImageYUVToRGBThreadWorker(
         (*data).state,
         (*data).alphaMultiplyMode,
     );
-    return NULL;
+    return core::ptr::null_mut();
 }
 unsafe extern "C" fn avifCreateYUVToRGBThread(
     mut tdata: *mut YUVToRGBThreadData,

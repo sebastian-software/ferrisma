@@ -8,12 +8,11 @@
  *  be found in the AUTHORS file in the root of the source tree.
  */
 
-// Mechanically translated from upstream/libavif/third_party/libyuv/source/planar_functions.c.
+// Ported from upstream/libavif/third_party/libyuv/source/planar_functions.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
-extern "C" {
-    #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_CopyRow_C")]
-    fn CopyRow_C(src: *const u8, dst: *mut u8, count: i32);
-}
+
+use crate::libyuv::row_common::CopyRow_C;
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane")]
 pub unsafe extern "C" fn CopyPlane(
