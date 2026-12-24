@@ -462,6 +462,26 @@ fn dct1d_group<C: Capped, S: Size>(
     }
 }
 
+/// Whether `n` rows of one vector hold only +0.0. The rows are in frequency
+/// order, so a group with content usually ends the search at its first step,
+/// and the dense blocks of the encoder's search already at the first lane.
+#[inline(always)]
+fn is_zero_group<D: SimdF32>(d: D, n: usize, from: &[f32], from_stride: usize) -> bool {
+    const STEP: usize = 8;
+    if from[0].to_bits() != 0 {
+        return false;
+    }
+    (0..n).step_by(STEP).all(|start| {
+        let mut bits = d.zero();
+        for y in start..start + STEP {
+            bits = d.or(bits, d.load(&from[y * from_stride..]));
+        }
+        let mut lanes = [0; 16];
+        d.store_bits(bits, &mut lanes[..D::LANES]);
+        lanes == [0; 16]
+    })
+}
+
 /// IDCT1D<N, M>: the `fit` wrapper with `HWY_CAPPED(float, M)` when `M` is at
 /// most `Lanes`, otherwise full vectors over the column groups.
 #[inline(always)]
@@ -475,7 +495,23 @@ fn idct1d<D: SimdF32, S: Size>(
     tmp: &mut [f32],
 ) {
     if m >= D::LANES {
+        let mut zero_tmp = false;
         for i in (0..m).step_by(D::LANES) {
+            // Beyond the lowest frequencies the columns are often zero. They
+            // transform to +0.0: the butterflies only add and subtract +0.0
+            // and scale it by positive constants. The same holds for `tmp`,
+            // where the levels N, N / 2, ..., 4 each write that many vectors.
+            if S::N >= 16 && is_zero_group(d, S::N, &from[i..], from_stride) {
+                if !zero_tmp {
+                    tmp[..(2 * S::N - 4) * D::LANES].fill(0.0);
+                    zero_tmp = true;
+                }
+                for y in 0..S::N {
+                    d.store(d.zero(), &mut to[i + y * to_stride..]);
+                }
+                continue;
+            }
+            zero_tmp = false;
             idct1d_impl::<_, S>(
                 Full(d),
                 &from[i..],
@@ -854,4 +890,68 @@ pub fn compute_scaled_idct_simd<D: SimdF32>(
     dimensions(rows, cols);
     assert!(to_stride >= cols);
     by_shape!(scaled_idct, d, rows, cols, from, to, to_stride, scratch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jxl::hwy::{Kernel, Target, dispatch};
+
+    /// idct1d against its column groups without the shortcut for zeros.
+    struct ZeroGroups;
+    impl Kernel for ZeroGroups {
+        type Output = ();
+        #[inline(always)]
+        fn run<D: SimdF32>(self, d: D) {
+            check::<D, Size8>(d);
+            check::<D, Size16>(d);
+            check::<D, Size32>(d);
+            check::<D, Size64>(d);
+            check::<D, Size128>(d);
+            check::<D, Size256>(d);
+        }
+    }
+    fn check<D: SimdF32, S: Size>(d: D) {
+        const M: usize = 32;
+        let mut seed = 1u32;
+        // `rows` low frequencies of the first `cols` columns have content; the
+        // others are +0.0, or -0.0 in one case, which must not take the shortcut.
+        for (cols, rows, rest) in [
+            (0, 0, 0.0),
+            (5, 3, 0.0),
+            (16, S::N, 0.0),
+            (M, S::N, 0.0),
+            (5, 3, -0.0),
+        ] {
+            let from: Vec<f32> = (0..S::N * M)
+                .map(|i| {
+                    seed = seed.wrapping_mul(0x915f_77f5).wrapping_add(1);
+                    if i % M < cols && i / M < rows {
+                        (seed >> 16) as f32 / 65536.0 - 0.5
+                    } else {
+                        rest
+                    }
+                })
+                .collect();
+            // The original leaves its zeros in the scratch space as well.
+            let mut tmp = vec![3.0; 2 * S::N * D::LANES];
+            let mut expected_tmp = tmp.clone();
+            let (mut actual, mut expected) = (vec![7.0; S::N * M], vec![7.0; S::N * M]);
+            idct1d::<D, S>(d, M, &from, M, &mut actual, M, &mut tmp);
+            for i in (0..M).step_by(D::LANES) {
+                let to = &mut expected[i..];
+                idct1d_impl::<_, S>(Full(d), &from[i..], M, to, M, &mut expected_tmp);
+            }
+            let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&actual), bits(&expected), "{} {cols} {rows}", S::N);
+            assert_eq!(bits(&tmp), bits(&expected_tmp), "{} {cols} {rows}", S::N);
+        }
+    }
+
+    #[test]
+    fn zero_columns_transform_like_every_other_group() {
+        if let Some(target) = Target::detect() {
+            dispatch(target, ZeroGroups);
+        }
+    }
 }
