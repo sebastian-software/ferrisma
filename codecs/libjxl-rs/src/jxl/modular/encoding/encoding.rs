@@ -15,6 +15,7 @@ use super::context_predict::{
     MATreeLookup, PixelPosition, clamped_gradient, init_props_row, precompute_references,
     predict_tree_no_wp, predict_tree_no_wp_nec, predict_tree_wp, predict_tree_wp_nec,
 };
+use super::dec_channel::decode_channel;
 use super::dec_ma::PropertyDecisionNode;
 use super::dec_ma::{Tree, decode_tree};
 use crate::jxl::base::status::{Status, StatusCode};
@@ -287,7 +288,8 @@ pub fn tree_to_lookup_table<T: TreeLutWord, const O: bool, const M: bool>(
     true
 }
 
-fn make_pixel(v: u64, multiplier: i32, offset: i64) -> i32 {
+#[inline(always)]
+pub(super) fn make_pixel(v: u64, multiplier: i32, offset: i64) -> i32 {
     // The source explicitly permits the final narrowing to overflow.
     let val = i64::from(unpack_signed(v as usize));
     (val * i64::from(multiplier) + offset) as i32
@@ -328,11 +330,22 @@ fn decode_gradient_channel(
         }
     }
 }
+
+/// Whether a tree of `is_wp_only` splits just below the range of its lookup
+/// table. The table loop clamps the values below that split to the range, so
+/// it never reaches the leaf that a walk of the tree finds for them.
+fn splits_below_table(tree: &[FlatDecisionNode]) -> bool {
+    const SPLIT: i32 = -PROP_RANGE_FAST - 1;
+    tree.iter().filter(|n| n.property0 >= 0).any(|n| {
+        n.splitval0() == SPLIT
+            || (0..2).any(|i| n.properties()[i] as usize == WP_PROP && n.splitvals()[i] == SPLIT)
+    })
+}
 #[expect(
     clippy::too_many_arguments,
     reason = "Preserve the source channel/tree/reader/RLE boundaries"
 )]
-fn decode_modular_channel_maans_impl<const USES_LZ77: bool>(
+pub(super) fn decode_modular_channel_maans_impl<const USES_LZ77: bool>(
     br: &mut BitReader<'_>,
     reader: &mut ANSSymbolReader<'_>,
     context_map: &[u8],
@@ -463,6 +476,22 @@ fn decode_modular_channel_maans_impl<const USES_LZ77: bool>(
             });
             return Ok(());
         }
+    }
+    if !USES_LZ77
+        && !is_gradient_only
+        && !(is_wp_only && splits_below_table(&tree))
+        && decode_channel(
+            br,
+            reader,
+            &tree,
+            tree_has_wp_prop_or_pred.then_some(wp_header),
+            image.channel[ci].plane.pixels_mut().unwrap(),
+            stride,
+            w,
+            h,
+        )
+    {
+        return Ok(());
     }
     if is_wp_only {
         is_wp_only = tree_to_lookup_table(&tree, tree_lut);

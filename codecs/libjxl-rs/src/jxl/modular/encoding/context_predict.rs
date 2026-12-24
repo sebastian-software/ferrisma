@@ -18,6 +18,7 @@ pub mod weighted {
     use crate::jxl::base::status::Status;
     use crate::jxl::field_encodings::Fields;
     use crate::jxl::fields::{Visitor, bundle};
+    use std::hint::select_unpredictable;
     pub const NUM_PREDICTORS: usize = 4;
     pub const PRED_EXTRA_BITS: i64 = 3;
     pub const PREDICTION_ROUND: i64 = ((1 << PRED_EXTRA_BITS) >> 1) - 1;
@@ -85,17 +86,139 @@ pub mod weighted {
         pub pred_errors: [Vec<u32>; NUM_PREDICTORS],
         pub error: Vec<i32>,
         header: &'a Header,
-        divlookup: [u32; 64],
+    }
+    pub const DIVLOOKUP: [u32; 64] = [
+        16777216, 8388608, 5592405, 4194304, 3355443, 2796202, 2396745, 2097152, 1864135, 1677721,
+        1525201, 1398101, 1290555, 1198372, 1118481, 1048576, 986895, 932067, 883011, 838860,
+        798915, 762600, 729444, 699050, 671088, 645277, 621378, 599186, 578524, 559240, 541200,
+        524288, 508400, 493447, 479349, 466033, 453438, 441505, 430185, 419430, 409200, 399457,
+        390167, 381300, 372827, 364722, 356962, 349525, 342392, 335544, 328965, 322638, 316551,
+        310689, 305040, 299593, 294337, 289262, 284359, 279620, 275036, 270600, 266305, 262144,
+    ];
+    /// Errors of the weighted predictor at the neighbors of a sample, and for
+    /// each of its predictors the sum of the errors that decide its weight.
+    pub struct NeighborErrors {
+        pub sums: [u32; NUM_PREDICTORS],
+        pub left: i32,
+        pub top: i32,
+        pub topleft: i32,
+        pub topright: i32,
+    }
+    #[derive(Clone, Copy, Default)]
+    pub struct Prediction {
+        pub predictions: [PixelWide; NUM_PREDICTORS],
+        pub pred: PixelWide,
+        pub property: PropertyVal,
+    }
+    impl Prediction {
+        #[inline(always)]
+        pub fn guess(&self) -> PixelWide {
+            (self.pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS
+        }
+        /// The error of the prediction and those of its predictors.
+        #[inline(always)]
+        pub fn errors(&self, val: PixelWide) -> (i32, [u32; NUM_PREDICTORS]) {
+            let val = add_bits(val);
+            let errors = self
+                .predictions
+                .map(|p| (((p - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS) as u32);
+            ((self.pred - val) as i32, errors)
+        }
+    }
+    const fn add_bits(x: PixelWide) -> PixelWide {
+        ((x as u64) << PRED_EXTRA_BITS) as PixelWide
+    }
+    #[inline(always)]
+    fn error_weight(x: u64, maxweight: u32) -> u32 {
+        let shift = (floor_log2_nonzero(x.wrapping_add(1)) as i32 - 5).max(0) as u32;
+        4u32.wrapping_add(maxweight.wrapping_mul(DIVLOOKUP[(x >> shift) as usize % 64]) >> shift)
+    }
+    #[inline(always)]
+    fn weighted_average(p: &[PixelWide; 4], mut w: [u32; 4]) -> PixelWide {
+        let mut weight_sum = 0u32;
+        for weight in w {
+            weight_sum = weight_sum.wrapping_add(weight);
+        }
+        debug_assert!(weight_sum > 15);
+        let log_weight = floor_log2_nonzero(weight_sum);
+        weight_sum = 0;
+        for weight in &mut w {
+            *weight >>= log_weight - 4;
+            weight_sum = weight_sum.wrapping_add(*weight);
+        }
+        let mut sum = i64::from((weight_sum >> 1).wrapping_sub(1));
+        for i in 0..4 {
+            sum += p[i] * i64::from(w[i]);
+        }
+        (sum * i64::from(DIVLOOKUP[(weight_sum as usize - 1) % 64])) >> 24
+    }
+    impl Header {
+        /// The weighted prediction for a sample with the given neighbors.
+        #[inline(always)]
+        pub fn predict(
+            &self,
+            near: &NeighborErrors,
+            n: PixelWide,
+            w: PixelWide,
+            ne: PixelWide,
+            nw: PixelWide,
+            nn: PixelWide,
+        ) -> Prediction {
+            let weight = |i: usize| error_weight(u64::from(near.sums[i]), self.w[i]);
+            let weights = [weight(0), weight(1), weight(2), weight(3)];
+            let n = add_bits(n);
+            let w = add_bits(w);
+            let ne = add_bits(ne);
+            let nw = add_bits(nw);
+            let nn = add_bits(nn);
+            let te_w = i64::from(near.left);
+            let te_n = i64::from(near.top);
+            let te_nw = i64::from(near.topleft);
+            let te_ne = i64::from(near.topright);
+            let sum_wn = te_n + te_w;
+            let mut p = te_w;
+            if te_n.abs() > p.abs() {
+                p = te_n;
+            }
+            if te_nw.abs() > p.abs() {
+                p = te_nw;
+            }
+            if te_ne.abs() > p.abs() {
+                p = te_ne;
+            }
+            let predictions = [
+                w + ne - n,
+                n - (((sum_wn + te_ne) * i64::from(self.p1_c)) >> 5),
+                w - (((sum_wn + te_nw) * i64::from(self.p2_c)) >> 5),
+                n - ((te_nw * i64::from(self.p3_ca)
+                    + te_n * i64::from(self.p3_cb)
+                    + te_ne * i64::from(self.p3_cc)
+                    + (nn - n) * i64::from(self.p3_cd)
+                    + (nw - w) * i64::from(self.p3_ce))
+                    >> 5),
+            ];
+            let average = weighted_average(&predictions, weights);
+            // Errors of different signs keep the average as it is.
+            let keep = ((te_n ^ te_w) | (te_n ^ te_nw)) > 0;
+            let mx = w.max(ne.max(n));
+            let mn = w.min(ne.min(n));
+            let pred = select_unpredictable(keep, average, mn.max(mx.min(average)));
+            Prediction {
+                predictions,
+                pred,
+                property: p as PropertyVal,
+            }
+        }
     }
     impl<'a> State<'a> {
         pub fn header(&self) -> &'a Header {
             self.header
         }
         pub fn divlookup(&self) -> &[u32; 64] {
-            &self.divlookup
+            &DIVLOOKUP
         }
         pub const fn add_bits(x: PixelWide) -> PixelWide {
-            ((x as u64) << PRED_EXTRA_BITS) as PixelWide
+            add_bits(x)
         }
         pub fn new(header: &'a Header, xsize: usize, _ysize: usize) -> Self {
             let length = xsize.wrapping_add(2).wrapping_mul(2);
@@ -105,42 +228,15 @@ pub mod weighted {
                 pred_errors: std::array::from_fn(|_| vec![0; length]),
                 error: vec![0; length],
                 header,
-                divlookup: [
-                    16777216, 8388608, 5592405, 4194304, 3355443, 2796202, 2396745, 2097152,
-                    1864135, 1677721, 1525201, 1398101, 1290555, 1198372, 1118481, 1048576, 986895,
-                    932067, 883011, 838860, 798915, 762600, 729444, 699050, 671088, 645277, 621378,
-                    599186, 578524, 559240, 541200, 524288, 508400, 493447, 479349, 466033, 453438,
-                    441505, 430185, 419430, 409200, 399457, 390167, 381300, 372827, 364722, 356962,
-                    349525, 342392, 335544, 328965, 322638, 316551, 310689, 305040, 299593, 294337,
-                    289262, 284359, 279620, 275036, 270600, 266305, 262144,
-                ],
             }
         }
         #[inline(always)]
         pub fn error_weight(&self, x: u64, maxweight: u32) -> u32 {
-            let shift = (floor_log2_nonzero(x.wrapping_add(1)) as i32 - 5).max(0) as u32;
-            4u32.wrapping_add(
-                maxweight.wrapping_mul(self.divlookup[(x >> shift) as usize]) >> shift,
-            )
+            error_weight(x, maxweight)
         }
         #[inline(always)]
-        pub fn weighted_average(&self, p: &[PixelWide; 4], mut w: [u32; 4]) -> PixelWide {
-            let mut weight_sum = 0u32;
-            for weight in w {
-                weight_sum = weight_sum.wrapping_add(weight);
-            }
-            debug_assert!(weight_sum > 15);
-            let log_weight = floor_log2_nonzero(weight_sum);
-            weight_sum = 0;
-            for weight in &mut w {
-                *weight >>= log_weight - 4;
-                weight_sum = weight_sum.wrapping_add(*weight);
-            }
-            let mut sum = i64::from((weight_sum >> 1).wrapping_sub(1));
-            for i in 0..4 {
-                sum += p[i] * i64::from(w[i]);
-            }
-            (sum * i64::from(self.divlookup[weight_sum as usize - 1])) >> 24
+        pub fn weighted_average(&self, p: &[PixelWide; 4], w: [u32; 4]) -> PixelWide {
+            weighted_average(p, w)
         }
         #[expect(
             clippy::too_many_arguments,
@@ -169,70 +265,46 @@ pub mod weighted {
                 pos_n
             };
             let pos_nw = if x > 0 { pos_n - 1 } else { pos_n };
-            let mut weights = [0u32; 4];
-            for (i, weight) in weights.iter_mut().enumerate() {
-                *weight = self.pred_errors[i][pos_n]
-                    .wrapping_add(self.pred_errors[i][pos_ne])
-                    .wrapping_add(self.pred_errors[i][pos_nw]);
-                *weight = self.error_weight(u64::from(*weight), self.header.w[i]);
-            }
-            let n = Self::add_bits(n);
-            let w = Self::add_bits(w);
-            let ne = Self::add_bits(ne);
-            let nw = Self::add_bits(nw);
-            let nn = Self::add_bits(nn);
-            let te_w = if x == 0 {
-                0
-            } else {
-                i64::from(self.error[cur_row + x - 1])
+            let sum = |i: usize| {
+                let errors = &self.pred_errors[i];
+                errors[pos_n]
+                    .wrapping_add(errors[pos_ne])
+                    .wrapping_add(errors[pos_nw])
             };
-            let te_n = i64::from(self.error[pos_n]);
-            let te_nw = i64::from(self.error[pos_nw]);
-            let sum_wn = te_n + te_w;
-            let te_ne = i64::from(self.error[pos_ne]);
+            let near = NeighborErrors {
+                sums: [sum(0), sum(1), sum(2), sum(3)],
+                left: if x == 0 {
+                    0
+                } else {
+                    self.error[cur_row + x - 1]
+                },
+                top: self.error[pos_n],
+                topleft: self.error[pos_nw],
+                topright: self.error[pos_ne],
+            };
+            let result = self.header.predict(&near, n, w, ne, nw, nn);
             if COMPUTE_PROPERTIES {
-                let mut p = te_w;
-                if te_n.abs() > p.abs() {
-                    p = te_n;
-                }
-                if te_nw.abs() > p.abs() {
-                    p = te_nw;
-                }
-                if te_ne.abs() > p.abs() {
-                    p = te_ne;
-                }
-                properties.expect("weighted property output")[offset] = p as PropertyVal;
+                properties.expect("weighted property output")[offset] = result.property;
             }
-            self.prediction[0] = w + ne - n;
-            self.prediction[1] = n - (((sum_wn + te_ne) * i64::from(self.header.p1_c)) >> 5);
-            self.prediction[2] = w - (((sum_wn + te_nw) * i64::from(self.header.p2_c)) >> 5);
-            self.prediction[3] = n
-                - ((te_nw * i64::from(self.header.p3_ca)
-                    + te_n * i64::from(self.header.p3_cb)
-                    + te_ne * i64::from(self.header.p3_cc)
-                    + (nn - n) * i64::from(self.header.p3_cd)
-                    + (nw - w) * i64::from(self.header.p3_ce))
-                    >> 5);
-            self.pred = self.weighted_average(&self.prediction, weights);
-            if ((te_n ^ te_w) | (te_n ^ te_nw)) > 0 {
-                return (self.pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS;
-            }
-            let mx = w.max(ne.max(n));
-            let mn = w.min(ne.min(n));
-            self.pred = mn.max(mx.min(self.pred));
-            (self.pred + PREDICTION_ROUND) >> PRED_EXTRA_BITS
+            self.prediction = result.predictions;
+            self.pred = result.pred;
+            result.guess()
         }
         #[inline(always)]
         pub fn update_errors(&mut self, val: PixelWide, x: usize, y: usize, xsize: usize) {
             let cur_row = if y & 1 != 0 { 0 } else { xsize + 2 };
             let prev_row = if y & 1 != 0 { xsize + 2 } else { 0 };
-            let val = Self::add_bits(val);
-            self.error[cur_row + x] = (self.pred - val) as i32;
-            for i in 0..4 {
-                let err = ((self.prediction[i] - val).abs() + PREDICTION_ROUND) >> PRED_EXTRA_BITS;
-                self.pred_errors[i][cur_row + x] = err as u32;
-                self.pred_errors[i][prev_row + x + 1] =
-                    (i64::from(self.pred_errors[i][prev_row + x + 1]) + err) as u32;
+            let result = Prediction {
+                predictions: self.prediction,
+                pred: self.pred,
+                property: 0,
+            };
+            let (error, errors) = result.errors(val);
+            self.error[cur_row + x] = error;
+            for (errors_of, err) in self.pred_errors.iter_mut().zip(errors) {
+                errors_of[cur_row + x] = err;
+                let next = &mut errors_of[prev_row + x + 1];
+                *next = next.wrapping_add(err);
             }
         }
     }
