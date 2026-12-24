@@ -44,7 +44,9 @@ use super::enc_ac_strategy::{
     multi_block_transform_crosses_vertical_boundary, set_entropy_for_transform,
 };
 use super::enc_params::CompressParams;
-use super::enc_transforms_simd::transform_from_pixels_d;
+use super::enc_transforms_simd::{
+    SubBlockDcts, transform_from_pixels_d, transform_from_pixels_sharing_d,
+};
 use super::frame_dimensions::{BLOCK_DIM, DCT_BLOCK_SIZE};
 use super::hwy::{Kernel, SimdF32, Target, dispatch};
 use super::render_pipeline::simd_transfer::fast_powf;
@@ -345,7 +347,8 @@ impl Cost {
 ///
 /// - The floating merges ask for the halves of a square that an earlier,
 ///   overlapping square has already evaluated. A cost depends only on the
-///   strategy and the position within the rect, so it is kept.
+///   strategy, the position within the rect and the strategy's multiplier,
+///   which is the same for all of them, so it is kept.
 /// - A candidate only matters if it costs less than what it would replace.
 ///   Every term of the cost is non-negative and every rounded operation that
 ///   sums them is monotone, so a partial sum that reaches that limit settles
@@ -355,12 +358,18 @@ struct Shortcuts {
     /// NaN that a skipped term would have contributed changes comparisons.
     bounded: bool,
     halves: [[Cost; 64]; 4],
+    /// The multiplier behind each of the `halves`, NaN before the first cost.
+    half_muls: [f32; 4],
+    /// The channels' DCTs that the 8x8 transforms of one block share.
+    sub_blocks: [SubBlockDcts; 3],
 }
 impl Shortcuts {
     fn new(config: &AcsConfig<'_>, rect: Rect) -> Self {
         Self {
             bounded: rect_is_ordinary(config, rect),
             halves: [[Cost::UNKNOWN; 64]; 4],
+            half_muls: [f32::NAN; 4],
+            sub_blocks: [const { SubBlockDcts::UNKNOWN }; 3],
         }
     }
 }
@@ -447,6 +456,7 @@ fn estimate_entropy_below_d<D: SimdF32>(
     config: &AcsConfig<'_>,
     cmap_factors: &[f32; 3],
     limit: f32,
+    sub_blocks: &mut [SubBlockDcts; 3],
     block: &mut [f32],
     full_scratch_space: &mut [f32],
 ) -> Cost {
@@ -488,13 +498,14 @@ fn estimate_entropy_below_d<D: SimdF32>(
     };
 
     let pixels = config.pixel(1, x, y);
-    transform_from_pixels_d(
+    transform_from_pixels_sharing_d(
         d,
         strategy,
         pixels,
         config.src_stride,
         block_y,
         scratch_space,
+        &mut sub_blocks[1],
     );
     let cmap_factor = d.set(cmap_factors[1]);
     let mut sums = CoefficientSums::new(d);
@@ -524,13 +535,14 @@ fn estimate_entropy_below_d<D: SimdF32>(
 
     for (c, block_c) in [(2, &mut *block_b), (0, &mut *block_x)] {
         let pixels = config.pixel(c, x, y);
-        transform_from_pixels_d(
+        transform_from_pixels_sharing_d(
             d,
             strategy,
             pixels,
             config.src_stride,
             block_c,
             scratch_space,
+            &mut sub_blocks[c],
         );
         let cmap_factor = d.set(cmap_factors[c]);
         let mut sums = CoefficientSums::new(d);
@@ -621,6 +633,7 @@ struct EntropyBelow<'a, 'c> {
     config: &'a AcsConfig<'c>,
     cmap_factors: &'a [f32; 3],
     limit: f32,
+    sub_blocks: &'a mut [SubBlockDcts; 3],
     block: &'a mut [f32],
     scratch_space: &'a mut [f32],
 }
@@ -637,6 +650,7 @@ impl Kernel for EntropyBelow<'_, '_> {
             self.config,
             self.cmap_factors,
             self.limit,
+            self.sub_blocks,
             self.block,
             self.scratch_space,
         )
@@ -685,7 +699,15 @@ fn candidate_entropy_d<D: SimdF32>(
     let limit = if shortcuts.bounded { limit } else { f32::NAN };
     let mut unshared = Cost::UNKNOWN;
     let cost = match half_index(acs.strategy()) {
-        Some(half) => &mut shortcuts.halves[half][cy * 8 + cx],
+        Some(half) => {
+            let mul = &mut shortcuts.half_muls[half];
+            debug_assert!(
+                mul.is_nan() || *mul == entropy_mul,
+                "a kept cost holds for one multiplier"
+            );
+            *mul = entropy_mul;
+            &mut shortcuts.halves[half][cy * 8 + cx]
+        }
         None => &mut unshared,
     };
     // A NaN limit accepts exact costs only.
@@ -701,6 +723,7 @@ fn candidate_entropy_d<D: SimdF32>(
                 config,
                 cmap_factors,
                 limit,
+                sub_blocks: &mut shortcuts.sub_blocks,
                 block,
                 scratch_space,
             },
@@ -792,6 +815,12 @@ fn find_best_8x8_transform_d<D: SimdF32>(
 ) -> Status {
     let mut best = 1e30f64;
     *best_tx = TRANSFORMS_8X8[0].kind;
+    if let Some(shortcuts) = shortcuts.as_deref_mut() {
+        shortcuts
+            .sub_blocks
+            .iter_mut()
+            .for_each(SubBlockDcts::clear);
+    }
     for tx in &TRANSFORMS_8X8 {
         if tx.encoding_speed_tier_max_limit < encoding_speed_tier {
             continue;
@@ -2047,6 +2076,7 @@ mod tests {
                             config,
                             &cmap,
                             limit,
+                            &mut [const { SubBlockDcts::UNKNOWN }; 3],
                             &mut block,
                             &mut scratch,
                         );

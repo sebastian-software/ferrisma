@@ -99,6 +99,64 @@ fn reinterpreting_idct<D: SimdF32>(
     );
 }
 
+/// The 4x4 and 4x8 DCTs of one 8x8 block of samples, computed on first use:
+/// DCT4X4, DCT4X8 and the AFV transforms are assembled from the same ones, so
+/// a caller that tries several of them on a block keeps this in between.
+pub(crate) struct SubBlockDcts {
+    /// The quadrants, in raster order.
+    dct4x4: [[f32; 4 * 4]; 4],
+    /// The upper and the lower half.
+    dct4x8: [[f32; 4 * 8]; 2],
+    known4x4: [bool; 4],
+    known4x8: [bool; 2],
+}
+impl SubBlockDcts {
+    pub(crate) const UNKNOWN: Self = Self {
+        dct4x4: [[0.0; 4 * 4]; 4],
+        dct4x8: [[0.0; 4 * 8]; 2],
+        known4x4: [false; 4],
+        known4x8: [false; 2],
+    };
+    /// Forgets the DCTs, before the next block of samples.
+    pub(crate) fn clear(&mut self) {
+        self.known4x4 = [false; 4];
+        self.known4x8 = [false; 2];
+    }
+    #[inline(always)]
+    fn dct4x4<D: SimdF32>(
+        &mut self,
+        d: D,
+        [y, x]: [usize; 2],
+        pixels: &[f32],
+        pixels_stride: usize,
+        scratch_space: &mut [f32],
+    ) -> &[f32; 4 * 4] {
+        let i = 2 * y + x;
+        let dct = &mut self.dct4x4[i];
+        if !std::mem::replace(&mut self.known4x4[i], true) {
+            let pixels = &pixels[y * 4 * pixels_stride + x * 4..];
+            compute_scaled_dct_simd(d, 4, 4, pixels, pixels_stride, dct, scratch_space);
+        }
+        dct
+    }
+    #[inline(always)]
+    fn dct4x8<D: SimdF32>(
+        &mut self,
+        d: D,
+        y: usize,
+        pixels: &[f32],
+        pixels_stride: usize,
+        scratch_space: &mut [f32],
+    ) -> &[f32; 4 * 8] {
+        let dct = &mut self.dct4x8[y];
+        if !std::mem::replace(&mut self.known4x8[y], true) {
+            let pixels = &pixels[y * 4 * pixels_stride..];
+            compute_scaled_dct_simd(d, 4, 8, pixels, pixels_stride, dct, scratch_space);
+        }
+        dct
+    }
+}
+
 // Coefficient layout:
 //  - (even, even) positions hold AFV coefficients
 //  - (odd, even) positions hold DCT4x4 coefficients
@@ -110,11 +168,12 @@ fn afv_transform_from_pixels<D: SimdF32>(
     pixels: &[f32],
     pixels_stride: usize,
     coefficients: &mut [f32],
+    sub_blocks: &mut SubBlockDcts,
 ) {
     let mut scratch_space = [0.0f32; 4 * 8 * 5];
     let afv_x = afv_kind & 1;
     let afv_y = afv_kind / 2;
-    let mut block = [0.0f32; 4 * 8];
+    let mut block = [0.0f32; 4 * 4];
     for iy in 0..4 {
         for ix in 0..4 {
             block[(if afv_y == 1 { 3 - iy } else { iy }) * 4
@@ -125,41 +184,20 @@ fn afv_transform_from_pixels<D: SimdF32>(
     // AFV coefficients in (even, even) positions.
     let mut coeff = [0.0f32; 4 * 4];
     afvdct4x4_d(d, &block, &mut coeff);
+    // 4x4 DCT of the block with same y and different x in (odd, even)
+    // positions.
+    let quadrant = [afv_y, 1 - afv_x];
+    let dct4x4 = sub_blocks.dct4x4(d, quadrant, pixels, pixels_stride, &mut scratch_space);
     for iy in 0..4 {
         for ix in 0..4 {
             coefficients[iy * 2 * 8 + ix * 2] = coeff[iy * 4 + ix];
-        }
-    }
-    // 4x4 DCT of the block with same y and different x.
-    compute_scaled_dct_simd(
-        d,
-        4,
-        4,
-        &pixels[afv_y * 4 * pixels_stride + if afv_x == 1 { 0 } else { 4 }..],
-        pixels_stride,
-        &mut block,
-        &mut scratch_space,
-    );
-    // ... in (odd, even) positions.
-    for iy in 0..4 {
-        for ix in 0..8 {
-            coefficients[iy * 2 * 8 + ix * 2 + 1] = block[iy * 4 + ix];
+            coefficients[iy * 2 * 8 + ix * 2 + 1] = dct4x4[iy * 4 + ix];
         }
     }
     // 4x8 DCT of the other half of the block.
-    compute_scaled_dct_simd(
-        d,
-        4,
-        8,
-        &pixels[(if afv_y == 1 { 0 } else { 4 }) * pixels_stride..],
-        pixels_stride,
-        &mut block,
-        &mut scratch_space,
-    );
+    let dct4x8 = sub_blocks.dct4x8(d, 1 - afv_y, pixels, pixels_stride, &mut scratch_space);
     for iy in 0..4 {
-        for ix in 0..8 {
-            coefficients[(1 + iy * 2) * 8 + ix] = block[iy * 8 + ix];
-        }
+        coefficients[(1 + iy * 2) * 8..][..8].copy_from_slice(&dct4x8[iy * 8..][..8]);
     }
     let block00 = coefficients[0] * 0.25;
     let block01 = coefficients[1];
@@ -179,6 +217,30 @@ pub fn transform_from_pixels_d<D: SimdF32>(
     pixels_stride: usize,
     coefficients: &mut [f32],
     scratch_space: &mut [f32],
+) {
+    let mut sub_blocks = SubBlockDcts::UNKNOWN;
+    transform_from_pixels_sharing_d(
+        d,
+        strategy,
+        pixels,
+        pixels_stride,
+        coefficients,
+        scratch_space,
+        &mut sub_blocks,
+    )
+}
+
+/// [`transform_from_pixels_d`] with the DCTs that `sub_blocks` already holds
+/// of the samples at `pixels`.
+#[inline(always)]
+pub(crate) fn transform_from_pixels_sharing_d<D: SimdF32>(
+    d: D,
+    strategy: AcStrategyType,
+    pixels: &[f32],
+    pixels_stride: usize,
+    coefficients: &mut [f32],
+    scratch_space: &mut [f32],
+    sub_blocks: &mut SubBlockDcts,
 ) {
     type Type = AcStrategyType;
     let scaled = |rows: usize, cols: usize, coefficients: &mut [f32], scratch: &mut [f32]| {
@@ -244,20 +306,9 @@ pub fn transform_from_pixels_d<D: SimdF32>(
         }
         Type::DCT4X8 => {
             for y in 0..2 {
-                let mut block = [0.0f32; 4 * 8];
-                compute_scaled_dct_simd(
-                    d,
-                    4,
-                    8,
-                    &pixels[y * 4 * pixels_stride..],
-                    pixels_stride,
-                    &mut block,
-                    scratch_space,
-                );
+                let block = sub_blocks.dct4x8(d, y, pixels, pixels_stride, scratch_space);
                 for iy in 0..4 {
-                    for ix in 0..8 {
-                        coefficients[(y + iy * 2) * 8 + ix] = block[iy * 8 + ix];
-                    }
+                    coefficients[(y + iy * 2) * 8..][..8].copy_from_slice(&block[iy * 8..][..8]);
                 }
             }
             let block0 = coefficients[0];
@@ -268,16 +319,7 @@ pub fn transform_from_pixels_d<D: SimdF32>(
         Type::DCT4X4 => {
             for y in 0..2 {
                 for x in 0..2 {
-                    let mut block = [0.0f32; 4 * 4];
-                    compute_scaled_dct_simd(
-                        d,
-                        4,
-                        4,
-                        &pixels[y * 4 * pixels_stride + x * 4..],
-                        pixels_stride,
-                        &mut block,
-                        scratch_space,
-                    );
+                    let block = sub_blocks.dct4x4(d, [y, x], pixels, pixels_stride, scratch_space);
                     for iy in 0..4 {
                         for ix in 0..4 {
                             coefficients[(y + iy * 2) * 8 + x + ix * 2] = block[iy * 4 + ix];
@@ -311,10 +353,18 @@ pub fn transform_from_pixels_d<D: SimdF32>(
         Type::DCT16X32 => scaled(16, 32, coefficients, scratch_space),
         Type::DCT32X32 => scaled(32, 32, coefficients, scratch_space),
         Type::DCT => scaled(8, 8, coefficients, scratch_space),
-        Type::AFV0 => afv_transform_from_pixels(d, 0, pixels, pixels_stride, coefficients),
-        Type::AFV1 => afv_transform_from_pixels(d, 1, pixels, pixels_stride, coefficients),
-        Type::AFV2 => afv_transform_from_pixels(d, 2, pixels, pixels_stride, coefficients),
-        Type::AFV3 => afv_transform_from_pixels(d, 3, pixels, pixels_stride, coefficients),
+        Type::AFV0 => {
+            afv_transform_from_pixels(d, 0, pixels, pixels_stride, coefficients, sub_blocks)
+        }
+        Type::AFV1 => {
+            afv_transform_from_pixels(d, 1, pixels, pixels_stride, coefficients, sub_blocks)
+        }
+        Type::AFV2 => {
+            afv_transform_from_pixels(d, 2, pixels, pixels_stride, coefficients, sub_blocks)
+        }
+        Type::AFV3 => {
+            afv_transform_from_pixels(d, 3, pixels, pixels_stride, coefficients, sub_blocks)
+        }
         Type::DCT64X64 => scaled(64, 64, coefficients, scratch_space),
         Type::DCT64X32 => scaled(64, 32, coefficients, scratch_space),
         Type::DCT32X64 => scaled(32, 64, coefficients, scratch_space),
