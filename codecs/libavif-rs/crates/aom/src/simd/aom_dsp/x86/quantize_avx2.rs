@@ -83,7 +83,7 @@ unsafe fn load_b_values_avx2(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_coefficients_avx2(coeff_ptr: *const i32) -> __m256i {
+pub unsafe fn load_coefficients_avx2(coeff_ptr: *const i32) -> __m256i {
     let coeff1: __m256i = _mm256_load_si256(coeff_ptr as *mut __m256i as *const __m256i);
     let coeff2: __m256i = _mm256_load_si256(coeff_ptr.offset(8) as *mut __m256i as *const __m256i);
     return _mm256_packs_epi32(coeff1, coeff2);
@@ -91,7 +91,7 @@ unsafe fn load_coefficients_avx2(coeff_ptr: *const i32) -> __m256i {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn store_coefficients_avx2(coeff_vals: __m256i, coeff_ptr: *mut i32) {
+pub unsafe fn store_coefficients_avx2(coeff_vals: __m256i, coeff_ptr: *mut i32) {
     let mut coeff_sign: __m256i = _mm256_srai_epi16::<{ 15 }>(coeff_vals);
     let mut coeff_vals_lo: __m256i = _mm256_unpacklo_epi16(coeff_vals, coeff_sign);
     let mut coeff_vals_hi: __m256i = _mm256_unpackhi_epi16(coeff_vals, coeff_sign);
@@ -143,7 +143,7 @@ unsafe fn quantize_b_logscale0_16(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn get_max_lane_eob(iscan: *const i16, v_eobmax: __m256i, v_mask: __m256i) -> __m256i {
+pub unsafe fn get_max_lane_eob(iscan: *const i16, v_eobmax: __m256i, v_mask: __m256i) -> __m256i {
     let v_iscan: __m256i = _mm256_loadu_si256(iscan as *const __m256i);
     let v_iscan_perm: __m256i = _mm256_permute4x64_epi64::<0xD8>(v_iscan);
     let v_iscan_plus1: __m256i = _mm256_sub_epi16(v_iscan_perm, v_mask);
@@ -153,7 +153,7 @@ unsafe fn get_max_lane_eob(iscan: *const i16, v_eobmax: __m256i, v_mask: __m256i
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn accumulate_eob256(eob256: __m256i) -> i16 {
+pub unsafe fn accumulate_eob256(eob256: __m256i) -> i16 {
     let eob_lo: __m128i = _mm256_castsi256_si128(eob256);
     let eob_hi: __m128i = _mm256_extractf128_si256::<1>(eob256);
     let mut eob: __m128i = _mm_max_epi16(eob_lo, eob_hi);

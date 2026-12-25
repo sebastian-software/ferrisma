@@ -13,14 +13,10 @@
 // (ADR 0056, ADR 0058). Upstream compiles this file with -msse2.
 use core::arch::x86_64::*;
 
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
+
 type SubtractWxHFuncType = unsafe fn(diff: *mut i16, diff_stride: isize, src: *const u16,
                                      src_stride: isize, pred: *const u16, pred_stride: isize);
-
-// aom_ports/mem.h
-#[inline]
-fn CONVERT_TO_SHORTPTR(x: *const u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
-}
 
 #[target_feature(enable = "sse2")]
 unsafe fn subtract_4x4(diff: *mut i16, diff_stride: isize, src: *const u16, src_stride: isize,
@@ -279,7 +275,7 @@ SUBTRACT_FUN!(subtract_16x64 { STACK_V(32, subtract_16x32) });
 SUBTRACT_FUN!(subtract_64x16 { STACK_H(32, subtract_32x16) });
 
 #[target_feature(enable = "sse2")]
-unsafe fn getSubtractFunc(rows: i32, cols: i32) -> Option<SubtractWxHFuncType> {
+fn getSubtractFunc(rows: i32, cols: i32) -> Option<SubtractWxHFuncType> {
     if rows == 4 {
         if cols == 4 { return Some(subtract_4x4); }
         if cols == 8 { return Some(subtract_8x4); }

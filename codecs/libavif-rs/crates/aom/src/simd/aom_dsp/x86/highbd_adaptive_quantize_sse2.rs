@@ -49,7 +49,7 @@ macro_rules! AOMSIGN {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-unsafe fn highbd_invert_sign_64bit_sse2(mut a: __m128i, sign: __m128i) -> __m128i {
+fn highbd_invert_sign_64bit_sse2(mut a: __m128i, sign: __m128i) -> __m128i {
     a = _mm_xor_si128(a, sign);
     _mm_sub_epi64(a, sign)
 }

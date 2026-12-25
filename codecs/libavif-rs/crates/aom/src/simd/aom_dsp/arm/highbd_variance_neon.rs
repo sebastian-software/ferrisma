@@ -23,18 +23,12 @@
 // `((value) + ((1 << (n)) >> 1)) >> (n)` in the operand's type.
 use core::arch::aarch64::*;
 
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::simd::aom_dsp__arm__mem_neon::load_unaligned_u16_4x2;
 use crate::simd::aom_dsp__arm__sum_neon::{
     horizontal_add_s16x8, horizontal_add_s32x4, horizontal_add_s64x2, horizontal_add_u32x4,
     horizontal_add_u64x2, horizontal_long_add_u32x4,
 };
-
-// aom_dsp/aom_dsp_common.h: CONVERT_TO_SHORTPTR(x) ((uint16_t *)(((uintptr_t)(x)) << 1))
-#[allow(non_snake_case)]
-#[inline(always)]
-fn CONVERT_TO_SHORTPTR(x: *const u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
-}
 
 // Process a block of width 4 two rows at a time.
 #[inline(always)]

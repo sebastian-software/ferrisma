@@ -1115,7 +1115,7 @@ class Printer:
             self.line(f'{vis}static {name}: Aligned{a}<{rust_type(t)}> = Aligned{a}({init});')
             self.line('')
             return
-        vis = 'pub ' if self.cfg.get('public_all') else ''
+        vis = 'pub ' if self.cfg.get('public_all') or name in self.public else ''
         self.line(f'{vis}static {name}: {rust_type(t)} = {init};')
         self.line('')
 
@@ -1228,6 +1228,10 @@ def walk(node):
     yield node
     for _, c in node.children():
         yield from walk(c)
+
+
+def last_line(node):
+    return max((n.coord.line for n in walk(node) if n.coord), default=0) if node else 0
 
 
 def address_taken(node, var):
@@ -1552,7 +1556,7 @@ def translate(config_path, work=None):
             todo += [c.name for c in walk(defs[name]) if isinstance(c, c_ast.ID)]
         skip |= set(defs) - keep
     failed = []
-    for ext in ast.ext:
+    for before, ext in zip([None, *ast.ext], ast.ext):
         if ext.coord is None or ext.coord.file != src_path.name:
             continue
         if isinstance(ext, c_ast.FuncDef):
@@ -1570,6 +1574,12 @@ def translate(config_path, work=None):
             if isinstance(ext.type, c_ast.FuncDecl):
                 continue
             if ext.name in skip:
+                if ext.name in cfg.get('skip', []):
+                    # Another module has this table: its type is still needed,
+                    # its comments are not.
+                    p.globals[ext.name] = p.ctype(ext.type)
+                    p.flush_comments(last_line(before) + 1)
+                    p.emitted_comments.update(l for l in p.comment_lines if l <= last_line(ext))
                 continue
             p.global_decl(ext)
         elif isinstance(ext, c_ast.Typedef):

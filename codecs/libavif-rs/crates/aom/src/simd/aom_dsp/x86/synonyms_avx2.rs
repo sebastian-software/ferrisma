@@ -73,7 +73,7 @@ pub unsafe fn yy_storeu_256(a: *mut c_void, v: __m256i) {
 // instruction
 #[inline]
 #[target_feature(enable = "avx")]
-pub unsafe fn yy_set2_epi16(a: i16, b: i16) -> __m256i {
+pub fn yy_set2_epi16(a: i16, b: i16) -> __m256i {
     _mm256_setr_epi16(a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b)
 }
 
@@ -82,7 +82,7 @@ pub unsafe fn yy_set2_epi16(a: i16, b: i16) -> __m256i {
 // ([ hi ], [ lo ]) -> [ hi ][ lo ]
 #[inline]
 #[target_feature(enable = "avx")]
-pub unsafe fn yy_set_m128i(hi: __m128i, lo: __m128i) -> __m256i {
+pub fn yy_set_m128i(hi: __m128i, lo: __m128i) -> __m256i {
     _mm256_insertf128_si256::<1>(_mm256_castsi128_si256(lo), hi)
 }
 
@@ -123,7 +123,7 @@ pub unsafe fn yy_storeu2_128(hi: *mut c_void, lo: *mut c_void, a: __m256i) {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn yy_roundn_epu16(v_val_w: __m256i, bits: i32) -> __m256i {
+pub fn yy_roundn_epu16(v_val_w: __m256i, bits: i32) -> __m256i {
     // _mm256_srli_epi16(v_val_w, bits - 1) with a run-time count.
     let v_s_w = _mm256_srl_epi16(v_val_w, _mm_cvtsi32_si128(bits - 1));
     _mm256_avg_epu16(v_s_w, _mm256_setzero_si256())

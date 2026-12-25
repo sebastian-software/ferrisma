@@ -16,9 +16,10 @@
 // the C original advances past the last row after the final iteration.
 use core::arch::aarch64::*;
 use core::ffi::c_void;
-use core::ptr::addr_of;
 
-use crate::av1::common::cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
+use crate::aom_dsp::aom_dsp_common::AOMMAX;
+use crate::aom_ports::bitops::get_msb;
+use crate::av1::common::cdef_block::{cdef_dir, cdef_pri_taps, cdef_sec_taps};
 use crate::simd::aom_dsp__arm__mem_neon::*;
 use crate::simd::aom_dsp__arm__sum_neon::*;
 
@@ -28,41 +29,11 @@ const CDEF_BSTRIDE: isize = 144;
 // av1/common/cdef_block.h
 const CDEF_VERY_LARGE: u16 = 0x4000;
 
-// aom_ports/bitops.h get_msb(): the index of the most significant set bit.
-#[inline(always)]
-fn get_msb(n: u32) -> i32 {
-    debug_assert!(n != 0);
-    (31 ^ n.leading_zeros()) as i32
-}
-
 // aom_ports/bitops.h aom_clzll()
 #[inline(always)]
 fn aom_clzll(n: u64) -> i32 {
     debug_assert!(n != 0);
     n.leading_zeros() as i32
-}
-
-// AOMMAX(a, b) from aom_dsp/aom_dsp_common.h
-#[inline(always)]
-fn aommax(a: i32, b: i32) -> i32 {
-    if a > b { a } else { b }
-}
-
-/// `cdef_directions[i][j]` from av1/common/cdef_block.c (a pointer two
-/// entries into cdef_directions_padded, so `i` may range over -2..=9).
-#[inline(always)]
-unsafe fn cdef_dir(i: i32, j: usize) -> isize {
-    (*cdef_directions.offset(i as isize))[j] as isize
-}
-
-#[inline(always)]
-unsafe fn cdef_pri_taps_row(i: i32) -> *const i32 {
-    (*addr_of!(cdef_pri_taps))[i as usize].as_ptr()
-}
-
-#[inline(always)]
-unsafe fn cdef_sec_taps_ptr() -> *const i32 {
-    (*addr_of!(cdef_sec_taps)).as_ptr()
 }
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -600,20 +571,20 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_0_neon(
     let mut max: uint16x8_t;
     let mut min: uint16x8_t;
     let cdef_large_value_mask = vdupq_n_u16(!CDEF_VERY_LARGE);
-    let po1 = cdef_dir(dir, 0);
-    let po2 = cdef_dir(dir, 1);
-    let s1o1 = cdef_dir(dir + 2, 0);
-    let s1o2 = cdef_dir(dir + 2, 1);
-    let s2o1 = cdef_dir(dir - 2, 0);
-    let s2o2 = cdef_dir(dir - 2, 1);
-    let pri_taps = cdef_pri_taps_row((pri_strength >> coeff_shift) & 1);
-    let sec_taps = cdef_sec_taps_ptr();
+    let po1 = cdef_dir(dir, 0) as isize;
+    let po2 = cdef_dir(dir, 1) as isize;
+    let s1o1 = cdef_dir(dir + 2, 0) as isize;
+    let s1o2 = cdef_dir(dir + 2, 1) as isize;
+    let s2o1 = cdef_dir(dir - 2, 0) as isize;
+    let s2o2 = cdef_dir(dir - 2, 1) as isize;
+    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
+    let sec_taps = cdef_sec_taps.as_ptr();
 
     if pri_strength != 0 {
-        pri_damping = aommax(0, pri_damping - get_msb(pri_strength as u32));
+        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
     if sec_strength != 0 {
-        sec_damping = aommax(0, sec_damping - get_msb(sec_strength as u32));
+        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
 
     if block_width == 8 {
@@ -814,12 +785,12 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_1_neon(
     block_width: i32,
     block_height: i32,
 ) {
-    let po1 = cdef_dir(dir, 0);
-    let po2 = cdef_dir(dir, 1);
-    let pri_taps = cdef_pri_taps_row((pri_strength >> coeff_shift) & 1);
+    let po1 = cdef_dir(dir, 0) as isize;
+    let po2 = cdef_dir(dir, 1) as isize;
+    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
 
     if pri_strength != 0 {
-        pri_damping = aommax(0, pri_damping - get_msb(pri_strength as u32));
+        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
 
     if block_width == 8 {
@@ -908,14 +879,14 @@ pub unsafe extern "C-unwind" fn cdef_filter_8_2_neon(
     block_width: i32,
     block_height: i32,
 ) {
-    let s1o1 = cdef_dir(dir + 2, 0);
-    let s1o2 = cdef_dir(dir + 2, 1);
-    let s2o1 = cdef_dir(dir - 2, 0);
-    let s2o2 = cdef_dir(dir - 2, 1);
-    let sec_taps = cdef_sec_taps_ptr();
+    let s1o1 = cdef_dir(dir + 2, 0) as isize;
+    let s1o2 = cdef_dir(dir + 2, 1) as isize;
+    let s2o1 = cdef_dir(dir - 2, 0) as isize;
+    let s2o2 = cdef_dir(dir - 2, 1) as isize;
+    let sec_taps = cdef_sec_taps.as_ptr();
 
     if sec_strength != 0 {
-        sec_damping = aommax(0, sec_damping - get_msb(sec_strength as u32));
+        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
 
     if block_width == 8 {
@@ -1065,20 +1036,20 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_0_neon(
     let mut max: uint16x8_t;
     let mut min: uint16x8_t;
     let cdef_large_value_mask = vdupq_n_u16(!CDEF_VERY_LARGE);
-    let po1 = cdef_dir(dir, 0);
-    let po2 = cdef_dir(dir, 1);
-    let s1o1 = cdef_dir(dir + 2, 0);
-    let s1o2 = cdef_dir(dir + 2, 1);
-    let s2o1 = cdef_dir(dir - 2, 0);
-    let s2o2 = cdef_dir(dir - 2, 1);
-    let pri_taps = cdef_pri_taps_row((pri_strength >> coeff_shift) & 1);
-    let sec_taps = cdef_sec_taps_ptr();
+    let po1 = cdef_dir(dir, 0) as isize;
+    let po2 = cdef_dir(dir, 1) as isize;
+    let s1o1 = cdef_dir(dir + 2, 0) as isize;
+    let s1o2 = cdef_dir(dir + 2, 1) as isize;
+    let s2o1 = cdef_dir(dir - 2, 0) as isize;
+    let s2o2 = cdef_dir(dir - 2, 1) as isize;
+    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
+    let sec_taps = cdef_sec_taps.as_ptr();
 
     if pri_strength != 0 {
-        pri_damping = aommax(0, pri_damping - get_msb(pri_strength as u32));
+        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
     if sec_strength != 0 {
-        sec_damping = aommax(0, sec_damping - get_msb(sec_strength as u32));
+        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
 
     if block_width == 8 {
@@ -1292,12 +1263,12 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_1_neon(
     block_width: i32,
     block_height: i32,
 ) {
-    let po1 = cdef_dir(dir, 0);
-    let po2 = cdef_dir(dir, 1);
-    let pri_taps = cdef_pri_taps_row((pri_strength >> coeff_shift) & 1);
+    let po1 = cdef_dir(dir, 0) as isize;
+    let po2 = cdef_dir(dir, 1) as isize;
+    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
 
     if pri_strength != 0 {
-        pri_damping = aommax(0, pri_damping - get_msb(pri_strength as u32));
+        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
 
     if block_width == 8 {
@@ -1384,14 +1355,14 @@ pub unsafe extern "C-unwind" fn cdef_filter_16_2_neon(
     block_width: i32,
     block_height: i32,
 ) {
-    let s1o1 = cdef_dir(dir + 2, 0);
-    let s1o2 = cdef_dir(dir + 2, 1);
-    let s2o1 = cdef_dir(dir - 2, 0);
-    let s2o2 = cdef_dir(dir - 2, 1);
-    let sec_taps = cdef_sec_taps_ptr();
+    let s1o1 = cdef_dir(dir + 2, 0) as isize;
+    let s1o2 = cdef_dir(dir + 2, 1) as isize;
+    let s2o1 = cdef_dir(dir - 2, 0) as isize;
+    let s2o2 = cdef_dir(dir - 2, 1) as isize;
+    let sec_taps = cdef_sec_taps.as_ptr();
 
     if sec_strength != 0 {
-        sec_damping = aommax(0, sec_damping - get_msb(sec_strength as u32));
+        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
 
     if block_width == 8 {

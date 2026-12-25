@@ -18,10 +18,12 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::types::WienerConvolveParams;
 use core::arch::aarch64::*;
 
 use crate::simd::aom_dsp__arm__mem_neon::*;
+use crate::simd::av1__common__arm__wiener_convolve_neon::get_wiener_filter_taps;
 
 // aom_dsp/aom_filter.h
 const FILTER_BITS: i32 = 7;
@@ -36,12 +38,6 @@ const MAX_SB_SIZE: i32 = 128;
 // av1/common/restoration.h
 const WIENER_WIN: i32 = 7;
 const WIENER_WIN_REDUCED: i32 = WIENER_WIN - 2;
-
-// aom_ports/mem.h
-#[inline(always)]
-fn CONVERT_TO_SHORTPTR(x: *const u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
-}
 
 macro_rules! hbd_wiener_5tap_horiz {
     ($convolve:ident, $add_src:ident, $shift:expr) => {
@@ -497,15 +493,6 @@ hbd_wiener_7tap_vert!(
     highbd_12_convolve_add_src_7tap_vert,
     2 * FILTER_BITS - WIENER_ROUND0_BITS - 2
 );
-
-#[inline(always)]
-unsafe fn get_wiener_filter_taps(filter: *const i16) -> i32 {
-    debug_assert!(*filter.offset(7) == 0);
-    if *filter.offset(0) == 0 && *filter.offset(6) == 0 {
-        return WIENER_WIN_REDUCED;
-    }
-    WIENER_WIN
-}
 
 #[repr(C, align(16))]
 struct Aligned16<T>(T);

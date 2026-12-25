@@ -83,7 +83,10 @@
  },
  "output": "av1_fwd_txfm_sse2.rs",
  "prelude": "preludes/prelude_fwd.h",
- "public": [],
+ "public": [
+  "col_txfm8x8_arr",
+  "row_txfm8x8_arr"
+ ],
  "public_all": false,
  "rtcd": [
   "av1_lowbd_fwd_txfm_sse4_1"

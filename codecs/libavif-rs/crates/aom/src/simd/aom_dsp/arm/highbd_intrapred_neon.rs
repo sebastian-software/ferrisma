@@ -18,13 +18,14 @@
 // Translation notes:
 // - The function-generating C macros become macro_rules! that receive the
 //   generated function and helper names explicitly.
-// - `aom_memset16` (aom_mem/aom_mem.h), `get_msb` (aom_ports/bitops.h), and
-//   `smooth_weights_u16` (aom_dsp/intrapred_common.h) are header-local in the
-//   original and are transcribed below.
+// - `aom_memset16` (aom_mem/aom_mem.h) and `smooth_weights_u16`
+//   (aom_dsp/intrapred_common.h) are header-local in the original and are
+//   transcribed below.
 // - The variable-length `left_data[bh + 1]` array of the zone 2 predictors
 //   becomes a fixed-size array of the same length.
 use core::arch::aarch64::*;
 
+use crate::aom_ports::bitops::get_msb;
 use crate::simd::aom_dsp__arm__mem_neon::*;
 use crate::simd::aom_dsp__arm__sum_neon::*;
 use crate::simd::aom_dsp__arm__transpose_neon::*;
@@ -60,13 +61,6 @@ unsafe fn aom_memset16(dest: *mut u16, val: i32, length: usize) {
         *dest16 = val as u16;
         dest16 = dest16.add(1);
     }
-}
-
-// Transcribed from upstream/aom/aom_ports/bitops.h (GNU builtin branch).
-#[inline(always)]
-fn get_msb(n: u32) -> i32 {
-    debug_assert!(n != 0);
-    (31 ^ n.leading_zeros()) as i32
 }
 
 // -----------------------------------------------------------------------------

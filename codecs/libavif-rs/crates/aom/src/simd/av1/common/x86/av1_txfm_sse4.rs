@@ -39,7 +39,7 @@ const NewSqrt2Bits: i32 = 12;
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn av1_round_shift_32_sse4_1(vec: __m128i, bit: i32) -> __m128i {
+pub fn av1_round_shift_32_sse4_1(vec: __m128i, bit: i32) -> __m128i {
     let tmp: __m128i;
     let round: __m128i;
     round = _mm_set1_epi32(1 << (bit - 1));

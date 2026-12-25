@@ -32,13 +32,13 @@ macro_rules! ROUND_POWER_OF_TWO {
 }
 
 #[inline(always)]
-unsafe fn get_max_eob(v_eobmax: int16x8_t) -> u16 {
+pub(crate) unsafe fn get_max_eob(v_eobmax: int16x8_t) -> u16 {
     let max_val: i16 = vmaxvq_s16(v_eobmax);
     (max_val as u16).wrapping_add(1)
 }
 
 #[inline(always)]
-unsafe fn get_max_lane_eob(iscan: *const i16, v_eobmax: int16x8_t, v_mask: uint16x8_t) -> int16x8_t {
+pub(crate) unsafe fn get_max_lane_eob(iscan: *const i16, v_eobmax: int16x8_t, v_mask: uint16x8_t) -> int16x8_t {
     let v_iscan: int16x8_t = vld1q_s16(iscan);
     let v_nz_iscan: int16x8_t = vbslq_s16(v_mask, v_iscan, vdupq_n_s16(-1));
     vmaxq_s16(v_eobmax, v_nz_iscan)

@@ -12,11 +12,7 @@
 // Translated by hand from upstream/aom/aom_dsp/arm/subtract_neon.c (ADR 0056).
 use core::arch::aarch64::*;
 
-// aom_ports/mem.h
-#[inline(always)]
-fn CONVERT_TO_SHORTPTR(x: *const u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
-}
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_subtract_block_neon")]

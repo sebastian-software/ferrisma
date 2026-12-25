@@ -18,6 +18,7 @@
 // mem_neon.rs does), and chained C assignments are split right to left.
 #![allow(unused_mut, unused_parens, unused_variables, unused_braces, clippy::all)]
 
+use crate::av1::common::common_data::{tx_size_high, tx_size_high_log2, tx_size_wide};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
@@ -42,10 +43,6 @@ const SIG_COEF_CONTEXTS_2D: u8 = 26;
 const TX_CLASS_2D: TX_CLASS = 0;
 const TX_CLASS_HORIZ: TX_CLASS = 1;
 
-// av1/common/common_data.h
-static tx_size_wide: [i32; 19] = [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
-static tx_size_high: [i32; 19] = [4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16];
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
 
 // av1/common/blockd.h
 #[inline(always)]

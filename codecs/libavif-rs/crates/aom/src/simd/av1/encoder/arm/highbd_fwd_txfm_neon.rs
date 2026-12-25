@@ -22,7 +22,7 @@
 
 use core::arch::aarch64::*;
 
-use crate::av1::common::av1_txfm::av1_sinpi_arr_data;
+use crate::av1::common::av1_txfm::{get_flip_cfg, sinpi_arr};
 use crate::av1::encoder::av1_fwd_txfm2d::{av1_fwd_cos_bit_col, av1_fwd_cos_bit_row};
 use crate::simd::aom_dsp__arm__transpose_neon::*;
 use crate::simd::av1__common__av1_txfm::cospi_arr_s32;
@@ -50,48 +50,9 @@ const H_FLIPADST: TX_TYPE = 15;
 const TX_TYPES: usize = 16;
 
 // From av1/common/av1_txfm.h.
-const cos_bit_min: i32 = 10;
 const NewSqrt2Bits: i32 = 12;
 // 2^12 * sqrt(2)
 const NewSqrt2: i32 = 5793;
-
-// From av1/common/av1_txfm.h.
-#[inline(always)]
-unsafe fn sinpi_arr(n: i32) -> *const i32 {
-    (&raw const av1_sinpi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
-
-// From av1/common/av1_txfm.h.
-#[inline(always)]
-unsafe fn get_flip_cfg(tx_type: TX_TYPE, ud_flip: *mut i32, lr_flip: *mut i32) {
-    match tx_type {
-        DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        IDTX | V_DCT | H_DCT | V_ADST | H_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        FLIPADST_DCT | FLIPADST_ADST | V_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 0;
-        }
-        DCT_FLIPADST | ADST_FLIPADST | H_FLIPADST => {
-            *ud_flip = 0;
-            *lr_flip = 1;
-        }
-        FLIPADST_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 1;
-        }
-        _ => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-            debug_assert!(false);
-        }
-    }
-}
 
 #[inline(always)]
 unsafe fn transpose_arrays_s32_64x64(in_: *const int32x4_t, out: *mut int32x4_t) {

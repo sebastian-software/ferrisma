@@ -13,10 +13,6 @@ const TX_64X32: u8 = 12;
 const TX_16X64: u8 = 17;
 const TX_64X16: u8 = 18;
 
-// From av1/common/common_data.h (tx_size_wide and tx_size_high come from
-// crate::simd::av1__common__x86__av1_inv_txfm_ssse3).
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
-
 // From av1/common/blockd.h.
 #[inline]
 fn av1_get_adjusted_tx_size(tx_size: u8) -> u8 {

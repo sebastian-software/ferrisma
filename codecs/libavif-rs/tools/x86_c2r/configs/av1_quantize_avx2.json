@@ -65,7 +65,12 @@
   "av1_quantize_fp_avx2",
   "av1_quantize_lp_avx2"
  ],
- "skip": [],
+ "skip": [
+  "accumulate_eob256",
+  "get_max_lane_eob",
+  "load_coefficients_avx2",
+  "store_coefficients_avx2"
+ ],
  "source": "upstream/aom/av1/encoder/x86/av1_quantize_avx2.c",
  "structs": {
   "TxfmParam": {

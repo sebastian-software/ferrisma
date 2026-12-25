@@ -11,6 +11,24 @@
 
 // Ported from upstream/aom/aom_dsp/aom_dsp_common.h: the functions and tables that more than one module uses.
 
+#[inline(always)]
+pub(crate) fn AOMMIN(x: i32, y: i32) -> i32 {
+    if x < y {
+        x
+    } else {
+        y
+    }
+}
+
+#[inline(always)]
+pub(crate) fn AOMMAX(x: i32, y: i32) -> i32 {
+    if x > y {
+        x
+    } else {
+        y
+    }
+}
+
 #[inline]
 pub(crate) extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
     return if value < low {

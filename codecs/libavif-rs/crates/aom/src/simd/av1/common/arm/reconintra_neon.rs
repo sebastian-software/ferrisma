@@ -14,13 +14,12 @@
 // original.
 //
 // Translation notes:
-// - `tx_size_wide` / `tx_size_high` (av1/common/common_data.h) are
-//   header-local in the original and are transcribed below.
 // - The stack scratch arrays `edge[]` are zero-initialised; the original
 //   leaves the padding beyond the copied edge uninitialised, and those lanes
 //   are either masked off or written past the compared edge in both versions.
 use core::arch::aarch64::*;
 
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::simd::aom_dsp__arm__mem_neon::*;
 
 const MAX_UPSAMPLE_SZ: usize = 16;
@@ -29,14 +28,6 @@ const FILTER_INTRA_MODES: usize = 5;
 
 /// `TX_SIZE` from av1/common/enums.h.
 pub type TX_SIZE = u8;
-
-// Transcribed from upstream/aom/av1/common/common_data.h (header-local).
-// Transform block width in pixels
-static tx_size_wide: [i32; 19] = [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
-
-// Transcribed from upstream/aom/av1/common/common_data.h (header-local).
-// Transform block height in pixels
-static tx_size_high: [i32; 19] = [4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16];
 
 // These kernels are a transposed version of those defined in reconintra.c,
 // with the absolute value of the negatives taken in the top row.

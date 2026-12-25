@@ -1124,6 +1124,20 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — The SIMD kernels use one copy of each shared helper and table as
+  well. What stands in a C header comes from the module named after that header,
+  the same one that the translated C uses, for example `cospi_arr` from
+  `av1_txfm.rs`, `AOMMIN` from `aom_dsp_common.rs` and `CONVERT_TO_SHORTPTR`
+  from the new `aom_ports/mem.rs`. The tables that the Neon and the x86 inverse
+  transforms have in common are in `simd/av1/common/inv_txfm_tables.rs`. There,
+  the eob tables are slices, no longer a `static mut` of raw pointers, so
+  reading one checks its bounds once per transform block. The printed x86 files
+  changed through the printer, its parts and its configurations. Of the
+  identical copies, 131 are gone and 9 are left, all in `src/libaom`.
+  126 helpers in the kernel files that are written by hand lose an `unsafe`
+  they did not need, most of them wrappers of value intrinsics under
+  `#[target_feature]`. The crate has 8,526 `unsafe` regions (8,689 before) and
+  a safe share of 1.42 % (1.38 % before).
 - 2026-12-25 — The 2,208 asserts that C2Rust had written out are the macro
   `c_assert!` now, and the function that reports a failure is safe Rust. The
   condition, the message and the C source line of each assert are the same. 54

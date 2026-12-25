@@ -15,9 +15,8 @@
 // reviewed against the C function by function: the same sequence of intrinsic
 // and helper calls, constants and operators in order (ADR 0058).
 // The TX_PAD_HOR, SIG_COEF_CONTEXTS_2D and TX_CLASS constants and get_txb_bhl,
-// get_txb_wide and get_txb_high (with av1_get_adjusted_tx_size and
-// tx_size_high_log2) of av1/common/txb_common.h, blockd.h and common_data.h
-// were transcribed by hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).
+// get_txb_wide and get_txb_high (with av1_get_adjusted_tx_size) of
+// av1/common/txb_common.h and blockd.h were transcribed by hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).
 //
 // Translation notes:
 // - Every function carries `sse2`, the flag upstream compiles the file with.
@@ -40,10 +39,10 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::av1::common::common_data::{tx_size_high, tx_size_high_log2, tx_size_wide};
 use crate::simd::aom_dsp__x86__mem_sse2::{
     load_8bit_4x4_to_1_reg_sse2, load_8bit_8x2_to_1_reg_sse2,
 };
-use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{tx_size_high, tx_size_wide};
 use core::arch::x86_64::*;
 
 // From av1/common/enums.h and av1/common/entropy.h.
@@ -60,10 +59,6 @@ const TX_32X64: u8 = 11;
 const TX_64X32: u8 = 12;
 const TX_16X64: u8 = 17;
 const TX_64X16: u8 = 18;
-
-// From av1/common/common_data.h (tx_size_wide and tx_size_high come from
-// crate::simd::av1__common__x86__av1_inv_txfm_ssse3).
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
 
 // From av1/common/blockd.h.
 #[inline]

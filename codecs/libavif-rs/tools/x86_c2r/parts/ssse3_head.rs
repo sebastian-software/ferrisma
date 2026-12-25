@@ -12,7 +12,7 @@
 // Translated from upstream/aom/av1/common/x86/av1_inv_txfm_ssse3.h and
 // av1_inv_txfm_ssse3.c (ADR 0056, ADR 0058). Upstream compiles the .c file
 // with -mssse3. The header items that the high-bitdepth inverse transforms
-// use (the 1D type tables, the eob tables, and the eob helpers) were
+// use (the eob helpers; the tables are in inv_txfm_tables.rs) were
 // translated by hand first. The header's butterfly macros and
 // round_shift_16bit_ssse3 were written by hand with the same expansion, and
 // the .c file was transliterated with a typing-aware C-subset printer (not
@@ -39,22 +39,27 @@
 //   Clang emit for a non-constant count.
 // - The butterfly macros read `__rounding` and `cos_bit` from the caller's
 //   scope in C; the Rust macros take them as trailing arguments.
-// - The DECLARE_ALIGNED(16, ...) alignment of the eob tables is not needed:
-//   they are only read element by element. The pointer table is `static mut`
-//   because it holds raw pointers, as in the Neon translation.
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
 use core::arch::x86_64::*;
 
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1::common::av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
+use crate::aom_dsp::aom_dsp_common::AOMMIN;
+use crate::av1::common::av1_txfm::{
+    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::types::TxfmParam;
 use crate::simd::aom_dsp__x86__transpose_sse2::{
     transpose_16bit_4x4, transpose_16bit_4x8, transpose_16bit_8x4, transpose_16bit_8x8,
 };
 use crate::simd::aom_dsp__x86__txfm_common_sse2::pair_set_epi16;
+use crate::simd::av1__common__inv_txfm_tables::{
+    av1_eob_to_eobxy_default, eob_fill, hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, tx_size_wide_log2_eob,
+    vitx_1d_tab,
+};
 use crate::simd::av1__common__x86__av1_txfm_sse2::{
     btf_16_4p_sse2, btf_16_sse2, flip_buf_sse2, load_32bit_to_16bit, load_buffer_32bit_to_16bit,
     load_buffer_32bit_to_16bit_w4, round_shift_16bit,

@@ -155,6 +155,7 @@ pub mod aom_mem {
 #[path = "libaom/aom_ports"]
 pub mod aom_ports {
     pub(crate) mod bitops;
+    pub(crate) mod mem;
     pub(crate) mod mem_ops;
     #[cfg(target_arch = "x86_64")]
     pub(crate) mod x86;

@@ -44,7 +44,12 @@
 
 use core::arch::x86_64::*;
 
+use crate::aom_dsp::aom_dsp_common::AOMMIN;
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
+use crate::av1::common::av1_txfm::{
+    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::simd::aom_dsp__x86__transpose_sse2::{
     transpose_16bit_4x4, transpose_16bit_4x8, transpose_16bit_8x4, transpose_16bit_8x8,
@@ -56,6 +61,9 @@ use crate::simd::aom_dsp__x86__txfm_common_avx2::{
     transpose_16bit_16x16_avx2, transpose_16bit_16x8_avx2,
 };
 use crate::simd::aom_dsp__x86__txfm_common_sse2::pair_set_epi16;
+use crate::simd::av1__common__inv_txfm_tables::{
+    hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, vitx_1d_tab,
+};
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::*;
 use crate::simd::av1__common__x86__av1_txfm_sse2::{
     btf_16_4p_sse2, btf_16_sse2, flip_buf_sse2, load_32bit_to_16bit, load_buffer_32bit_to_16bit,
@@ -124,8 +132,6 @@ pub unsafe fn lowbd_write_buffer_16xn_avx2(
 
 // TODO(venkatsanampudi@ittiam.com): move this to header file
 // Sqrt2, Sqrt2^2, Sqrt2^3, Sqrt2^4, Sqrt2^5
-static NewSqrt2list: [i32; (TX_SIZES) as usize] = [5793, 2 * 4096, 2 * 5793, 4 * 4096, 4 * 5793];
-
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn idct16_stage5_avx2(x1: *mut __m256i, cospi: *const i32, _r: __m256i, cos_bit: i8) {

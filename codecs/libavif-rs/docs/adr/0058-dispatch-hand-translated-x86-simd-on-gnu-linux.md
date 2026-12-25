@@ -362,3 +362,11 @@ saturates) are not compared with the original, only the absence of a crash
 or memory error is required, and every other word stays bit-exact. #122 is
 closed: decision D4's gate replaces libaom's own SIMD-against-C tests.
 
+## Amendment: shared helpers and tables (2026-12-25)
+
+The kernel files no longer have their own copy of helpers and tables of the
+libaom headers; they use the modules named after the headers, see
+[ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md#amendment-log).
+For the printed files, a table or function that another printed file has is
+listed under `public` in the configuration of the file that keeps it and under
+`skip` in the others. The printer still reads a skipped table for its type.

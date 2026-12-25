@@ -113,10 +113,7 @@ def inverse_transform():
     write('av1/common/x86/av1_txfm_sse2.rs', part('txfm_sse2_head.rs')
           + 'use crate::simd::aom_dsp__x86__txfm_common_sse2::pair_set_epi16;\n\n// From av1/common/av1_txfm.h.\n'
           'const NewSqrt2Bits: i32 = 12;\n// 2^12 * sqrt(2)\nconst NewSqrt2: i32 = 5793;\n\n' + sse2)
-    hand = part('av1_inv_txfm_ssse3.hand.rs').split('\n', 27)[27]
-    hand = re.sub(r'^static tx_size_wide:', 'pub static tx_size_wide:', hand, flags=re.M)
-    hand = re.sub(r'^static tx_size_high:', 'pub static tx_size_high:', hand, flags=re.M)
-    hand = re.sub(r'^fn AOMMIN', 'pub fn AOMMIN', hand, flags=re.M)
+    hand = part('av1_inv_txfm_ssse3.hand.rs').split('#![allow(non_upper_case_globals, dead_code)]\n\n', 1)[1]
     write('av1/common/x86/av1_inv_txfm_ssse3.rs', part('ssse3_head.rs') + hand + part('ssse3_mid.rs')
           + run('av1_inv_txfm_ssse3.json'))
     h = run('av1_inv_txfm_avx2_h.json')
@@ -272,7 +269,9 @@ const AOM_QM_BITS: i32 = 5;
     simple_file('av1/encoder/x86/av1_quantize_sse2.rs', 'av1_quantize_sse2.json', 'av1/encoder/x86/av1_quantize_sse2.c',
                 'sse2', q)
     simple_file('av1/encoder/x86/av1_quantize_avx2.rs', 'av1_quantize_avx2.json', 'av1/encoder/x86/av1_quantize_avx2.c',
-                'avx2', q + 'use crate::simd::aom_dsp__x86__synonyms_avx2::*;\n', '\n// stdint.h\nconst INT16_MAX: i32 = 0x7fff;\n')
+                'avx2', q + 'use crate::simd::aom_dsp__x86__quantize_avx2::{\n'
+                '    accumulate_eob256, get_max_lane_eob, load_coefficients_avx2, store_coefficients_avx2,\n};\n'
+                'use crate::simd::aom_dsp__x86__synonyms_avx2::*;\n', '\n// stdint.h\nconst INT16_MAX: i32 = 0x7fff;\n')
 
 
 def sse_and_sum_squares():
@@ -329,9 +328,13 @@ FWD_USES = ('use crate::types::TxfmParam;\n'
             'use crate::av1::encoder::av1_fwd_txfm2d::*;\n'
             'use crate::simd::aom_dsp__x86__transpose_sse2::*;\n'
             'use crate::simd::aom_dsp__x86__txfm_common_sse2::*;\n'
+            'use crate::aom_dsp::aom_dsp_common::AOMMIN;\n'
+            'use crate::av1::common::av1_txfm::{\n'
+            '    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,\n'
+            '};\n'
+            'use crate::av1::common::common_data::{tx_size_high, tx_size_wide};\n'
             'use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{\n'
-            '    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr, tx_size_high,\n'
-            '    tx_size_wide, AOMMIN, ADST_ADST, ADST_DCT, ADST_FLIPADST, DCT_ADST, DCT_DCT, DCT_FLIPADST, FLIPADST_ADST,\n'
+            '    ADST_ADST, ADST_DCT, ADST_FLIPADST, DCT_ADST, DCT_DCT, DCT_FLIPADST, FLIPADST_ADST,\n'
             '    FLIPADST_DCT, FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, IDTX, NewInvSqrt2, NewSqrt2, NewSqrt2Bits,\n'
             '    TX_16X16, TX_16X32, TX_16X4, TX_16X64, TX_16X8, TX_32X16, TX_32X32, TX_32X64, TX_32X8, TX_4X16, TX_4X4,\n'
             '    TX_4X8, TX_64X16, TX_64X32, TX_64X64, TX_8X16, TX_8X32, TX_8X4, TX_8X8, TX_SIZES, TX_SIZES_ALL, TX_TYPES,\n'
@@ -480,15 +483,14 @@ def horver_correlation():
 
 
 NZ_NOTE = ('// The TX_PAD_HOR, SIG_COEF_CONTEXTS_2D and TX_CLASS constants and get_txb_bhl,\n'
-           '// get_txb_wide and get_txb_high (with av1_get_adjusted_tx_size and\n'
-           '// tx_size_high_log2) of av1/common/txb_common.h, blockd.h and common_data.h\n'
-           '// were transcribed by hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).\n')
+           '// get_txb_wide and get_txb_high (with av1_get_adjusted_tx_size) of\n'
+           '// av1/common/txb_common.h and blockd.h were transcribed by hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).\n')
 
 
 def nz_map_contexts():
     simple_file('av1/encoder/x86/encodetxb_sse2.rs', 'encodetxb_sse2.json', 'av1/encoder/x86/encodetxb_sse2.c', 'sse2',
                 'use crate::simd::aom_dsp__x86__mem_sse2::{load_8bit_4x4_to_1_reg_sse2, load_8bit_8x2_to_1_reg_sse2};\n'
-                'use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{tx_size_high, tx_size_wide};\n',
+                'use crate::av1::common::common_data::{tx_size_high, tx_size_high_log2, tx_size_wide};\n',
                 '\n' + part('txb_common_sse2.hand.rs'), note=NZ_NOTE)
 
 
