@@ -12,7 +12,15 @@ use crate::avif::{
     avifImageDestroy, avifImageFreePlanes, avifImagePushProperty, avifImageSetDefaults,
     avifImageSetMetadataXMP, avifImageSetViewRect, avifImageStealPlanes, avifIsAlpha,
 };
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{
+    avifROStreamCurrent, avifROStreamHasBytesLeft, avifROStreamOffset, avifROStreamRead,
+    avifROStreamReadAndEnforceVersion, avifROStreamReadBitsU16, avifROStreamReadBitsU32,
+    avifROStreamReadBitsU8, avifROStreamReadBoxHeader, avifROStreamReadBoxHeaderPartial,
+    avifROStreamReadString, avifROStreamReadU16, avifROStreamReadU32, avifROStreamReadU64,
+    avifROStreamReadUX8, avifROStreamReadVersionAndFlags, avifROStreamRemainingBytes,
+    avifROStreamSkip, avifROStreamStart,
+};
 use crate::exif::tiff_header_offset;
 use crate::gainmap::avifGainMapValidateMetadata;
 use crate::io::{avifIOCreateFileReader, avifIOCreateMemoryReader, avifIODestroy};
@@ -23,14 +31,6 @@ use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet, slice_fro
 use crate::reformat::avifLimitedToFullY;
 use crate::sampletransform;
 use crate::scale::avifImageScaleWithLimit;
-use crate::stream::{
-    avifROStreamCurrent, avifROStreamHasBytesLeft, avifROStreamOffset, avifROStreamRead,
-    avifROStreamReadAndEnforceVersion, avifROStreamReadBitsU16, avifROStreamReadBitsU32,
-    avifROStreamReadBitsU8, avifROStreamReadBoxHeader, avifROStreamReadBoxHeaderPartial,
-    avifROStreamReadString, avifROStreamReadU16, avifROStreamReadU32, avifROStreamReadU64,
-    avifROStreamReadUX8, avifROStreamReadVersionAndFlags, avifROStreamRemainingBytes,
-    avifROStreamSkip, avifROStreamStart,
-};
 use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
 use libc::{isprint, memcmp, memcpy, memset, snprintf, strcmp};

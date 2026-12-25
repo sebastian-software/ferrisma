@@ -4,9 +4,9 @@
 // Ported from upstream/libavif/src/avif.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::mem::{avifAlloc, avifCalloc, avifFree};
 use crate::plane::{Plane, Planes};
 use crate::properties::{is_known_property_type, is_valid_uuid};

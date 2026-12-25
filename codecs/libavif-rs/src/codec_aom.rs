@@ -10,7 +10,7 @@ use crate::avif::avifImageFreePlanes;
 use crate::avif::{
     avifGetPixelFormatInfo, avifImagePlaneHeight, avifImagePlaneWidth, avifResultToString,
 };
-use crate::diag::avifDiagnosticsPrintf;
+use crate::c_api::avifDiagnosticsPrintf;
 use crate::mem::{avifCalloc, avifFree};
 use crate::types::*;
 #[cfg(feature = "codec-aom-encode")]

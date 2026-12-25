@@ -8,9 +8,9 @@ use crate::avif::{
     avifImageCreateEmpty, avifImageDestroy, avifImageFreePlanes, avifImageSetViewRect,
     avifRGBImageAllocatePixels, avifRGBImageFreePixels, avifRGBImageSetDefaults,
 };
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::colr::{gamma_to_linear, linear_to_gamma, y_coefficients};
 use crate::colrconvert::{convert_linear_rgb, rgb_to_rgb_matrix, Mat3};
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::mem::{avifAlloc, avifCalloc, avifFree};
 use crate::rawdata::avifRWDataSet;
 use crate::reformat::{

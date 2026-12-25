@@ -13,13 +13,14 @@
 #![warn(unused, unsafe_op_in_unsafe_fn, clippy::all)]
 #![allow(clippy::missing_safety_doc)] // See the module documentation.
 
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void, CStr, VaList};
 
 use crate::colr::{self, Primaries};
 use crate::colrconvert::{self, Mat3};
 use crate::exif::{self, InvalidExif};
 use crate::plane::Planes;
-use crate::rawdata::{avifRWDataSet, slice_from_raw};
+use crate::rawdata::{avifRWDataSet, slice_from_raw, GrowableBuffer};
+use crate::stream::{ReadError, Reader, Writer};
 use crate::types::*;
 use crate::utils::{self, avifArrayCreate, avifArrayPush};
 use crate::{obu, properties, sampletransform};
@@ -492,6 +493,644 @@ pub unsafe extern "C" fn avifDoubleToUnsignedFraction(
     unsafe { store(fraction, avifUnsignedFraction::from_f64(v)) }
 }
 
+// diag.c
+
+extern "C" {
+    fn vsnprintf(buffer: *mut c_char, size: usize, format: *const c_char, args: VaList) -> i32;
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifDiagnosticsClearError"
+)]
+pub unsafe extern "C" fn avifDiagnosticsClearError(diag: *mut avifDiagnostics) {
+    // SAFETY: see the module documentation.
+    unsafe { (*diag).clear() };
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsPrintf")]
+pub unsafe extern "C" fn avifDiagnosticsPrintf(
+    diag: *mut avifDiagnostics,
+    format: *const c_char,
+    args: ...
+) {
+    // SAFETY: see the module documentation.
+    let Some(diag) = (unsafe { diag.as_mut() }) else {
+        return;
+    };
+    if diag.has_message() {
+        return;
+    }
+    let size = diag.error.len();
+    // SAFETY: see the module documentation. The buffer has `size` elements.
+    unsafe { vsnprintf(diag.error.as_mut_ptr(), size, format, args) };
+    diag.error[size - 1] = 0;
+}
+
+// stream.c
+
+/// Calls `read` with a reader for the bytes of a C stream, and stores the position
+/// and the message of an error in the stream.
+///
+/// # Safety
+///
+/// As for the functions of this module.
+unsafe fn with_reader<'a, T>(
+    stream: *mut avifROStream,
+    read: impl FnOnce(&mut Reader<'a>) -> Result<T, ReadError>,
+) -> Option<T> {
+    // SAFETY: the caller guarantees it.
+    let (stream, data) = unsafe {
+        (
+            &mut *stream,
+            slice_from_raw((*(*stream).raw).data, (*(*stream).raw).size),
+        )
+    };
+    let mut reader = Reader {
+        data,
+        offset: stream.offset,
+        used_bits: stream.numUsedBitsInPartialByte,
+    };
+    let result = read(&mut reader);
+    stream.offset = reader.offset;
+    stream.numUsedBitsInPartialByte = reader.used_bits;
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            // SAFETY: the caller guarantees it.
+            if let Some(diag) = unsafe { stream.diag.as_mut() } {
+                // SAFETY: the caller guarantees it.
+                let context = unsafe { CStr::from_ptr(stream.diagContext) };
+                diag.set(format_args!("{}: {error}", context.to_string_lossy()));
+            }
+            None
+        }
+    }
+}
+
+/// Calls `write` with a writer for the buffer of a C stream, and stores the position
+/// in the stream.
+///
+/// # Safety
+///
+/// As for the functions of this module.
+unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writer) -> T) -> T {
+    // SAFETY: the caller guarantees it. Only `write_bits` calls `byte_mut`, and it
+    // names the byte that it wrote last.
+    let (stream, buffer) = unsafe {
+        let buffer = GrowableBuffer::new(&mut *(*stream).raw);
+        (&mut *stream, buffer)
+    };
+    let mut writer = Writer {
+        buffer,
+        offset: stream.offset,
+        used_bits: stream.numUsedBitsInPartialByte,
+    };
+    let result = write(&mut writer);
+    stream.offset = writer.offset;
+    stream.numUsedBitsInPartialByte = writer.used_bits;
+    result
+}
+
+fn status(result: Result<(), avifResult>) -> avifResult {
+    match result {
+        Ok(()) => AVIF_RESULT_OK,
+        Err(error) => error,
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamCurrent")]
+pub unsafe extern "C" fn avifROStreamCurrent(stream: *mut avifROStream) -> *const u8 {
+    // SAFETY: see the module documentation.
+    unsafe { (*(*stream).raw).data.add((*stream).offset) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamStart")]
+pub unsafe extern "C" fn avifROStreamStart(
+    stream: *mut avifROStream,
+    raw: *mut avifROData,
+    diag: *mut avifDiagnostics,
+    diagContext: *const c_char,
+) {
+    // SAFETY: see the module documentation.
+    unsafe {
+        stream.write(avifROStream {
+            raw,
+            offset: 0,
+            numUsedBitsInPartialByte: 0,
+            diag,
+            diagContext,
+        });
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamHasBytesLeft"
+)]
+pub unsafe extern "C" fn avifROStreamHasBytesLeft(
+    stream: *const avifROStream,
+    byteCount: usize,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    (byteCount <= unsafe { avifROStreamRemainingBytes(stream) }).into()
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamRemainingBytes"
+)]
+pub unsafe extern "C" fn avifROStreamRemainingBytes(stream: *const avifROStream) -> usize {
+    // SAFETY: see the module documentation.
+    unsafe { (*(*stream).raw).size - (*stream).offset }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamOffset")]
+pub unsafe extern "C" fn avifROStreamOffset(stream: *const avifROStream) -> usize {
+    // SAFETY: see the module documentation.
+    unsafe { (*stream).offset }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSetOffset")]
+pub unsafe extern "C" fn avifROStreamSetOffset(stream: *mut avifROStream, offset: usize) {
+    // SAFETY: see the module documentation.
+    unsafe {
+        with_reader(stream, |reader| {
+            reader.set_offset(offset);
+            Ok(())
+        })
+    };
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSkip")]
+pub unsafe extern "C" fn avifROStreamSkip(stream: *mut avifROStream, byteCount: usize) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe { with_reader(stream, |reader| reader.skip(byteCount)) }
+        .is_some()
+        .into()
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamRead")]
+pub unsafe extern "C" fn avifROStreamRead(
+    stream: *mut avifROStream,
+    data: *mut u8,
+    size: usize,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    let Some(bytes) = (unsafe { with_reader(stream, |reader| reader.read(size)) }) else {
+        return AVIF_FALSE;
+    };
+    // SAFETY: see the module documentation.
+    unsafe { data.copy_from_nonoverlapping(bytes.as_ptr(), size) };
+    AVIF_TRUE
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadUX8")]
+pub unsafe extern "C" fn avifROStreamReadUX8(
+    stream: *mut avifROStream,
+    v: *mut u64,
+    factor: u64,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe { store(v, with_reader(stream, |reader| reader.read_uint(factor))) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU16")]
+pub unsafe extern "C" fn avifROStreamReadU16(stream: *mut avifROStream, v: *mut u16) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe { store(v, with_reader(stream, Reader::read_u16)) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadU16Endianness"
+)]
+pub unsafe extern "C" fn avifROStreamReadU16Endianness(
+    stream: *mut avifROStream,
+    v: *mut u16,
+    littleEndian: avifBool,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe {
+        store(
+            v,
+            with_reader(stream, |reader| {
+                let value = reader.read_u16()?;
+                Ok(if littleEndian != AVIF_FALSE {
+                    value.swap_bytes()
+                } else {
+                    value
+                })
+            }),
+        )
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU32")]
+pub unsafe extern "C" fn avifROStreamReadU32(stream: *mut avifROStream, v: *mut u32) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe { store(v, with_reader(stream, Reader::read_u32)) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadU32Endianness"
+)]
+pub unsafe extern "C" fn avifROStreamReadU32Endianness(
+    stream: *mut avifROStream,
+    v: *mut u32,
+    littleEndian: avifBool,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe {
+        store(
+            v,
+            with_reader(stream, |reader| {
+                let value = reader.read_u32()?;
+                Ok(if littleEndian != AVIF_FALSE {
+                    value.swap_bytes()
+                } else {
+                    value
+                })
+            }),
+        )
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU64")]
+pub unsafe extern "C" fn avifROStreamReadU64(stream: *mut avifROStream, v: *mut u64) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe { store(v, with_reader(stream, Reader::read_u64)) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSkipBits")]
+pub unsafe extern "C" fn avifROStreamSkipBits(
+    stream: *mut avifROStream,
+    bitCount: usize,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe { with_reader(stream, |reader| reader.skip_bits(bitCount)) }
+        .is_some()
+        .into()
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBitsU8"
+)]
+pub unsafe extern "C" fn avifROStreamReadBitsU8(
+    stream: *mut avifROStream,
+    v: *mut u8,
+    bitCount: usize,
+) -> avifBool {
+    if bitCount > 8 {
+        return AVIF_FALSE;
+    }
+    // SAFETY: see the module documentation.
+    unsafe {
+        store(
+            v,
+            with_reader(stream, |reader| reader.read_bits(bitCount)).map(|bits| bits as u8),
+        )
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBitsU16"
+)]
+pub unsafe extern "C" fn avifROStreamReadBitsU16(
+    stream: *mut avifROStream,
+    v: *mut u16,
+    bitCount: usize,
+) -> avifBool {
+    if bitCount > 16 {
+        return AVIF_FALSE;
+    }
+    // SAFETY: see the module documentation.
+    unsafe {
+        store(
+            v,
+            with_reader(stream, |reader| reader.read_bits(bitCount)).map(|bits| bits as u16),
+        )
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBitsU32"
+)]
+pub unsafe extern "C" fn avifROStreamReadBitsU32(
+    stream: *mut avifROStream,
+    v: *mut u32,
+    bitCount: usize,
+) -> avifBool {
+    if bitCount > 32 {
+        return AVIF_FALSE;
+    }
+    // SAFETY: see the module documentation.
+    unsafe { store(v, with_reader(stream, |reader| reader.read_bits(bitCount))) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadString"
+)]
+pub unsafe extern "C" fn avifROStreamReadString(
+    stream: *mut avifROStream,
+    output: *mut c_char,
+    outputSize: usize,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    let Some(string) = (unsafe { with_reader(stream, Reader::read_string) }) else {
+        return AVIF_FALSE;
+    };
+    if !output.is_null() && outputSize != 0 {
+        // A string that is too long is cut.
+        let length = string.len().min(outputSize - 1);
+        // SAFETY: see the module documentation. The output has room for `length`
+        // characters and the terminator.
+        unsafe {
+            output.copy_from_nonoverlapping(string.as_ptr().cast(), length);
+            output.add(length).write(0);
+        }
+    }
+    AVIF_TRUE
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBoxHeaderPartial"
+)]
+pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
+    stream: *mut avifROStream,
+    header: *mut avifBoxHeader,
+    topLevel: avifBool,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe {
+        let read = |reader: &mut Reader| reader.read_box_header_partial(topLevel != AVIF_FALSE);
+        store(header, with_reader(stream, read))
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadBoxHeader"
+)]
+pub unsafe extern "C" fn avifROStreamReadBoxHeader(
+    stream: *mut avifROStream,
+    header: *mut avifBoxHeader,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    unsafe { store(header, with_reader(stream, Reader::read_box_header)) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadVersionAndFlags"
+)]
+pub unsafe extern "C" fn avifROStreamReadVersionAndFlags(
+    stream: *mut avifROStream,
+    version: *mut u8,
+    flags: *mut u32,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    let Some((readVersion, readFlags)) =
+        (unsafe { with_reader(stream, Reader::read_version_and_flags) })
+    else {
+        return AVIF_FALSE;
+    };
+    // SAFETY: see the module documentation.
+    unsafe {
+        if !version.is_null() {
+            version.write(readVersion);
+        }
+        if !flags.is_null() {
+            flags.write(readFlags);
+        }
+    }
+    AVIF_TRUE
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifROStreamReadAndEnforceVersion"
+)]
+pub unsafe extern "C" fn avifROStreamReadAndEnforceVersion(
+    stream: *mut avifROStream,
+    enforcedVersion: u8,
+    flags: *mut u32,
+) -> avifBool {
+    let read = |reader: &mut Reader| reader.read_flags_of_version(enforcedVersion);
+    // SAFETY: see the module documentation.
+    let Some(readFlags) = (unsafe { with_reader(stream, read) }) else {
+        return AVIF_FALSE;
+    };
+    if !flags.is_null() {
+        // SAFETY: see the module documentation.
+        unsafe { flags.write(readFlags) };
+    }
+    AVIF_TRUE
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamStart")]
+pub unsafe extern "C" fn avifRWStreamStart(stream: *mut avifRWStream, raw: *mut avifRWData) {
+    // SAFETY: see the module documentation.
+    unsafe {
+        stream.write(avifRWStream {
+            raw,
+            offset: 0,
+            numUsedBitsInPartialByte: 0,
+        });
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamOffset")]
+pub unsafe extern "C" fn avifRWStreamOffset(stream: *const avifRWStream) -> usize {
+    // SAFETY: see the module documentation.
+    unsafe { (*stream).offset }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamSetOffset")]
+pub unsafe extern "C" fn avifRWStreamSetOffset(stream: *mut avifRWStream, offset: usize) {
+    // SAFETY: see the module documentation.
+    unsafe { with_writer(stream, |writer| writer.set_offset(offset)) };
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamFinishWrite"
+)]
+pub unsafe extern "C" fn avifRWStreamFinishWrite(stream: *mut avifRWStream) {
+    // SAFETY: see the module documentation.
+    unsafe { with_writer(stream, |writer| writer.finish()) };
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWrite")]
+pub unsafe extern "C" fn avifRWStreamWrite(
+    stream: *mut avifRWStream,
+    data: *const c_void,
+    size: usize,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe {
+        let data = slice_from_raw(data.cast(), size);
+        with_writer(stream, |writer| writer.write(data))
+    })
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamWriteChars"
+)]
+pub unsafe extern "C" fn avifRWStreamWriteChars(
+    stream: *mut avifRWStream,
+    chars: *const c_char,
+    size: usize,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    unsafe { avifRWStreamWrite(stream, chars.cast(), size) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteBox")]
+pub unsafe extern "C" fn avifRWStreamWriteBox(
+    stream: *mut avifRWStream,
+    type_0: *const c_char,
+    contentSize: usize,
+    marker: *mut avifBoxMarker,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    unsafe { avifRWStreamWriteFullBox(stream, type_0, contentSize, -1, 0, marker) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamWriteFullBox"
+)]
+pub unsafe extern "C" fn avifRWStreamWriteFullBox(
+    stream: *mut avifRWStream,
+    type_0: *const c_char,
+    contentSize: usize,
+    version: i32,
+    flags: u32,
+    marker: *mut avifBoxMarker,
+) -> avifResult {
+    let versionAndFlags = (version != -1).then_some((version as u8, flags));
+    // SAFETY: see the module documentation. The type has four characters.
+    let started = unsafe {
+        let boxType = type_0.cast::<[u8; 4]>().read();
+        with_writer(stream, |writer| {
+            writer.start_box(boxType, contentSize, versionAndFlags)
+        })
+    };
+    match started {
+        Ok(start) => {
+            if !marker.is_null() {
+                // SAFETY: see the module documentation.
+                unsafe { marker.write(start) };
+            }
+            AVIF_RESULT_OK
+        }
+        Err(error) => error,
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamFinishBox")]
+pub unsafe extern "C" fn avifRWStreamFinishBox(
+    stream: *mut avifRWStream,
+    marker: avifBoxMarker,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe { with_writer(stream, |writer| writer.finish_box(marker)) })
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU8")]
+pub unsafe extern "C" fn avifRWStreamWriteU8(stream: *mut avifRWStream, v: u8) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe { with_writer(stream, |writer| writer.write(&v.to_be_bytes())) })
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU16")]
+pub unsafe extern "C" fn avifRWStreamWriteU16(stream: *mut avifRWStream, v: u16) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe { with_writer(stream, |writer| writer.write(&v.to_be_bytes())) })
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU32")]
+pub unsafe extern "C" fn avifRWStreamWriteU32(stream: *mut avifRWStream, v: u32) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe { with_writer(stream, |writer| writer.write(&v.to_be_bytes())) })
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU64")]
+pub unsafe extern "C" fn avifRWStreamWriteU64(stream: *mut avifRWStream, v: u64) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe { with_writer(stream, |writer| writer.write(&v.to_be_bytes())) })
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifRWStreamWriteZeros"
+)]
+pub unsafe extern "C" fn avifRWStreamWriteZeros(
+    stream: *mut avifRWStream,
+    byteCount: usize,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe { with_writer(stream, |writer| writer.write_zeros(byteCount)) })
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteBits")]
+pub unsafe extern "C" fn avifRWStreamWriteBits(
+    stream: *mut avifRWStream,
+    v: u32,
+    bitCount: usize,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    status(unsafe { with_writer(stream, |writer| writer.write_bits(v, bitCount)) })
+}
+
 // sampletransform.c
 
 /// The tokens of an expression.
@@ -625,10 +1264,7 @@ pub unsafe extern "C" fn avifImageApplyOperations(
         let tokens = slice_from_raw(tokens, numTokens as usize);
         (tokens, (*dstImage).planes(planes), inputs)
     };
-    match sampletransform::apply(&output, bitDepth, tokens, &inputs) {
-        Ok(()) => AVIF_RESULT_OK,
-        Err(error) => error,
-    }
+    status(sampletransform::apply(&output, bitDepth, tokens, &inputs))
 }
 
 #[cfg(test)]

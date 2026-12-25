@@ -46,6 +46,72 @@ impl avifRWData {
     }
 }
 
+/// A buffer of the C allocator that a [`Writer`](crate::stream::Writer) fills.
+pub(crate) struct GrowableBuffer<'a>(&'a mut avifRWData);
+
+impl<'a> GrowableBuffer<'a> {
+    /// # Safety
+    ///
+    /// `raw` must be empty or own an allocation of `avifAlloc` with `raw.size` bytes.
+    /// The caller of [`byte_mut`](Self::byte_mut) may only name a byte that has a
+    /// value.
+    pub unsafe fn new(raw: &'a mut avifRWData) -> Self {
+        Self(raw)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.size
+    }
+
+    /// Changes the size to a larger one. The new bytes have no value yet.
+    pub fn grow(&mut self, size: usize) -> Result<(), avifResult> {
+        debug_assert!(size >= self.len());
+        // SAFETY: `new` guarantees that the allocation belongs to `raw`.
+        match unsafe { avifRWDataRealloc(self.0, size) } {
+            AVIF_RESULT_OK => Ok(()),
+            error => Err(error),
+        }
+    }
+
+    /// Changes the size to a smaller one. An empty buffer has no allocation.
+    pub fn truncate(&mut self, size: usize) {
+        if size >= self.len() {
+            return;
+        }
+        if size == 0 {
+            // SAFETY: `new` guarantees that the allocation belongs to `raw`.
+            unsafe { avifRWDataFree(self.0) };
+        } else {
+            self.0.size = size;
+        }
+    }
+
+    pub fn write(&mut self, offset: usize, bytes: &[u8]) {
+        let target = self.range(offset, bytes.len());
+        // SAFETY: `range` checked the target. `bytes` cannot overlap it, because the
+        // buffer is borrowed mutably.
+        unsafe { target.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+    }
+
+    pub fn write_zeros(&mut self, offset: usize, count: usize) {
+        let target = self.range(offset, count);
+        // SAFETY: `range` checked the target.
+        unsafe { target.write_bytes(0, count) };
+    }
+
+    /// A byte that has a value.
+    pub fn byte_mut(&mut self, offset: usize) -> &mut u8 {
+        // SAFETY: `range` checked the byte, and `new` guarantees that it has a value.
+        unsafe { &mut *self.range(offset, 1) }
+    }
+
+    /// The address of `count` bytes in the buffer.
+    fn range(&mut self, offset: usize, count: usize) -> *mut u8 {
+        assert!(offset <= self.len() && count <= self.len() - offset);
+        self.0.data.wrapping_add(offset)
+    }
+}
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataRealloc")]
 pub unsafe extern "C" fn avifRWDataRealloc(raw: *mut avifRWData, newSize: usize) -> avifResult {

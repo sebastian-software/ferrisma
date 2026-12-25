@@ -2,46 +2,60 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/diag.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// The C entry points are in `c_api.rs`.
 
-use crate::types::*;
+//! The message that describes the first error of an encoder or a decoder.
 
-extern "C" {
-    fn vsnprintf(
-        __str: *mut core::ffi::c_char,
-        __size: usize,
-        __format: *const core::ffi::c_char,
-        _: core::ffi::VaList,
-    ) -> i32;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifDiagnosticsClearError"
-)]
-pub unsafe extern "C" fn avifDiagnosticsClearError(diag: *mut avifDiagnostics) {
-    *(*diag).error.as_mut_ptr() = '\0' as i32 as core::ffi::c_char;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsPrintf")]
-pub unsafe extern "C" fn avifDiagnosticsPrintf(
-    diag: *mut avifDiagnostics,
-    format: *const core::ffi::c_char,
-    args: ...
-) {
-    if diag.is_null() {
-        return;
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, clippy::all)]
+
+use core::ffi::c_char;
+use core::fmt;
+
+use crate::types::avifDiagnostics;
+
+impl avifDiagnostics {
+    pub(crate) fn clear(&mut self) {
+        self.error[0] = 0;
     }
-    if *(*diag).error.as_mut_ptr() != 0 {
-        return;
+
+    pub(crate) fn has_message(&self) -> bool {
+        self.error[0] != 0
     }
-    let args_0 = args.clone();
-    vsnprintf(
-        (*diag).error.as_mut_ptr(),
-        AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE as usize,
-        format,
-        args_0,
-    );
-    (*diag).error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1) as usize] =
-        '\0' as i32 as core::ffi::c_char;
+
+    /// Stores a message unless there is one. A message that is too long is cut.
+    pub(crate) fn set(&mut self, message: fmt::Arguments) {
+        if self.has_message() {
+            return;
+        }
+        let bytes = message.to_string();
+        // The last element is for the terminator.
+        let capacity = self.error.len() - 1;
+        let length = bytes.len().min(capacity);
+        for (slot, byte) in self.error.iter_mut().zip(&bytes.as_bytes()[..length]) {
+            *slot = *byte as c_char;
+        }
+        self.error[length] = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(diagnostics: &avifDiagnostics) -> String {
+        let bytes = diagnostics.error.iter().map(|&c| c as u8);
+        String::from_utf8(bytes.take_while(|&byte| byte != 0).collect()).unwrap()
+    }
+
+    #[test]
+    fn first_message_stays_until_it_is_cleared() {
+        let mut diagnostics = avifDiagnostics { error: [0; 256] };
+        diagnostics.set(format_args!("first {}", 1));
+        diagnostics.set(format_args!("second"));
+        assert_eq!(text(&diagnostics), "first 1");
+        diagnostics.clear();
+        diagnostics.set(format_args!("{}", "x".repeat(300)));
+        assert_eq!(text(&diagnostics), "x".repeat(255));
+    }
 }

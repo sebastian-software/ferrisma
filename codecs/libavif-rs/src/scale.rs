@@ -8,7 +8,7 @@ use crate::avif::{
     avifDimensionsTooLarge, avifImageAllocatePlanes, avifImagePlaneHeight, avifImagePlaneWidth,
     avifResultToString,
 };
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::libyuv::scale::{ScalePlane, ScalePlane_12};
 use crate::libyuv::scale_common::kFilterBox;
 use crate::mem::avifFree;

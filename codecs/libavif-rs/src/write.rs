@@ -12,7 +12,13 @@ use crate::avif::{
     avifImageDestroy, avifImageIsOpaque, avifImagePlane, avifImagePlaneHeight,
     avifImagePlaneRowBytes, avifImagePlaneWidth, avifImageUsesU16, avifIsAlpha,
 };
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{
+    avifRWStreamFinishBox, avifRWStreamFinishWrite, avifRWStreamOffset, avifRWStreamSetOffset,
+    avifRWStreamStart, avifRWStreamWrite, avifRWStreamWriteBits, avifRWStreamWriteBox,
+    avifRWStreamWriteChars, avifRWStreamWriteFullBox, avifRWStreamWriteU16, avifRWStreamWriteU32,
+    avifRWStreamWriteU64, avifRWStreamWriteU8, avifRWStreamWriteZeros,
+};
 use crate::exif::tiff_header_offset;
 use crate::gainmap::{
     avifGainMapValidateMetadata, avifSameGainMapAltMetadata, avifSameGainMapMetadata,
@@ -22,12 +28,6 @@ use crate::obu::parse_sequence_header;
 use crate::plane::Planes;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet};
 use crate::sampletransform::{self, constant, input, operator, recipe_tokens};
-use crate::stream::{
-    avifRWStreamFinishBox, avifRWStreamFinishWrite, avifRWStreamOffset, avifRWStreamSetOffset,
-    avifRWStreamStart, avifRWStreamWrite, avifRWStreamWriteBits, avifRWStreamWriteBox,
-    avifRWStreamWriteChars, avifRWStreamWriteFullBox, avifRWStreamWriteU16, avifRWStreamWriteU32,
-    avifRWStreamWriteU64, avifRWStreamWriteU8, avifRWStreamWriteZeros,
-};
 use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
 use libc::{memcmp, memcpy, memset, strlen};
