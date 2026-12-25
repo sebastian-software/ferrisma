@@ -12,14 +12,14 @@ use libc::memcpy;
 ///
 /// # Safety
 ///
-/// Unless `size` is zero, `data` must be valid for reads of `size` initialized
-/// bytes, and nothing may write to them during `'a`.
-pub(crate) unsafe fn slice_from_raw<'a>(data: *const u8, size: usize) -> &'a [u8] {
-    if size == 0 {
+/// Unless `len` is zero, `data` must be valid for reads of `len` initialized
+/// elements, and nothing may write to them during `'a`.
+pub(crate) unsafe fn slice_from_raw<'a, T>(data: *const T, len: usize) -> &'a [T] {
+    if len == 0 {
         return &[];
     }
     // SAFETY: the caller guarantees it.
-    unsafe { core::slice::from_raw_parts(data, size) }
+    unsafe { core::slice::from_raw_parts(data, len) }
 }
 
 impl avifROData {

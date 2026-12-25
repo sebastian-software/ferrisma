@@ -18,9 +18,11 @@ use core::ffi::c_char;
 use crate::colr::{self, Primaries};
 use crate::colrconvert::{self, Mat3};
 use crate::exif::{self, InvalidExif};
+use crate::plane::Planes;
 use crate::rawdata::{avifRWDataSet, slice_from_raw};
 use crate::types::*;
-use crate::{obu, properties, utils};
+use crate::utils::{self, avifArrayCreate, avifArrayPush};
+use crate::{obu, properties, sampletransform};
 
 /// Stores a value if there is one, and returns whether there was.
 ///
@@ -488,6 +490,145 @@ pub unsafe extern "C" fn avifDoubleToUnsignedFraction(
 ) -> avifBool {
     // SAFETY: see the module documentation.
     unsafe { store(fraction, avifUnsignedFraction::from_f64(v)) }
+}
+
+// sampletransform.c
+
+/// The tokens of an expression.
+///
+/// # Safety
+///
+/// The array of the expression must be valid for reads during `'a`.
+unsafe fn tokens<'a>(
+    expression: *const avifSampleTransformExpression,
+) -> &'a [avifSampleTransformToken] {
+    // SAFETY: the caller guarantees it.
+    unsafe { slice_from_raw((*expression).tokens, (*expression).count as usize) }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformExpressionIsValid"
+)]
+pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
+    expression: *const avifSampleTransformExpression,
+    numInputImageItems: u32,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    sampletransform::is_valid(unsafe { tokens(expression) }, numInputImageItems as usize).into()
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformExpressionIsEquivalentTo"
+)]
+pub unsafe extern "C" fn avifSampleTransformExpressionIsEquivalentTo(
+    a: *const avifSampleTransformExpression,
+    b: *const avifSampleTransformExpression,
+) -> avifBool {
+    // SAFETY: see the module documentation.
+    let (a, b) = unsafe { (tokens(a), tokens(b)) };
+    sampletransform::is_equivalent(a, b).into()
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformRecipeToExpression"
+)]
+pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
+    recipe: avifSampleTransformRecipe,
+    expression: *mut avifSampleTransformExpression,
+) -> avifResult {
+    let Some(tokens) = sampletransform::recipe_tokens(recipe) else {
+        return AVIF_RESULT_INVALID_ARGUMENT;
+    };
+    let size = size_of::<avifSampleTransformToken>() as u32;
+    // SAFETY: see the module documentation. The expression has the layout of an array.
+    unsafe {
+        if avifArrayCreate(expression.cast(), size, tokens.len() as u32) == AVIF_FALSE {
+            return AVIF_RESULT_OUT_OF_MEMORY;
+        }
+        for token in tokens {
+            let slot = avifArrayPush(expression.cast()).cast::<avifSampleTransformToken>();
+            if slot.is_null() {
+                return AVIF_RESULT_INTERNAL_ERROR;
+            }
+            slot.write(*token);
+        }
+    }
+    AVIF_RESULT_OK
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifSampleTransformExpressionToRecipe"
+)]
+pub unsafe extern "C" fn avifSampleTransformExpressionToRecipe(
+    expression: *const avifSampleTransformExpression,
+    recipe: *mut avifSampleTransformRecipe,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    unsafe { recipe.write(sampletransform::find_recipe(tokens(expression))) };
+    AVIF_RESULT_OK
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageApplyExpression"
+)]
+pub unsafe extern "C" fn avifImageApplyExpression(
+    dstImage: *mut avifImage,
+    bitDepth: avifSampleTransformBitDepth,
+    expression: *const avifSampleTransformExpression,
+    numInputImageItems: u8,
+    inputImageItems: *mut *const avifImage,
+    planes: avifPlanesFlags,
+) -> avifResult {
+    // SAFETY: see the module documentation.
+    unsafe {
+        avifImageApplyOperations(
+            dstImage,
+            bitDepth,
+            (*expression).count,
+            (*expression).tokens,
+            numInputImageItems,
+            inputImageItems,
+            planes,
+        )
+    }
+}
+
+#[cfg_attr(feature = "c-abi", no_mangle)]
+#[cfg_attr(
+    not(feature = "c-abi"),
+    export_name = "ferrisma_avifImageApplyOperations"
+)]
+pub unsafe extern "C" fn avifImageApplyOperations(
+    dstImage: *mut avifImage,
+    bitDepth: avifSampleTransformBitDepth,
+    numTokens: u32,
+    tokens: *const avifSampleTransformToken,
+    numInputImageItems: u8,
+    inputImageItems: *mut *const avifImage,
+    planes: avifPlanesFlags,
+) -> avifResult {
+    // SAFETY: see the module documentation. The planes may overlap because the safe
+    // code accesses them as cells.
+    let (tokens, output, inputs) = unsafe {
+        let inputs = slice_from_raw(inputImageItems, numInputImageItems.into());
+        let inputs: Vec<Planes> = inputs.iter().map(|&i| (*i).planes(planes)).collect();
+        let tokens = slice_from_raw(tokens, numTokens as usize);
+        (tokens, (*dstImage).planes(planes), inputs)
+    };
+    match sampletransform::apply(&output, bitDepth, tokens, &inputs) {
+        Ok(()) => AVIF_RESULT_OK,
+        Err(error) => error,
+    }
 }
 
 #[cfg(test)]

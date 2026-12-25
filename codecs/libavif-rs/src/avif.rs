@@ -8,10 +8,12 @@ use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
 use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::mem::{avifAlloc, avifCalloc, avifFree};
+use crate::plane::{Plane, Planes};
 use crate::properties::{is_known_property_type, is_valid_uuid};
 use crate::rawdata::{avifRWDataFree, avifRWDataSet};
 use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPush};
+use core::cell::Cell;
 use libc::{memcpy, memmove, memset, strcmp, strlen};
 
 pub const AVIF_VERSION_STRING: &core::ffi::CStr = c"1.4.2";
@@ -883,6 +885,52 @@ pub unsafe extern "C" fn avifImagePlaneHeight(image: *const avifImage, channel: 
         return (*image).height;
     }
     0
+}
+impl avifImage {
+    /// The planes that `selection` names, for the modules that are safe Rust.
+    ///
+    /// # Safety
+    ///
+    /// Each selected plane that is not null must be valid for reads of its samples
+    /// during `'a`, and for writes if the caller stores samples. No other thread may
+    /// write to it, or read it while the caller stores samples.
+    pub(crate) unsafe fn planes<'a>(&self, selection: avifPlanesFlags) -> Planes<'a> {
+        let color = [AVIF_CHAN_Y, AVIF_CHAN_U, AVIF_CHAN_V]
+            .into_iter()
+            .filter(|_| selection & AVIF_PLANES_YUV != 0);
+        let alpha = Some(AVIF_CHAN_A).filter(|_| selection & AVIF_PLANES_A != 0);
+        let planes = color.chain(alpha).map(|channel| {
+            let channel = channel as i32;
+            // SAFETY: the functions only read the fields of `self`.
+            let (width, height, row_bytes, data) = unsafe {
+                (
+                    avifImagePlaneWidth(self, channel),
+                    avifImagePlaneHeight(self, channel),
+                    avifImagePlaneRowBytes(self, channel),
+                    avifImagePlane(self, channel),
+                )
+            };
+            let mut plane = Plane {
+                width: width as usize,
+                height: height as usize,
+                row_bytes: row_bytes as usize,
+                is_u16: self.depth > 8,
+                bytes: None,
+            };
+            if !data.is_null() {
+                // SAFETY: the caller guarantees it, and the slice ends at the last
+                // sample.
+                plane.bytes = Some(unsafe {
+                    core::slice::from_raw_parts(data.cast::<Cell<u8>>(), plane.size())
+                });
+            }
+            plane
+        });
+        Planes {
+            depth: self.depth,
+            planes: planes.collect(),
+        }
+    }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(

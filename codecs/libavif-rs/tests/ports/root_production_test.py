@@ -63,6 +63,7 @@ class OwnedProductionProof(unittest.TestCase):
             'src/c_api.rs': 'C entry points',
             'src/fraction.rs': 'fraction',
             'src/libyuv/mod.rs': 'libyuv',
+            'src/plane.rs': 'plane',
             'src/platform.rs': 'platform',
             'src/read_sample_access.rs': 'owned',
             'src/safe.rs': 'safe',
