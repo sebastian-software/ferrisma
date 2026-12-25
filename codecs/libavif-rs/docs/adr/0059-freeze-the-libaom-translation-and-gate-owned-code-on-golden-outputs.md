@@ -1131,10 +1131,10 @@ Resolved:
   fractions out of `utils.rs`. They take slices and references, return `Option`
   or `Result`, forbid `unsafe` and have the default lints. Their C entry points
   are in `c_api.rs`, which only turns pointers into references and stores the
-  results; Rust code calls the safe functions. The math functions that differ
-  between C libraries still come from the C library, through safe functions in
-  `platform.rs`. A program compared all 34 entry points with the C source built
-  by Clang on macOS ARM64: 184 million comparisons on random and generated
+  results; most Rust callers use the safe functions directly. The math functions
+  that differ between C libraries still come from the C library, through safe
+  functions in `platform.rs`. A program checked the 34 entry points against the C source built
+  by Clang on macOS ARM64: 184 million checks on random and generated
   input, all equal. It left out signaling NaNs: on ARM64, Clang compiles
   `a < b ? a : b` to an instruction that returns NaN for them, so the C build
   gives NaN where Rust gives 1.0 or 0.0, in both directions of the transfer
