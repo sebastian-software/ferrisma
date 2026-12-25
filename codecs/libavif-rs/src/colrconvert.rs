@@ -12,205 +12,96 @@ use crate::platform::fabsf;
 extern "C" {
     fn fabs(_: f64) -> f64;
 }
-static mut epsilon: f64 = 1e-12f64;
-unsafe extern "C" fn avifXyToXYZ(mut xy: *const f32, mut XYZ: *mut f64) -> avifBool {
-    if (fabsf(*xy.offset(1 as i32 as isize)) as f64) < epsilon {
+const epsilon: f64 = 1e-12;
+unsafe extern "C" fn avifXyToXYZ(xy: *const f32, XYZ: *mut f64) -> avifBool {
+    if (fabsf(*xy.add(1)) as f64) < epsilon {
         return AVIF_FALSE;
     }
-    let factor: f64 = 1.0f64 / *xy.offset(1 as i32 as isize) as f64;
-    *XYZ.offset(0 as i32 as isize) = *xy.offset(0 as i32 as isize) as f64 * factor;
-    *XYZ.offset(1 as i32 as isize) = 1 as i32 as f64;
-    *XYZ.offset(2 as i32 as isize) =
-        (1 as i32 as f32 - *xy.offset(0 as i32 as isize) - *xy.offset(1 as i32 as isize)) as f64
-            * factor;
-    return AVIF_TRUE;
+    let factor: f64 = 1.0 / *xy.add(1) as f64;
+    *XYZ = *xy as f64 * factor;
+    *XYZ.add(1) = 1.0;
+    *XYZ.add(2) = (1.0 - *xy - *xy.add(1)) as f64 * factor;
+    AVIF_TRUE
 }
-unsafe extern "C" fn avifMatInv(mut M: *mut [f64; 3], mut I: *mut [f64; 3]) -> avifBool {
-    let mut det: f64 = (*M.offset(0 as i32 as isize))[0 as i32 as usize]
-        * ((*M.offset(1 as i32 as isize))[1 as i32 as usize]
-            * (*M.offset(2 as i32 as isize))[2 as i32 as usize]
-            - (*M.offset(2 as i32 as isize))[1 as i32 as usize]
-                * (*M.offset(1 as i32 as isize))[2 as i32 as usize])
-        - (*M.offset(0 as i32 as isize))[1 as i32 as usize]
-            * ((*M.offset(1 as i32 as isize))[0 as i32 as usize]
-                * (*M.offset(2 as i32 as isize))[2 as i32 as usize]
-                - (*M.offset(1 as i32 as isize))[2 as i32 as usize]
-                    * (*M.offset(2 as i32 as isize))[0 as i32 as usize])
-        + (*M.offset(0 as i32 as isize))[2 as i32 as usize]
-            * ((*M.offset(1 as i32 as isize))[0 as i32 as usize]
-                * (*M.offset(2 as i32 as isize))[1 as i32 as usize]
-                - (*M.offset(1 as i32 as isize))[1 as i32 as usize]
-                    * (*M.offset(2 as i32 as isize))[0 as i32 as usize]);
+unsafe extern "C" fn avifMatInv(M: *const [f64; 3], I: *mut [f64; 3]) -> avifBool {
+    let mut det: f64 = (*M)[0]
+        * ((*M.add(1))[1] * (*M.add(2))[2] - (*M.add(2))[1] * (*M.add(1))[2])
+        - (*M)[1] * ((*M.add(1))[0] * (*M.add(2))[2] - (*M.add(1))[2] * (*M.add(2))[0])
+        + (*M)[2] * ((*M.add(1))[0] * (*M.add(2))[1] - (*M.add(1))[1] * (*M.add(2))[0]);
     if fabs(det) < epsilon {
         return AVIF_FALSE;
     }
-    det = 1.0f64 / det;
-    (*I.offset(0 as i32 as isize))[0 as i32 as usize] = ((*M.offset(1 as i32 as isize))
-        [1 as i32 as usize]
-        * (*M.offset(2 as i32 as isize))[2 as i32 as usize]
-        - (*M.offset(2 as i32 as isize))[1 as i32 as usize]
-            * (*M.offset(1 as i32 as isize))[2 as i32 as usize])
-        * det;
-    (*I.offset(0 as i32 as isize))[1 as i32 as usize] = ((*M.offset(0 as i32 as isize))
-        [2 as i32 as usize]
-        * (*M.offset(2 as i32 as isize))[1 as i32 as usize]
-        - (*M.offset(0 as i32 as isize))[1 as i32 as usize]
-            * (*M.offset(2 as i32 as isize))[2 as i32 as usize])
-        * det;
-    (*I.offset(0 as i32 as isize))[2 as i32 as usize] = ((*M.offset(0 as i32 as isize))
-        [1 as i32 as usize]
-        * (*M.offset(1 as i32 as isize))[2 as i32 as usize]
-        - (*M.offset(0 as i32 as isize))[2 as i32 as usize]
-            * (*M.offset(1 as i32 as isize))[1 as i32 as usize])
-        * det;
-    (*I.offset(1 as i32 as isize))[0 as i32 as usize] = ((*M.offset(1 as i32 as isize))
-        [2 as i32 as usize]
-        * (*M.offset(2 as i32 as isize))[0 as i32 as usize]
-        - (*M.offset(1 as i32 as isize))[0 as i32 as usize]
-            * (*M.offset(2 as i32 as isize))[2 as i32 as usize])
-        * det;
-    (*I.offset(1 as i32 as isize))[1 as i32 as usize] = ((*M.offset(0 as i32 as isize))
-        [0 as i32 as usize]
-        * (*M.offset(2 as i32 as isize))[2 as i32 as usize]
-        - (*M.offset(0 as i32 as isize))[2 as i32 as usize]
-            * (*M.offset(2 as i32 as isize))[0 as i32 as usize])
-        * det;
-    (*I.offset(1 as i32 as isize))[2 as i32 as usize] = ((*M.offset(1 as i32 as isize))
-        [0 as i32 as usize]
-        * (*M.offset(0 as i32 as isize))[2 as i32 as usize]
-        - (*M.offset(0 as i32 as isize))[0 as i32 as usize]
-            * (*M.offset(1 as i32 as isize))[2 as i32 as usize])
-        * det;
-    (*I.offset(2 as i32 as isize))[0 as i32 as usize] = ((*M.offset(1 as i32 as isize))
-        [0 as i32 as usize]
-        * (*M.offset(2 as i32 as isize))[1 as i32 as usize]
-        - (*M.offset(2 as i32 as isize))[0 as i32 as usize]
-            * (*M.offset(1 as i32 as isize))[1 as i32 as usize])
-        * det;
-    (*I.offset(2 as i32 as isize))[1 as i32 as usize] = ((*M.offset(2 as i32 as isize))
-        [0 as i32 as usize]
-        * (*M.offset(0 as i32 as isize))[1 as i32 as usize]
-        - (*M.offset(0 as i32 as isize))[0 as i32 as usize]
-            * (*M.offset(2 as i32 as isize))[1 as i32 as usize])
-        * det;
-    (*I.offset(2 as i32 as isize))[2 as i32 as usize] = ((*M.offset(0 as i32 as isize))
-        [0 as i32 as usize]
-        * (*M.offset(1 as i32 as isize))[1 as i32 as usize]
-        - (*M.offset(1 as i32 as isize))[0 as i32 as usize]
-            * (*M.offset(0 as i32 as isize))[1 as i32 as usize])
-        * det;
-    return AVIF_TRUE;
+    det = 1.0 / det;
+    (*I)[0] = ((*M.add(1))[1] * (*M.add(2))[2] - (*M.add(2))[1] * (*M.add(1))[2]) * det;
+    (*I)[1] = ((*M)[2] * (*M.add(2))[1] - (*M)[1] * (*M.add(2))[2]) * det;
+    (*I)[2] = ((*M)[1] * (*M.add(1))[2] - (*M)[2] * (*M.add(1))[1]) * det;
+    (*I.add(1))[0] = ((*M.add(1))[2] * (*M.add(2))[0] - (*M.add(1))[0] * (*M.add(2))[2]) * det;
+    (*I.add(1))[1] = ((*M)[0] * (*M.add(2))[2] - (*M)[2] * (*M.add(2))[0]) * det;
+    (*I.add(1))[2] = ((*M.add(1))[0] * (*M)[2] - (*M)[0] * (*M.add(1))[2]) * det;
+    (*I.add(2))[0] = ((*M.add(1))[0] * (*M.add(2))[1] - (*M.add(2))[0] * (*M.add(1))[1]) * det;
+    (*I.add(2))[1] = ((*M.add(2))[0] * (*M)[1] - (*M)[0] * (*M.add(2))[1]) * det;
+    (*I.add(2))[2] = ((*M)[0] * (*M.add(1))[1] - (*M.add(1))[0] * (*M)[1]) * det;
+    AVIF_TRUE
 }
-unsafe extern "C" fn avifMatMul(mut A: *mut [f64; 3], mut B: *mut [f64; 3], mut C: *mut [f64; 3]) {
-    (*C.offset(0 as i32 as isize))[0 as i32 as usize] = (*A.offset(0 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[0 as i32 as usize]
-        + (*A.offset(0 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[0 as i32 as usize]
-        + (*A.offset(0 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[0 as i32 as usize];
-    (*C.offset(0 as i32 as isize))[1 as i32 as usize] = (*A.offset(0 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[1 as i32 as usize]
-        + (*A.offset(0 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[1 as i32 as usize]
-        + (*A.offset(0 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[1 as i32 as usize];
-    (*C.offset(0 as i32 as isize))[2 as i32 as usize] = (*A.offset(0 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[2 as i32 as usize]
-        + (*A.offset(0 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[2 as i32 as usize]
-        + (*A.offset(0 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[2 as i32 as usize];
-    (*C.offset(1 as i32 as isize))[0 as i32 as usize] = (*A.offset(1 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[0 as i32 as usize]
-        + (*A.offset(1 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[0 as i32 as usize]
-        + (*A.offset(1 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[0 as i32 as usize];
-    (*C.offset(1 as i32 as isize))[1 as i32 as usize] = (*A.offset(1 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[1 as i32 as usize]
-        + (*A.offset(1 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[1 as i32 as usize]
-        + (*A.offset(1 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[1 as i32 as usize];
-    (*C.offset(1 as i32 as isize))[2 as i32 as usize] = (*A.offset(1 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[2 as i32 as usize]
-        + (*A.offset(1 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[2 as i32 as usize]
-        + (*A.offset(1 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[2 as i32 as usize];
-    (*C.offset(2 as i32 as isize))[0 as i32 as usize] = (*A.offset(2 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[0 as i32 as usize]
-        + (*A.offset(2 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[0 as i32 as usize]
-        + (*A.offset(2 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[0 as i32 as usize];
-    (*C.offset(2 as i32 as isize))[1 as i32 as usize] = (*A.offset(2 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[1 as i32 as usize]
-        + (*A.offset(2 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[1 as i32 as usize]
-        + (*A.offset(2 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[1 as i32 as usize];
-    (*C.offset(2 as i32 as isize))[2 as i32 as usize] = (*A.offset(2 as i32 as isize))
-        [0 as i32 as usize]
-        * (*B.offset(0 as i32 as isize))[2 as i32 as usize]
-        + (*A.offset(2 as i32 as isize))[1 as i32 as usize]
-            * (*B.offset(1 as i32 as isize))[2 as i32 as usize]
-        + (*A.offset(2 as i32 as isize))[2 as i32 as usize]
-            * (*B.offset(2 as i32 as isize))[2 as i32 as usize];
+unsafe extern "C" fn avifMatMul(A: *const [f64; 3], B: *const [f64; 3], C: *mut [f64; 3]) {
+    (*C)[0] = (*A)[0] * (*B)[0] + (*A)[1] * (*B.add(1))[0] + (*A)[2] * (*B.add(2))[0];
+    (*C)[1] = (*A)[0] * (*B)[1] + (*A)[1] * (*B.add(1))[1] + (*A)[2] * (*B.add(2))[1];
+    (*C)[2] = (*A)[0] * (*B)[2] + (*A)[1] * (*B.add(1))[2] + (*A)[2] * (*B.add(2))[2];
+    (*C.add(1))[0] = (*A.add(1))[0] * (*B)[0]
+        + (*A.add(1))[1] * (*B.add(1))[0]
+        + (*A.add(1))[2] * (*B.add(2))[0];
+    (*C.add(1))[1] = (*A.add(1))[0] * (*B)[1]
+        + (*A.add(1))[1] * (*B.add(1))[1]
+        + (*A.add(1))[2] * (*B.add(2))[1];
+    (*C.add(1))[2] = (*A.add(1))[0] * (*B)[2]
+        + (*A.add(1))[1] * (*B.add(1))[2]
+        + (*A.add(1))[2] * (*B.add(2))[2];
+    (*C.add(2))[0] = (*A.add(2))[0] * (*B)[0]
+        + (*A.add(2))[1] * (*B.add(1))[0]
+        + (*A.add(2))[2] * (*B.add(2))[0];
+    (*C.add(2))[1] = (*A.add(2))[0] * (*B)[1]
+        + (*A.add(2))[1] * (*B.add(1))[1]
+        + (*A.add(2))[2] * (*B.add(2))[1];
+    (*C.add(2))[2] = (*A.add(2))[0] * (*B)[2]
+        + (*A.add(2))[1] * (*B.add(1))[2]
+        + (*A.add(2))[2] * (*B.add(2))[2];
 }
-unsafe extern "C" fn avifMatDiag(mut d: *const f64, mut M: *mut [f64; 3]) {
-    (*M.offset(0 as i32 as isize))[0 as i32 as usize] = *d.offset(0 as i32 as isize);
-    (*M.offset(0 as i32 as isize))[1 as i32 as usize] = 0 as i32 as f64;
-    (*M.offset(0 as i32 as isize))[2 as i32 as usize] = 0 as i32 as f64;
-    (*M.offset(1 as i32 as isize))[0 as i32 as usize] = 0 as i32 as f64;
-    (*M.offset(1 as i32 as isize))[1 as i32 as usize] = *d.offset(1 as i32 as isize);
-    (*M.offset(1 as i32 as isize))[2 as i32 as usize] = 0 as i32 as f64;
-    (*M.offset(2 as i32 as isize))[0 as i32 as usize] = 0 as i32 as f64;
-    (*M.offset(2 as i32 as isize))[1 as i32 as usize] = 0 as i32 as f64;
-    (*M.offset(2 as i32 as isize))[2 as i32 as usize] = *d.offset(2 as i32 as isize);
+unsafe extern "C" fn avifMatDiag(d: *const f64, M: *mut [f64; 3]) {
+    (*M)[0] = *d;
+    (*M)[1] = 0.0;
+    (*M)[2] = 0.0;
+    (*M.add(1))[0] = 0.0;
+    (*M.add(1))[1] = *d.add(1);
+    (*M.add(1))[2] = 0.0;
+    (*M.add(2))[0] = 0.0;
+    (*M.add(2))[1] = 0.0;
+    (*M.add(2))[2] = *d.add(2);
 }
-unsafe extern "C" fn avifVecMul(mut M: *mut [f64; 3], mut x: *const f64, mut y: *mut f64) {
-    *y.offset(0 as i32 as isize) = (*M.offset(0 as i32 as isize))[0 as i32 as usize]
-        * *x.offset(0 as i32 as isize)
-        + (*M.offset(0 as i32 as isize))[1 as i32 as usize] * *x.offset(1 as i32 as isize)
-        + (*M.offset(0 as i32 as isize))[2 as i32 as usize] * *x.offset(2 as i32 as isize);
-    *y.offset(1 as i32 as isize) = (*M.offset(1 as i32 as isize))[0 as i32 as usize]
-        * *x.offset(0 as i32 as isize)
-        + (*M.offset(1 as i32 as isize))[1 as i32 as usize] * *x.offset(1 as i32 as isize)
-        + (*M.offset(1 as i32 as isize))[2 as i32 as usize] * *x.offset(2 as i32 as isize);
-    *y.offset(2 as i32 as isize) = (*M.offset(2 as i32 as isize))[0 as i32 as usize]
-        * *x.offset(0 as i32 as isize)
-        + (*M.offset(2 as i32 as isize))[1 as i32 as usize] * *x.offset(1 as i32 as isize)
-        + (*M.offset(2 as i32 as isize))[2 as i32 as usize] * *x.offset(2 as i32 as isize);
+unsafe extern "C" fn avifVecMul(M: *const [f64; 3], x: *const f64, y: *mut f64) {
+    *y = (*M)[0] * *x + (*M)[1] * *x.add(1) + (*M)[2] * *x.add(2);
+    *y.add(1) = (*M.add(1))[0] * *x + (*M.add(1))[1] * *x.add(1) + (*M.add(1))[2] * *x.add(2);
+    *y.add(2) = (*M.add(2))[0] * *x + (*M.add(2))[1] * *x.add(1) + (*M.add(2))[2] * *x.add(2);
 }
-static mut avifBradford: [[f64; 3]; 3] = [
-    [0.8951f64, 0.2664f64, -0.1614f64],
-    [-0.7502f64, 1.7135f64, 0.0367f64],
-    [0.0389f64, -0.0685f64, 1.0296f64],
+static avifBradford: [[f64; 3]; 3] = [
+    [0.8951, 0.2664, -0.1614],
+    [-0.7502, 1.7135, 0.0367],
+    [0.0389, -0.0685, 1.0296],
 ];
-static mut avifLmsD50: [f64; 3] = [0.996284f64, 1.02043f64, 0.818644f64];
+static avifLmsD50: [f64; 3] = [0.996284, 1.02043, 0.818644];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
     export_name = "ferrisma_avifColorPrimariesComputeRGBToXYZD50Matrix"
 )]
 pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
-    mut colorPrimaries: avifColorPrimaries,
-    mut coeffs: *mut [f64; 3],
+    colorPrimaries: avifColorPrimaries,
+    coeffs: *mut [f64; 3],
 ) -> avifBool {
     let mut primaries: [f32; 8] = [0.; 8];
     avifColorPrimariesGetValues(colorPrimaries, primaries.as_mut_ptr());
     let mut whitePointXYZ: [f64; 3] = [0.; 3];
     if avifXyToXYZ(
-        &mut *primaries.as_mut_ptr().offset(6 as i32 as isize) as *mut f32 as *const f32,
+        &mut primaries[6] as *mut f32 as *const f32,
         whitePointXYZ.as_mut_ptr(),
     ) == 0
     {
@@ -218,19 +109,19 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     }
     let mut rgbPrimaries: [[f64; 3]; 3] = [
         [
-            primaries[0 as i32 as usize] as f64,
-            primaries[2 as i32 as usize] as f64,
-            primaries[4 as i32 as usize] as f64,
+            primaries[0] as f64,
+            primaries[2] as f64,
+            primaries[4] as f64,
         ],
         [
-            primaries[1 as i32 as usize] as f64,
-            primaries[3 as i32 as usize] as f64,
-            primaries[5 as i32 as usize] as f64,
+            primaries[1] as f64,
+            primaries[3] as f64,
+            primaries[5] as f64,
         ],
         [
-            1.0f64 - primaries[0 as i32 as usize] as f64 - primaries[1 as i32 as usize] as f64,
-            1.0f64 - primaries[2 as i32 as usize] as f64 - primaries[3 as i32 as usize] as f64,
-            1.0f64 - primaries[4 as i32 as usize] as f64 - primaries[5 as i32 as usize] as f64,
+            1.0 - primaries[0] as f64 - primaries[1] as f64,
+            1.0 - primaries[2] as f64 - primaries[3] as f64,
+            1.0 - primaries[4] as f64 - primaries[5] as f64,
         ],
     ];
     let mut rgbPrimariesInv: [[f64; 3]; 3] = [[0.; 3]; 3];
@@ -256,12 +147,12 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     );
     let mut lms: [f64; 3] = [0.; 3];
     avifVecMul(
-        core::ptr::addr_of_mut!(avifBradford).cast::<[f64; 3]>(),
+        avifBradford.as_ptr(),
         whitePointXYZ.as_mut_ptr() as *const f64,
         lms.as_mut_ptr(),
     );
-    let mut i: i32 = 0 as i32;
-    while i < 3 as i32 {
+    let mut i: i32 = 0;
+    while i < 3 {
         if fabs(lms[i as usize]) < epsilon {
             return AVIF_FALSE;
         }
@@ -273,15 +164,11 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     let mut tmp: [[f64; 3]; 3] = [[0.; 3]; 3];
     avifMatMul(
         adaptation.as_mut_ptr(),
-        core::ptr::addr_of_mut!(avifBradford).cast::<[f64; 3]>(),
+        avifBradford.as_ptr(),
         tmp.as_mut_ptr(),
     );
     let mut bradfordInv: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifMatInv(
-        core::ptr::addr_of_mut!(avifBradford).cast::<[f64; 3]>(),
-        bradfordInv.as_mut_ptr(),
-    ) == 0
-    {
+    if avifMatInv(avifBradford.as_ptr(), bradfordInv.as_mut_ptr()) == 0 {
         return AVIF_FALSE;
     }
     avifMatMul(
@@ -290,7 +177,7 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
         adaptation.as_mut_ptr(),
     );
     avifMatMul(adaptation.as_mut_ptr(), rgbXYZ.as_mut_ptr(), coeffs);
-    return AVIF_TRUE;
+    AVIF_TRUE
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -298,8 +185,8 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     export_name = "ferrisma_avifColorPrimariesComputeXYZD50ToRGBMatrix"
 )]
 pub unsafe extern "C" fn avifColorPrimariesComputeXYZD50ToRGBMatrix(
-    mut colorPrimaries: avifColorPrimaries,
-    mut coeffs: *mut [f64; 3],
+    colorPrimaries: avifColorPrimaries,
+    coeffs: *mut [f64; 3],
 ) -> avifBool {
     let mut rgbToXyz: [[f64; 3]; 3] = [[0.; 3]; 3];
     if avifColorPrimariesComputeRGBToXYZD50Matrix(colorPrimaries, rgbToXyz.as_mut_ptr()) == 0 {
@@ -308,7 +195,7 @@ pub unsafe extern "C" fn avifColorPrimariesComputeXYZD50ToRGBMatrix(
     if avifMatInv(rgbToXyz.as_mut_ptr(), coeffs) == 0 {
         return AVIF_FALSE;
     }
-    return AVIF_TRUE;
+    AVIF_TRUE
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -316,9 +203,9 @@ pub unsafe extern "C" fn avifColorPrimariesComputeXYZD50ToRGBMatrix(
     export_name = "ferrisma_avifColorPrimariesComputeRGBToRGBMatrix"
 )]
 pub unsafe extern "C" fn avifColorPrimariesComputeRGBToRGBMatrix(
-    mut srcColorPrimaries: avifColorPrimaries,
-    mut dstColorPrimaries: avifColorPrimaries,
-    mut coeffs: *mut [f64; 3],
+    srcColorPrimaries: avifColorPrimaries,
+    dstColorPrimaries: avifColorPrimaries,
+    coeffs: *mut [f64; 3],
 ) -> avifBool {
     let mut srcRGBToXYZ: [[f64; 3]; 3] = [[0.; 3]; 3];
     if avifColorPrimariesComputeRGBToXYZD50Matrix(srcColorPrimaries, srcRGBToXYZ.as_mut_ptr()) == 0
@@ -331,25 +218,18 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToRGBMatrix(
         return AVIF_FALSE;
     }
     avifMatMul(xyzToDstRGB.as_mut_ptr(), srcRGBToXYZ.as_mut_ptr(), coeffs);
-    return AVIF_TRUE;
+    AVIF_TRUE
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
     export_name = "ferrisma_avifLinearRGBConvertColorSpace"
 )]
-pub unsafe extern "C" fn avifLinearRGBConvertColorSpace(
-    mut rgb: *mut f32,
-    mut coeffs: *mut [f64; 3],
-) {
-    let rgbDouble: [f64; 3] = [
-        *rgb.offset(0 as i32 as isize) as f64,
-        *rgb.offset(1 as i32 as isize) as f64,
-        *rgb.offset(2 as i32 as isize) as f64,
-    ];
+pub unsafe extern "C" fn avifLinearRGBConvertColorSpace(rgb: *mut f32, coeffs: *mut [f64; 3]) {
+    let rgbDouble: [f64; 3] = [*rgb as f64, *rgb.add(1) as f64, *rgb.add(2) as f64];
     let mut converted: [f64; 3] = [0.; 3];
     avifVecMul(coeffs, rgbDouble.as_ptr(), converted.as_mut_ptr());
-    *rgb.offset(0 as i32 as isize) = converted[0 as i32 as usize] as f32;
-    *rgb.offset(1 as i32 as isize) = converted[1 as i32 as usize] as f32;
-    *rgb.offset(2 as i32 as isize) = converted[2 as i32 as usize] as f32;
+    *rgb = converted[0] as f32;
+    *rgb.add(1) = converted[1] as f32;
+    *rgb.add(2) = converted[2] as f32;
 }

@@ -64,7 +64,7 @@ const UNDERSTOOD_PROPERTIES: [&[u8; 4]; 8] = [
 
 const DECODER_PROPERTIES: [&[u8; 4]; 3] = [b"a1op", b"lsel", b"a1lx"];
 
-unsafe fn item_properties<'a>(item: &'a avifDecoderItem) -> &'a [avifProperty] {
+unsafe fn item_properties(item: &avifDecoderItem) -> &[avifProperty] {
     if item.properties.count == 0 || item.properties.prop.is_null() {
         &[]
     } else {
@@ -74,7 +74,7 @@ unsafe fn item_properties<'a>(item: &'a avifDecoderItem) -> &'a [avifProperty] {
     }
 }
 
-unsafe fn item_dimg_inputs<'a>(item: &'a avifDecoderItem) -> &'a [u32] {
+unsafe fn item_dimg_inputs(item: &avifDecoderItem) -> &[u32] {
     if item.dimgInputs.count == 0 || item.dimgInputs.id.is_null() {
         &[]
     } else {
@@ -84,7 +84,7 @@ unsafe fn item_dimg_inputs<'a>(item: &'a avifDecoderItem) -> &'a [u32] {
     }
 }
 
-unsafe fn item_references<'a>(item: &'a avifDecoderItem) -> &'a [avifItemReference] {
+unsafe fn item_references(item: &avifDecoderItem) -> &[avifItemReference] {
     if item.references.count == 0 || item.references.ref_0.is_null() {
         &[]
     } else {
@@ -206,7 +206,7 @@ pub unsafe fn avif_decoder_container_metadata(
                             if result.icc_range.is_some() {
                                 result.duplicate_property = true;
                             } else {
-                                result.icc_range = Some((colr.iccOffset, colr.iccSize as usize));
+                                result.icc_range = Some((colr.iccOffset, colr.iccSize));
                             }
                         }
                     }

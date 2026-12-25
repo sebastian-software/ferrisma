@@ -589,17 +589,9 @@ pub type avifAddImageFlags = u32;
 
 // ---- internal.h ----
 
-pub const AVIF_URN_ALPHA0: [core::ffi::c_char; 44] = unsafe {
-    ::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
-        *b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0",
-    )
-};
-pub const AVIF_URN_ALPHA1: [core::ffi::c_char; 27] = unsafe {
-    ::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(*b"urn:mpeg:hevc:2015:auxid:1\0")
-};
-pub const AVIF_CONTENT_TYPE_XMP: [core::ffi::c_char; 20] = unsafe {
-    ::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(*b"application/rdf+xml\0")
-};
+pub const AVIF_URN_ALPHA0: &core::ffi::CStr = c"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
+pub const AVIF_URN_ALPHA1: &core::ffi::CStr = c"urn:mpeg:hevc:2015:auxid:1";
+pub const AVIF_CONTENT_TYPE_XMP: &core::ffi::CStr = c"application/rdf+xml";
 
 pub type avifTransferFunction = Option<unsafe extern "C" fn(f32) -> f32>;
 
@@ -743,7 +735,7 @@ pub struct avifCodecDecodeInput {
     pub itemCategory: avifItemCategory,
 }
 
-pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff as i32;
+pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff;
 
 #[derive(Copy, Clone)]
 #[repr(C)]

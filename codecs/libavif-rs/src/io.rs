@@ -23,46 +23,46 @@ pub struct avifIOFileReader {
     pub f: *mut FILE,
 }
 pub const AVIF_OFF_MAX: i64 = i64::MAX;
-unsafe extern "C" fn avif_fseeko(mut stream: *mut FILE, mut offset: i64, mut whence: i32) -> i32 {
-    return crate::platform::fseeko(stream, offset, whence);
+unsafe extern "C" fn avif_fseeko(stream: *mut FILE, offset: i64, whence: i32) -> i32 {
+    crate::platform::fseeko(stream, offset, whence)
 }
-unsafe extern "C" fn avif_ftello(mut stream: *mut FILE) -> i64 {
-    return crate::platform::ftello(stream) as i64;
+unsafe extern "C" fn avif_ftello(stream: *mut FILE) -> i64 {
+    crate::platform::ftello(stream)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIODestroy")]
-pub unsafe extern "C" fn avifIODestroy(mut io: *mut avifIO) {
-    if !io.is_null() && ((*io).destroy).is_some() {
-        ((*io).destroy).expect("non-null function pointer")(io as *mut avifIO);
+pub unsafe extern "C" fn avifIODestroy(io: *mut avifIO) {
+    if !io.is_null() && (*io).destroy.is_some() {
+        (*io).destroy.expect("non-null function pointer")(io as *mut avifIO);
     }
 }
 unsafe extern "C" fn avifIOMemoryReaderRead(
-    mut io: *mut avifIO,
-    mut readFlags: u32,
-    mut offset: u64,
+    io: *mut avifIO,
+    readFlags: u32,
+    offset: u64,
     mut size: usize,
-    mut out: *mut avifROData,
+    out: *mut avifROData,
 ) -> avifResult {
-    if readFlags != 0 as u32 {
+    if readFlags != 0 {
         return AVIF_RESULT_IO_ERROR;
     }
-    let mut reader: *mut avifIOMemoryReader = io as *mut avifIOMemoryReader;
+    let reader: *mut avifIOMemoryReader = io as *mut avifIOMemoryReader;
     if offset > (*reader).rodata.size as u64 {
         return AVIF_RESULT_IO_ERROR;
     }
-    let mut availableSize: u64 = ((*reader).rodata.size as u64).wrapping_sub(offset);
+    let availableSize: u64 = ((*reader).rodata.size as u64).wrapping_sub(offset);
     if size as u64 > availableSize {
         size = availableSize as usize;
     }
     (*out).data = if offset != 0 {
-        ((*reader).rodata.data).offset(offset as isize)
+        (*reader).rodata.data.offset(offset as isize)
     } else {
         (*reader).rodata.data
     };
     (*out).size = size;
-    return AVIF_RESULT_OK;
+    AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifIOMemoryReaderDestroy(mut io: *mut avifIO) {
+unsafe extern "C" fn avifIOMemoryReaderDestroy(io: *mut avifIO) {
     avifFree(io as *mut core::ffi::c_void);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -70,16 +70,11 @@ unsafe extern "C" fn avifIOMemoryReaderDestroy(mut io: *mut avifIO) {
     not(feature = "c-abi"),
     export_name = "ferrisma_avifIOCreateMemoryReader"
 )]
-pub unsafe extern "C" fn avifIOCreateMemoryReader(
-    mut data: *const u8,
-    mut size: usize,
-) -> *mut avifIO {
-    let mut reader: *mut avifIOMemoryReader = avifCalloc(
-        1 as usize,
-        ::core::mem::size_of::<avifIOMemoryReader>() as usize,
-    ) as *mut avifIOMemoryReader;
+pub unsafe extern "C" fn avifIOCreateMemoryReader(data: *const u8, size: usize) -> *mut avifIO {
+    let reader: *mut avifIOMemoryReader =
+        avifCalloc(1, size_of::<avifIOMemoryReader>()) as *mut avifIOMemoryReader;
     if reader.is_null() {
-        return 0 as *mut avifIO;
+        return core::ptr::null_mut();
     }
     (*reader).io.destroy =
         Some(avifIOMemoryReaderDestroy as unsafe extern "C" fn(*mut avifIO) -> ())
@@ -92,45 +87,45 @@ pub unsafe extern "C" fn avifIOCreateMemoryReader(
     (*reader).io.persistent = AVIF_TRUE;
     (*reader).rodata.data = data;
     (*reader).rodata.size = size;
-    return reader as *mut avifIO;
+    reader as *mut avifIO
 }
 unsafe extern "C" fn avifIOFileReaderRead(
-    mut io: *mut avifIO,
-    mut readFlags: u32,
-    mut offset: u64,
+    io: *mut avifIO,
+    readFlags: u32,
+    offset: u64,
     mut size: usize,
-    mut out: *mut avifROData,
+    out: *mut avifROData,
 ) -> avifResult {
-    if readFlags != 0 as u32 {
+    if readFlags != 0 {
         return AVIF_RESULT_IO_ERROR;
     }
-    let mut reader: *mut avifIOFileReader = io as *mut avifIOFileReader;
+    let reader: *mut avifIOFileReader = io as *mut avifIOFileReader;
     if offset > (*reader).io.sizeHint {
         return AVIF_RESULT_IO_ERROR;
     }
-    let mut availableSize: u64 = ((*reader).io.sizeHint).wrapping_sub(offset);
+    let availableSize: u64 = (*reader).io.sizeHint.wrapping_sub(offset);
     if size as u64 > availableSize {
         size = availableSize as usize;
     }
-    if size > 0 as usize {
+    if size > 0 {
         if offset > AVIF_OFF_MAX as u64 {
             return AVIF_RESULT_IO_ERROR;
         }
         if (*reader).buffer.size < size {
-            let result__: avifResult = avifRWDataRealloc(&mut (*reader).buffer, size) as avifResult;
-            if result__ as u32 != AVIF_RESULT_OK as i32 as u32 {
+            let result__: avifResult = avifRWDataRealloc(&mut (*reader).buffer, size);
+            if result__ != AVIF_RESULT_OK {
                 return result__;
             }
         }
-        if avif_fseeko((*reader).f, offset as i64, SEEK_SET) != 0 as i32 {
+        if avif_fseeko((*reader).f, offset as i64, SEEK_SET) != 0 {
             return AVIF_RESULT_IO_ERROR;
         }
-        let mut bytesRead: usize = fread(
+        let bytesRead: usize = fread(
             (*reader).buffer.data as *mut core::ffi::c_void,
-            1 as usize,
+            1,
             size,
             (*reader).f,
-        ) as usize;
+        );
         if size != bytesRead {
             if ferror((*reader).f) != 0 {
                 return AVIF_RESULT_IO_ERROR;
@@ -140,10 +135,10 @@ unsafe extern "C" fn avifIOFileReaderRead(
     }
     (*out).data = (*reader).buffer.data;
     (*out).size = size;
-    return AVIF_RESULT_OK;
+    AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifIOFileReaderDestroy(mut io: *mut avifIO) {
-    let mut reader: *mut avifIOFileReader = io as *mut avifIOFileReader;
+unsafe extern "C" fn avifIOFileReaderDestroy(io: *mut avifIO) {
+    let reader: *mut avifIOFileReader = io as *mut avifIOFileReader;
     fclose((*reader).f);
     avifRWDataFree(&mut (*reader).buffer);
     avifFree(io as *mut core::ffi::c_void);
@@ -153,34 +148,29 @@ unsafe extern "C" fn avifIOFileReaderDestroy(mut io: *mut avifIO) {
     not(feature = "c-abi"),
     export_name = "ferrisma_avifIOCreateFileReader"
 )]
-pub unsafe extern "C" fn avifIOCreateFileReader(
-    mut filename: *const core::ffi::c_char,
-) -> *mut avifIO {
-    let mut f: *mut FILE =
-        fopen(filename, b"rb\0" as *const u8 as *const core::ffi::c_char) as *mut FILE;
+pub unsafe extern "C" fn avifIOCreateFileReader(filename: *const core::ffi::c_char) -> *mut avifIO {
+    let f: *mut FILE = fopen(filename, c"rb".as_ptr()) as *mut FILE;
     if f.is_null() {
-        return 0 as *mut avifIO;
+        return core::ptr::null_mut();
     }
-    if avif_fseeko(f, 0 as i64, SEEK_END) != 0 as i32 {
+    if avif_fseeko(f, 0, SEEK_END) != 0 {
         fclose(f);
-        return 0 as *mut avifIO;
+        return core::ptr::null_mut();
     }
-    let mut fileSize: i64 = avif_ftello(f);
-    if fileSize < 0 as i64 {
+    let fileSize: i64 = avif_ftello(f);
+    if fileSize < 0 {
         fclose(f);
-        return 0 as *mut avifIO;
+        return core::ptr::null_mut();
     }
-    if avif_fseeko(f, 0 as i64, SEEK_SET) != 0 as i32 {
+    if avif_fseeko(f, 0, SEEK_SET) != 0 {
         fclose(f);
-        return 0 as *mut avifIO;
+        return core::ptr::null_mut();
     }
-    let mut reader: *mut avifIOFileReader = avifCalloc(
-        1 as usize,
-        ::core::mem::size_of::<avifIOFileReader>() as usize,
-    ) as *mut avifIOFileReader;
+    let reader: *mut avifIOFileReader =
+        avifCalloc(1, size_of::<avifIOFileReader>()) as *mut avifIOFileReader;
     if reader.is_null() {
         fclose(f);
-        return 0 as *mut avifIO;
+        return core::ptr::null_mut();
     }
     (*reader).f = f;
     (*reader).io.destroy = Some(avifIOFileReaderDestroy as unsafe extern "C" fn(*mut avifIO) -> ())
@@ -191,12 +181,10 @@ pub unsafe extern "C" fn avifIOCreateFileReader(
     ) as avifIOReadFunc;
     (*reader).io.sizeHint = fileSize as u64;
     (*reader).io.persistent = AVIF_FALSE;
-    if avifRWDataRealloc(&mut (*reader).buffer, 1024 as usize) as u32
-        != AVIF_RESULT_OK as i32 as u32
-    {
+    if avifRWDataRealloc(&mut (*reader).buffer, 1024) != AVIF_RESULT_OK {
         avifFree(reader as *mut core::ffi::c_void);
         fclose(f);
-        return 0 as *mut avifIO;
+        return core::ptr::null_mut();
     }
-    return reader as *mut avifIO;
+    reader as *mut avifIO
 }

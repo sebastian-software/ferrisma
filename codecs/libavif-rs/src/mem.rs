@@ -8,19 +8,19 @@ use libc::{calloc, free, malloc};
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifAlloc")]
-pub unsafe extern "C" fn avifAlloc(mut size: usize) -> *mut core::ffi::c_void {
-    if size == 0 as usize {
+pub unsafe extern "C" fn avifAlloc(size: usize) -> *mut core::ffi::c_void {
+    if size == 0 {
         return core::ptr::null_mut();
     }
-    return malloc(size);
+    malloc(size)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCalloc")]
-pub unsafe extern "C" fn avifCalloc(mut count: usize, mut size: usize) -> *mut core::ffi::c_void {
-    return calloc(count, size);
+pub unsafe extern "C" fn avifCalloc(count: usize, size: usize) -> *mut core::ffi::c_void {
+    calloc(count, size)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFree")]
-pub unsafe extern "C" fn avifFree(mut p: *mut core::ffi::c_void) {
+pub unsafe extern "C" fn avifFree(p: *mut core::ffi::c_void) {
     free(p);
 }

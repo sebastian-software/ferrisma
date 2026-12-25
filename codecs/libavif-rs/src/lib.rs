@@ -12,21 +12,11 @@
 //! `ferrisma-libaom`, `ferrisma-libavif-sharpyuv`).
 
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
-// Generated identifiers and temporaries intentionally match the C source.
+// The names match the C source.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-#![allow(
-    dead_code,
-    unreachable_code,
-    unused_assignments,
-    unused_labels,
-    unused_mut,
-    unused_variables,
-    unused_parens,
-    unused_must_use,
-    unused_unsafe,
-    clashing_extern_declarations,
-    clippy::all
-)]
+// `clippy::all` stays off until the modules are rewritten; the other lints name
+// what the translated code still does.
+#![allow(dead_code, unused_assignments, unused_variables, clippy::all)]
 
 #[cfg(not(any(feature = "codec-aom-encode", feature = "codec-aom-decode")))]
 compile_error!("ferrisma-libavif requires at least one of the `codec-aom-encode` or `codec-aom-decode` features");
