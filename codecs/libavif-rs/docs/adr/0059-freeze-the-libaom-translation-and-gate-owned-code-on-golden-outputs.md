@@ -1126,6 +1126,21 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — The first libavif modules are safe Rust: `obu.rs`, `colr.rs`,
+  `colrconvert.rs`, `exif.rs`, `properties.rs` and `fraction.rs`, which takes the
+  fractions out of `utils.rs`. They take slices and references, return `Option`
+  or `Result`, forbid `unsafe` and have the default lints. Their C entry points
+  are in `c_api.rs`, which only turns pointers into references and stores the
+  results; most Rust callers use the safe functions directly. The math functions
+  that differ between C libraries still come from the C library, through safe
+  functions in `platform.rs`. A program checked the 34 entry points against the C source built
+  by Clang on macOS ARM64: 184 million checks on random and generated
+  input, all equal. It left out signaling NaNs: on ARM64, Clang compiles
+  `a < b ? a : b` to an instruction that returns NaN for them, so the C build
+  gives NaN where Rust gives 1.0 or 0.0, in both directions of the transfer
+  functions Log100, Log100Sqrt10 and SMPTE428. The translated code already
+  differed there. The public `avifBits` and `avifKnownProperty` are gone, and the
+  luminance constants of `colr.rs` are private.
 - 2026-12-25 — The libavif sources lose what C2Rust had only written out: about
   7,400 integer and 2,000 pointer casts, `mut` on bindings that never change,
   and `return` at the end of a function. The crate has 3,300 lines less. For the

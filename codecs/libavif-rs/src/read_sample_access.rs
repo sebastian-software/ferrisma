@@ -1,6 +1,6 @@
 //! Rust-side access to parsed containers and coded samples, without a C original.
 
-use crate::obu::avifSequenceHeaderParse;
+use crate::obu::parse_sequence_header;
 use crate::read::*;
 use crate::types::*;
 
@@ -517,18 +517,12 @@ pub unsafe fn avif_decoder_tile_headers(
         if result != AVIF_RESULT_OK {
             return Err(result);
         }
-        let mut header: avifSequenceHeader = unsafe { std::mem::zeroed() };
         // SAFETY: PrepareSample made sample.data readable for its size.
-        if unsafe {
-            avifSequenceHeaderParse(
-                &raw mut header,
-                &raw const (*sample).data,
-                (*tile).codecType,
-            )
-        } == 0
-        {
+        let data = unsafe { (*sample).data.as_slice() };
+        let codec_type = unsafe { (*tile).codecType };
+        let Some(header) = parse_sequence_header(data, codec_type) else {
             return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
-        }
+        };
         parsed_tiles.push(AvifTileHeader {
             item_category,
             tile_width: unsafe { (*tile).width },

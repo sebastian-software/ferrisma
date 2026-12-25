@@ -8,12 +8,10 @@ use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
 use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::mem::{avifAlloc, avifCalloc, avifFree};
-use crate::properties::{avifIsKnownPropertyType, avifIsValidUUID};
+use crate::properties::{is_known_property_type, is_valid_uuid};
 use crate::rawdata::{avifRWDataFree, avifRWDataSet};
 use crate::types::*;
-use crate::utils::{
-    avifArrayCreate, avifArrayDestroy, avifArrayPush, avifFractionAdd, avifFractionSub,
-};
+use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPush};
 use libc::{memcpy, memmove, memset, strcmp, strlen};
 
 pub const AVIF_VERSION_STRING: &core::ffi::CStr = c"1.4.2";
@@ -613,7 +611,7 @@ pub unsafe extern "C" fn avifImageAddOpaqueProperty(
     dataSize: usize,
 ) -> avifResult {
     let uuid: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    if avifIsKnownPropertyType(boxtype) != 0 {
+    if is_known_property_type(*boxtype.cast()) {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     avifImagePushProperty(image, boxtype, uuid.as_ptr(), data, dataSize)
@@ -630,7 +628,7 @@ pub unsafe extern "C" fn avifImageAddUUIDProperty(
     dataSize: usize,
 ) -> avifResult {
     let boxtype: [u8; 4] = [b'u', b'u', b'i', b'd'];
-    if avifIsValidUUID(uuid) == 0 {
+    if !is_valid_uuid(*uuid.cast()) {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     avifImagePushProperty(image, boxtype.as_ptr(), uuid, data, dataSize)
@@ -1114,30 +1112,27 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
     }
     let uncroppedCenterX: avifFraction = calcCenter(imageW as i32);
     let uncroppedCenterY: avifFraction = calcCenter(imageH as i32);
-    let mut horizOff: avifFraction = avifFraction { n: 0, d: 0 };
-    horizOff.n = horizOffN;
-    horizOff.d = horizOffD;
-    let mut croppedCenterX: avifFraction = avifFraction { n: 0, d: 0 };
-    if avifFractionAdd(uncroppedCenterX, horizOff, &mut croppedCenterX) == 0 {
+    let horizOff = avifFraction {
+        n: horizOffN,
+        d: horizOffD,
+    };
+    let Some(croppedCenterX) = uncroppedCenterX.checked_add(horizOff) else {
         avifDiagnosticsPrintf(diag, c"[Strict] croppedCenterX overflowed".as_ptr());
         return AVIF_FALSE;
-    }
-    let mut vertOff: avifFraction = avifFraction { n: 0, d: 0 };
-    vertOff.n = vertOffN;
-    vertOff.d = vertOffD;
-    let mut croppedCenterY: avifFraction = avifFraction { n: 0, d: 0 };
-    if avifFractionAdd(uncroppedCenterY, vertOff, &mut croppedCenterY) == 0 {
+    };
+    let vertOff = avifFraction {
+        n: vertOffN,
+        d: vertOffD,
+    };
+    let Some(croppedCenterY) = uncroppedCenterY.checked_add(vertOff) else {
         avifDiagnosticsPrintf(diag, c"[Strict] croppedCenterY overflowed".as_ptr());
         return AVIF_FALSE;
-    }
-    let mut halfW: avifFraction = avifFraction { n: 0, d: 0 };
-    halfW.n = clapW;
-    halfW.d = 2;
-    let mut cropX: avifFraction = avifFraction { n: 0, d: 0 };
-    if avifFractionSub(croppedCenterX, halfW, &mut cropX) == 0 {
+    };
+    let halfW = avifFraction { n: clapW, d: 2 };
+    let Some(cropX) = croppedCenterX.checked_sub(halfW) else {
         avifDiagnosticsPrintf(diag, c"[Strict] cropX overflowed".as_ptr());
         return AVIF_FALSE;
-    }
+    };
     if cropX.n % cropX.d != 0 {
         avifDiagnosticsPrintf(
             diag,
@@ -1147,14 +1142,11 @@ pub unsafe extern "C" fn avifCropRectFromCleanApertureBox(
         );
         return AVIF_FALSE;
     }
-    let mut halfH: avifFraction = avifFraction { n: 0, d: 0 };
-    halfH.n = clapH;
-    halfH.d = 2;
-    let mut cropY: avifFraction = avifFraction { n: 0, d: 0 };
-    if avifFractionSub(croppedCenterY, halfH, &mut cropY) == 0 {
+    let halfH = avifFraction { n: clapH, d: 2 };
+    let Some(cropY) = croppedCenterY.checked_sub(halfH) else {
         avifDiagnosticsPrintf(diag, c"[Strict] cropY overflowed".as_ptr());
         return AVIF_FALSE;
-    }
+    };
     if cropY.n % cropY.d != 0 {
         avifDiagnosticsPrintf(
             diag,
@@ -1229,16 +1221,14 @@ pub unsafe extern "C" fn avifCleanApertureBoxFromCropRect(
         return AVIF_FALSE;
     }
     croppedCenterY.n = croppedCenterYN as i32;
-    let mut horizOff: avifFraction = avifFraction { n: 0, d: 0 };
-    if avifFractionSub(croppedCenterX, uncroppedCenterX, &mut horizOff) == 0 {
+    let Some(horizOff) = croppedCenterX.checked_sub(uncroppedCenterX) else {
         avifDiagnosticsPrintf(diag, c"[Strict] horizOff overflowed".as_ptr());
         return AVIF_FALSE;
-    }
-    let mut vertOff: avifFraction = avifFraction { n: 0, d: 0 };
-    if avifFractionSub(croppedCenterY, uncroppedCenterY, &mut vertOff) == 0 {
+    };
+    let Some(vertOff) = croppedCenterY.checked_sub(uncroppedCenterY) else {
         avifDiagnosticsPrintf(diag, c"[Strict] vertOff overflowed".as_ptr());
         return AVIF_FALSE;
-    }
+    };
     (*clap).widthN = (*cropRect).width;
     (*clap).widthD = 1;
     (*clap).heightN = (*cropRect).height;

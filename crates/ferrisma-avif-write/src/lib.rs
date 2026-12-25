@@ -9,7 +9,7 @@
 //! problem 7).
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 
-use avif::{avif as image_api, exif as exif_api, rawdata, reformat, types, write};
+use avif::{avif as image_api, c_api, rawdata, reformat, types, write};
 use ferrisma_kernels::{Kernels, RgbPlane, RgbToYuvParams, YuvChroma, YuvPlanesMut};
 use std::ffi::CStr;
 use std::mem::MaybeUninit;
@@ -1167,7 +1167,7 @@ fn attach_image_metadata(
         // `avifImageSetMetadataExif` copies the bytes and updates `irot`/`imir`
         // (leaving them cleared when Orientation is absent or 1).
         let result = unsafe {
-            exif_api::avifImageSetMetadataExif(image.0, exif_bytes.as_ptr(), exif_bytes.len())
+            c_api::avifImageSetMetadataExif(image.0, exif_bytes.as_ptr(), exif_bytes.len())
         };
         if result != AVIF_RESULT_OK {
             return Err(failure(result, "set EXIF metadata"));

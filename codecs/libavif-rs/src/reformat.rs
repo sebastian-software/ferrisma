@@ -11,7 +11,7 @@ use crate::avif::{
     avifGetPixelFormatInfo, avifImageAllocatePlanes, avifImageSetViewRect,
     avifRGBFormatChannelCount, avifRGBFormatHasAlpha, avifRGBFormatIsGray, avifRGBImagePixelSize,
 };
-use crate::colr::avifCalcYUVCoefficients;
+use crate::colr::yuv_coefficients;
 use crate::mem::{avifAlloc, avifFree};
 use crate::platform::{pthread_create, pthread_join, pthread_t};
 use crate::reformat_libsharpyuv::avifImageRGBToYUVLibSharpYUV;
@@ -19,7 +19,7 @@ use crate::reformat_libyuv::{
     avifImageRGBToYUVLibYUV, avifImageYUVToRGBLibYUV, avifRGBImageToF16LibYUV,
 };
 use crate::types::*;
-use crate::utils::avifRoundf;
+use crate::utils::round_half_up;
 use libc::memset;
 
 #[derive(Copy, Clone)]
@@ -195,7 +195,8 @@ pub unsafe extern "C" fn avifGetYUVColorSpaceInfo(
         return AVIF_FALSE;
     }
     avifGetPixelFormatInfo((*image).yuvFormat, &mut (*info).formatInfo);
-    avifCalcYUVCoefficients(image, &mut (*info).kr, &mut (*info).kg, &mut (*info).kb);
+    [(*info).kr, (*info).kg, (*info).kb] =
+        yuv_coefficients((*image).matrixCoefficients, (*image).colorPrimaries);
     (*info).channelBytes = (if (*image).depth > 8 { 2 } else { 1 }) as u32;
     (*info).depth = (*image).depth;
     (*info).range = (*image).yuvRange;
@@ -263,7 +264,7 @@ unsafe extern "C" fn avifYUVColorSpaceInfoYToUNorm(
     info: *mut avifYUVColorSpaceInfo,
     v: f32,
 ) -> i32 {
-    let unorm: i32 = avifRoundf(v * (*info).rangeY + (*info).biasY) as i32;
+    let unorm: i32 = round_half_up(v * (*info).rangeY + (*info).biasY) as i32;
     if unorm < 0 {
         0
     } else if (*info).maxChannel < unorm {
@@ -278,9 +279,9 @@ unsafe extern "C" fn avifYUVColorSpaceInfoUVToUNorm(
 ) -> i32 {
     let mut unorm: i32 = 0;
     if (*info).mode == AVIF_REFORMAT_MODE_IDENTITY {
-        unorm = avifRoundf(v * (*info).rangeY + (*info).biasY) as i32;
+        unorm = round_half_up(v * (*info).rangeY + (*info).biasY) as i32;
     } else {
-        unorm = avifRoundf(v * (*info).rangeUV + (*info).biasUV) as i32;
+        unorm = round_half_up(v * (*info).rangeUV + (*info).biasUV) as i32;
     }
     if unorm < 0 {
         0
@@ -514,21 +515,21 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                         } else if state.yuv.mode == AVIF_REFORMAT_MODE_YCGCO_RE
                             || state.yuv.mode == AVIF_REFORMAT_MODE_YCGCO_RO
                         {
-                            let R: i32 = avifRoundf(if rgbPixel[0] * rgbMaxChannelF < 0.0 {
+                            let R: i32 = round_half_up(if rgbPixel[0] * rgbMaxChannelF < 0.0 {
                                 0.0
                             } else if rgbMaxChannelF < rgbPixel[0] * rgbMaxChannelF {
                                 rgbMaxChannelF
                             } else {
                                 rgbPixel[0] * rgbMaxChannelF
                             }) as i32;
-                            let G: i32 = avifRoundf(if rgbPixel[1] * rgbMaxChannelF < 0.0 {
+                            let G: i32 = round_half_up(if rgbPixel[1] * rgbMaxChannelF < 0.0 {
                                 0.0
                             } else if rgbMaxChannelF < rgbPixel[1] * rgbMaxChannelF {
                                 rgbMaxChannelF
                             } else {
                                 rgbPixel[1] * rgbMaxChannelF
                             }) as i32;
-                            let B: i32 = avifRoundf(if rgbPixel[2] * rgbMaxChannelF < 0.0 {
+                            let B: i32 = round_half_up(if rgbPixel[2] * rgbMaxChannelF < 0.0 {
                                 0.0
                             } else if rgbMaxChannelF < rgbPixel[2] * rgbMaxChannelF {
                                 rgbMaxChannelF
@@ -1151,8 +1152,8 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
                         || (*state).yuv.mode == AVIF_REFORMAT_MODE_YCGCO_RO
                     {
                         let YY: i32 = unormY as i32;
-                        let Cg: i32 = avifRoundf(Cb * yuvMaxChannel as i32 as f32) as i32;
-                        let Co: i32 = avifRoundf(Cr * yuvMaxChannel as i32 as f32) as i32;
+                        let Cg: i32 = round_half_up(Cb * yuvMaxChannel as i32 as f32) as i32;
+                        let Co: i32 = round_half_up(Cr * yuvMaxChannel as i32 as f32) as i32;
                         let t_0: i32 = YY - (Cg >> 1);
                         G = (if t_0 + Cg < 0 {
                             0

@@ -2,234 +2,158 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/colrconvert.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::colr::avifColorPrimariesGetValues;
-use crate::types::*;
+//! Matrices that convert linear RGB between color primaries.
+//!
+//! The order of the operations is that of the C source: it decides the last bits
+//! of the result.
 
-use crate::platform::fabsf;
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, clippy::all)]
 
-extern "C" {
-    fn fabs(_: f64) -> f64;
-}
-const epsilon: f64 = 1e-12;
-unsafe extern "C" fn avifXyToXYZ(xy: *const f32, XYZ: *mut f64) -> avifBool {
-    if (fabsf(*xy.add(1)) as f64) < epsilon {
-        return AVIF_FALSE;
-    }
-    let factor: f64 = 1.0 / *xy.add(1) as f64;
-    *XYZ = *xy as f64 * factor;
-    *XYZ.add(1) = 1.0;
-    *XYZ.add(2) = (1.0 - *xy - *xy.add(1)) as f64 * factor;
-    AVIF_TRUE
-}
-unsafe extern "C" fn avifMatInv(M: *const [f64; 3], I: *mut [f64; 3]) -> avifBool {
-    let mut det: f64 = (*M)[0]
-        * ((*M.add(1))[1] * (*M.add(2))[2] - (*M.add(2))[1] * (*M.add(1))[2])
-        - (*M)[1] * ((*M.add(1))[0] * (*M.add(2))[2] - (*M.add(1))[2] * (*M.add(2))[0])
-        + (*M)[2] * ((*M.add(1))[0] * (*M.add(2))[1] - (*M.add(1))[1] * (*M.add(2))[0]);
-    if fabs(det) < epsilon {
-        return AVIF_FALSE;
-    }
-    det = 1.0 / det;
-    (*I)[0] = ((*M.add(1))[1] * (*M.add(2))[2] - (*M.add(2))[1] * (*M.add(1))[2]) * det;
-    (*I)[1] = ((*M)[2] * (*M.add(2))[1] - (*M)[1] * (*M.add(2))[2]) * det;
-    (*I)[2] = ((*M)[1] * (*M.add(1))[2] - (*M)[2] * (*M.add(1))[1]) * det;
-    (*I.add(1))[0] = ((*M.add(1))[2] * (*M.add(2))[0] - (*M.add(1))[0] * (*M.add(2))[2]) * det;
-    (*I.add(1))[1] = ((*M)[0] * (*M.add(2))[2] - (*M)[2] * (*M.add(2))[0]) * det;
-    (*I.add(1))[2] = ((*M.add(1))[0] * (*M)[2] - (*M)[0] * (*M.add(1))[2]) * det;
-    (*I.add(2))[0] = ((*M.add(1))[0] * (*M.add(2))[1] - (*M.add(2))[0] * (*M.add(1))[1]) * det;
-    (*I.add(2))[1] = ((*M.add(2))[0] * (*M)[1] - (*M)[0] * (*M.add(2))[1]) * det;
-    (*I.add(2))[2] = ((*M)[0] * (*M.add(1))[1] - (*M.add(1))[0] * (*M)[1]) * det;
-    AVIF_TRUE
-}
-unsafe extern "C" fn avifMatMul(A: *const [f64; 3], B: *const [f64; 3], C: *mut [f64; 3]) {
-    (*C)[0] = (*A)[0] * (*B)[0] + (*A)[1] * (*B.add(1))[0] + (*A)[2] * (*B.add(2))[0];
-    (*C)[1] = (*A)[0] * (*B)[1] + (*A)[1] * (*B.add(1))[1] + (*A)[2] * (*B.add(2))[1];
-    (*C)[2] = (*A)[0] * (*B)[2] + (*A)[1] * (*B.add(1))[2] + (*A)[2] * (*B.add(2))[2];
-    (*C.add(1))[0] = (*A.add(1))[0] * (*B)[0]
-        + (*A.add(1))[1] * (*B.add(1))[0]
-        + (*A.add(1))[2] * (*B.add(2))[0];
-    (*C.add(1))[1] = (*A.add(1))[0] * (*B)[1]
-        + (*A.add(1))[1] * (*B.add(1))[1]
-        + (*A.add(1))[2] * (*B.add(2))[1];
-    (*C.add(1))[2] = (*A.add(1))[0] * (*B)[2]
-        + (*A.add(1))[1] * (*B.add(1))[2]
-        + (*A.add(1))[2] * (*B.add(2))[2];
-    (*C.add(2))[0] = (*A.add(2))[0] * (*B)[0]
-        + (*A.add(2))[1] * (*B.add(1))[0]
-        + (*A.add(2))[2] * (*B.add(2))[0];
-    (*C.add(2))[1] = (*A.add(2))[0] * (*B)[1]
-        + (*A.add(2))[1] * (*B.add(1))[1]
-        + (*A.add(2))[2] * (*B.add(2))[1];
-    (*C.add(2))[2] = (*A.add(2))[0] * (*B)[2]
-        + (*A.add(2))[1] * (*B.add(1))[2]
-        + (*A.add(2))[2] * (*B.add(2))[2];
-}
-unsafe extern "C" fn avifMatDiag(d: *const f64, M: *mut [f64; 3]) {
-    (*M)[0] = *d;
-    (*M)[1] = 0.0;
-    (*M)[2] = 0.0;
-    (*M.add(1))[0] = 0.0;
-    (*M.add(1))[1] = *d.add(1);
-    (*M.add(1))[2] = 0.0;
-    (*M.add(2))[0] = 0.0;
-    (*M.add(2))[1] = 0.0;
-    (*M.add(2))[2] = *d.add(2);
-}
-unsafe extern "C" fn avifVecMul(M: *const [f64; 3], x: *const f64, y: *mut f64) {
-    *y = (*M)[0] * *x + (*M)[1] * *x.add(1) + (*M)[2] * *x.add(2);
-    *y.add(1) = (*M.add(1))[0] * *x + (*M.add(1))[1] * *x.add(1) + (*M.add(1))[2] * *x.add(2);
-    *y.add(2) = (*M.add(2))[0] * *x + (*M.add(2))[1] * *x.add(1) + (*M.add(2))[2] * *x.add(2);
-}
-static avifBradford: [[f64; 3]; 3] = [
+use core::array::from_fn;
+
+use crate::colr::primaries_values;
+use crate::types::avifColorPrimaries;
+
+pub(crate) type Vec3 = [f64; 3];
+/// A matrix in row-major order.
+pub(crate) type Mat3 = [Vec3; 3];
+
+const EPSILON: f64 = 1e-12;
+
+/// The Bradford chromatic adaptation matrix, from
+/// <https://www.researchgate.net/publication/253799640_A_uniform_colour_space_based_upon_CIECAM97s>.
+const BRADFORD: Mat3 = [
     [0.8951, 0.2664, -0.1614],
     [-0.7502, 1.7135, 0.0367],
     [0.0389, -0.0685, 1.0296],
 ];
-static avifLmsD50: [f64; 3] = [0.996284, 1.02043, 0.818644];
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifColorPrimariesComputeRGBToXYZD50Matrix"
-)]
-pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
-    colorPrimaries: avifColorPrimaries,
-    coeffs: *mut [f64; 3],
-) -> avifBool {
-    let mut primaries: [f32; 8] = [0.; 8];
-    avifColorPrimariesGetValues(colorPrimaries, primaries.as_mut_ptr());
-    let mut whitePointXYZ: [f64; 3] = [0.; 3];
-    if avifXyToXYZ(
-        &mut primaries[6] as *mut f32 as *const f32,
-        whitePointXYZ.as_mut_ptr(),
-    ) == 0
-    {
-        return AVIF_FALSE;
+/// The LMS values of the D50 white point.
+const LMS_D50: Vec3 = [0.996284, 1.02043, 0.818644];
+
+fn xy_to_xyz(x: f32, y: f32) -> Option<Vec3> {
+    if f64::from(y.abs()) < EPSILON {
+        return None;
     }
-    let mut rgbPrimaries: [[f64; 3]; 3] = [
+    let factor = 1.0 / f64::from(y);
+    Some([f64::from(x) * factor, 1.0, f64::from(1.0 - x - y) * factor])
+}
+
+/// Returns `None` if the matrix seems to be singular.
+fn inverse(m: &Mat3) -> Option<Mat3> {
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if det.abs() < EPSILON {
+        return None;
+    }
+    let det = 1.0 / det;
+    Some([
         [
-            primaries[0] as f64,
-            primaries[2] as f64,
-            primaries[4] as f64,
+            (m[1][1] * m[2][2] - m[2][1] * m[1][2]) * det,
+            (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * det,
+            (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * det,
         ],
         [
-            primaries[1] as f64,
-            primaries[3] as f64,
-            primaries[5] as f64,
+            (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * det,
+            (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * det,
+            (m[1][0] * m[0][2] - m[0][0] * m[1][2]) * det,
         ],
         [
-            1.0 - primaries[0] as f64 - primaries[1] as f64,
-            1.0 - primaries[2] as f64 - primaries[3] as f64,
-            1.0 - primaries[4] as f64 - primaries[5] as f64,
+            (m[1][0] * m[2][1] - m[2][0] * m[1][1]) * det,
+            (m[2][0] * m[0][1] - m[0][0] * m[2][1]) * det,
+            (m[0][0] * m[1][1] - m[1][0] * m[0][1]) * det,
         ],
+    ])
+}
+
+/// Returns `a * b`.
+fn multiply(a: &Mat3, b: &Mat3) -> Mat3 {
+    a.map(|row| from_fn(|j| row[0] * b[0][j] + row[1] * b[1][j] + row[2] * b[2][j]))
+}
+
+fn diagonal(d: Vec3) -> Mat3 {
+    [[d[0], 0.0, 0.0], [0.0, d[1], 0.0], [0.0, 0.0, d[2]]]
+}
+
+/// Returns `m * v`.
+fn transform(m: &Mat3, v: Vec3) -> Vec3 {
+    m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+}
+
+pub(crate) fn rgb_to_xyz_d50_matrix(primaries: avifColorPrimaries) -> Option<Mat3> {
+    let &[rx, ry, gx, gy, bx, by, wx, wy] = primaries_values(primaries);
+    let white_point = xy_to_xyz(wx, wy)?;
+    let [rx, ry, gx, gy, bx, by] = [rx, ry, gx, gy, bx, by].map(f64::from);
+    let rgb_primaries = [
+        [rx, gx, bx],
+        [ry, gy, by],
+        [1.0 - rx - ry, 1.0 - gx - gy, 1.0 - bx - by],
     ];
-    let mut rgbPrimariesInv: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifMatInv(rgbPrimaries.as_mut_ptr(), rgbPrimariesInv.as_mut_ptr()) == 0 {
-        return AVIF_FALSE;
-    }
-    let mut rgbCoefficients: [f64; 3] = [0.; 3];
-    avifVecMul(
-        rgbPrimariesInv.as_mut_ptr(),
-        whitePointXYZ.as_mut_ptr() as *const f64,
-        rgbCoefficients.as_mut_ptr(),
-    );
-    let mut rgbCoefficientsMat: [[f64; 3]; 3] = [[0.; 3]; 3];
-    avifMatDiag(
-        rgbCoefficients.as_mut_ptr() as *const f64,
-        rgbCoefficientsMat.as_mut_ptr(),
-    );
-    let mut rgbXYZ: [[f64; 3]; 3] = [[0.; 3]; 3];
-    avifMatMul(
-        rgbPrimaries.as_mut_ptr(),
-        rgbCoefficientsMat.as_mut_ptr(),
-        rgbXYZ.as_mut_ptr(),
-    );
-    let mut lms: [f64; 3] = [0.; 3];
-    avifVecMul(
-        avifBradford.as_ptr(),
-        whitePointXYZ.as_mut_ptr() as *const f64,
-        lms.as_mut_ptr(),
-    );
-    let mut i: i32 = 0;
-    while i < 3 {
-        if fabs(lms[i as usize]) < epsilon {
-            return AVIF_FALSE;
+    let rgb_coefficients = transform(&inverse(&rgb_primaries)?, white_point);
+    let rgb_to_xyz = multiply(&rgb_primaries, &diagonal(rgb_coefficients));
+
+    // ICC stores the XYZ values of the primaries under the D50 white point of the
+    // profile connection space. Adapt with the linear Bradford transform from
+    // https://onlinelibrary.wiley.com/doi/pdf/10.1002/9781119021780.app3
+    let mut lms = transform(&BRADFORD, white_point);
+    for (value, d50) in lms.iter_mut().zip(LMS_D50) {
+        if value.abs() < EPSILON {
+            return None;
         }
-        lms[i as usize] = avifLmsD50[i as usize] / lms[i as usize];
-        i += 1;
+        *value = d50 / *value;
     }
-    let mut adaptation: [[f64; 3]; 3] = [[0.; 3]; 3];
-    avifMatDiag(lms.as_mut_ptr() as *const f64, adaptation.as_mut_ptr());
-    let mut tmp: [[f64; 3]; 3] = [[0.; 3]; 3];
-    avifMatMul(
-        adaptation.as_mut_ptr(),
-        avifBradford.as_ptr(),
-        tmp.as_mut_ptr(),
-    );
-    let mut bradfordInv: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifMatInv(avifBradford.as_ptr(), bradfordInv.as_mut_ptr()) == 0 {
-        return AVIF_FALSE;
-    }
-    avifMatMul(
-        bradfordInv.as_mut_ptr(),
-        tmp.as_mut_ptr(),
-        adaptation.as_mut_ptr(),
-    );
-    avifMatMul(adaptation.as_mut_ptr(), rgbXYZ.as_mut_ptr(), coeffs);
-    AVIF_TRUE
+    let adaptation = multiply(&inverse(&BRADFORD)?, &multiply(&diagonal(lms), &BRADFORD));
+    Some(multiply(&adaptation, &rgb_to_xyz))
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifColorPrimariesComputeXYZD50ToRGBMatrix"
-)]
-pub unsafe extern "C" fn avifColorPrimariesComputeXYZD50ToRGBMatrix(
-    colorPrimaries: avifColorPrimaries,
-    coeffs: *mut [f64; 3],
-) -> avifBool {
-    let mut rgbToXyz: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifColorPrimariesComputeRGBToXYZD50Matrix(colorPrimaries, rgbToXyz.as_mut_ptr()) == 0 {
-        return AVIF_FALSE;
-    }
-    if avifMatInv(rgbToXyz.as_mut_ptr(), coeffs) == 0 {
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
+
+pub(crate) fn xyz_d50_to_rgb_matrix(primaries: avifColorPrimaries) -> Option<Mat3> {
+    inverse(&rgb_to_xyz_d50_matrix(primaries)?)
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifColorPrimariesComputeRGBToRGBMatrix"
-)]
-pub unsafe extern "C" fn avifColorPrimariesComputeRGBToRGBMatrix(
-    srcColorPrimaries: avifColorPrimaries,
-    dstColorPrimaries: avifColorPrimaries,
-    coeffs: *mut [f64; 3],
-) -> avifBool {
-    let mut srcRGBToXYZ: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifColorPrimariesComputeRGBToXYZD50Matrix(srcColorPrimaries, srcRGBToXYZ.as_mut_ptr()) == 0
-    {
-        return AVIF_FALSE;
-    }
-    let mut xyzToDstRGB: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifColorPrimariesComputeXYZD50ToRGBMatrix(dstColorPrimaries, xyzToDstRGB.as_mut_ptr()) == 0
-    {
-        return AVIF_FALSE;
-    }
-    avifMatMul(xyzToDstRGB.as_mut_ptr(), srcRGBToXYZ.as_mut_ptr(), coeffs);
-    AVIF_TRUE
+
+/// Equal primaries are no special case, so that a test can check that the result
+/// is the identity matrix.
+pub(crate) fn rgb_to_rgb_matrix(src: avifColorPrimaries, dst: avifColorPrimaries) -> Option<Mat3> {
+    let src_to_xyz = rgb_to_xyz_d50_matrix(src)?;
+    let xyz_to_dst = xyz_d50_to_rgb_matrix(dst)?;
+    Some(multiply(&xyz_to_dst, &src_to_xyz))
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifLinearRGBConvertColorSpace"
-)]
-pub unsafe extern "C" fn avifLinearRGBConvertColorSpace(rgb: *mut f32, coeffs: *mut [f64; 3]) {
-    let rgbDouble: [f64; 3] = [*rgb as f64, *rgb.add(1) as f64, *rgb.add(2) as f64];
-    let mut converted: [f64; 3] = [0.; 3];
-    avifVecMul(coeffs, rgbDouble.as_ptr(), converted.as_mut_ptr());
-    *rgb = converted[0] as f32;
-    *rgb.add(1) = converted[1] as f32;
-    *rgb.add(2) = converted[2] as f32;
+
+/// Converts the first three channels of a linear pixel to another color space.
+///
+/// This works for gamma-encoded RGB as well, but linear gives better results. The
+/// result is not clamped: linear values above 1.0 are valid for HDR transfer
+/// curves, and the gamma compression clamps them.
+pub(crate) fn convert_linear_rgb<const N: usize>(pixel: &mut [f32; N], matrix: &Mat3) {
+    const { assert!(N >= 3) };
+    let rgb = transform(matrix, from_fn(|c| f64::from(pixel[c])));
+    for (value, converted) in pixel.iter_mut().zip(rgb) {
+        *value = converted as f32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AVIF_COLOR_PRIMARIES_BT2020, AVIF_COLOR_PRIMARIES_SRGB};
+
+    #[test]
+    fn equal_primaries_give_the_identity() {
+        for primaries in [AVIF_COLOR_PRIMARIES_SRGB, AVIF_COLOR_PRIMARIES_BT2020] {
+            let matrix = rgb_to_rgb_matrix(primaries, primaries).unwrap();
+            for (value, expected) in matrix
+                .iter()
+                .flatten()
+                .zip(diagonal([1.0; 3]).iter().flatten())
+            {
+                assert!((value - expected).abs() < 1e-9, "{matrix:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_singular_matrix_has_no_inverse() {
+        assert!(inverse(&[[1.0, 2.0, 3.0]; 3]).is_none());
+    }
 }

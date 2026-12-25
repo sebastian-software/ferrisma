@@ -13,12 +13,12 @@ use crate::avif::{
     avifImagePlaneRowBytes, avifImagePlaneWidth, avifImageUsesU16, avifIsAlpha,
 };
 use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
-use crate::exif::avifGetExifTiffHeaderOffset;
+use crate::exif::tiff_header_offset;
 use crate::gainmap::{
     avifGainMapValidateMetadata, avifSameGainMapAltMetadata, avifSameGainMapMetadata,
 };
 use crate::mem::{avifAlloc, avifFree};
-use crate::obu::avifSequenceHeaderParse;
+use crate::obu::parse_sequence_header;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet};
 use crate::sampletransform::{avifImageApplyOperations, avifSampleTransformRecipeToExpression};
 use crate::stream::{
@@ -28,7 +28,7 @@ use crate::stream::{
     avifRWStreamWriteU64, avifRWStreamWriteU8, avifRWStreamWriteZeros,
 };
 use crate::types::*;
-use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush, avifHTONL};
+use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
 use libc::{memcmp, memcpy, memset, strlen};
 
 #[derive(Copy, Clone)]
@@ -1788,12 +1788,9 @@ unsafe extern "C" fn avifEncoderDataCreateExifItem(
     data: *mut avifEncoderData,
     exif: *const avifRWData,
 ) -> avifResult {
-    let mut exifTiffHeaderOffset: usize = 0;
-    let result: avifResult =
-        avifGetExifTiffHeaderOffset((*exif).data, (*exif).size, &mut exifTiffHeaderOffset);
-    if result != AVIF_RESULT_OK {
-        return result;
-    }
+    let Ok(exifTiffHeaderOffset) = tiff_header_offset((*exif).as_slice()) else {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    };
     let mut exifItem: *mut avifEncoderItem = core::ptr::null_mut();
     let result__: avifResult = avifEncoderDataCreateItem(
         data,
@@ -1808,7 +1805,7 @@ unsafe extern "C" fn avifEncoderDataCreateExifItem(
     }
     (*exifItem).irefToID = (*data).primaryItemID;
     (*exifItem).irefType = c"cdsc".as_ptr();
-    let offset32bit: u32 = avifHTONL(exifTiffHeaderOffset as u32);
+    let offset32bit: u32 = (exifTiffHeaderOffset as u32).to_be();
     let result___0: avifResult = avifRWDataRealloc(
         &mut (*exifItem).metadataPayload,
         (size_of::<u32>()).wrapping_add((*exif).size),
@@ -4359,37 +4356,11 @@ pub unsafe extern "C" fn avifEncoderFinish(
         if (*(*item_0).encodeOutput).samples.count > 0 {
             let firstSample: *const avifEncodeSample =
                 &mut *((*(*item_0).encodeOutput).samples.sample) as *mut avifEncodeSample;
-            let mut sequenceHeader: avifSequenceHeader = avifSequenceHeader {
-                reduced_still_picture_header: 0,
-                maxWidth: 0,
-                maxHeight: 0,
-                bitDepth: 0,
-                yuvFormat: AVIF_PIXEL_FORMAT_NONE,
-                chromaSamplePosition: AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
-                colorPrimaries: 0,
-                transferCharacteristics: 0,
-                matrixCoefficients: 0,
-                range: AVIF_RANGE_LIMITED,
-                av1C: avifCodecConfigurationBox {
-                    seqProfile: 0,
-                    seqLevelIdx0: 0,
-                    seqTier0: 0,
-                    highBitdepth: 0,
-                    twelveBit: 0,
-                    monochrome: 0,
-                    chromaSubsamplingX: 0,
-                    chromaSubsamplingY: 0,
-                    chromaSamplePosition: 0,
-                },
-            };
-            if avifSequenceHeaderParse(
-                &mut sequenceHeader,
-                &(*firstSample).data as *const avifRWData as *const avifROData,
-                codecType,
-            ) == 0
-            {
+            let Some(sequenceHeader) =
+                parse_sequence_header((*firstSample).data.as_slice(), codecType)
+            else {
                 return avifGetErrorForItemCategory((*item_0).itemCategory);
-            }
+            };
             (*item_0).av1C = sequenceHeader.av1C;
         }
         itemIndex_0 = itemIndex_0.wrapping_add(1);

@@ -8,6 +8,44 @@ use crate::mem::{avifAlloc, avifFree};
 use crate::types::*;
 use libc::memcpy;
 
+/// Like `slice::from_raw_parts`, but accepts null for no data, as C does.
+///
+/// # Safety
+///
+/// Unless `size` is zero, `data` must be valid for reads of `size` initialized
+/// bytes, and nothing may write to them during `'a`.
+pub(crate) unsafe fn slice_from_raw<'a>(data: *const u8, size: usize) -> &'a [u8] {
+    if size == 0 {
+        return &[];
+    }
+    // SAFETY: the caller guarantees it.
+    unsafe { core::slice::from_raw_parts(data, size) }
+}
+
+impl avifROData {
+    /// The bytes that the structure points to.
+    ///
+    /// # Safety
+    ///
+    /// As for [`slice_from_raw`], for as long as `self` is borrowed.
+    pub(crate) unsafe fn as_slice(&self) -> &[u8] {
+        // SAFETY: the caller guarantees it.
+        unsafe { slice_from_raw(self.data, self.size) }
+    }
+}
+
+impl avifRWData {
+    /// The bytes that the structure points to.
+    ///
+    /// # Safety
+    ///
+    /// As for [`slice_from_raw`], for as long as `self` is borrowed.
+    pub(crate) unsafe fn as_slice(&self) -> &[u8] {
+        // SAFETY: the caller guarantees it.
+        unsafe { slice_from_raw(self.data, self.size) }
+    }
+}
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWDataRealloc")]
 pub unsafe extern "C" fn avifRWDataRealloc(raw: *mut avifRWData, newSize: usize) -> avifResult {

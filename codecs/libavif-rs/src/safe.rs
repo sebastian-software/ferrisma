@@ -37,7 +37,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use crate::{alpha, avif, exif, rawdata, read, reformat, scale, types, write};
+use crate::{alpha, avif, c_api, rawdata, read, reformat, scale, types, write};
 
 /// Result alias returned by safe libavif operations.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -1748,7 +1748,11 @@ impl Image {
         // SAFETY: `self.raw` is uniquely owned by `self`; `exif_bytes.as_ptr()` is
         // valid for `exif_bytes.len()` bytes.
         let result = unsafe {
-            exif::avifImageSetMetadataExif(self.raw.as_ptr(), exif_bytes.as_ptr(), exif_bytes.len())
+            c_api::avifImageSetMetadataExif(
+                self.raw.as_ptr(),
+                exif_bytes.as_ptr(),
+                exif_bytes.len(),
+            )
         };
         check_result(result)?;
         Ok(self)
