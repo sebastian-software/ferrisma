@@ -374,4 +374,6 @@ When two printed files need the same table or function of the original, one of
 them keeps it (`public`), and the configuration of the other names it under
 `shared` together with the configuration that keeps it. The printer still prints
 both copies and `assemble.py` fails unless they are the same, so a difference
-that a later libaom brings does not pass unnoticed.
+that a later libaom brings does not pass unnoticed. It also compares the
+constants, tables and functions they refer to, where both files define them.
+What comes from a header or a hand-written part is not compared.

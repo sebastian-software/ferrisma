@@ -1230,32 +1230,65 @@ def walk(node):
         yield from walk(c)
 
 
-# What each configuration printed, by configuration and name, and the items that
-# a configuration leaves to another one (`shared`).
+# What each configuration printed, by configuration and name, the values of its
+# object-like macros, and the items that a configuration leaves to another one
+# (`shared`).
 PRINTED = {}
+CONSTS = {}
 SHARED = []
 
 
 def check_shared():
-    """Fail unless each shared item is the same as the one that stays."""
+    """Fail unless each shared item is the same as the one that stays.
+
+    What an item refers to is compared as well where both files define it."""
     def code(text):
         text = re.sub(r'//[^\n]*', '', text)
         return re.sub(r'\bpub\s+', '', re.sub(r'\s+', ' ', text)).strip()
+
+    def difference(config, keeper, name, seen):
+        if name in seen:
+            return None
+        seen.add(name)
+        for known in (CONSTS, PRINTED):
+            if (config, name) in known and (keeper, name) in known:
+                mine, kept = code(known[config, name]), code(known[keeper, name])
+                if mine != kept:
+                    return name
+                for used in re.findall(r'[A-Za-z_]\w*', mine):
+                    found = difference(config, keeper, used, seen)
+                    if found:
+                        return found
+        return None
+
     bad = []
+    left = {(config, name) for config, name, _ in SHARED}
     for config, name, keeper in SHARED:
-        kept = PRINTED.get((keeper, name))
-        if any(name == n and keeper == k for k, n, _ in SHARED):
+        if (config, name) not in PRINTED:
+            bad.append(f'{config}: no {name} to compare')
+        elif (keeper, name) in left or (keeper, name) not in PRINTED:
             bad.append(f'{config}: {keeper} does not keep {name}')
-        elif kept is None:
-            bad.append(f'{config}: {keeper} has no {name}')
-        elif code(kept) != code(PRINTED[config, name]):
-            bad.append(f'{config}: {name} differs from the one of {keeper}')
+        else:
+            found = difference(config, keeper, name, set())
+            if found:
+                bad.append(f'{config}: {name} differs from the one of {keeper}' + (f' in {found}' if found != name else ''))
     if bad:
         raise SystemExit('shared items: ' + '; '.join(bad))
 
 
-def last_line(node):
-    return max((n.coord.line for n in walk(node) if n.coord), default=0) if node else 0
+def end_line(lines, start):
+    """The line where the function or table that starts at line `start` ends."""
+    depth, opened = 0, False
+    for number in range(start, len(lines) + 1):
+        for c in lines[number - 1]:
+            if c in '{(':
+                depth += 1
+                opened |= c == '{'
+            elif c in '})':
+                depth -= 1
+            if depth == 0 and (c == ';' or c == '}' and opened):
+                return number
+    return len(lines)
 
 
 def address_taken(node, var):
@@ -1587,18 +1620,19 @@ def translate(config_path, work=None):
         # stay in this file; check_shared() compares the two copies.
         PRINTED[config_path.name, name] = '\n'.join(p.out[mark:])
         if name in shared:
-            SHARED.append((config_path.name, name, shared[name]))
             del p.out[mark:]
-            p.emitted_comments.update(l for l in p.comment_lines if l <= last_line(ext))
+            p.emitted_comments.update(l for l in p.comment_lines if l <= end_line(source, ext.coord.line))
 
-    before = None
+    SHARED.extend((config_path.name, name, keeper) for name, keeper in shared.items())
+    CONSTS.update(((config_path.name, name), value) for name, value, _ in object_consts)
+    source, before = clean.split('\n'), None
     for ext in ast.ext:
         if ext.coord is None or ext.coord.file != src_path.name:
             continue
         name = ext.decl.name if isinstance(ext, c_ast.FuncDef) else ext.name
         if name in shared:
             # The comments up to here belong to the item before.
-            p.flush_comments(last_line(before) + 1)
+            p.flush_comments(end_line(source, before.coord.line) + 1 if before else 0)
         before, mark = ext, len(p.out)
         if isinstance(ext, c_ast.FuncDef):
             if ext.decl.name in skip:
