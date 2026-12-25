@@ -143,8 +143,8 @@ pub(crate) fn apply(
         .iter()
         .flat_map(|input| input.iter().zip(output))
         .all(|(input, output)| {
-            let input = input.map(|plane| plane.layout.dimensions());
-            input == output.map(|plane| plane.layout.dimensions())
+            let input = input.map(|plane| plane.layout().dimensions());
+            input == output.map(|plane| plane.layout().dimensions())
         });
     if !same_dimensions {
         return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
@@ -164,11 +164,11 @@ pub(crate) fn apply(
 
     for (channel, plane) in output.iter().enumerate() {
         let Some(plane) = plane else { continue };
-        let (width, height) = plane.layout.dimensions();
+        let (width, height) = plane.layout().dimensions();
         if width == 0 {
             continue;
         }
-        let max_value = (1 << plane.layout.depth) - 1;
+        let max_value = (1 << plane.layout().depth) - 1;
         for y in 0..height {
             let output_row = plane.row(y).ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
             input_rows.clear();

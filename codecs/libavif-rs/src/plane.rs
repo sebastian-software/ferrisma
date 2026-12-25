@@ -34,6 +34,16 @@ impl PlaneLayout {
         (self.width, self.height)
     }
 
+    /// The distance of a row from the first one, or zero if rows have no samples.
+    fn row_offset(&self, y: usize) -> usize {
+        assert!(y < self.height);
+        if self.width == 0 {
+            0
+        } else {
+            y * self.row_bytes
+        }
+    }
+
     fn is_u16(&self) -> bool {
         self.depth > 8
     }
@@ -42,18 +52,19 @@ impl PlaneLayout {
 /// A plane that can be written.
 #[derive(Clone, Copy)]
 pub(crate) struct OutputPlane<'a> {
-    pub layout: PlaneLayout,
+    /// Private, because the accesses rely on it.
+    layout: PlaneLayout,
     /// Null if the image has no buffer for the plane.
     data: *mut u8,
     lifetime: PhantomData<&'a [u8]>,
 }
 
-impl OutputPlane<'_> {
+impl<'a> OutputPlane<'a> {
     /// # Safety
     ///
     /// Unless `data` is null, the samples at the positions of `layout` must be valid
-    /// for writes during the lifetime of the plane and its rows, and no other thread
-    /// may access them. Only planes and rows access them during that time.
+    /// for writes during `'a`, and no other thread may access them. Only planes and
+    /// rows access them during `'a`.
     pub unsafe fn new(layout: PlaneLayout, data: *mut u8) -> Self {
         Self {
             layout,
@@ -62,13 +73,17 @@ impl OutputPlane<'_> {
         }
     }
 
+    pub fn layout(&self) -> PlaneLayout {
+        self.layout
+    }
+
     /// The row `y`, or `None` if the plane has no buffer.
     pub fn row(&self, y: usize) -> Option<OutputRow<'_>> {
-        assert!(y < self.layout.height);
         (!self.data.is_null()).then(|| OutputRow {
             layout: &self.layout,
-            // SAFETY: `new` guarantees that the plane has the row.
-            data: unsafe { self.data.add(y * self.layout.row_bytes) },
+            // SAFETY: `new` guarantees that the plane has the first sample of the row.
+            // Without samples, the offset is zero.
+            data: unsafe { self.data.add(self.layout.row_offset(y)) },
         })
     }
 }
@@ -97,7 +112,8 @@ impl OutputRow<'_> {
 /// A plane that can be read.
 #[derive(Clone, Copy)]
 pub(crate) struct InputPlane<'a> {
-    pub layout: PlaneLayout,
+    /// Private, because the accesses rely on it.
+    layout: PlaneLayout,
     /// Null if the image has no buffer for the plane.
     data: *const u8,
     lifetime: PhantomData<&'a [u8]>,
@@ -117,14 +133,18 @@ impl<'a> InputPlane<'a> {
         }
     }
 
+    pub fn layout(&self) -> PlaneLayout {
+        self.layout
+    }
+
     /// The row `y`, or `None` if the plane has no buffer.
     pub fn row(&self, y: usize) -> Option<InputRow<'a>> {
-        assert!(y < self.layout.height);
         (!self.data.is_null()).then(|| InputRow {
             width: self.layout.width,
             is_u16: self.layout.is_u16(),
-            // SAFETY: `new` guarantees that the plane has the row.
-            data: unsafe { self.data.add(y * self.layout.row_bytes) },
+            // SAFETY: `new` guarantees that the plane has the first sample of the row.
+            // Without samples, the offset is zero.
+            data: unsafe { self.data.add(self.layout.row_offset(y)) },
             lifetime: PhantomData,
         })
     }
@@ -212,6 +232,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rows_without_samples_need_no_memory() {
+        let layout = PlaneLayout {
+            width: 0,
+            height: 2,
+            row_bytes: usize::MAX,
+            depth: 8,
+        };
+        let mut byte = 0;
+        // SAFETY: the planes have no samples.
+        let (output, input) = unsafe {
+            (
+                OutputPlane::new(layout, &mut byte),
+                InputPlane::new(layout, &byte),
+            )
+        };
+        assert!(output.row(1).is_some());
+        assert!(input.row(1).is_some());
     }
 
     #[test]

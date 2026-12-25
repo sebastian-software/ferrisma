@@ -1143,16 +1143,6 @@ Resolved:
   output unchanged, where C may store a part of a bit field or of a box header, or
   the flags of a box with another version;
   and skipping almost `SIZE_MAX` bits fails, where the sum in C wraps around.
-  cells, because an operation may write to one of its inputs. The reader works on
-  a slice and returns typed errors with the C messages. The writer grows its
-  buffer through a small type in `rawdata.rs`. The parsers in `read.rs` and
-  `write.rs` still use the C entry points of the streams. A program compared the
-  entry points with the C source built by Clang on macOS ARM64 on random input:
-  2.4 million checks of the transforms and 36 million of the streams, all equal.
-  Two things differ on purpose, and the program leaves them out: a token
-  type that the C enum does not name makes an expression invalid, where C
-  accepts some of them, and a failed read leaves its output unchanged, where C
-  may store a part of a bit field or of a box header.
 - 2026-12-25 — Deviation from the C original where it has undefined behavior:
   the quantization matrix level stops at 15. With `enable-chroma-deltaq=1`,
   `av1_set_quantizer` adds 2 to the chroma qindex without limiting it to 255, so

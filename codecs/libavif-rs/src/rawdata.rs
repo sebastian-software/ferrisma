@@ -98,8 +98,11 @@ impl<'a> GrowableBuffer<'a> {
 
     pub fn write_zeros(&mut self, offset: usize, count: usize) {
         let target = self.range(offset, count);
-        // SAFETY: `range` checked the target.
-        unsafe { target.write_bytes(0, count) };
+        // An empty buffer has a null pointer.
+        if count != 0 {
+            // SAFETY: `range` checked the target.
+            unsafe { target.write_bytes(0, count) };
+        }
     }
 
     pub fn byte_mut(&mut self, offset: usize) -> &mut u8 {
