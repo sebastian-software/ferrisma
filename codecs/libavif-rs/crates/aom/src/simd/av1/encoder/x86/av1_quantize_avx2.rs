@@ -36,6 +36,9 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::simd::aom_dsp__x86__quantize_avx2::{
+    accumulate_eob256, get_max_lane_eob, load_coefficients_avx2, store_coefficients_avx2,
+};
 use crate::simd::aom_dsp__x86__quantize_x86::*;
 use crate::simd::aom_dsp__x86__synonyms::*;
 use crate::simd::aom_dsp__x86__synonyms_avx2::*;
@@ -100,24 +103,6 @@ unsafe fn update_qp(thr: *mut __m256i, qp: *mut __m256i) {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load_coefficients_avx2(coeff_ptr: *const i32) -> __m256i {
-    let coeff1: __m256i = _mm256_load_si256(coeff_ptr as *mut __m256i as *const __m256i);
-    let coeff2: __m256i = _mm256_load_si256(coeff_ptr.offset(8) as *mut __m256i as *const __m256i);
-    return _mm256_packs_epi32(coeff1, coeff2);
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn store_coefficients_avx2(coeff_vals: __m256i, coeff_ptr: *mut i32) {
-    let mut coeff_sign: __m256i = _mm256_srai_epi16::<{ 15 }>(coeff_vals);
-    let mut coeff_vals_lo: __m256i = _mm256_unpacklo_epi16(coeff_vals, coeff_sign);
-    let mut coeff_vals_hi: __m256i = _mm256_unpackhi_epi16(coeff_vals, coeff_sign);
-    _mm256_store_si256(coeff_ptr as *mut __m256i, coeff_vals_lo);
-    _mm256_store_si256(coeff_ptr.offset(8) as *mut __m256i, coeff_vals_hi);
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
 unsafe fn quant_gather_eob(eob: __m256i) -> u16 {
     let eob_lo: __m128i = _mm256_castsi256_si128(eob);
     let eob_hi: __m128i = _mm256_extractf128_si256::<1>(eob);
@@ -125,21 +110,6 @@ unsafe fn quant_gather_eob(eob: __m256i) -> u16 {
     eob_s = _mm_subs_epu16(_mm_set1_epi16(INT16_MAX as i16), eob_s);
     eob_s = _mm_minpos_epu16(eob_s);
     return (INT16_MAX - _mm_extract_epi16::<0>(eob_s)) as u16;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn accumulate_eob256(eob256: __m256i) -> i16 {
-    let eob_lo: __m128i = _mm256_castsi256_si128(eob256);
-    let eob_hi: __m128i = _mm256_extractf128_si256::<1>(eob256);
-    let mut eob: __m128i = _mm_max_epi16(eob_lo, eob_hi);
-    let mut eob_shuffled: __m128i = _mm_shuffle_epi32::<0xe>(eob);
-    eob = _mm_max_epi16(eob, eob_shuffled);
-    eob_shuffled = _mm_shufflelo_epi16::<0xe>(eob);
-    eob = _mm_max_epi16(eob, eob_shuffled);
-    eob_shuffled = _mm_shufflelo_epi16::<0x1>(eob);
-    eob = _mm_max_epi16(eob, eob_shuffled);
-    return _mm_extract_epi16::<1>(eob) as i16;
 }
 
 #[inline]
@@ -255,16 +225,6 @@ pub unsafe extern "C-unwind" fn av1_quantize_lp_avx2(
         }
     }
     *eob_ptr = accumulate_eob256(eob256) as u16;
-}
-
-#[inline]
-#[target_feature(enable = "avx2")]
-unsafe fn get_max_lane_eob(iscan: *const i16, v_eobmax: __m256i, v_mask: __m256i) -> __m256i {
-    let v_iscan: __m256i = _mm256_loadu_si256(iscan as *const __m256i);
-    let v_iscan_perm: __m256i = _mm256_permute4x64_epi64::<0xD8>(v_iscan);
-    let v_iscan_plus1: __m256i = _mm256_sub_epi16(v_iscan_perm, v_mask);
-    let v_nz_iscan: __m256i = _mm256_and_si256(v_iscan_plus1, v_mask);
-    return _mm256_max_epi16(v_eobmax, v_nz_iscan);
 }
 
 #[inline]

@@ -38,13 +38,13 @@ pub type v64 = __m128i;
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v64_low_u32(a: v64) -> u32 {
+pub fn v64_low_u32(a: v64) -> u32 {
     _mm_cvtsi128_si32(a) as u32
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v64_high_u32(a: v64) -> u32 {
+pub fn v64_high_u32(a: v64) -> u32 {
     _mm_cvtsi128_si32(_mm_srli_si128::<4>(a)) as u32
 }
 
@@ -74,6 +74,6 @@ pub unsafe fn v64_store_aligned(p: *mut core::ffi::c_void, a: v64) {
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v64_zero() -> v64 {
+pub fn v64_zero() -> v64 {
     _mm_setzero_si128()
 }

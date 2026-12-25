@@ -20,6 +20,7 @@
 
 use core::arch::aarch64::*;
 
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::simd::aom_dsp__arm__mem_neon::load_unaligned_u8;
 use crate::simd::aom_dsp__arm__sum_neon::*;
 
@@ -35,12 +36,6 @@ extern "C-unwind" {
     fn aom_var_2d_u8_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
     #[cfg_attr(not(feature = "c-abi"), link_name = "ferrisma_aom_var_2d_u16_c")]
     fn aom_var_2d_u16_c(src: *mut u8, src_stride: i32, width: i32, height: i32) -> u64;
-}
-
-// aom_dsp/aom_dsp_common.h
-#[inline(always)]
-fn CONVERT_TO_SHORTPTR(x: *const u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
 }
 
 #[inline(always)]

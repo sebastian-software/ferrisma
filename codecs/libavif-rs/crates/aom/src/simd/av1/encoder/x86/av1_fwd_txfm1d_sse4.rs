@@ -35,19 +35,10 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1::common::av1_txfm::av1_cospi_arr_data;
+use crate::av1::common::av1_txfm::cospi_arr;
 use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{
     btf_32_sse4_1_type0, btf_32_sse4_1_type1, btf_32_type0_sse4_1_new, btf_32_type1_sse4_1_new,
 };
-
-// From av1/common/av1_txfm.h.
-const cos_bit_min: i32 = 10;
-
-// From av1/common/av1_txfm.h.
-#[inline]
-unsafe fn cospi_arr(n: i32) -> *const i32 {
-    (&raw const av1_cospi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
 
 #[target_feature(enable = "sse4.1")]
 pub unsafe fn av1_fdct32_sse4_1(input: *mut __m128i, output: *mut __m128i, cos_bit: i32,

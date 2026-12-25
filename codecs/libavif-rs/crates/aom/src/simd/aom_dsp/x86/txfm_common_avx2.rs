@@ -49,7 +49,7 @@ const NewSqrt2: i32 = 5793;
 
 #[inline]
 #[target_feature(enable = "avx")]
-pub unsafe fn pair_set_w16_epi16(a: i16, b: i16) -> __m256i {
+pub fn pair_set_w16_epi16(a: i16, b: i16) -> __m256i {
     _mm256_set1_epi32((((a as u16) as u32) | (((b as u16) as u32) << 16)) as i32)
 }
 
@@ -323,7 +323,7 @@ pub unsafe fn round_shift_16bit_w16_avx2(in_: *mut __m256i, size: i32, mut bit: 
 
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn round_shift_32_avx2(vec: __m256i, bit: i32) -> __m256i {
+pub fn round_shift_32_avx2(vec: __m256i, bit: i32) -> __m256i {
     let tmp: __m256i;
     let round: __m256i;
     round = _mm256_set1_epi32(1 << (bit - 1));
@@ -384,7 +384,7 @@ pub unsafe fn round_shift_rect_array_32_avx2(input: *mut __m256i, output: *mut _
 
 #[inline]
 #[target_feature(enable = "avx2")]
-pub unsafe fn scale_round_avx2(a: __m256i, scale: i32) -> __m256i {
+pub fn scale_round_avx2(a: __m256i, scale: i32) -> __m256i {
     let scale_rounding = pair_set_w16_epi16(scale as i16, (1 << (NewSqrt2Bits - 1)) as i16);
     let b = _mm256_madd_epi16(a, scale_rounding);
     _mm256_srai_epi32::<NewSqrt2Bits>(b)

@@ -118,19 +118,19 @@ pub unsafe fn xx_storeu_128(a: *mut c_void, v: __m128i) {
 // instruction
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn xx_set2_epi16(a: i16, b: i16) -> __m128i {
+pub fn xx_set2_epi16(a: i16, b: i16) -> __m128i {
     _mm_setr_epi16(a, b, a, b, a, b, a, b)
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn xx_round_epu16(v_val_w: __m128i) -> __m128i {
+pub fn xx_round_epu16(v_val_w: __m128i) -> __m128i {
     _mm_avg_epu16(v_val_w, _mm_setzero_si128())
 }
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn xx_roundn_epu16(v_val_w: __m128i, bits: i32) -> __m128i {
+pub fn xx_roundn_epu16(v_val_w: __m128i, bits: i32) -> __m128i {
     // _mm_srli_epi16(v_val_w, bits - 1) with a run-time count.
     let v_s_w = _mm_srl_epi16(v_val_w, _mm_cvtsi32_si128(bits - 1));
     _mm_avg_epu16(v_s_w, _mm_setzero_si128())
@@ -138,7 +138,7 @@ pub unsafe fn xx_roundn_epu16(v_val_w: __m128i, bits: i32) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn xx_roundn_epu32(v_val_d: __m128i, bits: i32) -> __m128i {
+pub fn xx_roundn_epu32(v_val_d: __m128i, bits: i32) -> __m128i {
     let v_bias_d = _mm_set1_epi32((1 << bits) >> 1);
     let v_tmp_d = _mm_add_epi32(v_val_d, v_bias_d);
     // _mm_srli_epi32(v_tmp_d, bits) with a run-time count.
@@ -147,7 +147,7 @@ pub unsafe fn xx_roundn_epu32(v_val_d: __m128i, bits: i32) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn xx_roundn_epi16_unsigned(v_val_d: __m128i, bits: i32) -> __m128i {
+pub fn xx_roundn_epi16_unsigned(v_val_d: __m128i, bits: i32) -> __m128i {
     let v_bias_d = _mm_set1_epi16(((1 << bits) >> 1) as i16);
     let v_tmp_d = _mm_add_epi16(v_val_d, v_bias_d);
     // _mm_srai_epi16(v_tmp_d, bits) with a run-time count.
@@ -157,7 +157,7 @@ pub unsafe fn xx_roundn_epi16_unsigned(v_val_d: __m128i, bits: i32) -> __m128i {
 // This is equivalent to ROUND_POWER_OF_TWO(v_val_d, bits)
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn xx_roundn_epi32_unsigned(v_val_d: __m128i, bits: i32) -> __m128i {
+pub fn xx_roundn_epi32_unsigned(v_val_d: __m128i, bits: i32) -> __m128i {
     let v_bias_d = _mm_set1_epi32((1 << bits) >> 1);
     let v_tmp_d = _mm_add_epi32(v_val_d, v_bias_d);
     // _mm_srai_epi32(v_tmp_d, bits) with a run-time count.
@@ -166,7 +166,7 @@ pub unsafe fn xx_roundn_epi32_unsigned(v_val_d: __m128i, bits: i32) -> __m128i {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-pub unsafe fn xx_roundn_epi16(v_val_d: __m128i, bits: i32) -> __m128i {
+pub fn xx_roundn_epi16(v_val_d: __m128i, bits: i32) -> __m128i {
     let v_bias_d = _mm_set1_epi16(((1 << bits) >> 1) as i16);
     let v_sign_d = _mm_srai_epi16::<15>(v_val_d);
     let v_tmp_d = _mm_add_epi16(_mm_add_epi16(v_val_d, v_bias_d), v_sign_d);

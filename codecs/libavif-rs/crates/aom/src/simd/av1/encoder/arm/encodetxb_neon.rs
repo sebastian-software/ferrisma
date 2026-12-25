@@ -18,6 +18,8 @@
 // mem_neon.rs does), and chained C assignments are split right to left.
 #![allow(unused_mut, unused_parens, unused_variables, unused_braces, clippy::all)]
 
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
+use crate::av1::common::txb_common::{get_txb_bhl, get_txb_high, get_txb_wide};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
@@ -26,14 +28,6 @@ use crate::simd::aom_dsp__arm__mem_neon::{load_tran_low_to_s16q, vld1q_lane_u32_
 // av1/common/enums.h and av1/common/entropy.h
 type TX_SIZE = u8;
 type TX_CLASS = u8;
-const TX_64X64: TX_SIZE = 4;
-const TX_32X32: TX_SIZE = 3;
-const TX_32X64: TX_SIZE = 11;
-const TX_64X32: TX_SIZE = 12;
-const TX_32X16: TX_SIZE = 10;
-const TX_16X32: TX_SIZE = 9;
-const TX_16X64: TX_SIZE = 17;
-const TX_64X16: TX_SIZE = 18;
 const TX_PAD_HOR: i32 = 4;
 const TX_PAD_TOP: i32 = 0;
 const TX_PAD_BOTTOM: i32 = 4;
@@ -42,37 +36,6 @@ const SIG_COEF_CONTEXTS_2D: u8 = 26;
 const TX_CLASS_2D: TX_CLASS = 0;
 const TX_CLASS_HORIZ: TX_CLASS = 1;
 
-// av1/common/common_data.h
-static tx_size_wide: [i32; 19] = [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
-static tx_size_high: [i32; 19] = [4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16];
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
-
-// av1/common/blockd.h
-#[inline(always)]
-fn av1_get_adjusted_tx_size(tx_size: TX_SIZE) -> TX_SIZE {
-    match tx_size {
-        TX_64X64 | TX_64X32 | TX_32X64 => TX_32X32,
-        TX_64X16 => TX_32X16,
-        TX_16X64 => TX_16X32,
-        _ => tx_size,
-    }
-}
-
-// av1/common/txb_common.h
-#[inline(always)]
-fn get_txb_bhl(tx_size: TX_SIZE) -> i32 {
-    tx_size_high_log2[av1_get_adjusted_tx_size(tx_size) as usize]
-}
-
-#[inline(always)]
-fn get_txb_wide(tx_size: TX_SIZE) -> i32 {
-    tx_size_wide[av1_get_adjusted_tx_size(tx_size) as usize]
-}
-
-#[inline(always)]
-fn get_txb_high(tx_size: TX_SIZE) -> i32 {
-    tx_size_high[av1_get_adjusted_tx_size(tx_size) as usize]
-}
 
 #[repr(C, align(16))]
 struct Aligned16<T>(T);

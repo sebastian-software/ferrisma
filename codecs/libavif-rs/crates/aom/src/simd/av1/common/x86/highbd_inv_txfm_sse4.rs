@@ -44,26 +44,29 @@
 //   leaves undefined, panics through `Option::unwrap`.
 // - C integer promotions are explicit: `int8_t`, `uint8_t`, `TX_SIZE`, and
 //   `TX_TYPE` operands are converted to `i32` before arithmetic, as C does.
-// - Header-local (`static`) tables, inline functions, and macros of the
-//   included headers are transcribed below, as in the Neon translation;
-//   exported tables and functions come from the translated modules.
+// - Constants and types of the included headers are defined below, as in the
+//   Neon translation; tables and functions come from the modules named after
+//   their headers.
 // - av1_highbd_inv_txfm_add_4x4_sse4_1 calls the translated C
 //   av1_highbd_iwht4x4_add for lossless blocks, which dispatches
 //   av1_highbd_iwht4x4_16_add through RTCD, as upstream does.
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::aom_dsp::aom_dsp_common::AOMMIN;
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
+use crate::av1::common::av1_txfm::{cospi_arr, get_flip_cfg, get_log_range, get_log_range_out, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr};
+use crate::av1::common::blockd::av1_ext_tx_used;
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
+use crate::av1::common::idct::cast_to_int32;
+use crate::simd::av1__common__inv_txfm_tables::{hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, vitx_1d_tab};
 use crate::types::{TxfmParam, tran_low_t};
 use core::arch::x86_64::*;
 
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
-use crate::av1::common::av1_txfm::{av1_cospi_arr_data, av1_sinpi_arr_data};
 use crate::av1::common::idct::av1_highbd_iwht4x4_add;
 use crate::simd::aom_dsp__x86__transpose_sse2::transpose_32bit_4x4;
-use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
-    get_eobx_eoby_scan_default, get_eobx_eoby_scan_h_identity, get_eobx_eoby_scan_v_identity,
-    hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, vitx_1d_tab,
-};
+use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{get_eobx_eoby_scan_default, get_eobx_eoby_scan_h_identity, get_eobx_eoby_scan_v_identity};
 use crate::simd::av1__common__x86__av1_txfm_sse2::flip_buf_sse2;
 use crate::simd::av1__common__x86__av1_txfm_sse4::{
     av1_round_shift_array_32_sse4_1, av1_round_shift_rect_array_32_sse4_1,
@@ -126,167 +129,18 @@ const UNIT_QUANT_SHIFT: i32 = 2;
 const INV_COS_BIT: i32 = 12;
 
 // av1/common/av1_txfm.h
-const cos_bit_min: i32 = 10;
 const NewSqrt2Bits: i32 = 12;
 // 2^12 * sqrt(2)
 const NewSqrt2: i32 = 5793;
 // 2^12 / sqrt(2)
 const NewInvSqrt2: i32 = 2896;
 
-#[inline]
-unsafe fn cospi_arr(n: i32) -> *const i32 {
-    (&raw const av1_cospi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
-
-#[inline]
-unsafe fn sinpi_arr(n: i32) -> *const i32 {
-    (&raw const av1_sinpi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
-
-#[inline]
-fn get_log_range_out(bd: i32) -> i32 {
-    let log_range_out = AOMMAX(16, bd + 6);
-    // bd is limited by the bitstream to 12. This assert is to satisfy static
-    // analyzers that may assume `log_range_out - 1` is greater than 31.
-    debug_assert!(log_range_out <= 18);
-    log_range_out
-}
-
-#[inline]
-fn get_log_range(bd: i32, do_cols: i32) -> i32 {
-    let log_range = AOMMAX(16, bd + if do_cols != 0 { 6 } else { 8 });
-    // bd is limited by the bitstream to 12. This assert is to satisfy static
-    // analyzers that may assume `log_range - 1` is greater than 31.
-    debug_assert!(log_range <= 20);
-    log_range
-}
-
-#[inline]
-unsafe fn get_flip_cfg(tx_type: TX_TYPE, ud_flip: *mut i32, lr_flip: *mut i32) {
-    match tx_type as i32 {
-        DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        IDTX | V_DCT | H_DCT | V_ADST | H_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        FLIPADST_DCT | FLIPADST_ADST | V_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 0;
-        }
-        DCT_FLIPADST | ADST_FLIPADST | H_FLIPADST => {
-            *ud_flip = 0;
-            *lr_flip = 1;
-        }
-        FLIPADST_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 1;
-        }
-        _ => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-            debug_assert!(false);
-        }
-    }
-}
-
-// Utility function that returns the log of the ratio of the col and row
-// sizes.
-#[inline]
-fn get_rect_tx_log_ratio(col: i32, row: i32) -> i32 {
-    if col == row {
-        return 0;
-    }
-    if col > row {
-        if col == row * 2 {
-            return 1;
-        }
-        if col == row * 4 {
-            return 2;
-        }
-        debug_assert!(false, "Unsupported transform size");
-    } else {
-        if row == col * 2 {
-            return -1;
-        }
-        if row == col * 4 {
-            return -2;
-        }
-        debug_assert!(false, "Unsupported transform size");
-    }
-    0 // Invalid
-}
-
-#[inline]
-fn get_txw_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_wide_log2[tx_size as usize] - tx_size_wide_log2[0]
-}
-
-#[inline]
-fn get_txh_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_high_log2[tx_size as usize] - tx_size_high_log2[0]
-}
-
-// av1/common/common_data.h
-// Transform block width in pixels
-static tx_size_wide: [i32; 19] =
-    [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
-// Transform block height in pixels
-static tx_size_high: [i32; 19] =
-    [4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16];
-// Transform block width in log2
-static tx_size_wide_log2: [i32; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6];
-// Transform block height in log2
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
-
-// av1/common/blockd.h
-static av1_ext_tx_used: [[i32; 16]; 6] = [
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
-    [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
-    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-];
-
-// av1/common/idct.h
-#[inline]
-fn cast_to_int32(input: *const tran_low_t) -> *const i32 {
-    input as *const i32
-}
-
-// aom_dsp/aom_dsp_common.h
-#[inline]
-fn AOMMIN(x: i32, y: i32) -> i32 {
-    if x < y {
-        x
-    } else {
-        y
-    }
-}
-
-#[inline]
-fn AOMMAX(x: i32, y: i32) -> i32 {
-    if x > y {
-        x
-    } else {
-        y
-    }
-}
-
-// aom_ports/mem.h
-#[inline]
-fn CONVERT_TO_SHORTPTR(x: *mut u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
-}
 
 // ---------------------------------------------------------------------------
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_clamp_epi16(mut u: __m128i, mut bd: i32) -> __m128i {
+fn highbd_clamp_epi16(mut u: __m128i, mut bd: i32) -> __m128i {
     let mut zero: __m128i = _mm_setzero_si128();
     let mut one: __m128i = _mm_set1_epi16(1);
     let mut max: __m128i = _mm_sub_epi16(_mm_sll_epi16(one, _mm_cvtsi32_si128(bd)), one);
@@ -357,7 +211,7 @@ unsafe fn highbd_clamp_epi32_sse4_1(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_get_recon_8x8_sse4_1(
+fn highbd_get_recon_8x8_sse4_1(
     mut pred: __m128i,
     mut res0: __m128i,
     mut res1: __m128i,
@@ -379,7 +233,7 @@ unsafe fn highbd_get_recon_8x8_sse4_1(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn highbd_get_recon_4xn_sse4_1(
+fn highbd_get_recon_4xn_sse4_1(
     mut pred: __m128i,
     mut res0: __m128i,
     mut bd: i32,
@@ -1917,7 +1771,7 @@ unsafe fn iidentity8_sse4_1(
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn get_recon_8x8(
+fn get_recon_8x8(
     mut pred: __m128i,
     mut res_lo: __m128i,
     mut res_hi: __m128i,

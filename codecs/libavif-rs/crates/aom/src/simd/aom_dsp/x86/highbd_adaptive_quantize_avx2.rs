@@ -120,7 +120,7 @@ unsafe fn highbd_calculate_qcoeff_avx2<const LOG_SCALE: i32, const QSHIFT: i32>(
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn highbd_calculate_dqcoeff_avx2(qcoeff: __m256i, dequant: __m256i) -> __m256i {
+fn highbd_calculate_dqcoeff_avx2(qcoeff: __m256i, dequant: __m256i) -> __m256i {
     _mm256_mullo_epi32(qcoeff, dequant)
 }
 

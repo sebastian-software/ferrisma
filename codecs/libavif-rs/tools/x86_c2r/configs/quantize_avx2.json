@@ -57,7 +57,12 @@
  "macros": {},
  "output": "quantize_avx2.rs",
  "prelude": "preludes/prelude_quant.h",
- "public": [],
+ "public": [
+  "accumulate_eob256",
+  "get_max_lane_eob",
+  "load_coefficients_avx2",
+  "store_coefficients_avx2"
+ ],
  "public_all": false,
  "rtcd": [
   "aom_quantize_b_32x32_avx2",

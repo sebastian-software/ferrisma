@@ -29,10 +29,11 @@ use crate::av1::common::common_data::{tx_size_2d, tx_size_high, tx_size_wide};
 use crate::platform::c_assert;
 use crate::types::*;
 
-#[inline]
-extern "C-unwind" fn cast_to_int32(input: *const tran_low_t) -> *const i32 {
-    return input as *const i32;
+#[inline(always)]
+pub(crate) fn cast_to_int32(input: *const tran_low_t) -> *const i32 {
+    input as *const i32
 }
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_tx_scale")]
 pub extern "C-unwind" fn av1_get_tx_scale(tx_size: TX_SIZE) -> i32 {

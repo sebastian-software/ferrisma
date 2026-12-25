@@ -95,6 +95,10 @@
  "rtcd": [
   "av1_lowbd_fwd_txfm_avx2"
  ],
+ "shared": {
+  "col_txfm8x8_arr": "av1_fwd_txfm_sse2.json",
+  "row_txfm8x8_arr": "av1_fwd_txfm_sse2.json"
+ },
  "skip": [],
  "source": "upstream/aom/av1/encoder/x86/av1_fwd_txfm2d_avx2.c",
  "structs": {

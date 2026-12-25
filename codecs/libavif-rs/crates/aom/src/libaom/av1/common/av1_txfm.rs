@@ -12,7 +12,7 @@
 // Ported from upstream/aom/av1/common/av1_txfm.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::aom_dsp_common::clamp64;
+use crate::aom_dsp::aom_dsp_common::{clamp64, AOMMAX};
 use crate::av1::common::common_data::{tx_size_high_log2, tx_size_wide_log2};
 use crate::platform::c_assert;
 use crate::types::*;
@@ -27,6 +27,24 @@ pub(crate) extern "C-unwind" fn round_shift(value: i64, bit: i32) -> i32 {
         c"round_shift"
     );
     return (value + ((1 as i64) << bit - 1) >> bit) as i32;
+}
+
+#[inline(always)]
+pub(crate) fn get_log_range(bd: i32, do_cols: i32) -> i32 {
+    let log_range = AOMMAX(16, bd + if do_cols != 0 { 6 } else { 8 });
+    // bd is limited by the bitstream to 12. This assert is to satisfy static
+    // analyzers that may assume `log_range - 1` is greater than 31.
+    debug_assert!(log_range <= 20);
+    log_range
+}
+
+#[inline(always)]
+pub(crate) fn get_log_range_out(bd: i32) -> i32 {
+    let log_range_out = AOMMAX(16, bd + 6);
+    // bd is limited by the bitstream to 12. This assert is to satisfy static
+    // analyzers that may assume `log_range_out - 1` is greater than 31.
+    debug_assert!(log_range_out <= 18);
+    log_range_out
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cospi_arr_data")]

@@ -20,6 +20,7 @@
 #![allow(non_snake_case, non_upper_case_globals, non_camel_case_types, unused_assignments)]
 #![allow(unused_mut, unused_parens, unused_variables, dead_code, clippy::all)]
 
+use crate::av1::common::av1_txfm::get_flip_cfg;
 use crate::types::{TxfmParam, tran_low_t};
 use core::arch::aarch64::*;
 
@@ -72,37 +73,6 @@ const TX_SIZES_ALL: usize = 19;
 const NewSqrt2Bits: i32 = 12;
 // 2^12 * sqrt(2)
 const NewSqrt2: i32 = 5793;
-
-#[inline(always)]
-unsafe fn get_flip_cfg(tx_type: TX_TYPE, ud_flip: *mut i32, lr_flip: *mut i32) {
-    match tx_type {
-        DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        IDTX | V_DCT | H_DCT | V_ADST | H_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        FLIPADST_DCT | FLIPADST_ADST | V_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 0;
-        }
-        DCT_FLIPADST | ADST_FLIPADST | H_FLIPADST => {
-            *ud_flip = 0;
-            *lr_flip = 1;
-        }
-        FLIPADST_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 1;
-        }
-        _ => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-            debug_assert!(false);
-        }
-    }
-}
 
 // av1/encoder/av1_fwd_txfm2d.c (FwdTxfm2dFunc, av1/common/av1_txfm.h)
 type FwdTxfm2dFunc = Option<unsafe fn(*const i16, *mut i32, i32, TX_TYPE, i32)>;

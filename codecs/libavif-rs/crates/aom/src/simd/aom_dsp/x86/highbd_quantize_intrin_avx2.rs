@@ -31,7 +31,7 @@ unsafe fn init_one_qp(p: *const __m128i, qp: *mut __m256i) {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn update_qp(qp: &mut [__m256i; 5]) {
+fn update_qp(qp: &mut [__m256i; 5]) {
     let mut i = 0;
     while i < 5 {
         qp[i] = _mm256_permute2x128_si256::<0x11>(qp[i], qp[i]);
@@ -101,7 +101,7 @@ unsafe fn get_max_lane_eob(iscan_ptr: *const i16, eobmax: __m256i, nz_mask: __m2
 // Get the max eob from the lower 128 bits.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn get_max_eob(mut eob: __m256i) -> u16 {
+fn get_max_eob(mut eob: __m256i) -> u16 {
     let mut eob_s: __m256i;
     eob_s = _mm256_shuffle_epi32::<0xe>(eob);
     eob = _mm256_max_epi16(eob, eob_s);

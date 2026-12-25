@@ -39,6 +39,7 @@
 
 use core::arch::x86_64::*;
 
+use crate::av1::common::common_data::tx_size_wide;
 use crate::av1::encoder::av1_fwd_txfm2d::av1_get_fwd_txfm_cfg;
 use crate::types::TXFM_2D_FLIP_CFG;
 use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_array_32_sse4_1;
@@ -57,10 +58,6 @@ type TXFM_TYPE = u8;
 const TXFM_TYPE_DCT32: TXFM_TYPE = 3;
 const TXFM_TYPE_DCT64: TXFM_TYPE = 4;
 const TXFM_TYPE_IDENTITY32: TXFM_TYPE = 11;
-
-// From av1/common/common_data.h.
-const tx_size_wide: [i32; 19] =
-    [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
 
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
