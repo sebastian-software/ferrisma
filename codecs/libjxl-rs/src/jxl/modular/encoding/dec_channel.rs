@@ -13,13 +13,14 @@ use super::context_predict::{
     FlatDecisionNode, NUM_NONREF_PROPERTIES, WP_PROP, clamped_gradient, detail::predict_one,
 };
 use super::encoding::make_pixel;
-use super::leaf_sets::{Leaf, LeafSet, LeafSets, Leaves, PropertyLeaves};
+use super::leaf_sets::{Leaf, LeafSet, LeafSets, Leaves, PropertyLeaves, filled};
 use crate::jxl::dec_ans::ANSSymbolReader;
 use crate::jxl::dec_bit_reader::BitReader;
 use crate::jxl::modular::options::Predictor;
 use std::hint::select_unpredictable;
 
-/// Upper bound for the words in the leaf sets of a tree (256 KiB).
+/// Upper bound for the words in the leaf sets of a tree, and for those in the
+/// sets of a row (256 KiB each).
 const MAX_WORDS: usize = 1 << 15;
 /// Narrower channels have too few samples without edge handling.
 const MIN_WIDTH: usize = 9;
@@ -140,14 +141,14 @@ impl Carry {
     }
 }
 impl WeightedRows {
-    fn new(w: usize) -> Self {
-        Self {
-            above: vec![0; w],
-            above_errors: vec![[0; 4]; w],
-            current: vec![0; w],
-            current_errors: vec![[0; 4]; w],
-            sums: vec![[0; 4]; w],
-        }
+    fn new(w: usize) -> Option<Self> {
+        Some(Self {
+            above: filled(0, w)?,
+            above_errors: filled([0; 4], w)?,
+            current: filled(0, w)?,
+            current_errors: filled([0; 4], w)?,
+            sums: filled([0; 4], w)?,
+        })
     }
     fn next_row(&mut self) {
         std::mem::swap(&mut self.above, &mut self.current);
@@ -173,7 +174,8 @@ struct Plane<'a> {
 
 /// Decodes the channel, with the header if the tree needs the weighted
 /// predictor, from a stream without LZ77. Returns `false` before it reads
-/// anything if the tree or the channel does not suit this loop.
+/// anything if the tree or the channel does not suit this loop, or if there is
+/// no memory for its tables. The caller's loops need less.
 #[expect(
     clippy::too_many_arguments,
     reason = "Reader, tree, and channel storage of the calling channel loops"
@@ -218,6 +220,10 @@ fn decode_sized<const W: usize>(
     wp: Option<&weighted::Header>,
     plane: Plane<'_>,
 ) -> bool {
+    // Only the channels that transforms store their parameters in are so wide.
+    if plane.w > MAX_WORDS / W {
+        return false;
+    }
     let Some(sets) = LeafSets::<W>::new(leaves, MAX_WORDS.min(plane.w * plane.h)) else {
         return false;
     };
@@ -230,7 +236,7 @@ fn decode_sized<const W: usize>(
         (false, true) => sets.decode::<false, true>(br, reader, header, plane),
         (false, false) => sets.decode::<false, false>(br, reader, header, plane),
     }
-    true
+    .is_some()
 }
 
 impl<const W: usize> LeafSets<W> {
@@ -314,13 +320,14 @@ fn read_sample<const USES_WP: bool, const COMMON: bool>(
 }
 
 impl<const W: usize> LeafSets<W> {
+    /// `None` before it reads anything if there is no memory for the rows.
     fn decode<const USES_WP: bool, const COMMON: bool>(
         &self,
         br: &mut BitReader<'_>,
         reader: &mut ANSSymbolReader<'_>,
         wp_header: &weighted::Header,
         plane: Plane<'_>,
-    ) {
+    ) -> Option<()> {
         let Plane {
             samples,
             stride,
@@ -338,8 +345,9 @@ impl<const W: usize> LeafSets<W> {
             .iter()
             .filter(|p| reads_left(p.property))
             .collect();
-        let mut wp = WeightedRows::new(w);
-        let mut above_sets = vec![[!0; W]; w];
+        let wp_width = if USES_WP { w } else { 0 };
+        let mut wp = WeightedRows::new(wp_width)?;
+        let mut above_sets = filled([!0; W], w)?;
         for y in 0..h {
             let (above, row) = samples.split_at_mut(y * stride);
             let row = &mut row[..w];
@@ -375,8 +383,9 @@ impl<const W: usize> LeafSets<W> {
                     sums,
                     ..
                 } = &mut wp;
-                let (errors_above, sums) = (&above[..w], &sums[..w]);
-                let (errors, all_errors) = (&mut current[..w], &mut current_errors[..w]);
+                let (errors_above, sums) = (&above[..wp_width], &sums[..wp_width]);
+                let errors = &mut current[..wp_width];
+                let all_errors = &mut current_errors[..wp_width];
                 let (top, toptop, sets) = (&top[..w], &toptop[..w], &above_sets[..w]);
                 let mut leftleft = row[0];
                 let mut left = row[1];
@@ -440,6 +449,7 @@ impl<const W: usize> LeafSets<W> {
                     .edge_sample::<USES_WP>(br, reader, wp_header, &mut wp, &mut carry, &v, x, y);
             }
         }
+        Some(())
     }
 
     /// A sample with neighbors outside of the channel. It evaluates every
@@ -706,6 +716,30 @@ mod tests {
             }
         }
     }
+
+    /// The channels of transforms can be much wider than a group. This loop
+    /// leaves them alone where its rows would take more than their limit.
+    #[test]
+    fn very_wide_channels_match_the_tree_walking_loops() {
+        let mut seed = 11;
+        for (leaves, limit) in [(40, MAX_WORDS), (200, MAX_WORDS / 4)] {
+            // One leaf for each value of the gradient from `leaves` down.
+            let mut tree = vec![random_leaf(&mut seed)];
+            for value in (1..leaves).rev() {
+                let last = tree.len() - 1;
+                tree[last] = Node::split(9, value, last as i32 + 1, last as i32 + 2);
+                tree.extend([random_leaf(&mut seed), random_leaf(&mut seed)]);
+            }
+            for (i, leaf) in tree.iter_mut().filter(|n| n.property == -1).enumerate() {
+                leaf.lchild = i as u32;
+            }
+            for (w, accepted) in [(limit, true), (limit + 1, false)] {
+                let actual = compare(&tree, (w, 3), false, 16, &mut seed);
+                assert_eq!(actual, accepted, "width {w}");
+            }
+        }
+    }
+
     #[test]
     fn channels_with_distant_splits_match_the_tree_walking_loops() {
         let mut seed = 3;

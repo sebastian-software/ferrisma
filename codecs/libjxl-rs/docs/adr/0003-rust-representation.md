@@ -2893,9 +2893,11 @@ or with the C++ oracle. Measurements:
 - **MA trees** (`modular/encoding/leaf_sets.rs`, `dec_channel.rs`). For streams
   without LZ77, one table per property maps a value to the set of leaves it
   admits, and the intersection of the sets is the leaf. The loop takes trees
-  with up to 512 leaves and 256 KiB of tables, and in small channels at most one
-  leaf per 16 samples and one 64-bit table word per sample. Larger trees,
-  reference properties and channels below 9 columns keep the translated loops.
+  with up to 512 leaves, 256 KiB of tables and as much for the sets of a row, and
+  in small channels at most one leaf per 16 samples and one 64-bit table word per
+  sample. Larger trees, wider channels, reference properties and channels below 9
+  columns keep the translated loops, and so does a channel for whose tables there
+  is no memory.
   Trees that use only the gradient predictor and the gradient property keep the
   source's lookup table, but their loop (`decode_gradient_channel` in
   `encoding.rs`) walks a row and the row above together without the source's edge

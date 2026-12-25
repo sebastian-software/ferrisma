@@ -107,6 +107,14 @@ impl Leaves {
     }
 }
 
+/// `None` instead of an abort if there is no memory for it.
+pub(super) fn filled<T: Copy>(value: T, len: usize) -> Option<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(len).ok()?;
+    values.resize(len, value);
+    Some(values)
+}
+
 /// A set of up to `64 * W` leaves.
 pub(super) type LeafSet<const W: usize> = [u64; W];
 
@@ -145,7 +153,7 @@ impl<const W: usize> LeafSets<W> {
     pub(super) const MAX_LEAVES: usize = 64 * W;
 
     /// Returns `None` if the splits are so far apart that the sets would take
-    /// more than `max_words` words.
+    /// more than `max_words` words, or if there is no memory for them.
     pub(super) fn new(tree: Leaves, max_words: usize) -> Option<Self> {
         let Leaves { leaves, regions } = tree;
         assert!(!leaves.is_empty() && leaves.len() <= Self::MAX_LEAVES);
@@ -171,7 +179,7 @@ impl<const W: usize> LeafSets<W> {
             }
             let len = len as usize;
             // Mark where each leaf starts and stops, then sweep over the marks.
-            let mut sets = vec![[0u64; W]; len];
+            let mut sets = filled([0u64; W], len)?;
             for (i, (after, upto)) in bounds.enumerate() {
                 let (word, bit) = (i / 64, 1 << (i % 64));
                 let start = if after == i64::MIN {
