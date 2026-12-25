@@ -25,36 +25,35 @@ jobs ran. The JPEG XL and AVIF inputs are a 12-megapixel version of the
 24-megapixel photo that the JPEG cases read. One transform and one encoder
 thread, except in the last three rows.
 
-A copy of the base binary in the same run was within 1.1% in the cases with one
-thread and within 2.1% in those with four.
+A copy of the base binary in the same run was within 0.6%. The new binary is
+commit `63fdd002`, which also contains a refactoring of libaom from `main`
+(#707).
 
 | Case | Cycles before | After | Change | Instructions |
 | --- | ---: | ---: | ---: | ---: |
-| JPEG XL distance 1 → JPEG, 1600 px | 1.150 | 1.007 | −12.4% | −12.2% |
-| JPEG XL distance 2, effort 5 → JPEG, 1600 px | 1.249 | 1.138 | −8.9% | −10.0% |
-| JPEG XL lossless, effort 2 → JPEG, 1600 px | 2.192 | 1.839 | −16.1% | −15.4% |
-| JPEG XL lossless, effort 7 → JPEG, 1600 px | 6.912 | 3.959 | −42.7% | −26.3% |
-| AVIF 4:2:0, 8 bits → JPEG, 1600 px | 0.846 | 0.724 | −14.5% | −2.3% |
-| AVIF 4:4:4, 10 bits → JPEG, 1600 px | 1.090 | 0.945 | −13.3% | −3.7% |
-| JPEG → JPEG XL, 1600 px | 2.347 | 1.721 | −26.6% | −31.7% |
-| JPEG → JPEG XL, 400 px | 0.564 | 0.525 | −7.0% | −11.7% |
-| JPEG → JPEG XL lossless, 1600 px | 0.797 | 0.796 | −0.0% | −0.1% |
-| JPEG → AVIF 4:2:0, 8 bits, 1600 px | 2.021 | 1.960 | −3.0% | −1.8% |
-| JPEG → AVIF 4:4:4, 10 bits, 1600 px | 2.370 | 2.297 | −3.0% | −1.9% |
-| JPEG → AVIF, 400 px | 0.559 | 0.558 | −0.2% | −0.5% |
-| JPEG XL distance 1 → AVIF, 1600 px | 2.563 | 2.356 | −8.1% | −7.1% |
-| AVIF 4:2:0 → JPEG XL, 1600 px | 2.634 | 1.868 | −29.1% | −30.9% |
-| JPEG XL distance 1 → JPEG, 4 threads | 1.283 | 1.144 | −10.8% | −12.0% |
-| JPEG → JPEG XL, 4 threads | 2.567 | 1.964 | −23.5% | −31.2% |
-| JPEG → AVIF, 4 threads | 2.111 | 2.077 | −1.6% | −1.7% |
+| JPEG XL distance 1 → JPEG, 1600 px | 1.094 | 0.949 | −13.3% | −12.1% |
+| JPEG XL distance 2, effort 5 → JPEG, 1600 px | 1.191 | 1.056 | −11.3% | −10.0% |
+| JPEG XL lossless, effort 2 → JPEG, 1600 px | 2.075 | 1.696 | −18.3% | −15.6% |
+| JPEG XL lossless, effort 7 → JPEG, 1600 px | 6.664 | 3.794 | −43.1% | −27.7% |
+| AVIF 4:2:0, 8 bits → JPEG, 1600 px | 0.831 | 0.704 | −15.3% | −2.4% |
+| AVIF 4:4:4, 10 bits → JPEG, 1600 px | 1.048 | 0.910 | −13.2% | −3.7% |
+| JPEG → JPEG XL, 1600 px | 2.252 | 1.644 | −27.0% | −31.9% |
+| JPEG → JPEG XL, 400 px | 0.547 | 0.508 | −7.2% | −11.7% |
+| JPEG → JPEG XL lossless, 1600 px | 0.744 | 0.743 | −0.2% | +0.0% |
+| JPEG → AVIF 4:2:0, 8 bits, 1600 px | 1.918 | 1.888 | −1.6% | −1.7% |
+| JPEG → AVIF 4:4:4, 10 bits, 1600 px | 2.280 | 2.239 | −1.8% | −1.7% |
+| JPEG → AVIF, 400 px | 0.541 | 0.539 | −0.5% | −0.5% |
+| JPEG XL distance 1 → AVIF, 1600 px | 2.440 | 2.261 | −7.3% | −7.1% |
+| AVIF 4:2:0 → JPEG XL, 1600 px | 2.549 | 1.799 | −29.4% | −31.0% |
+| JPEG XL distance 1 → JPEG, 4 threads | 1.199 | 1.067 | −11.0% | −12.0% |
+| JPEG → JPEG XL, 4 threads | 2.430 | 1.816 | −25.3% | −31.4% |
+| JPEG → AVIF, 4 threads | 2.047 | 2.015 | −1.6% | −1.7% |
 
-The 400 px AVIF and the lossless JPEG XL encodes do not gain, and the change of
-the AVIF encode with four threads is within the noise.
+The 400 px AVIF and the lossless JPEG XL encodes do not gain.
 
-Peak resident memory of the lossless JPEG XL decodes falls from 304 to 166 MiB
-(effort 2) and from 302 to 165 MiB (effort 7), and of the lossy ones from 180 to
-176 MiB. The other cases stay within 1 MiB, except JPEG XL → AVIF (178 to
-172 MiB).
+Peak resident memory of the lossless JPEG XL decodes falls from 308 to 166 MiB
+(effort 2) and from 311 to 166 MiB (effort 7). In the other cases it changes by
+4 MiB or less.
 
 ### Inputs and commands
 
@@ -82,8 +81,9 @@ CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
   --transform-threads=1 --encoder-threads=1
 ```
 
-The 400 px cases pass `400 400`, and the 10-bit AVIF cases add
-`--avif-depth=10 --avif-chroma=444`. The output of every run was compared with
+The 400 px cases pass `400 400`, and the cases that write 10-bit AVIF add
+`--avif-depth=10 --avif-chroma=444`. Those that write lossless JPEG XL add
+`--jxl-lossless`. The output of every run was compared with
 the base by SHA-256.
 
 ## Hosted runners
