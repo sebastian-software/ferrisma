@@ -508,8 +508,8 @@ pub(crate) fn tone_mapped_image(
             return Err(INVALID.into());
         }
         let metadata = gain_map_metadata(s)?;
-        // A newer writer may add fields at the end.
-        if writer_version <= SUPPORTED_VERSION && !s.remaining().is_empty() {
+        let may_have_new_fields = writer_version > SUPPORTED_VERSION;
+        if !may_have_new_fields && !s.remaining().is_empty() {
             return Err(INVALID.into());
         }
         Ok(metadata)
