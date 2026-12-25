@@ -252,14 +252,17 @@ pub unsafe extern "C" fn avifGetExifOrientationOffset(
     exifSize: usize,
     offset: *mut usize,
 ) -> avifResult {
-    // `offset` keeps the position of the TIFF header if the rest is invalid.
     // SAFETY: see the module documentation.
-    let result = unsafe { avifGetExifTiffHeaderOffset(exif, exifSize, offset) };
-    if result != AVIF_RESULT_OK {
-        return result;
-    }
+    let exif = unsafe { slice_from_raw(exif, exifSize) };
+    let tiff_header = exif::tiff_header_offset(exif);
+    // This stays the output if the rest is invalid.
+    let (Ok(position) | Err(position)) = tiff_header;
     // SAFETY: see the module documentation.
-    match exif::orientation_offset(unsafe { slice_from_raw(exif, exifSize) }) {
+    unsafe { offset.write(position) };
+    let Ok(tiff_offset) = tiff_header else {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    };
+    match exif::orientation_offset_in_tiff(exif, tiff_offset) {
         Ok(orientation) => {
             // SAFETY: see the module documentation.
             unsafe { offset.write(orientation.unwrap_or(exifSize)) };
@@ -327,6 +330,10 @@ pub unsafe extern "C" fn avifSequenceHeaderParse(
     sample: *const avifROData,
     codecType: avifCodecType,
 ) -> avifBool {
+    // As in C, the pointers do not matter for other codecs.
+    if codecType != AVIF_CODEC_TYPE_AV1 {
+        return AVIF_FALSE;
+    }
     // SAFETY: see the module documentation.
     unsafe {
         let parsed = obu::parse_sequence_header((*sample).as_slice(), codecType);
@@ -481,4 +488,28 @@ pub unsafe extern "C" fn avifDoubleToUnsignedFraction(
 ) -> avifBool {
     // SAFETY: see the module documentation.
     unsafe { store(fraction, avifUnsignedFraction::from_f64(v)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::ptr::{null, null_mut};
+
+    #[test]
+    fn sequence_header_parse_ignores_the_pointers_of_other_codecs() {
+        // SAFETY: the function does not access the pointers for this codec type.
+        let parsed =
+            unsafe { avifSequenceHeaderParse(null_mut(), null(), AVIF_CODEC_TYPE_UNKNOWN) };
+        assert_eq!(parsed, AVIF_FALSE);
+    }
+
+    #[test]
+    fn exif_offset_keeps_the_tiff_header_of_an_invalid_payload() {
+        let exif = *b"\0\0MM\0\x2a\0\0";
+        let mut offset = 0;
+        // SAFETY: the pointers are valid for the payload and the offset.
+        let result =
+            unsafe { avifGetExifOrientationOffset(exif.as_ptr(), exif.len(), &mut offset) };
+        assert_eq!((result, offset), (AVIF_RESULT_INVALID_EXIF_PAYLOAD, 2));
+    }
 }

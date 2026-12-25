@@ -64,6 +64,14 @@ impl TiffReader<'_> {
 /// but has no orientation tag.
 pub(crate) fn orientation_offset(exif: &[u8]) -> Result<Option<usize>, InvalidExif> {
     let tiff_offset = tiff_header_offset(exif).map_err(|_| InvalidExif)?;
+    orientation_offset_in_tiff(exif, tiff_offset)
+}
+
+/// Like [`orientation_offset`], for a known offset of the TIFF header.
+pub(crate) fn orientation_offset_in_tiff(
+    exif: &[u8],
+    tiff_offset: usize,
+) -> Result<Option<usize>, InvalidExif> {
     let data = &exif[tiff_offset..];
     let mut tiff = TiffReader {
         data,

@@ -1135,8 +1135,12 @@ Resolved:
   between C libraries still come from the C library, through safe functions in
   `platform.rs`. A program compared all 34 entry points with the C source built
   by Clang on macOS ARM64: 184 million comparisons on random and generated
-  input, all equal. It left out signaling NaNs, for which Clang and Rust compile
-  `a < b ? a : b` to different instructions.
+  input, all equal. It left out signaling NaNs: on ARM64, Clang compiles
+  `a < b ? a : b` to an instruction that returns NaN for them, so the C build
+  gives NaN where Rust gives 1.0 or 0.0, in both directions of the transfer
+  functions Log100, Log100Sqrt10 and SMPTE428. The translated code already
+  differed there. The public `avifBits` and `avifKnownProperty` are gone, and the
+  luminance constants of `colr.rs` are private.
 - 2026-12-25 — The libavif sources lose what C2Rust had only written out: about
   7,400 integer and 2,000 pointer casts, `mut` on bindings that never change,
   and `return` at the end of a function. The crate has 3,300 lines less. For the
