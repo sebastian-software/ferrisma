@@ -580,13 +580,11 @@ unsafe fn with_reader<'a, T>(
     match result {
         Ok(value) => Some(value),
         Err(error) => {
-            // The context may be null without diagnostics.
-            if !stream.diag.is_null() {
+            // SAFETY: the caller guarantees it.
+            if let Some(buffer) = unsafe { error_buffer(stream.diag) } {
                 // SAFETY: the caller guarantees it.
                 let context = unsafe { CStr::from_ptr(stream.diagContext) };
-                // SAFETY: the caller guarantees it.
-                let mut diag = unsafe { diagnostics(stream.diag) };
-                diag.report_in(context.to_bytes(), error);
+                Diagnostics::new(Some(buffer)).report_in(context.to_bytes(), error);
             }
             None
         }
@@ -1330,6 +1328,7 @@ unsafe fn applySampleTransform(
 mod tests {
     use super::*;
     use crate::avif::{avifImageAllocatePlanes, avifImageCreate, avifImageDestroy};
+    use crate::boxes;
     use crate::rawdata::avifRWDataFree;
     use core::mem::MaybeUninit;
     use core::ptr::{null, null_mut};
@@ -1408,6 +1407,34 @@ mod tests {
         }
         // SAFETY: null is valid.
         unsafe { diagnostics(null_mut()) }.report("ignored");
+    }
+
+    #[test]
+    fn errors_of_boxes_have_the_message_of_the_c_code() {
+        let property = |box_type, content| {
+            let mut diag = new_diagnostics();
+            // SAFETY: the pointer is valid.
+            let mut diagnostics = unsafe { diagnostics(diag.as_mut_ptr()) };
+            let value = boxes::property(box_type, 0, content, false, &mut diagnostics);
+            assert!(value.is_err());
+            String::from_utf8(message(&diag).to_vec()).unwrap()
+        };
+        assert_eq!(
+            property(b"ispe", &[0; 11]),
+            "Box[ispe]: Failed to read 4 bytes, truncated data?"
+        );
+        assert_eq!(
+            property(b"clli", &[0; 3]),
+            "Box[clli]: Failed to skip 1 bytes, truncated data?"
+        );
+        assert_eq!(
+            property(b"irot", &[7]),
+            "Box[irot] contains nonzero reserved bits [1]"
+        );
+        assert_eq!(
+            property(b"pixi", &[0, 0, 0, 0, 2, 8, 10]),
+            "Box[pixi] contains unsupported mismatched plane depths [10 != 8]"
+        );
     }
 
     #[test]

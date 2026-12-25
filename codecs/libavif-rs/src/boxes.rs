@@ -827,6 +827,12 @@ mod tests {
             (b"av1C", &[0x81, 0, 0, 0], None),
             (b"av1C", &[0x01, 0, 0, 0], Some(PARSE_FAILED)),
             (b"av1C", &[0x82, 0, 0, 0], Some(PARSE_FAILED)),
+            (b"pasp", &[0; 8], None),
+            (b"pasp", &[0; 7], Some(PARSE_FAILED)),
+            (b"clap", &[0; 32], None),
+            (b"clap", &[0; 31], Some(PARSE_FAILED)),
+            (b"clli", &[0; 4], None),
+            (b"clli", &[0; 3], Some(PARSE_FAILED)),
             (b"irot", &[3], None),
             (b"irot", &[4], Some(PARSE_FAILED)),
             (b"imir", &[1], None),
@@ -987,10 +993,51 @@ mod tests {
         assert_eq!(header(&content), Ok((7, u64::MAX, 5, 6)));
         content[23] = 0xfe;
         assert_eq!(header(&content), Ok((7, 0xffff_fffe, 5, 6)));
-        content[0] = 1;
-        assert_eq!(header(&content), Err(PARSE_FAILED));
         content[0] = 2;
         assert_eq!(header(&content), Err(PARSE_FAILED));
+
+        // Version 1 has times of 64 bits.
+        content[0] = 1;
+        assert_eq!(header(&content), Err(PARSE_FAILED));
+        content = vec![0; 96];
+        content[0] = 1;
+        content[23] = 7;
+        content[32..36].fill(0xff);
+        content[89] = 5;
+        content[93] = 6;
+        assert_eq!(header(&content), Ok((7, 0xffff_ffff, 5, 6)));
+    }
+
+    #[test]
+    fn media_headers_have_two_versions() {
+        let header = |content: &[u8]| {
+            media_header(content, &mut Diagnostics::ignored())
+                .map(|header| (header.timescale, header.duration))
+        };
+        let mut content = vec![0; 20];
+        content[15] = 3;
+        content[16] = 1;
+        assert_eq!(header(&content), Ok((3, 1 << 24)));
+        content[0] = 1;
+        assert_eq!(header(&content), Err(PARSE_FAILED));
+        content = vec![0; 32];
+        content[0] = 1;
+        content[23] = 3;
+        content[24] = 1;
+        assert_eq!(header(&content), Ok((3, 1 << 56)));
+        content[0] = 2;
+        assert_eq!(header(&content), Err(PARSE_FAILED));
+    }
+
+    #[test]
+    fn a_handler_has_a_name() {
+        let parse = |content: &[u8]| handler(content, &mut Diagnostics::ignored());
+        let mut content = [0; 25];
+        content[8..12].copy_from_slice(b"pict");
+        assert_eq!(parse(&content), Ok(*b"pict"));
+        assert_eq!(parse(&content[..24]), Err(PARSE_FAILED));
+        content[7] = 1;
+        assert_eq!(parse(&content), Err(PARSE_FAILED));
     }
 
     #[test]
@@ -1004,11 +1051,19 @@ mod tests {
         push_box(&mut content, b"elst", &[0; 4]);
         assert_eq!(parse(&content), Err(PARSE_FAILED));
 
-        let mut list = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9];
-        for (last, expected) in [(9, Ok(Some(9))), (0, Err(PARSE_FAILED))] {
-            list[11] = last;
+        for (list, expected) in [
+            (&[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9][..], Ok(Some(9))),
+            (&[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0], Err(PARSE_FAILED)),
+            (&[0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 9], Err(PARSE_FAILED)),
+            (&[2, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9], Err(PARSE_FAILED)),
+            (&[1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 9], Err(PARSE_FAILED)),
+            (
+                &[1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+                Ok(Some(1 << 32)),
+            ),
+        ] {
             content.clear();
-            push_box(&mut content, b"elst", &list);
+            push_box(&mut content, b"elst", list);
             assert_eq!(parse(&content), expected);
         }
     }

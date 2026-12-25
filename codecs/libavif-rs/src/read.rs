@@ -5228,11 +5228,11 @@ unsafe extern "C" fn avifParse(decoder: *mut avifDecoder) -> avifResult {
             if ftypSeen != 0 {
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            let mut diag = diagnostics((*data).diag);
-            let file_type = match boxes::file_type(boxContents.as_slice(), &mut diag) {
-                Ok(file_type) => file_type,
-                Err(result) => return result,
-            };
+            let file_type =
+                match boxes::file_type(boxContents.as_slice(), &mut diagnostics((*data).diag)) {
+                    Ok(file_type) => file_type,
+                    Err(result) => return result,
+                };
             if !file_type.is_compatible() {
                 return AVIF_RESULT_INVALID_FTYP;
             }
@@ -5240,10 +5240,13 @@ unsafe extern "C" fn avifParse(decoder: *mut avifDecoder) -> avifResult {
             (*data).majorBrand = file_type.major_brand;
             let brands = file_type.compatible_brands;
             if !brands.is_empty() {
+                let Ok(count) = u32::try_from(brands.len()) else {
+                    return AVIF_RESULT_OUT_OF_MEMORY;
+                };
                 if avifArrayCreate(
                     &mut (*data).compatibleBrands as *mut avifBrandArray as *mut core::ffi::c_void,
                     size_of::<avifBrand>() as u32,
-                    brands.len() as u32,
+                    count,
                 ) == 0
                 {
                     return AVIF_RESULT_OUT_OF_MEMORY;
@@ -5252,7 +5255,7 @@ unsafe extern "C" fn avifParse(decoder: *mut avifDecoder) -> avifResult {
                     .compatibleBrands
                     .brand
                     .copy_from_nonoverlapping(brands.as_ptr(), brands.len());
-                (*data).compatibleBrands.count = brands.len() as u32;
+                (*data).compatibleBrands.count = count;
             }
             needsMeta = file_type.has_brand(b"avif").into();
             needsMoov = file_type.has_brand(b"avis").into();

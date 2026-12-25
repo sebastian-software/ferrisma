@@ -1136,9 +1136,12 @@ Resolved:
   types in the AVIF files of the libavif tests and parsed each result with the C
   build and with the port on macOS ARM64: 59 million files with the same
   result, message, image properties, gain map metadata and timing. They
-  include every message of the new module. One thing differs on purpose: a file
-  type box of 2 GiB or more keeps its compatible brands, where C converts the size
-  to a negative `int` and ignores them.
+  include every message of the new module. One thing differs on purpose: with 2 GiB or
+  more of compatible brands, C converts the size to an `int`, which can be negative
+  and gives no brands, or too small and gives only the first ones. The port uses all
+  brands, and `avifDecoderParse` returns `AVIF_RESULT_OUT_OF_MEMORY` if their number
+  has more than 32 bits. If memory is short and a property is not valid, the port
+  can also report the property where C reports the memory.
 - 2026-12-25 — Three more libavif modules are safe Rust: `sampletransform.rs`,
   `stream.rs` and `diag.rs`. An expression is parsed into an enum once and then
   evaluated per sample. `plane.rs` gives safe code the planes of an image
