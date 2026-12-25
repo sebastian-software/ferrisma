@@ -52,8 +52,9 @@ pub(crate) struct GrowableBuffer<'a>(&'a mut avifRWData);
 impl<'a> GrowableBuffer<'a> {
     /// # Safety
     ///
-    /// `raw` must be empty or own an allocation of `avifAlloc` with `raw.size` bytes
-    /// that have values.
+    /// `raw` must be empty or own an allocation of `avifAlloc` with `raw.size` bytes.
+    /// The bytes need no value, except the one before the offset of a writer that is
+    /// in the middle of a byte.
     pub unsafe fn new(raw: &'a mut avifRWData) -> Self {
         Self(raw)
     }
@@ -102,9 +103,11 @@ impl<'a> GrowableBuffer<'a> {
         unsafe { target.write_bytes(0, count) };
     }
 
+    /// The byte before the offset of a writer.
     pub fn byte_mut(&mut self, offset: usize) -> &mut u8 {
-        // SAFETY: `range` checked the byte. `new` and `grow` guarantee that it has a
-        // value.
+        // SAFETY: `range` checked the byte. It has a value: the writer calls this only
+        // for the byte before its offset, which it wrote before or which `new`
+        // guarantees.
         unsafe { &mut *self.range(offset, 1) }
     }
 

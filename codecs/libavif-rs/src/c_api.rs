@@ -589,7 +589,8 @@ unsafe fn with_reader<'a, T>(
 unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writer) -> T) -> T {
     // SAFETY: the caller guarantees it.
     let stream = unsafe { &mut *stream };
-    // SAFETY: the caller guarantees it.
+    // SAFETY: the caller guarantees it. A byte that was written in part has a value,
+    // and a C caller that seeks before the rest names a byte with a value.
     let buffer = unsafe { GrowableBuffer::new(&mut *stream.raw) };
     let mut writer = Writer {
         buffer,
@@ -1296,7 +1297,7 @@ unsafe fn applySampleTransform(
 mod tests {
     use super::*;
     use crate::avif::{avifImageAllocatePlanes, avifImageCreate, avifImageDestroy};
-    use crate::rawdata::avifRWDataFree;
+    use crate::rawdata::{avifRWDataFree, avifRWDataRealloc};
     use core::mem::MaybeUninit;
     use core::ptr::{null, null_mut};
     use std::ffi::CString;
@@ -1374,8 +1375,12 @@ mod tests {
         let mut marker = 0;
         // SAFETY: the pointers are valid. The sizes that are too large are errors.
         unsafe {
+            // Like the encoder, start with a buffer without values.
+            assert_eq!(avifRWDataRealloc(&mut raw, 4), AVIF_RESULT_OK);
             let stream = stream.as_mut_ptr();
             avifRWStreamStart(stream, &mut raw);
+            assert_eq!(avifRWStreamWriteBits(stream, 5, 8), AVIF_RESULT_OK);
+            avifRWStreamSetOffset(stream, 0);
             assert_eq!(
                 avifRWStreamWrite(stream, bytes.as_ptr().cast(), 10),
                 AVIF_RESULT_OK
