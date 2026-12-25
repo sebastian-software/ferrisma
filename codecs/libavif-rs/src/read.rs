@@ -6,50 +6,40 @@
 
 use crate::avif::{
     avifAreGridDimensionsValid, avifCodecCreate, avifCodecDestroy, avifCodecName,
-    avifCodecTypeFromChoice, avifCropRectFromCleanApertureBox, avifDimensionsTooLarge,
-    avifGainMapCreate, avifGainMapSetDefaults, avifImageAllocatePlanes, avifImageCopy,
-    avifImageCopyNoAlloc, avifImageCopySamples, avifImageCreate, avifImageCreateEmpty,
-    avifImageDestroy, avifImageFreePlanes, avifImagePushProperty, avifImageSetDefaults,
-    avifImageSetMetadataXMP, avifImageSetViewRect, avifImageStealPlanes, avifIsAlpha,
+    avifCodecTypeFromChoice, avifCropRectFromCleanApertureBox, avifGainMapCreate,
+    avifGainMapSetDefaults, avifImageAllocatePlanes, avifImageCopy, avifImageCopyNoAlloc,
+    avifImageCopySamples, avifImageCreate, avifImageCreateEmpty, avifImageDestroy,
+    avifImageFreePlanes, avifImagePushProperty, avifImageSetDefaults, avifImageSetMetadataXMP,
+    avifImageSetViewRect, avifImageStealPlanes, avifIsAlpha,
 };
-use crate::boxes::{
-    self, codec_type, ColourInformation, LayerSizes, Properties, Property, References,
-    SpatialExtents,
-};
-use crate::c_api::{
-    avifDiagnosticsClearError, avifDiagnosticsPrintf, diagnostics, lend_diagnostics, status,
-};
-use crate::c_api::{
-    avifROStreamCurrent, avifROStreamHasBytesLeft, avifROStreamOffset, avifROStreamRead,
-    avifROStreamReadAndEnforceVersion, avifROStreamReadBitsU32, avifROStreamReadBitsU8,
-    avifROStreamReadBoxHeader, avifROStreamReadBoxHeaderPartial, avifROStreamReadString,
-    avifROStreamReadU16, avifROStreamReadU32, avifROStreamReadUX8, avifROStreamReadVersionAndFlags,
-    avifROStreamRemainingBytes, avifROStreamSkip, avifROStreamStart,
-};
-use crate::diag::Diagnostics;
+use crate::boxes::{self, ColourInformation, Properties};
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf, check, diagnostics, status};
+use crate::c_api::{avifROStreamOffset, avifROStreamReadBoxHeaderPartial, avifROStreamStart};
 use crate::exif::tiff_header_offset;
 use crate::gainmap::avifGainMapValidateMetadata;
 use crate::io::{avifIOCreateFileReader, avifIOCreateMemoryReader, avifIODestroy};
+use crate::items::{self, AlphaItem, Item, ItemData, Meta};
 use crate::mem::{avifAlloc, avifFree};
 use crate::obu::parse_sequence_header;
-use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet, slice_from_raw};
+use crate::rawdata::{avifRWDataFree, avifRWDataSet};
 use crate::reformat::avifLimitedToFullY;
 use crate::sampletransform;
 use crate::scale::avifImageScaleWithLimit;
 use crate::tracks::{self, SampleTable, Track};
 use crate::types::*;
-use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
-use core::ffi::CStr;
+use crate::utils::{
+    avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush, vec_with_capacity,
+};
 use core::mem;
-use core::ptr::{self, NonNull};
-use libc::{isprint, memcmp, memcpy, memset};
+use core::ptr;
+use libc::{memcmp, memset};
 
 extern "C" {
     fn floorf(_: f32) -> f32;
     fn lround(_: f64) -> core::ffi::c_long;
 }
 pub(crate) struct avifDecoderData {
-    pub meta: *mut avifMeta,
+    pub meta: Meta,
     pub tracks: Vec<Track>,
     pub tiles: avifTileArray,
     pub tileInfos: [avifTileInfo; 8],
@@ -65,8 +55,14 @@ pub(crate) struct avifDecoderData {
     pub cicpSet: avifBool,
     pub sampleTransformNumInputImageItems: u8,
     pub sampleTransformInputImageItems: [avifItemCategory; 3],
+    /// Empty, unless the image is a sample transform
+    pub sampleTransformExpression: Vec<avifSampleTransformToken>,
+    pub sampleTransformDepth: u32,
 }
 impl avifDecoderData {
+    fn hasSampleTransform(&self) -> bool {
+        !self.sampleTransformExpression.is_empty()
+    }
     /// The sample table that has the timing of the images.
     fn source_sample_table(&self) -> Option<&SampleTable> {
         self.tracks.get(self.sourceTrack?)?.sample_table.as_ref()
@@ -89,6 +85,15 @@ pub struct avifImageGrid {
     pub outputWidth: u32,
     pub outputHeight: u32,
 }
+impl avifImageGrid {
+    /// `None` if there is no grid.
+    pub(crate) fn cell_count(&self) -> Option<u32> {
+        match self.rows.wrapping_mul(self.columns) {
+            0 => None,
+            count => Some(count),
+        }
+    }
+}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct avifTileArray {
@@ -107,144 +112,6 @@ pub struct avifTile {
     pub width: u32,
     pub height: u32,
     pub operatingPoint: u8,
-}
-pub(crate) struct avifMeta {
-    pub items: avifDecoderItemArray,
-    pub properties: Properties,
-    pub idat: avifRWData,
-    pub idatID: u32,
-    pub primaryItemID: u32,
-    pub entityToGroups: avifEntityToGroups,
-    pub sampleTransformExpression: avifSampleTransformExpression,
-    pub sampleTransformDepth: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEntityToGroups {
-    pub groups: *mut avifEntityToGroup,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifEntityToGroup {
-    pub groupingType: [u8; 4],
-    pub groupID: u32,
-    pub entityIDs: avifCodecEntityIDs,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifCodecEntityIDs {
-    pub ids: *mut u32,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub(crate) struct avifDecoderItemArray {
-    pub item: *mut *mut avifDecoderItem,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
-}
-pub(crate) struct avifDecoderItem {
-    pub id: u32,
-    pub meta: *mut avifMeta,
-    pub type_0: [u8; 4],
-    pub size: usize,
-    pub idatStored: avifBool,
-    pub width: u32,
-    pub height: u32,
-    pub contentType: avifContentType,
-    pub properties: Properties,
-    pub extents: avifExtentArray,
-    pub mergedExtents: avifRWData,
-    pub ownsMergedExtents: avifBool,
-    pub partialMergedExtents: avifBool,
-    pub hasDimgFrom: avifBool,
-    pub dimgInputs: avifItemIDArray,
-    pub references: References,
-    pub hasUnsupportedEssentialProperty: avifBool,
-    pub ipmaSeen: avifBool,
-    pub progressive: avifBool,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifItemIDArray {
-    pub id: *mut u32,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifExtentArray {
-    pub extent: *mut avifExtent,
-    pub elementSize: u32,
-    pub count: u32,
-    pub capacity: u32,
-}
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifContentType {
-    pub contentType: [core::ffi::c_char; 64],
-}
-pub type avifUniqueBoxFlag = u32;
-pub const AVIF_UNIQUE_GRPL: avifUniqueBoxFlag = 6;
-pub const AVIF_UNIQUE_IREF: avifUniqueBoxFlag = 5;
-pub const AVIF_UNIQUE_IINF: avifUniqueBoxFlag = 4;
-pub const AVIF_UNIQUE_IPRP: avifUniqueBoxFlag = 3;
-pub const AVIF_UNIQUE_IDAT: avifUniqueBoxFlag = 2;
-pub const AVIF_UNIQUE_PITM: avifUniqueBoxFlag = 1;
-pub const AVIF_UNIQUE_ILOC: avifUniqueBoxFlag = 0;
-pub const MAX_IPMA_VERSION_AND_FLAGS_SEEN: i32 = 4;
-unsafe extern "C" fn avifGetConfigurationPropertyName(
-    codecType: avifCodecType,
-) -> *const core::ffi::c_char {
-    match codecType {
-        1 => c"av1C".as_ptr(),
-        _ => c"****".as_ptr(),
-    }
-}
-unsafe extern "C" fn avifIsDimgInput(
-    derivedItem: *const avifDecoderItem,
-    inputItemID: u32,
-    dimgIdx: *mut u32,
-) -> avifBool {
-    let mut i: u32 = 0;
-    while i < (*derivedItem).dimgInputs.count {
-        if *(*derivedItem).dimgInputs.id.offset(i as isize) == inputItemID {
-            if !dimgIdx.is_null() {
-                *dimgIdx = i;
-            }
-            return AVIF_TRUE;
-        }
-        i = i.wrapping_add(1);
-    }
-    AVIF_FALSE
-}
-unsafe extern "C" fn avifAddDimgInput(
-    derivedItem: *mut avifDecoderItem,
-    inputItem: *mut avifDecoderItem,
-) -> avifResult {
-    let dimgInput: *mut u32 = avifArrayPush(
-        &mut (*derivedItem).dimgInputs as *mut avifItemIDArray as *mut core::ffi::c_void,
-    ) as *mut u32;
-    if dimgInput.is_null() {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    *dimgInput = (*inputItem).id;
-    AVIF_RESULT_OK
-}
-fn avifCodecConfigurationBoxGetDepth(av1C: &avifCodecConfigurationBox) -> u32 {
-    if av1C.twelveBit != 0 {
-        return 12;
-    } else if av1C.highBitdepth != 0 {
-        return 10;
-    }
-    8
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -323,348 +190,36 @@ unsafe fn avifCodecDecodeInputFillFromSampleTable(
     }
     status(result)
 }
-unsafe extern "C" fn avifCodecDecodeInputFillFromDecoderItem(
+unsafe fn avifCodecDecodeInputFillFromDecoderItem(
     decodeInput: *mut avifCodecDecodeInput,
-    item: *mut avifDecoderItem,
+    item: &mut Item,
     allowProgressive: avifBool,
     imageCountLimit: u32,
     sizeHint: u64,
     diag: *mut avifDiagnostics,
-) -> avifResult {
-    if sizeHint != 0 && (*item).size as u64 > sizeHint {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Exceeded avifIO's sizeHint, possibly truncated data".as_ptr(),
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut layerCount: u8 = 0;
-    let mut layerSizes: [usize; 4] = [0, 0, 0, 0];
-    let a1lx = (*item).properties.layer_sizes().copied();
-    if let Some(LayerSizes(sizes)) = a1lx {
-        let mut remainingSize: usize = (*item).size;
-        let mut i: i32 = 0;
-        while i < 3 {
-            layerCount = layerCount.wrapping_add(1);
-            let layerSize: usize = sizes[i as usize] as usize;
-            if layerSize != 0 {
-                if layerSize >= remainingSize {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"a1lx layer index [%d] does not fit in item size".as_ptr(),
-                        i,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                layerSizes[i as usize] = layerSize;
-                remainingSize = remainingSize.wrapping_sub(layerSize);
-                i += 1;
-            } else {
-                layerSizes[i as usize] = remainingSize;
-                remainingSize = 0;
-                break;
-            }
-        }
-        if remainingSize > 0 {
-            if layerCount as i32 != 3 {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            layerCount = layerCount.wrapping_add(1);
-            layerSizes[3] = remainingSize;
-        }
-    }
-    let selectedLayer = (*item)
-        .properties
-        .layer_selector()
-        .and_then(|selector| selector.0);
-    (*item).progressive = (a1lx.is_some() && selectedLayer.is_none()).into();
-    if let Some(layerID) = selectedLayer {
+) -> Result<(), avifResult> {
+    let samples = item.samples(
+        allowProgressive != 0,
+        imageCountLimit,
+        sizeHint,
+        &mut diagnostics(diag),
+    )?;
+    if samples.all_layers {
         (*decodeInput).allLayers = AVIF_TRUE;
-        let mut sampleSize: usize = 0;
-        if layerCount as i32 > 0 {
-            if layerID >= layerCount {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"lsel property requests layer index [%u] which isn't present in a1lx property ([%u] layers)".as_ptr(),
-                    layerID as i32,
-                    layerCount as i32,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let mut i_0: u8 = 0;
-            while i_0 <= layerID {
-                sampleSize = sampleSize.wrapping_add(layerSizes[i_0 as usize]);
-                i_0 = i_0.wrapping_add(1);
-            }
-        } else {
-            sampleSize = (*item).size;
-        }
-        let sample: *mut avifDecodeSample = avifArrayPush(
-            &mut (*decodeInput).samples as *mut avifDecodeSampleArray as *mut core::ffi::c_void,
-        ) as *mut avifDecodeSample;
+    }
+    for itemSample in samples.samples {
+        let sample =
+            avifArrayPush((&raw mut (*decodeInput).samples).cast()).cast::<avifDecodeSample>();
         if sample.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
+            return Err(AVIF_RESULT_OUT_OF_MEMORY);
         }
-        (*sample).itemID = (*item).id;
-        (*sample).offset = 0;
-        (*sample).size = sampleSize;
-        (*sample).spatialID = layerID;
-        (*sample).sync = AVIF_TRUE;
-    } else if allowProgressive != 0 && (*item).progressive != 0 {
-        if imageCountLimit != 0 && layerCount as u32 > imageCountLimit {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Exceeded avifDecoder's imageCountLimit (progressive)".as_ptr(),
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        (*decodeInput).allLayers = AVIF_TRUE;
-        let mut offset: usize = 0;
-        let mut i_1: i32 = 0;
-        while i_1 < layerCount as i32 {
-            let sample_0: *mut avifDecodeSample = avifArrayPush(
-                &mut (*decodeInput).samples as *mut avifDecodeSampleArray as *mut core::ffi::c_void,
-            ) as *mut avifDecodeSample;
-            if sample_0.is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            (*sample_0).itemID = (*item).id;
-            (*sample_0).offset = offset as u64;
-            (*sample_0).size = layerSizes[i_1 as usize];
-            (*sample_0).spatialID = AVIF_SPATIAL_ID_UNSET as u8;
-            (*sample_0).sync = (i_1 == 0) as i32 as avifBool;
-            offset = offset.wrapping_add(layerSizes[i_1 as usize]);
-            i_1 += 1;
-        }
-    } else {
-        let sample_1: *mut avifDecodeSample = avifArrayPush(
-            &mut (*decodeInput).samples as *mut avifDecodeSampleArray as *mut core::ffi::c_void,
-        ) as *mut avifDecodeSample;
-        if sample_1.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        (*sample_1).itemID = (*item).id;
-        (*sample_1).offset = 0;
-        (*sample_1).size = (*item).size;
-        (*sample_1).spatialID = AVIF_SPATIAL_ID_UNSET as u8;
-        (*sample_1).sync = AVIF_TRUE;
+        (*sample).itemID = item.id;
+        (*sample).offset = itemSample.offset as u64;
+        (*sample).size = itemSample.size;
+        (*sample).spatialID = itemSample.spatial_id;
+        (*sample).sync = itemSample.is_sync.into();
     }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn uniqueBoxSeen(
-    uniqueBoxFlags: *mut u32,
-    whichFlag: avifUniqueBoxFlag,
-    parentBoxType: *const core::ffi::c_char,
-    boxType: *const core::ffi::c_char,
-    diagnostics: *mut avifDiagnostics,
-) -> avifBool {
-    let flag: u32 = ((1) << whichFlag) as u32;
-    if *uniqueBoxFlags & flag != 0 {
-        avifDiagnosticsPrintf(
-            diagnostics,
-            c"Box[%s] contains a duplicate unique box of type '%s'".as_ptr(),
-            parentBoxType,
-            boxType,
-        );
-        return AVIF_FALSE;
-    }
-    *uniqueBoxFlags |= flag;
-    AVIF_TRUE
-}
-unsafe fn avifMetaCreate() -> *mut avifMeta {
-    let meta = avifAlloc(size_of::<avifMeta>()).cast::<avifMeta>();
-    if meta.is_null() {
-        return ptr::null_mut();
-    }
-    meta.write(avifMeta {
-        items: mem::zeroed(),
-        properties: Properties::default(),
-        idat: mem::zeroed(),
-        idatID: 0,
-        primaryItemID: 0,
-        entityToGroups: mem::zeroed(),
-        sampleTransformExpression: mem::zeroed(),
-        sampleTransformDepth: 0,
-    });
-    if avifArrayCreate(
-        ptr::from_mut(&mut (*meta).items).cast(),
-        size_of::<*mut avifDecoderItem>() as u32,
-        8,
-    ) == 0
-        || avifArrayCreate(
-            ptr::from_mut(&mut (*meta).entityToGroups).cast(),
-            size_of::<avifEntityToGroup>() as u32,
-            1,
-        ) == 0
-    {
-        avifMetaDestroy(meta);
-        return ptr::null_mut();
-    }
-    meta
-}
-unsafe extern "C" fn avifMetaDestroy(meta: *mut avifMeta) {
-    let mut i: u32 = 0;
-    while i < (*meta).items.count {
-        let item: *mut avifDecoderItem = *(*meta).items.item.offset(i as isize);
-        avifArrayDestroy(&mut (*item).extents as *mut avifExtentArray as *mut core::ffi::c_void);
-        avifArrayDestroy(&mut (*item).dimgInputs as *mut avifItemIDArray as *mut core::ffi::c_void);
-        if (*item).ownsMergedExtents != 0 {
-            avifRWDataFree(&mut (*item).mergedExtents);
-        }
-        item.drop_in_place();
-        avifFree(item as *mut core::ffi::c_void);
-        i = i.wrapping_add(1);
-    }
-    avifArrayDestroy(&mut (*meta).items as *mut avifDecoderItemArray as *mut core::ffi::c_void);
-    avifRWDataFree(&mut (*meta).idat);
-    avifArrayDestroy(
-        &mut (*meta).sampleTransformExpression as *mut avifSampleTransformExpression
-            as *mut core::ffi::c_void,
-    );
-    let mut i_0: u32 = 0;
-    while i_0 < (*meta).entityToGroups.count {
-        avifArrayDestroy(
-            &mut (*(*meta).entityToGroups.groups.offset(i_0 as isize)).entityIDs
-                as *mut avifCodecEntityIDs as *mut core::ffi::c_void,
-        );
-        i_0 = i_0.wrapping_add(1);
-    }
-    avifArrayDestroy(
-        &mut (*meta).entityToGroups as *mut avifEntityToGroups as *mut core::ffi::c_void,
-    );
-    meta.drop_in_place();
-    avifFree(meta as *mut core::ffi::c_void);
-}
-/// Owns the metadata of a track.
-pub(crate) struct TrackMeta(NonNull<avifMeta>);
-impl TrackMeta {
-    pub fn new() -> Result<Self, avifResult> {
-        // SAFETY: the function has no requirements.
-        NonNull::new(unsafe { avifMetaCreate() })
-            .map(Self)
-            .ok_or(AVIF_RESULT_OUT_OF_MEMORY)
-    }
-    /// Reads the content of a `meta` box. `offset` is its position in the file.
-    pub fn parse(
-        &mut self,
-        offset: u64,
-        content: &[u8],
-        diag: &mut Diagnostics,
-    ) -> Result<(), avifResult> {
-        lend_diagnostics(diag, |diag| {
-            // SAFETY: the metadata belongs to `self`, and the content is a slice.
-            let result = unsafe {
-                avifParseMetaBox(
-                    self.0.as_ptr(),
-                    offset,
-                    content.as_ptr(),
-                    content.len(),
-                    diag,
-                )
-            };
-            match result {
-                AVIF_RESULT_OK => Ok(()),
-                error => Err(error),
-            }
-        })
-    }
-    fn as_ptr(&self) -> *mut avifMeta {
-        self.0.as_ptr()
-    }
-}
-impl Drop for TrackMeta {
-    fn drop(&mut self) {
-        // SAFETY: the metadata comes from `avifMetaCreate`, and nothing uses it any more.
-        unsafe { avifMetaDestroy(self.0.as_ptr()) };
-    }
-}
-unsafe extern "C" fn avifCheckItemID(
-    boxFourcc: *const core::ffi::c_char,
-    itemID: u32,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    if itemID == 0 {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Box[%.4s] has an invalid item ID [%u]".as_ptr(),
-            boxFourcc,
-            itemID,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifMetaFindOrCreateItem(
-    meta: *mut avifMeta,
-    itemID: u32,
-    item: *mut *mut avifDecoderItem,
-) -> avifResult {
-    *item = core::ptr::null_mut();
-    if itemID == 0 {
-        return AVIF_RESULT_INTERNAL_ERROR;
-    }
-    let mut i: u32 = 0;
-    while i < (*meta).items.count {
-        if (**(*meta).items.item.offset(i as isize)).id == itemID {
-            *item = *(*meta).items.item.offset(i as isize);
-            return AVIF_RESULT_OK;
-        }
-        i = i.wrapping_add(1);
-    }
-    let itemPtr: *mut *mut avifDecoderItem =
-        avifArrayPush(&mut (*meta).items as *mut avifDecoderItemArray as *mut core::ffi::c_void)
-            as *mut *mut avifDecoderItem;
-    if itemPtr.is_null() {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    *item = avifAlloc(size_of::<avifDecoderItem>()) as *mut avifDecoderItem;
-    if (*item).is_null() {
-        avifArrayPop(&mut (*meta).items as *mut avifDecoderItemArray as *mut core::ffi::c_void);
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    (*item).write(avifDecoderItem {
-        id: itemID,
-        meta,
-        type_0: [0; 4],
-        size: 0,
-        idatStored: AVIF_FALSE,
-        width: 0,
-        height: 0,
-        contentType: avifContentType {
-            contentType: [0; 64],
-        },
-        properties: Properties::default(),
-        extents: mem::zeroed(),
-        mergedExtents: mem::zeroed(),
-        ownsMergedExtents: AVIF_FALSE,
-        partialMergedExtents: AVIF_FALSE,
-        hasDimgFrom: AVIF_FALSE,
-        dimgInputs: mem::zeroed(),
-        references: References::default(),
-        hasUnsupportedEssentialProperty: AVIF_FALSE,
-        ipmaSeen: AVIF_FALSE,
-        progressive: AVIF_FALSE,
-    });
-    if avifArrayCreate(
-        ptr::from_mut(&mut (**item).extents).cast(),
-        size_of::<avifExtent>() as u32,
-        1,
-    ) == 0
-        || avifArrayCreate(
-            ptr::from_mut(&mut (**item).dimgInputs).cast(),
-            size_of::<u32>() as u32,
-            1,
-        ) == 0
-    {
-        avifArrayDestroy(ptr::from_mut(&mut (**item).extents).cast());
-        (*item).drop_in_place();
-        avifFree(*item as *mut core::ffi::c_void);
-        *item = ptr::null_mut();
-        avifArrayPop(&mut (*meta).items as *mut avifDecoderItemArray as *mut core::ffi::c_void);
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    *itemPtr = *item;
-    AVIF_RESULT_OK
+    Ok(())
 }
 unsafe fn avifDecoderDataCreate() -> *mut avifDecoderData {
     let data = avifAlloc(size_of::<avifDecoderData>()).cast::<avifDecoderData>();
@@ -672,7 +227,7 @@ unsafe fn avifDecoderDataCreate() -> *mut avifDecoderData {
         return ptr::null_mut();
     }
     data.write(avifDecoderData {
-        meta: avifMetaCreate(),
+        meta: Meta::default(),
         tracks: Vec::new(),
         tiles: mem::zeroed(),
         tileInfos: mem::zeroed(),
@@ -686,13 +241,14 @@ unsafe fn avifDecoderDataCreate() -> *mut avifDecoderData {
         cicpSet: AVIF_FALSE,
         sampleTransformNumInputImageItems: 0,
         sampleTransformInputImageItems: [AVIF_ITEM_COLOR; 3],
+        sampleTransformExpression: Vec::new(),
+        sampleTransformDepth: 0,
     });
-    if (*data).meta.is_null()
-        || avifArrayCreate(
-            ptr::from_mut(&mut (*data).tiles).cast(),
-            size_of::<avifTile>() as u32,
-            8,
-        ) == 0
+    if avifArrayCreate(
+        ptr::from_mut(&mut (*data).tiles).cast(),
+        size_of::<avifTile>() as u32,
+        8,
+    ) == 0
     {
         avifDecoderDataDestroy(data);
         return ptr::null_mut();
@@ -798,589 +354,225 @@ unsafe extern "C" fn avifDecoderDataClearTiles(data: *mut avifDecoderData) {
     }
 }
 unsafe fn avifDecoderDataDestroy(data: *mut avifDecoderData) {
-    if !(*data).meta.is_null() {
-        avifMetaDestroy((*data).meta);
-    }
     avifDecoderDataClearTiles(data);
     avifArrayDestroy(ptr::from_mut(&mut (*data).tiles).cast());
     data.drop_in_place();
     avifFree(data.cast());
 }
-unsafe extern "C" fn avifDecoderItemMaxExtent(
-    item: *const avifDecoderItem,
-    sample: *const avifDecodeSample,
-    outExtent: *mut avifExtent,
-) -> avifResult {
-    if (*item).extents.count == 0 {
-        return AVIF_RESULT_TRUNCATED_DATA;
-    }
-    if (*item).idatStored != 0 {
-        if (*(*item).meta).idat.size > 0 {
-            memset(
-                outExtent as *mut core::ffi::c_void,
-                0,
-                size_of::<avifExtent>(),
-            );
-            return AVIF_RESULT_OK;
-        }
-        return AVIF_RESULT_NO_CONTENT;
-    }
-    if (*sample).size == 0 {
-        return AVIF_RESULT_TRUNCATED_DATA;
-    }
-    let mut remainingOffset: u64 = (*sample).offset;
-    let mut remainingBytes: usize = (*sample).size;
-    if (*item).extents.count == 0 {
-        return AVIF_RESULT_INTERNAL_ERROR;
-    }
-    let mut minOffset: u64 = u64::MAX;
-    let mut maxOffset: u64 = 0;
-    let mut current_block_36: u64;
-    let mut extentIter: u32 = 0;
-    while extentIter < (*item).extents.count {
-        let extent: *mut avifExtent = (*item).extents.extent.offset(extentIter as isize);
-        let mut startOffset: u64 = (*extent).offset;
-        let mut extentSize: usize = (*extent).size;
-        if remainingOffset != 0 {
-            if remainingOffset >= extentSize as u64 {
-                remainingOffset = remainingOffset.wrapping_sub(extentSize as u64);
-                current_block_36 = 0;
-            } else {
-                if remainingOffset > u64::MAX.wrapping_sub(startOffset) {
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                startOffset = startOffset.wrapping_add(remainingOffset);
-                extentSize = extentSize.wrapping_sub(remainingOffset as usize);
-                remainingOffset = 0;
-                current_block_36 = 1;
-            }
-        } else {
-            current_block_36 = 1;
-        }
-        if current_block_36 == 1 {
-            let usedExtentSize: usize = if extentSize < remainingBytes {
-                extentSize
-            } else {
-                remainingBytes
-            };
-            if usedExtentSize as u64 > u64::MAX.wrapping_sub(startOffset) {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let endOffset: u64 = startOffset.wrapping_add(usedExtentSize as u64);
-            if minOffset > startOffset {
-                minOffset = startOffset;
-            }
-            if maxOffset < endOffset {
-                maxOffset = endOffset;
-            }
-            remainingBytes = remainingBytes.wrapping_sub(usedExtentSize);
-            if remainingBytes == 0 {
-                break;
-            }
-        }
-        extentIter = extentIter.wrapping_add(1);
-    }
-    if remainingBytes != 0 {
-        return AVIF_RESULT_TRUNCATED_DATA;
-    }
-    (*outExtent).offset = minOffset;
-    let extentLength: u64 = maxOffset.wrapping_sub(minOffset);
-    (*outExtent).size = extentLength as usize;
-    AVIF_RESULT_OK
-}
-unsafe fn avifDecoderItemOperatingPoint(item: *const avifDecoderItem) -> u8 {
-    (*item)
-        .properties
-        .operating_point()
-        .map_or(0, |operatingPoint| operatingPoint.0)
-}
-unsafe extern "C" fn avifDecoderItemValidateProperties(
-    item: *const avifDecoderItem,
-    configPropName: *const core::ffi::c_char,
+unsafe fn avifDecoderItemValidateProperties(
+    meta: &Meta,
+    item: usize,
     diag: *mut avifDiagnostics,
     strictFlags: avifStrictFlags,
-) -> avifResult {
-    let properties = &(*item).properties;
-    let Some(config) = properties.codec_configuration() else {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Item ID %u of type '%.4s' is missing mandatory %s property".as_ptr(),
-            (*item).id,
-            (*item).type_0.as_ptr() as *const core::ffi::c_char,
-            configPropName,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
+) -> Result<(), avifResult> {
+    let isPixiRequired = strictFlags & AVIF_STRICT_PIXI_REQUIRED != 0;
+    meta.check_configuration(item, isPixiRequired, &mut diagnostics(diag))?;
+    let Item { id, properties, .. } = &meta.items[item];
+    let Some(clap) = properties
+        .clean_aperture()
+        .filter(|_| strictFlags & AVIF_STRICT_CLAP_VALID != 0)
+    else {
+        return Ok(());
     };
-    if memcmp(
-        (*item).type_0.as_ptr() as *const core::ffi::c_void,
-        c"grid".as_ptr() as *const core::ffi::c_void,
-        4,
-    ) == 0
-    {
-        let mut i: u32 = 0;
-        while i < (*(*item).meta).items.count {
-            let tile: *mut avifDecoderItem = *(*(*item).meta).items.item.offset(i as isize);
-            if avifIsDimgInput(item, (*tile).id, core::ptr::null_mut()) != 0 {
-                let Some(tileConfig) = (*tile).properties.codec_configuration() else {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"Tile item ID %u of type '%.4s' is missing mandatory %s property".as_ptr(),
-                        (*tile).id,
-                        (*tile).type_0.as_mut_ptr() as *const core::ffi::c_char,
-                        configPropName,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                };
-                if tileConfig != config {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"The fields of the %s property of tile item ID %u of type '%.4s' differs from other tiles".as_ptr(),
-                        configPropName,
-                        (*tile).id,
-                        (*tile).type_0.as_mut_ptr() as *const core::ffi::c_char,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-            }
-            i = i.wrapping_add(1);
-        }
+    let Some(ispe) = properties.spatial_extents() else {
+        diagnostics(diag).report(format_args!(
+            "[Strict] Item ID {id} is missing an ispe property, so its clap property cannot be \
+             validated"
+        ));
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+    };
+    let mut cropRect: avifCropRect = mem::zeroed();
+    if avifCropRectFromCleanApertureBox(&mut cropRect, clap, ispe.width, ispe.height, diag) == 0 {
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
     }
-    let pixi = properties.pixel_information();
-    if pixi.is_none() && strictFlags & AVIF_STRICT_PIXI_REQUIRED != 0 {
-        avifDiagnosticsPrintf(
-            diag,
-            c"[Strict] Item ID %u of type '%.4s' is missing mandatory pixi property".as_ptr(),
-            (*item).id,
-            (*item).type_0.as_ptr() as *const core::ffi::c_char,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if let Some(pixi) = pixi {
-        let configDepth: u32 = avifCodecConfigurationBoxGetDepth(config);
-        if u32::from(pixi.depth) != configDepth {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Item ID %u depth specified by pixi property [%u] does not match %s property depth [%u]".as_ptr(),
-                (*item).id,
-                pixi.depth as i32,
-                configPropName,
-                configDepth,
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    }
-    if strictFlags & AVIF_STRICT_CLAP_VALID != 0 {
-        if let Some(clap) = properties.clean_aperture() {
-            let Some(ispe) = properties.spatial_extents() else {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"[Strict] Item ID %u is missing an ispe property, so its clap property cannot be validated".as_ptr(),
-                    (*item).id,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            };
-            let mut cropRect: avifCropRect = avifCropRect {
-                x: 0,
-                y: 0,
-                width: 0,
-                height: 0,
-            };
-            let validClap: avifBool = avifCropRectFromCleanApertureBox(
-                &mut cropRect,
-                clap,
-                ispe.width,
-                ispe.height,
-                diag,
-            );
-            if validClap == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-        }
-    }
-    AVIF_RESULT_OK
+    Ok(())
 }
-unsafe extern "C" fn avifDecoderItemRead(
-    item: *mut avifDecoderItem,
+/// Reads `partialByteCount` bytes of an item from `offset`, or all if this is zero or too
+/// much. If the whole item was read before, the result has all bytes from `offset`. It stays
+/// valid as long as the item and the memory of a persistent `io`, but another call may write
+/// the same values to it again.
+unsafe fn avifDecoderItemRead(
+    meta: &mut Meta,
+    item: usize,
     io: *mut avifIO,
-    outData: *mut avifROData,
     offset: usize,
     partialByteCount: usize,
     diag: *mut avifDiagnostics,
-) -> avifResult {
-    if !(*item).mergedExtents.data.is_null() && (*item).partialMergedExtents == 0 {
-        if offset >= (*item).mergedExtents.size {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Item ID %u read has overflowing offset".as_ptr(),
-                (*item).id,
-            );
-            return AVIF_RESULT_TRUNCATED_DATA;
-        }
-        (*outData).data = (*item).mergedExtents.data.add(offset);
-        (*outData).size = (*item).mergedExtents.size.wrapping_sub(offset);
-        return AVIF_RESULT_OK;
-    }
-    if (*item).extents.count == 0 {
-        avifDiagnosticsPrintf(diag, c"Item ID %u has zero extents".as_ptr(), (*item).id);
-        return AVIF_RESULT_TRUNCATED_DATA;
-    }
-    let mut idatBuffer: *const avifRWData = core::ptr::null();
-    if (*item).idatStored != 0 {
-        if (*(*item).meta).idat.size > 0 {
-            idatBuffer = &mut (*(*item).meta).idat;
-        } else {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Item ID %u is stored in an idat, but no associated idat box was found".as_ptr(),
-                (*item).id,
-            );
-            return AVIF_RESULT_NO_CONTENT;
-        }
-    }
-    if (*io).sizeHint > 0 && (*item).size as u64 > (*io).sizeHint {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Item ID %u reported size failed size hint sanity check. Truncated data?".as_ptr(),
-            (*item).id,
-        );
-        return AVIF_RESULT_TRUNCATED_DATA;
-    }
-    if offset >= (*item).size {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Item ID %u read has overflowing offset".as_ptr(),
-            (*item).id,
-        );
-        return AVIF_RESULT_TRUNCATED_DATA;
-    }
-    let maxOutputSize: usize = (*item).size.wrapping_sub(offset);
-    let readOutputSize: usize = if partialByteCount != 0 && partialByteCount < maxOutputSize {
-        partialByteCount
-    } else {
-        maxOutputSize
+) -> Result<avifROData, avifResult> {
+    let Meta {
+        items, item_data, ..
+    } = meta;
+    let item = &mut items[item];
+    let id = item.id;
+    // Does not keep a reference to the diagnostics while `io` reads.
+    let fail = |result: avifResult, message: core::fmt::Arguments| {
+        diagnostics(diag).report(message);
+        Err(result)
     };
-    let totalBytesToRead: usize = offset.wrapping_add(readOutputSize);
-    let singlePersistentBuffer: avifBool =
-        ((*item).extents.count == 1 && (!idatBuffer.is_null() || (*io).persistent != 0)) as i32;
-    if singlePersistentBuffer == 0 {
-        let result__: avifResult = avifRWDataRealloc(&mut (*item).mergedExtents, (*item).size);
-        if result__ != AVIF_RESULT_OK {
-            return result__;
+    let sizeHint = (*io).sizeHint;
+
+    if let Some(data) = item.data.bytes().filter(|_| !item.is_data_partial) {
+        if offset >= data.size {
+            return fail(
+                AVIF_RESULT_TRUNCATED_DATA,
+                format_args!("Item ID {id} read has overflowing offset"),
+            );
         }
-        (*item).ownsMergedExtents = AVIF_TRUE;
+        return Ok(avifROData {
+            data: data.data.add(offset),
+            size: data.size - offset,
+        });
     }
-    (*item).partialMergedExtents = AVIF_TRUE;
-    let mut writeOffset: usize = 0;
-    let mut remainingBytes: usize = totalBytesToRead;
-    let mut extentIter: u32 = 0;
-    while extentIter < (*item).extents.count {
-        let extent: *mut avifExtent = (*item).extents.extent.offset(extentIter as isize);
-        let mut bytesToRead: usize = (*extent).size;
-        if bytesToRead > remainingBytes {
-            bytesToRead = remainingBytes;
-        }
-        let mut offsetBuffer: avifROData = avifROData {
-            data: core::ptr::null(),
+    if item.extents.is_empty() {
+        return fail(
+            AVIF_RESULT_TRUNCATED_DATA,
+            format_args!("Item ID {id} has zero extents"),
+        );
+    }
+    if item.is_in_item_data && item_data.is_empty() {
+        return fail(
+            AVIF_RESULT_NO_CONTENT,
+            format_args!("Item ID {id} is stored in an idat, but no associated idat box was found"),
+        );
+    }
+    if sizeHint > 0 && item.size as u64 > sizeHint {
+        return fail(
+            AVIF_RESULT_TRUNCATED_DATA,
+            format_args!(
+                "Item ID {id} reported size failed size hint sanity check. Truncated data?"
+            ),
+        );
+    }
+    if offset >= item.size {
+        return fail(
+            AVIF_RESULT_TRUNCATED_DATA,
+            format_args!("Item ID {id} read has overflowing offset"),
+        );
+    }
+    let readSize = match partialByteCount {
+        0 => item.size - offset,
+        count => count.min(item.size - offset),
+    };
+    let totalSize = offset + readSize;
+
+    let isBorrowed = item.extents.len() == 1 && (item.is_in_item_data || (*io).persistent != 0);
+    if !isBorrowed && !matches!(item.data, ItemData::Owned(_)) {
+        item.data = ItemData::Owned(vec_with_capacity(item.size)?);
+    }
+    item.is_data_partial = true;
+    if let ItemData::Owned(bytes) = &mut item.data {
+        // Samples can have pointers to the bytes, so they have to stay where they are. The
+        // capacity is sufficient for the whole item.
+        bytes.clear();
+    }
+    let mut remaining = totalSize;
+    for extent in &item.extents {
+        let size = extent.size.min(remaining);
+        let mut data = avifROData {
+            data: ptr::null(),
             size: 0,
         };
-        if !idatBuffer.is_null() {
-            if (*extent).offset > (*idatBuffer).size as u64 {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID %u has impossible extent offset in idat buffer".as_ptr(),
-                    (*item).id,
+        if item.is_in_item_data {
+            let Some(bytes) = usize::try_from(extent.offset)
+                .ok()
+                .and_then(|offset| item_data.get(offset..))
+            else {
+                return fail(
+                    AVIF_RESULT_BMFF_PARSE_FAILED,
+                    format_args!("Item ID {id} has impossible extent offset in idat buffer"),
                 );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let extentOffset: usize = (*extent).offset as usize;
-            if (*extent).size > (*idatBuffer).size.wrapping_sub(extentOffset) {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID %u has impossible extent size in idat buffer".as_ptr(),
-                    (*item).id,
+            };
+            if extent.size > bytes.len() {
+                return fail(
+                    AVIF_RESULT_BMFF_PARSE_FAILED,
+                    format_args!("Item ID {id} has impossible extent size in idat buffer"),
                 );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            offsetBuffer.data = (*idatBuffer).data.add(extentOffset);
-            offsetBuffer.size = (*idatBuffer).size.wrapping_sub(extentOffset);
+            data.data = bytes.as_ptr();
         } else {
-            if (*io).sizeHint > 0 && (*extent).offset > (*io).sizeHint {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID %u extent offset failed size hint sanity check. Truncated data?"
-                        .as_ptr(),
-                    (*item).id,
+            if sizeHint > 0 && extent.offset > sizeHint {
+                return fail(
+                    AVIF_RESULT_BMFF_PARSE_FAILED,
+                    format_args!(
+                        "Item ID {id} extent offset failed size hint sanity check. Truncated data?"
+                    ),
                 );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            let readResult: avifResult = (*io).read.expect("non-null function pointer")(
-                io as *mut avifIO,
-                0,
-                (*extent).offset,
-                bytesToRead,
-                &mut offsetBuffer,
-            );
-            if readResult != AVIF_RESULT_OK {
-                return readResult;
+            let read = (*io).read.expect("non-null function pointer");
+            let result = read(io, 0, extent.offset, size, &mut data);
+            if result != AVIF_RESULT_OK {
+                return Err(result);
             }
-            if bytesToRead != offsetBuffer.size {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID %u tried to read %zu bytes, but only received %zu bytes".as_ptr(),
-                    (*item).id,
-                    bytesToRead,
-                    offsetBuffer.size,
+            if size != data.size {
+                return fail(
+                    AVIF_RESULT_TRUNCATED_DATA,
+                    format_args!(
+                        "Item ID {id} tried to read {size} bytes, but only received {} bytes",
+                        data.size
+                    ),
                 );
-                return AVIF_RESULT_TRUNCATED_DATA;
             }
         }
-        if singlePersistentBuffer != 0 {
-            (*item).mergedExtents.data = offsetBuffer.data as *mut u8;
-            if bytesToRead > offsetBuffer.size {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            (*item).mergedExtents.size = bytesToRead;
-        } else {
-            if (*item).ownsMergedExtents == 0 {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            if writeOffset >= (*item).mergedExtents.size {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            if bytesToRead > (*item).mergedExtents.size.wrapping_sub(writeOffset) {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            memcpy(
-                (*item).mergedExtents.data.add(writeOffset) as *mut core::ffi::c_void,
-                offsetBuffer.data as *const core::ffi::c_void,
-                bytesToRead,
-            );
-            writeOffset = writeOffset.wrapping_add(bytesToRead);
+        data.size = size;
+        match &mut item.data {
+            ItemData::Owned(bytes) if !isBorrowed => bytes.extend_from_slice(data.as_slice()),
+            borrowed => *borrowed = ItemData::Borrowed(data),
         }
-        remainingBytes = remainingBytes.wrapping_sub(bytesToRead);
-        if remainingBytes == 0 {
+        remaining -= size;
+        if remaining == 0 {
             break;
         }
-        extentIter = extentIter.wrapping_add(1);
     }
-    if remainingBytes != 0 {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Item ID %u has %zu unexpected trailing bytes".as_ptr(),
-            (*item).id,
-            remainingBytes,
+    let Some(data) = item.data.bytes().filter(|_| remaining == 0) else {
+        return fail(
+            AVIF_RESULT_TRUNCATED_DATA,
+            format_args!("Item ID {id} has {remaining} unexpected trailing bytes"),
         );
-        return AVIF_RESULT_TRUNCATED_DATA;
-    }
-    (*outData).data = (*item).mergedExtents.data.add(offset);
-    (*outData).size = readOutputSize;
-    (*item).partialMergedExtents = ((*item).size != totalBytesToRead) as i32 as avifBool;
-    AVIF_RESULT_OK
+    };
+    item.is_data_partial = item.size != totalSize;
+    Ok(avifROData {
+        data: data.data.add(offset),
+        size: readSize,
+    })
 }
-unsafe extern "C" fn avifDecoderItemGetGridCodecType(
-    gridItem: *const avifDecoderItem,
-) -> avifCodecType {
-    let mut i: u32 = 0;
-    while i < (*(*gridItem).meta).items.count {
-        let item: *mut avifDecoderItem = *(*(*gridItem).meta).items.item.offset(i as isize);
-        let tileCodecType: avifCodecType = codec_type(&(*item).type_0);
-        if avifIsDimgInput(gridItem, (*item).id, core::ptr::null_mut()) != 0
-            && tileCodecType != AVIF_CODEC_TYPE_UNKNOWN
-        {
-            return tileCodecType;
-        }
-        i = i.wrapping_add(1);
+unsafe fn avifDecoderAdoptGridTileCodecTypeIfNeeded(
+    meta: &mut Meta,
+    item: usize,
+    grid: &avifImageGrid,
+    diag: *mut avifDiagnostics,
+) -> Result<(), avifResult> {
+    if let Some(cellCount) = grid.cell_count() {
+        let cells = meta.grid_cells(item, cellCount)?;
+        meta.adopt_cell_configuration(item, &cells, &mut diagnostics(diag))?;
     }
-    AVIF_CODEC_TYPE_UNKNOWN
+    Ok(())
 }
-unsafe extern "C" fn avifFillDimgIdxToItemIdxArray(
-    dimgIdxToItemIdx: *mut u32,
-    numExpectedTiles: u32,
-    gridItem: *const avifDecoderItem,
-) -> avifResult {
-    if (*gridItem).dimgInputs.count != numExpectedTiles {
-        return AVIF_RESULT_INVALID_IMAGE_GRID;
-    }
-    let mut dimgIdx: u32 = 0;
-    while dimgIdx < numExpectedTiles {
-        let inputItemID: u32 = *(*gridItem).dimgInputs.id.offset(dimgIdx as isize);
-        let mut itemIdx: u32 = u32::MAX;
-        let mut i: u32 = 0;
-        while i < (*(*gridItem).meta).items.count {
-            if (**(*(*gridItem).meta).items.item.offset(i as isize)).id == inputItemID {
-                itemIdx = i;
-                break;
-            } else {
-                i = i.wrapping_add(1);
-            }
-        }
-        if itemIdx == 4294967295 {
-            return AVIF_RESULT_INVALID_IMAGE_GRID;
-        }
-        *dimgIdxToItemIdx.offset(dimgIdx as isize) = itemIdx;
-        dimgIdx = dimgIdx.wrapping_add(1);
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifDecoderAdoptGridTileCodecType(
+/// Creates the tile of a coded image. The decoder must not use `item` in another way.
+unsafe fn avifDecoderGenerateImageTile(
     decoder: *mut avifDecoder,
-    gridItem: *mut avifDecoderItem,
-    dimgIdxToItemIdx: *const u32,
-    numTiles: u32,
-) -> avifResult {
-    let mut firstTileItem: *mut avifDecoderItem = core::ptr::null_mut();
-    let mut dimgIdx: u32 = 0;
-    while dimgIdx < numTiles {
-        let itemIdx: u32 = *dimgIdxToItemIdx.offset(dimgIdx as isize);
-        if itemIdx >= (*(*gridItem).meta).items.count {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        let item: *mut avifDecoderItem = *(*(*gridItem).meta).items.item.offset(itemIdx as isize);
-        let tileCodecType: avifCodecType = codec_type(&(*item).type_0);
-        if tileCodecType == AVIF_CODEC_TYPE_UNKNOWN {
-            let mut type_0: [core::ffi::c_char; 4] = [0; 4];
-            let mut j: i32 = 0;
-            while j < 4 {
-                if isprint((*item).type_0[j as usize] as i32) != 0 {
-                    type_0[j as usize] = (*item).type_0[j as usize] as core::ffi::c_char;
-                } else {
-                    type_0[j as usize] = '.' as i32 as core::ffi::c_char;
-                }
-                j += 1;
-            }
-            avifDiagnosticsPrintf(
-                &raw mut (*decoder).diag,
-                c"Tile item ID %u has an unknown item type '%.4s' (%02x%02x%02x%02x)".as_ptr(),
-                (*item).id,
-                type_0.as_mut_ptr(),
-                (*item).type_0[0] as i32,
-                (*item).type_0[1] as i32,
-                (*item).type_0[2] as i32,
-                (*item).type_0[3] as i32,
-            );
-            return AVIF_RESULT_INVALID_IMAGE_GRID;
-        }
-        if (*item).hasUnsupportedEssentialProperty != 0 {
-            avifDiagnosticsPrintf(
-                &raw mut (*decoder).diag,
-                c"Grid image contains tile with an unsupported property marked as essential"
-                    .as_ptr(),
-            );
-            return AVIF_RESULT_INVALID_IMAGE_GRID;
-        }
-        if firstTileItem.is_null() {
-            firstTileItem = item;
-            let codecType: avifCodecType = codec_type(&(*item).type_0);
-            let configPropName: *const core::ffi::c_char =
-                avifGetConfigurationPropertyName(codecType);
-            let Some(config) = (*item).properties.codec_configuration().copied() else {
-                avifDiagnosticsPrintf(
-                    &raw mut (*decoder).diag,
-                    c"Grid image's first tile is missing an %s property".as_ptr(),
-                    configPropName,
-                );
-                return AVIF_RESULT_INVALID_IMAGE_GRID;
-            };
-            if let Err(result) = (*gridItem)
-                .properties
-                .push(Property::CodecConfiguration(config))
-            {
-                return result;
-            }
-        } else if memcmp(
-            (*item).type_0.as_mut_ptr() as *const core::ffi::c_void,
-            (*firstTileItem).type_0.as_mut_ptr() as *const core::ffi::c_void,
-            4,
-        ) != 0
-        {
-            avifDiagnosticsPrintf(
-                &raw mut (*decoder).diag,
-                c"Tile item ID %u of type '%.4s' differs from other tile type '%.4s'".as_ptr(),
-                (*item).id,
-                (*item).type_0.as_mut_ptr() as *const core::ffi::c_char,
-                (*firstTileItem).type_0.as_mut_ptr() as *const core::ffi::c_char,
-            );
-            return AVIF_RESULT_INVALID_IMAGE_GRID;
-        }
-        dimgIdx = dimgIdx.wrapping_add(1);
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifDecoderAdoptGridTileCodecTypeIfNeeded(
-    decoder: *mut avifDecoder,
-    item: *mut avifDecoderItem,
-    info: *const avifTileInfo,
-) -> avifResult {
-    if (*info).grid.rows > 0 && (*info).grid.columns > 0 {
-        let numTiles: u32 = (*info).grid.rows.wrapping_mul((*info).grid.columns);
-        let dimgIdxToItemIdx: *mut u32 =
-            avifAlloc((numTiles as usize).wrapping_mul(size_of::<u32>())) as *mut u32;
-        if dimgIdxToItemIdx.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        let mut result: avifResult =
-            avifFillDimgIdxToItemIdxArray(dimgIdxToItemIdx, numTiles, item);
-        if result == AVIF_RESULT_OK {
-            result = avifDecoderAdoptGridTileCodecType(decoder, item, dimgIdxToItemIdx, numTiles);
-        }
-        avifFree(dimgIdxToItemIdx as *mut core::ffi::c_void);
-        let result__: avifResult = result;
-        if result__ != AVIF_RESULT_OK {
-            return result__;
-        }
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifDecoderGenerateImageGridTiles(
-    decoder: *mut avifDecoder,
-    gridItem: *mut avifDecoderItem,
+    item: &mut Item,
     itemCategory: avifItemCategory,
-    dimgIdxToItemIdx: *const u32,
-    numTiles: u32,
-) -> avifResult {
-    let mut progressive: avifBool = AVIF_TRUE;
-    let mut dimgIdx: u32 = 0;
-    while dimgIdx < numTiles {
-        let itemIdx: u32 = *dimgIdxToItemIdx.offset(dimgIdx as isize);
-        if itemIdx >= (*(*gridItem).meta).items.count {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        let item: *mut avifDecoderItem = *(*(*gridItem).meta).items.item.offset(itemIdx as isize);
-        let tileCodecType: avifCodecType = codec_type(&(*item).type_0);
-        if tileCodecType == AVIF_CODEC_TYPE_UNKNOWN {
-            return AVIF_RESULT_INVALID_IMAGE_GRID;
-        }
-        let tile: *const avifTile = avifDecoderDataCreateTile(
-            (*decoder).data as *mut avifDecoderData,
-            tileCodecType,
-            (*item).width,
-            (*item).height,
-            avifDecoderItemOperatingPoint(item),
-        );
-        if tile.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        let result__: avifResult = avifCodecDecodeInputFillFromDecoderItem(
-            (*tile).input,
-            item,
-            (*decoder).allowProgressive,
-            (*decoder).imageCountLimit,
-            (*(*decoder).io).sizeHint,
-            &raw mut (*decoder).diag,
-        );
-        if result__ != AVIF_RESULT_OK {
-            return result__;
-        }
-        (*(*tile).input).itemCategory = itemCategory;
-        if (*item).progressive == 0 {
-            progressive = AVIF_FALSE;
-        }
-        dimgIdx = dimgIdx.wrapping_add(1);
+) -> Result<(), avifResult> {
+    let tile = avifDecoderDataCreateTile(
+        (*decoder).data,
+        item.codec_type(),
+        item.width,
+        item.height,
+        item.operating_point(),
+    );
+    if tile.is_null() {
+        return Err(AVIF_RESULT_OUT_OF_MEMORY);
     }
-    if itemCategory == AVIF_ITEM_COLOR && progressive != 0 {
-        (*gridItem).progressive = AVIF_TRUE;
-    }
-    AVIF_RESULT_OK
+    avifCodecDecodeInputFillFromDecoderItem(
+        (*tile).input,
+        item,
+        (*decoder).allowProgressive,
+        (*decoder).imageCountLimit,
+        (*(*decoder).io).sizeHint,
+        &raw mut (*decoder).diag,
+    )?;
+    (*(*tile).input).itemCategory = itemCategory;
+    Ok(())
 }
 unsafe extern "C" fn avifDecoderDataAllocateImagePlanes(
     data: *const avifDecoderData,
@@ -1731,308 +923,46 @@ unsafe extern "C" fn avifDecoderDataCopyTileToImage(
     );
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifDecoderFindMetadata(
+/// Reads the Exif and XMP metadata for an image, or for any image if `colorId` is zero.
+unsafe fn avifDecoderFindMetadata(
     decoder: *mut avifDecoder,
-    meta: *mut avifMeta,
+    meta: &mut Meta,
     image: *mut avifImage,
     colorId: u32,
-) -> avifResult {
-    if (*decoder).ignoreExif != 0 && (*decoder).ignoreXMP != 0 {
-        return AVIF_RESULT_OK;
+) -> Result<(), avifResult> {
+    let ignoreExif = (*decoder).ignoreExif != 0;
+    let ignoreXMP = (*decoder).ignoreXMP != 0;
+    let diag = &raw mut (*decoder).diag;
+    for index in 0..meta.items.len() {
+        let item = &meta.items[index];
+        let isExif = &item.item_type == b"Exif" && !ignoreExif;
+        let isXMP = item.is_xmp && !ignoreXMP;
+        if !(isExif || isXMP)
+            || item.size == 0
+            || item.has_unsupported_essential_property
+            || colorId > 0 && !item.references.contains(b"cdsc", colorId)
+        {
+            continue;
+        }
+        let contents = avifDecoderItemRead(meta, index, (*decoder).io, 0, 0, diag)?;
+        if isExif {
+            let Some((offset, payload)) = contents.as_slice().split_first_chunk() else {
+                diagnostics(diag).report("Exif header: Failed to read 4 bytes, truncated data?");
+                return Err(AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+            };
+            if tiff_header_offset(payload) != Ok(u32::from_be_bytes(*offset) as usize) {
+                return Err(AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+            }
+            check(avifRWDataSet(
+                &mut (*image).exif,
+                payload.as_ptr(),
+                payload.len(),
+            ))?;
+        } else {
+            check(avifImageSetMetadataXMP(image, contents.data, contents.size))?;
+        }
     }
-    let mut itemIndex: u32 = 0;
-    while itemIndex < (*meta).items.count {
-        let item: *mut avifDecoderItem = *(*meta).items.item.offset(itemIndex as isize);
-        if (*item).size != 0 {
-            if (*item).hasUnsupportedEssentialProperty == 0 {
-                if !(colorId > 0 && !(*item).references.contains(b"cdsc", colorId)) {
-                    if (*decoder).ignoreExif == 0
-                        && memcmp(
-                            (*item).type_0.as_mut_ptr() as *const core::ffi::c_void,
-                            c"Exif".as_ptr() as *const core::ffi::c_void,
-                            4,
-                        ) == 0
-                    {
-                        let mut exifContents: avifROData = avifROData {
-                            data: core::ptr::null(),
-                            size: 0,
-                        };
-                        let readResult: avifResult = avifDecoderItemRead(
-                            item,
-                            (*decoder).io,
-                            &mut exifContents,
-                            0,
-                            0,
-                            &raw mut (*decoder).diag,
-                        );
-                        if readResult != AVIF_RESULT_OK {
-                            return readResult;
-                        }
-                        let mut exifBoxStream: avifROStream = avifROStream {
-                            raw: core::ptr::null_mut(),
-                            offset: 0,
-                            numUsedBitsInPartialByte: 0,
-                            diag: core::ptr::null_mut(),
-                            diagContext: core::ptr::null(),
-                        };
-                        let mut exifBoxStream_roData: avifROData = avifROData {
-                            data: core::ptr::null(),
-                            size: 0,
-                        };
-                        exifBoxStream_roData.data = exifContents.data;
-                        exifBoxStream_roData.size = exifContents.size;
-                        avifROStreamStart(
-                            &mut exifBoxStream,
-                            &mut exifBoxStream_roData,
-                            &raw mut (*decoder).diag,
-                            c"Exif header".as_ptr(),
-                        );
-                        let mut exifTiffHeaderOffset: u32 = 0;
-                        if avifROStreamReadU32(&mut exifBoxStream, &mut exifTiffHeaderOffset) == 0 {
-                            return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
-                        }
-                        let exifPayload = slice_from_raw(
-                            avifROStreamCurrent(&mut exifBoxStream),
-                            avifROStreamRemainingBytes(&exifBoxStream),
-                        );
-                        if tiff_header_offset(exifPayload) != Ok(exifTiffHeaderOffset as usize) {
-                            return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
-                        }
-                        let result___0: avifResult = avifRWDataSet(
-                            &mut (*image).exif,
-                            avifROStreamCurrent(&mut exifBoxStream),
-                            avifROStreamRemainingBytes(&exifBoxStream),
-                        );
-                        if result___0 != AVIF_RESULT_OK {
-                            return result___0;
-                        }
-                    } else if (*decoder).ignoreXMP == 0
-                        && memcmp(
-                            (*item).type_0.as_mut_ptr() as *const core::ffi::c_void,
-                            c"mime".as_ptr() as *const core::ffi::c_void,
-                            4,
-                        ) == 0
-                        && CStr::from_ptr((*item).contentType.contentType.as_ptr())
-                            == AVIF_CONTENT_TYPE_XMP
-                    {
-                        let mut xmpContents: avifROData = avifROData {
-                            data: core::ptr::null(),
-                            size: 0,
-                        };
-                        let readResult_0: avifResult = avifDecoderItemRead(
-                            item,
-                            (*decoder).io,
-                            &mut xmpContents,
-                            0,
-                            0,
-                            &raw mut (*decoder).diag,
-                        );
-                        if readResult_0 != AVIF_RESULT_OK {
-                            return readResult_0;
-                        }
-                        let result___1: avifResult =
-                            avifImageSetMetadataXMP(image, xmpContents.data, xmpContents.size);
-                        if result___1 != AVIF_RESULT_OK {
-                            return result___1;
-                        }
-                    }
-                }
-            }
-        }
-        itemIndex = itemIndex.wrapping_add(1);
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParseItemLocationBox(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[iloc]".as_ptr());
-    let mut version: u8 = 0;
-    if avifROStreamReadVersionAndFlags(&mut s, &mut version, core::ptr::null_mut()) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if version as i32 > 2 {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Box[iloc] has an unsupported version [%u]".as_ptr(),
-            version as i32,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut offsetSize: u8 = 0;
-    let mut lengthSize: u8 = 0;
-    let mut baseOffsetSize: u8 = 0;
-    let mut indexSize: u8 = 0;
-    let mut reserved: u32 = 0;
-    if avifROStreamReadBitsU8(&mut s, &mut offsetSize, 4) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if avifROStreamReadBitsU8(&mut s, &mut lengthSize, 4) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if avifROStreamReadBitsU8(&mut s, &mut baseOffsetSize, 4) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if version as i32 == 1 || version as i32 == 2 {
-        if avifROStreamReadBitsU8(&mut s, &mut indexSize, 4) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    } else if avifROStreamReadBitsU32(&mut s, &mut reserved, 4) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if offsetSize as i32 != 0 && offsetSize as i32 != 4 && offsetSize as i32 != 8
-        || lengthSize as i32 != 0 && lengthSize as i32 != 4 && lengthSize as i32 != 8
-        || baseOffsetSize as i32 != 0 && baseOffsetSize as i32 != 4 && baseOffsetSize as i32 != 8
-        || indexSize as i32 != 0 && indexSize as i32 != 4 && indexSize as i32 != 8
-    {
-        avifDiagnosticsPrintf(diag, c"Box[iloc] has an invalid size".as_ptr());
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut tmp16: u16 = 0;
-    let mut itemCount: u32 = 0;
-    if (version as i32) < 2 {
-        if avifROStreamReadU16(&mut s, &mut tmp16) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        itemCount = tmp16 as u32;
-    } else if avifROStreamReadU32(&mut s, &mut itemCount) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut i: u32 = 0;
-    while i < itemCount {
-        let mut itemID: u32 = 0;
-        if (version as i32) < 2 {
-            if avifROStreamReadU16(&mut s, &mut tmp16) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            itemID = tmp16 as u32;
-        } else if avifROStreamReadU32(&mut s, &mut itemID) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let result__: avifResult = avifCheckItemID(c"iloc".as_ptr(), itemID, diag);
-        if result__ != AVIF_RESULT_OK {
-            return result__;
-        }
-        let mut item: *mut avifDecoderItem = core::ptr::null_mut();
-        let result___0: avifResult = avifMetaFindOrCreateItem(meta, itemID, &mut item);
-        if result___0 != AVIF_RESULT_OK {
-            return result___0;
-        }
-        if (*item).extents.count > 0 {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Item ID [%u] contains duplicate sets of extents".as_ptr(),
-                itemID,
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        if version as i32 == 1 || version as i32 == 2 {
-            if avifROStreamReadBitsU32(&mut s, &mut reserved, 12) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if reserved != 0 {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Box[iloc] has a non null reserved field [%u]".as_ptr(),
-                    reserved,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let mut constructionMethod: u8 = 0;
-            if avifROStreamReadBitsU8(&mut s, &mut constructionMethod, 4) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if constructionMethod as i32 != 0 && constructionMethod as i32 != 1 {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Box[iloc] has an unsupported construction method [%u]".as_ptr(),
-                    constructionMethod as i32,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if constructionMethod as i32 == 1 {
-                (*item).idatStored = AVIF_TRUE;
-            }
-        }
-        let mut dataReferenceIndex: u16 = 0;
-        if avifROStreamReadU16(&mut s, &mut dataReferenceIndex) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut baseOffset: u64 = 0;
-        if avifROStreamReadUX8(&mut s, &mut baseOffset, baseOffsetSize as u64) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut extentCount: u16 = 0;
-        if avifROStreamReadU16(&mut s, &mut extentCount) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut extentIter: i32 = 0;
-        while extentIter < extentCount as i32 {
-            if (version as i32 == 1 || version as i32 == 2) && indexSize as i32 > 0 {
-                let mut itemReferenceIndex: u64 = 0;
-                if avifROStreamReadUX8(&mut s, &mut itemReferenceIndex, indexSize as u64) == 0 {
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-            }
-            let mut extentOffset: u64 = 0;
-            if avifROStreamReadUX8(&mut s, &mut extentOffset, offsetSize as u64) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let mut extentLength: u64 = 0;
-            if avifROStreamReadUX8(&mut s, &mut extentLength, lengthSize as u64) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let extent: *mut avifExtent = avifArrayPush(
-                &mut (*item).extents as *mut avifExtentArray as *mut core::ffi::c_void,
-            ) as *mut avifExtent;
-            if extent.is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            if extentOffset > u64::MAX.wrapping_sub(baseOffset) {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID [%u] contains an extent offset which overflows: [base: %llu offset:%llu]".as_ptr(),
-                    itemID,
-                    baseOffset,
-                    extentOffset,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let offset: u64 = baseOffset.wrapping_add(extentOffset);
-            (*extent).offset = offset;
-            (*extent).size = extentLength as usize;
-            if (*extent).size > usize::MAX.wrapping_sub((*item).size) {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID [%u] contains an extent length which overflows the item size: [%zu, %zu]".as_ptr(),
-                    itemID,
-                    (*extent).size,
-                    (*item).size,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            (*item).size = (*item).size.wrapping_add((*extent).size);
-            extentIter += 1;
-        }
-        i = i.wrapping_add(1);
-    }
-    AVIF_RESULT_OK
+    Ok(())
 }
 unsafe fn avifParseToneMappedImageBox(
     gainMap: *mut avifGainMap,
@@ -2057,1249 +987,161 @@ unsafe fn avifParseToneMappedImageBox(
     }
     AVIF_RESULT_OK
 }
-unsafe fn avifParseSampleTransformImageBox(
-    content: &[u8],
-    numInputImageItems: u32,
-    expression: *mut avifSampleTransformExpression,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let input_count = numInputImageItems as usize;
-    let tokens = match boxes::sample_transform(content, input_count, &mut diagnostics(diag)) {
-        Ok(tokens) => tokens,
-        Err(result) => return result,
-    };
-    if avifArrayCreate(
-        expression as *mut core::ffi::c_void,
-        size_of::<avifSampleTransformToken>() as u32,
-        tokens.len() as u32,
-    ) == 0
-    {
-        return AVIF_RESULT_OUT_OF_MEMORY;
+/// Reads which images a `sato` item transforms, and their alpha images. They get categories
+/// of their own, unless they are the image itself.
+unsafe fn avifDecoderFindSampleTransformInputs(
+    decoder: *mut avifDecoder,
+    meta: &mut Meta,
+    sampleTransformItem: usize,
+    mainItems: &mut [Option<usize>; AVIF_ITEM_CATEGORY_COUNT as usize],
+    isAlphaItemInInput: bool,
+) -> Result<(), avifResult> {
+    const MAX_EXTRA_INPUTS: u32 =
+        AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR;
+    let data = (*decoder).data;
+    let diag = (*data).diag;
+    let &Item { id, ref inputs, .. } = &meta.items[sampleTransformItem];
+    // Like in C, the count has 8 bits.
+    let inputCount = inputs.len() as u8;
+    (*data).sampleTransformNumInputImageItems = inputCount;
+    if inputCount == 0 {
+        diagnostics(diag).report(format_args!("Box[sato] item {id} has no input image items"));
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
     }
-    (*expression)
-        .tokens
-        .copy_from_nonoverlapping(tokens.as_ptr(), tokens.len());
-    (*expression).count = tokens.len() as u32;
-    AVIF_RESULT_OK
+    if inputCount > 32 {
+        diagnostics(diag).report(format_args!(
+            "Box[sato] too many input items, format allows up to 32, got {inputCount}"
+        ));
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+    }
+    if u32::from(inputCount) > 1 + MAX_EXTRA_INPUTS {
+        return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+    }
+    let colorId = mainItems[AVIF_ITEM_COLOR as usize].map(|item| meta.items[item].id);
+    let mut extraInputCount = 0;
+    for input in 0..meta.items.len() {
+        let inputId = meta.items[input].id;
+        let inputs = &meta.items[sampleTransformItem].inputs;
+        let Some(position) = inputs.iter().position(|id| *id == inputId) else {
+            continue;
+        };
+        if !meta.items[input].is_usable_image() {
+            diagnostics(diag).report(format_args!(
+                "Box[sato] input item {inputId} is not a supported image type"
+            ));
+            return Err(AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED);
+        }
+        let Some(inputCategory) = (*data).sampleTransformInputImageItems.get_mut(position) else {
+            return Err(AVIF_RESULT_INTERNAL_ERROR);
+        };
+        if colorId == Some(inputId) {
+            *inputCategory = AVIF_ITEM_COLOR;
+            continue;
+        }
+        if mainItems.contains(&Some(input)) || extraInputCount >= MAX_EXTRA_INPUTS {
+            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+        }
+        let category = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR + extraInputCount;
+        let alphaCategory = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA + extraInputCount;
+        extraInputCount += 1;
+        *inputCategory = category;
+        mainItems[category as usize] = Some(input);
+        let grid = &mut (*data).tileInfos[category as usize].grid;
+        avifDecoderItemReadAndParse(decoder, meta, input, true, grid)?;
+        if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_ALPHA == 0 {
+            continue;
+        }
+        let grid = *grid;
+        let inputAlpha = meta.alpha_item(input, &grid)?;
+        let (alpha, isInInput) = match (inputAlpha, mainItems[AVIF_ITEM_ALPHA as usize]) {
+            (None, None) => continue,
+            (Some(AlphaItem::InFile(alpha)), Some(_)) => (alpha, true),
+            (Some(AlphaItem::Synthetic(alpha)), Some(_)) => (alpha, false),
+            _ => return Err(AVIF_RESULT_NOT_IMPLEMENTED),
+        };
+        mainItems[alphaCategory as usize] = Some(alpha);
+        if isInInput != isAlphaItemInInput
+            || avifIsPremultiplied(meta, mainItems, category, alphaCategory)
+                != avifIsPremultiplied(meta, mainItems, AVIF_ITEM_COLOR, AVIF_ITEM_ALPHA)
+        {
+            return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+        }
+        let alphaGrid = &mut (*data).tileInfos[alphaCategory as usize].grid;
+        if !isInInput {
+            *alphaGrid = grid;
+        }
+        avifDecoderItemReadAndParse(decoder, meta, alpha, isInInput, alphaGrid)?;
+    }
+    Ok(())
 }
-unsafe fn avifDecoderItemCodecConfigOrFirstCellCodecConfig<'a>(
-    item: *const avifDecoderItem,
-) -> Option<&'a avifCodecConfigurationBox> {
-    if &(*item).type_0 == b"grid" {
-        let mut i: u32 = 0;
-        while i < (*(*item).meta).items.count {
-            let inputImageItem: *mut avifDecoderItem =
-                *(*(*item).meta).items.item.offset(i as isize);
-            if avifIsDimgInput(item, (*inputImageItem).id, core::ptr::null_mut()) != 0 {
-                if codec_type(&(*inputImageItem).type_0) == AVIF_CODEC_TYPE_UNKNOWN {
-                    return None;
-                }
-                return (*inputImageItem).properties.codec_configuration();
-            }
-            i = i.wrapping_add(1);
+/// Whether the color values of an image are multiplied with those of its alpha image.
+fn avifIsPremultiplied(
+    meta: &Meta,
+    mainItems: &[Option<usize>; AVIF_ITEM_CATEGORY_COUNT as usize],
+    color: avifItemCategory,
+    alpha: avifItemCategory,
+) -> bool {
+    let [color, alpha] = [color, alpha].map(|category| mainItems[category as usize]);
+    let (Some(color), Some(alpha)) = (color, alpha) else {
+        return false;
+    };
+    let references = &meta.items[color].references;
+    references.contains(b"prem", meta.items[alpha].id)
+}
+/// Where the properties of an image are. Another item can move them in memory.
+#[derive(Clone, Copy)]
+enum PropertiesOf {
+    /// The sample table of a track
+    Track(usize),
+    Item(usize),
+}
+impl avifDecoderData {
+    fn properties(&self, place: PropertiesOf) -> Result<&Properties, avifResult> {
+        match place {
+            PropertiesOf::Track(track) => self.tracks[track]
+                .sample_table
+                .as_ref()
+                .and_then(SampleTable::codec)
+                .map(|(_, properties)| properties)
+                .ok_or(AVIF_RESULT_INTERNAL_ERROR),
+            PropertiesOf::Item(item) => Ok(&self.meta.items[item].properties),
         }
     }
-    (*item).properties.codec_configuration()
 }
-unsafe extern "C" fn avifDecoderSampleTransformItemValidateProperties(
-    satoItem: *const avifDecoderItem,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    if memcmp(
-        (*satoItem).type_0.as_ptr() as *const core::ffi::c_void,
-        c"sato".as_ptr() as *const core::ffi::c_void,
-        4,
-    ) != 0
-    {
-        return AVIF_RESULT_INTERNAL_ERROR;
-    }
-    let properties = &(*satoItem).properties;
-    let Some(pixi) = properties.pixel_information() else {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Item ID %u of type 'sato' is missing mandatory pixi property".as_ptr(),
-            (*satoItem).id,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    };
-    if !matches!(pixi.depth, 8 | 10 | 12 | 16) {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Item ID %u of type 'sato' with depth %u (specified by pixi property) is not supported".as_ptr(),
-            (*satoItem).id,
-            pixi.depth as i32,
-        );
-        return AVIF_RESULT_NOT_IMPLEMENTED;
-    }
-    if properties.spatial_extents().is_none() {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Item ID %u of type 'sato' is missing mandatory ispe property".as_ptr(),
-            (*satoItem).id,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut i_0: u32 = 0;
-    while i_0 < (*(*satoItem).meta).items.count {
-        let inputImageItem: *mut avifDecoderItem =
-            *(*(*satoItem).meta).items.item.offset(i_0 as isize);
-        if avifIsDimgInput(satoItem, (*inputImageItem).id, core::ptr::null_mut()) == 0 {
-            i_0 = i_0.wrapping_add(1);
-        } else {
-            let Some(ispe) = (*inputImageItem).properties.spatial_extents() else {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID %u is missing mandatory ispe property".as_ptr(),
-                    (*inputImageItem).id,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            };
-            let Some(config) = avifDecoderItemCodecConfigOrFirstCellCodecConfig(inputImageItem)
-            else {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Item ID %u of type '%.4s' is missing mandatory codec configuration property"
-                        .as_ptr(),
-                    (*inputImageItem).id,
-                    (*inputImageItem).type_0.as_mut_ptr() as *const core::ffi::c_char,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            };
-            let mut j: u32 = i_0.wrapping_add(1);
-            while j < (*(*satoItem).meta).items.count {
-                let otherInputImageItem: *mut avifDecoderItem =
-                    *(*(*satoItem).meta).items.item.offset(j as isize);
-                if avifIsDimgInput(satoItem, (*otherInputImageItem).id, core::ptr::null_mut()) != 0
-                {
-                    let Some(otherIspe) = (*otherInputImageItem).properties.spatial_extents()
-                    else {
-                        avifDiagnosticsPrintf(
-                            diag,
-                            c"Item ID %u of type '%.4s' is missing mandatory ispe property"
-                                .as_ptr(),
-                            (*otherInputImageItem).id,
-                            (*otherInputImageItem).type_0.as_mut_ptr() as *const core::ffi::c_char,
-                        );
-                        return AVIF_RESULT_BMFF_PARSE_FAILED;
-                    };
-                    if ispe != otherIspe {
-                        avifDiagnosticsPrintf(
-                            diag,
-                            c"The fields of the ispe property of item ID %u of type '%.4s' differs from item ID %u".as_ptr(),
-                            (*inputImageItem).id,
-                            (*inputImageItem).type_0.as_mut_ptr()
-                                as *const core::ffi::c_char,
-                            (*otherInputImageItem).id,
-                        );
-                        return AVIF_RESULT_BMFF_PARSE_FAILED;
-                    }
-                    let Some(otherConfig) =
-                        avifDecoderItemCodecConfigOrFirstCellCodecConfig(otherInputImageItem)
-                    else {
-                        avifDiagnosticsPrintf(
-                            diag,
-                            c"Item ID %u of type '%.4s' is missing mandatory codec configuration property".as_ptr(),
-                            (*otherInputImageItem).id,
-                            (*otherInputImageItem).type_0.as_mut_ptr()
-                                as *const core::ffi::c_char,
-                        );
-                        return AVIF_RESULT_BMFF_PARSE_FAILED;
-                    };
-                    if config.monochrome != otherConfig.monochrome
-                        || config.chromaSubsamplingX != otherConfig.chromaSubsamplingX
-                        || config.chromaSubsamplingY != otherConfig.chromaSubsamplingY
-                        || config.chromaSamplePosition != otherConfig.chromaSamplePosition
-                    {
-                        avifDiagnosticsPrintf(
-                            diag,
-                            c"The plane count or subsampling in the codec configuration property of item ID %u of type '%.4s' differs from item ID %u".as_ptr(),
-                            (*inputImageItem).id,
-                            (*inputImageItem).type_0.as_mut_ptr()
-                                as *const core::ffi::c_char,
-                            (*otherInputImageItem).id,
-                        );
-                        return AVIF_RESULT_BMFF_PARSE_FAILED;
-                    }
-                }
-                j = j.wrapping_add(1);
-            }
-            break;
-        }
-    }
-    if properties.clean_aperture().is_some() {
-        return AVIF_RESULT_NOT_IMPLEMENTED;
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifDecoderItemReadAndParse(
+/// Reads the dimensions of a grid, and checks that the decoder knows the codec. `grid` has
+/// the dimensions already if the grid is not in the file.
+unsafe fn avifDecoderItemReadAndParse(
     decoder: *const avifDecoder,
-    item: *mut avifDecoderItem,
-    isItemInInput: avifBool,
-    grid: *mut avifImageGrid,
-    codecType: *mut avifCodecType,
-) -> avifResult {
-    if memcmp(
-        (*item).type_0.as_mut_ptr() as *const core::ffi::c_void,
-        c"grid".as_ptr() as *const core::ffi::c_void,
-        4,
-    ) == 0
-    {
-        if isItemInInput != 0 {
-            let mut readData: avifROData = avifROData {
-                data: core::ptr::null(),
-                size: 0,
-            };
-            let result__: avifResult = avifDecoderItemRead(
-                item,
-                (*decoder).io,
-                &mut readData,
-                0,
-                0,
-                (*(*decoder).data).diag,
-            );
-            if result__ != AVIF_RESULT_OK {
-                return result__;
-            }
-            match boxes::image_grid(
-                readData.as_slice(),
-                (*decoder).imageSizeLimit,
-                (*decoder).imageDimensionLimit,
-                &mut diagnostics((*(*decoder).data).diag),
-            ) {
-                Ok(parsed) => *grid = parsed,
-                Err(result) => return result,
-            }
-            let mut dimgItemCount: u32 = 0;
-            let mut i: u32 = 0;
-            while i < (*(*item).meta).items.count {
-                if avifIsDimgInput(
-                    item,
-                    (**(*(*item).meta).items.item.offset(i as isize)).id,
-                    core::ptr::null_mut(),
-                ) != 0
-                {
-                    dimgItemCount = dimgItemCount.wrapping_add(1);
-                }
-                i = i.wrapping_add(1);
-            }
-            if dimgItemCount != (*grid).rows.wrapping_mul((*grid).columns) {
-                return AVIF_RESULT_INVALID_IMAGE_GRID;
-            }
-        } else if !((*grid).rows > 0 && (*grid).columns > 0) {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        *codecType = avifDecoderItemGetGridCodecType(item);
-        if *codecType == AVIF_CODEC_TYPE_UNKNOWN {
-            return AVIF_RESULT_INVALID_IMAGE_GRID;
-        }
-    } else {
-        *codecType = codec_type(&(*item).type_0);
-        if *codecType == AVIF_CODEC_TYPE_UNKNOWN {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParseItemPropertyAssociation(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-    outVersionAndFlags: *mut u32,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[ipma]".as_ptr());
-    let mut version: u8 = 0;
-    let mut flags: u32 = 0;
-    if avifROStreamReadVersionAndFlags(&mut s, &mut version, &mut flags) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let propertyIndexIsU15: avifBool = (flags & 0x1 != 0) as i32;
-    *outVersionAndFlags = (version as u32) << 24 | flags;
-    let mut entryCount: u32 = 0;
-    if avifROStreamReadU32(&mut s, &mut entryCount) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut prevItemID: u32 = 0;
-    let mut entryIndex: u32 = 0;
-    while entryIndex < entryCount {
-        let mut itemID: u32 = 0;
-        if (version as i32) < 1 {
-            let mut tmp: u16 = 0;
-            if avifROStreamReadU16(&mut s, &mut tmp) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            itemID = tmp as u32;
-        } else if avifROStreamReadU32(&mut s, &mut itemID) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let result__: avifResult = avifCheckItemID(c"ipma".as_ptr(), itemID, diag);
-        if result__ != AVIF_RESULT_OK {
-            return result__;
-        }
-        if itemID <= prevItemID {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Box[ipma] item IDs are not ordered by increasing ID".as_ptr(),
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        prevItemID = itemID;
-        let mut item: *mut avifDecoderItem = core::ptr::null_mut();
-        let result___0: avifResult = avifMetaFindOrCreateItem(meta, itemID, &mut item);
-        if result___0 != AVIF_RESULT_OK {
-            return result___0;
-        }
-        if (*item).ipmaSeen != 0 {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Duplicate Box[ipma] for item ID [%u]".as_ptr(),
-                itemID,
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        (*item).ipmaSeen = AVIF_TRUE;
-        let mut associationCount: u8 = 0;
-        if avifROStreamRead(&mut s, &mut associationCount, 1) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut associationIndex: u8 = 0;
-        while (associationIndex as i32) < associationCount as i32 {
-            let mut essential: u8 = 0;
-            if avifROStreamReadBitsU8(&mut s, &mut essential, 1) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let mut propertyIndex: u32 = 0;
-            if avifROStreamReadBitsU32(
-                &mut s,
-                &mut propertyIndex,
-                (if propertyIndexIsU15 != 0 { 15 } else { 7 }) as usize,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if propertyIndex == 0 {
-                if essential != 0 {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"Box[ipma] for item ID [%u] contains an illegal essential property index 0".as_ptr(),
-                        itemID,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-            } else {
-                propertyIndex = propertyIndex.wrapping_sub(1);
-                let properties = &(*meta).properties.0;
-                let Some(property) = properties.get(propertyIndex as usize) else {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"Box[ipma] for item ID [%u] contains an illegal property index [%u] (out of [%u] properties)".as_ptr(),
-                        itemID,
-                        propertyIndex,
-                        properties.len() as u32,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                };
-                match property {
-                    Property::Opaque(_) if essential != 0 => {
-                        (*item).hasUnsupportedEssentialProperty = AVIF_TRUE;
-                    }
-                    Property::LayerSizes(_) if essential != 0 => {
-                        avifDiagnosticsPrintf(
-                            diag,
-                            c"Item ID [%u] has a a1lx property association which must not be marked essential, but is".as_ptr(),
-                            itemID,
-                        );
-                        return AVIF_RESULT_BMFF_PARSE_FAILED;
-                    }
-                    _ => {}
-                }
-                let essentialType = match property {
-                    Property::OperatingPoint(_) => Some(c"a1op"),
-                    Property::LayerSelector(_) => Some(c"lsel"),
-                    Property::CleanAperture(_) => Some(c"clap"),
-                    Property::Rotation(_) => Some(c"irot"),
-                    Property::Mirror(_) => Some(c"imir"),
-                    _ => None,
-                };
-                if let Some(essentialType) = essentialType.filter(|_| essential == 0) {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"Item ID [%u] has a %s property association which must be marked essential, but is not".as_ptr(),
-                        itemID,
-                        essentialType.as_ptr(),
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                let copy = property.try_clone();
-                if let Err(result) = copy.and_then(|copy| (*item).properties.push(copy)) {
-                    return result;
-                }
-            }
-            associationIndex = associationIndex.wrapping_add(1);
-        }
-        entryIndex = entryIndex.wrapping_add(1);
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParsePrimaryItemBox(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifBool {
-    if (*meta).primaryItemID > 0 {
-        avifDiagnosticsPrintf(diag, c"Multiple boxes of unique Box[pitm] found".as_ptr());
-        return AVIF_FALSE;
-    }
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[pitm]".as_ptr());
-    let mut version: u8 = 0;
-    if avifROStreamReadVersionAndFlags(&mut s, &mut version, core::ptr::null_mut()) == 0 {
-        return AVIF_FALSE;
-    }
-    if version as i32 == 0 {
-        let mut tmp16: u16 = 0;
-        if avifROStreamReadU16(&mut s, &mut tmp16) == 0 {
-            return AVIF_FALSE;
-        }
-        (*meta).primaryItemID = tmp16 as u32;
-    } else if avifROStreamReadU32(&mut s, &mut (*meta).primaryItemID) == 0 {
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
-}
-unsafe extern "C" fn avifParseItemDataBox(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifBool {
-    if (*meta).idat.size > 0 {
-        avifDiagnosticsPrintf(diag, c"Meta box contains multiple idat boxes".as_ptr());
-        return AVIF_FALSE;
-    }
-    if rawLen == 0 {
-        avifDiagnosticsPrintf(diag, c"idat box has a length of 0".as_ptr());
-        return AVIF_FALSE;
-    }
-    if avifRWDataSet(&mut (*meta).idat, raw, rawLen) != AVIF_RESULT_OK {
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
-}
-unsafe extern "C" fn avifParseItemPropertiesBox(
-    meta: *mut avifMeta,
-    rawOffset: u64,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[iprp]".as_ptr());
-    let mut ipcoHeader: avifBoxHeader = avifBoxHeader {
-        isSizeZeroBox: 0,
-        size: 0,
-        type_0: [0; 4],
-        usertype: [0; 16],
-    };
-    if avifROStreamReadBoxHeader(&mut s, &mut ipcoHeader) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if memcmp(
-        ipcoHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-        c"ipco".as_ptr() as *const core::ffi::c_void,
-        4,
-    ) != 0
-    {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Failed to find Box[ipco] as the first box in Box[iprp]".as_ptr(),
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let result__: avifResult = status((*meta).properties.parse(
-        rawOffset.wrapping_add(avifROStreamOffset(&s) as u64),
-        slice_from_raw(avifROStreamCurrent(&mut s), ipcoHeader.size),
-        false,
-        &mut diagnostics(diag),
-    ));
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    if avifROStreamSkip(&mut s, ipcoHeader.size) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut versionAndFlagsSeen: [u32; 4] = [0; 4];
-    let mut versionAndFlagsSeenCount: u32 = 0;
-    while avifROStreamHasBytesLeft(&s, 1) != 0 {
-        let mut ipmaHeader: avifBoxHeader = avifBoxHeader {
-            isSizeZeroBox: 0,
-            size: 0,
-            type_0: [0; 4],
-            usertype: [0; 16],
+    meta: &mut Meta,
+    item: usize,
+    isItemInInput: bool,
+    grid: &mut avifImageGrid,
+) -> Result<(), avifResult> {
+    if !meta.items[item].is_grid() {
+        return match meta.items[item].codec_type() {
+            AVIF_CODEC_TYPE_UNKNOWN => Err(AVIF_RESULT_INTERNAL_ERROR),
+            _ => Ok(()),
         };
-        if avifROStreamReadBoxHeader(&mut s, &mut ipmaHeader) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        if memcmp(
-            ipmaHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"ipma".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            let mut versionAndFlags: u32 = 0;
-            let result___0: avifResult = avifParseItemPropertyAssociation(
-                meta,
-                avifROStreamCurrent(&mut s),
-                ipmaHeader.size,
-                diag,
-                &mut versionAndFlags,
-            );
-            if result___0 != AVIF_RESULT_OK {
-                return result___0;
-            }
-            let mut i: u32 = 0;
-            while i < versionAndFlagsSeenCount {
-                if versionAndFlagsSeen[i as usize] == versionAndFlags {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"Multiple Box[ipma] with a given pair of values of version and flags. See BMFF (ISO/IEC 14496-12:2022) 8.11.14.1".as_ptr(),
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                i = i.wrapping_add(1);
-            }
-            if versionAndFlagsSeenCount == MAX_IPMA_VERSION_AND_FLAGS_SEEN as u32 {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Exceeded possible count of unique ipma version and flags tuples".as_ptr(),
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            versionAndFlagsSeen[versionAndFlagsSeenCount as usize] = versionAndFlags;
-            versionAndFlagsSeenCount = versionAndFlagsSeenCount.wrapping_add(1);
-        } else {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Box[iprp] contains a box that isn't type 'ipma'".as_ptr(),
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        if avifROStreamSkip(&mut s, ipmaHeader.size) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
     }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParseItemInfoEntry(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[infe]".as_ptr());
-    let mut version: u8 = 0;
-    let mut flags: u32 = 0;
-    if avifROStreamReadVersionAndFlags(&mut s, &mut version, &mut flags) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
+    if isItemInInput {
+        let diag = (*(*decoder).data).diag;
+        let contents = avifDecoderItemRead(meta, item, (*decoder).io, 0, 0, diag)?;
+        *grid = boxes::image_grid(
+            contents.as_slice(),
+            (*decoder).imageSizeLimit,
+            (*decoder).imageDimensionLimit,
+            &mut diagnostics(diag),
+        )?;
+        if Some(meta.items[item].inputs.len()) != grid.cell_count().map(|count| count as usize) {
+            return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
+        }
+    } else if grid.cell_count().is_none() {
+        return Err(AVIF_RESULT_INTERNAL_ERROR);
     }
-    if version as i32 != 2 && version as i32 != 3 {
-        avifDiagnosticsPrintf(
-            s.diag,
-            c"%s: Expecting box version 2 or 3, got version %u".as_ptr(),
-            s.diagContext,
-            version as i32,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
+    match meta.grid_codec_type(item) {
+        AVIF_CODEC_TYPE_UNKNOWN => Err(AVIF_RESULT_INVALID_IMAGE_GRID),
+        _ => Ok(()),
     }
-    let mut itemID: u32 = 0;
-    if version as i32 == 2 {
-        let mut tmp: u16 = 0;
-        if avifROStreamReadU16(&mut s, &mut tmp) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        itemID = tmp as u32;
-    } else {
-        if version as i32 != 3 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifROStreamReadU32(&mut s, &mut itemID) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    }
-    let result__: avifResult = avifCheckItemID(c"infe".as_ptr(), itemID, diag);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    let mut itemProtectionIndex: u16 = 0;
-    if avifROStreamReadU16(&mut s, &mut itemProtectionIndex) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut itemType: [u8; 4] = [0; 4];
-    if avifROStreamRead(&mut s, itemType.as_mut_ptr(), 4) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if avifROStreamReadString(&mut s, core::ptr::null_mut(), 0) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut contentType: avifContentType = avifContentType {
-        contentType: [0; 64],
-    };
-    if memcmp(
-        itemType.as_mut_ptr() as *const core::ffi::c_void,
-        c"mime".as_ptr() as *const core::ffi::c_void,
-        4,
-    ) == 0
-    {
-        if avifROStreamReadString(&mut s, contentType.contentType.as_mut_ptr(), 64) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    } else {
-        memset(
-            &mut contentType as *mut avifContentType as *mut core::ffi::c_void,
-            0,
-            size_of::<avifContentType>(),
-        );
-    }
-    let mut item: *mut avifDecoderItem = core::ptr::null_mut();
-    let result___0: avifResult = avifMetaFindOrCreateItem(meta, itemID, &mut item);
-    if result___0 != AVIF_RESULT_OK {
-        return result___0;
-    }
-    memcpy(
-        (*item).type_0.as_mut_ptr() as *mut core::ffi::c_void,
-        itemType.as_mut_ptr() as *const core::ffi::c_void,
-        size_of::<[u8; 4]>(),
-    );
-    (*item).contentType = contentType;
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParseItemInfoBox(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[iinf]".as_ptr());
-    let mut version: u8 = 0;
-    if avifROStreamReadVersionAndFlags(&mut s, &mut version, core::ptr::null_mut()) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut entryCount: u32 = 0;
-    if version as i32 == 0 {
-        let mut tmp: u16 = 0;
-        if avifROStreamReadU16(&mut s, &mut tmp) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        entryCount = tmp as u32;
-    } else if version as i32 == 1 {
-        if avifROStreamReadU32(&mut s, &mut entryCount) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    } else {
-        avifDiagnosticsPrintf(
-            diag,
-            c"Box[iinf] has an unsupported version %u".as_ptr(),
-            version as i32,
-        );
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    let mut entryIndex: u32 = 0;
-    while entryIndex < entryCount {
-        let mut infeHeader: avifBoxHeader = avifBoxHeader {
-            isSizeZeroBox: 0,
-            size: 0,
-            type_0: [0; 4],
-            usertype: [0; 16],
-        };
-        if avifROStreamReadBoxHeader(&mut s, &mut infeHeader) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        if memcmp(
-            infeHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"infe".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            let result__: avifResult =
-                avifParseItemInfoEntry(meta, avifROStreamCurrent(&mut s), infeHeader.size, diag);
-            if result__ != AVIF_RESULT_OK {
-                return result__;
-            }
-        } else {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Box[iinf] contains a box that isn't type 'infe'".as_ptr(),
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        if avifROStreamSkip(&mut s, infeHeader.size) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        entryIndex = entryIndex.wrapping_add(1);
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParseItemReferenceBox(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[iref]".as_ptr());
-    let mut version: u8 = 0;
-    if avifROStreamReadVersionAndFlags(&mut s, &mut version, core::ptr::null_mut()) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    if version as i32 > 1 {
-        return AVIF_RESULT_OK;
-    }
-    while avifROStreamHasBytesLeft(&s, 1) != 0 {
-        let mut irefHeader: avifBoxHeader = avifBoxHeader {
-            isSizeZeroBox: 0,
-            size: 0,
-            type_0: [0; 4],
-            usertype: [0; 16],
-        };
-        if avifROStreamReadBoxHeader(&mut s, &mut irefHeader) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut refStream: avifROStream = avifROStream {
-            raw: core::ptr::null_mut(),
-            offset: 0,
-            numUsedBitsInPartialByte: 0,
-            diag: core::ptr::null_mut(),
-            diagContext: core::ptr::null(),
-        };
-        let mut refStream_roData: avifROData = avifROData {
-            data: core::ptr::null(),
-            size: 0,
-        };
-        refStream_roData.data = avifROStreamCurrent(&mut s);
-        refStream_roData.size = irefHeader.size;
-        avifROStreamStart(
-            &mut refStream,
-            &mut refStream_roData,
-            diag,
-            c"Box[iref] SingleItemTypeReference".as_ptr(),
-        );
-        let mut fromID: u32 = 0;
-        if version as i32 == 0 {
-            let mut tmp: u16 = 0;
-            if avifROStreamReadU16(&mut refStream, &mut tmp) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            fromID = tmp as u32;
-        } else if avifROStreamReadU32(&mut refStream, &mut fromID) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let result__: avifResult = avifCheckItemID(c"iref".as_ptr(), fromID, diag);
-        if result__ != AVIF_RESULT_OK {
-            return result__;
-        }
-        let mut item: *mut avifDecoderItem = core::ptr::null_mut();
-        let result___0: avifResult = avifMetaFindOrCreateItem(meta, fromID, &mut item);
-        if result___0 != AVIF_RESULT_OK {
-            return result___0;
-        }
-        if memcmp(
-            irefHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"dimg".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if (*item).hasDimgFrom != 0 {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Box[iinf] contains duplicate boxes of type 'dimg' with the same from_item_ID value %u".as_ptr(),
-                    fromID,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            (*item).hasDimgFrom = AVIF_TRUE;
-        }
-        let mut referenceCount: u16 = 0;
-        if avifROStreamReadU16(&mut refStream, &mut referenceCount) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut refIndex: u16 = 0;
-        while (refIndex as i32) < referenceCount as i32 {
-            let mut toID: u32 = 0;
-            if version as i32 == 0 {
-                let mut tmp_0: u16 = 0;
-                if avifROStreamReadU16(&mut refStream, &mut tmp_0) == 0 {
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                toID = tmp_0 as u32;
-            } else if avifROStreamReadU32(&mut refStream, &mut toID) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let result___1: avifResult = avifCheckItemID(c"iref".as_ptr(), toID, diag);
-            if result___1 != AVIF_RESULT_OK {
-                return result___1;
-            }
-            if memcmp(
-                irefHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-                c"thmb".as_ptr() as *const core::ffi::c_void,
-                4,
-            ) == 0
-                || memcmp(
-                    irefHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-                    c"auxl".as_ptr() as *const core::ffi::c_void,
-                    4,
-                ) == 0
-                || memcmp(
-                    irefHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-                    c"cdsc".as_ptr() as *const core::ffi::c_void,
-                    4,
-                ) == 0
-                || memcmp(
-                    irefHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-                    c"prem".as_ptr() as *const core::ffi::c_void,
-                    4,
-                ) == 0
-            {
-                let result___2: avifResult =
-                    status((*item).references.push(irefHeader.type_0, toID));
-                if result___2 != AVIF_RESULT_OK {
-                    return result___2;
-                }
-            } else if memcmp(
-                irefHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-                c"dimg".as_ptr() as *const core::ffi::c_void,
-                4,
-            ) == 0
-            {
-                let mut dimgInput: *mut avifDecoderItem = core::ptr::null_mut();
-                let result___3: avifResult = avifMetaFindOrCreateItem(meta, toID, &mut dimgInput);
-                if result___3 != AVIF_RESULT_OK {
-                    return result___3;
-                }
-                if avifIsDimgInput(item, toID, core::ptr::null_mut()) != 0 {
-                    return AVIF_RESULT_INVALID_IMAGE_GRID;
-                }
-                let result___4: avifResult = avifAddDimgInput(item, dimgInput);
-                if result___4 != AVIF_RESULT_OK {
-                    return result___4;
-                }
-            }
-            refIndex = refIndex.wrapping_add(1);
-        }
-        if avifROStreamSkip(&mut s, irefHeader.size) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParseGroupsListBox(
-    meta: *mut avifMeta,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[grpl]".as_ptr());
-    while avifROStreamHasBytesLeft(&s, 1) != 0 {
-        let mut groupHeader: avifBoxHeader = avifBoxHeader {
-            isSizeZeroBox: 0,
-            size: 0,
-            type_0: [0; 4],
-            usertype: [0; 16],
-        };
-        if avifROStreamReadBoxHeader(&mut s, &mut groupHeader) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut groupStream: avifROStream = avifROStream {
-            raw: core::ptr::null_mut(),
-            offset: 0,
-            numUsedBitsInPartialByte: 0,
-            diag: core::ptr::null_mut(),
-            diagContext: core::ptr::null(),
-        };
-        let mut groupStream_roData: avifROData = avifROData {
-            data: core::ptr::null(),
-            size: 0,
-        };
-        groupStream_roData.data = avifROStreamCurrent(&mut s);
-        groupStream_roData.size = groupHeader.size;
-        avifROStreamStart(
-            &mut groupStream,
-            &mut groupStream_roData,
-            diag,
-            c"Box[grpl] EntityToGroup".as_ptr(),
-        );
-        if avifROStreamReadVersionAndFlags(
-            &mut groupStream,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        ) == 0
-        {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let group: *mut avifEntityToGroup = avifArrayPush(
-            &mut (*meta).entityToGroups as *mut avifEntityToGroups as *mut core::ffi::c_void,
-        ) as *mut avifEntityToGroup;
-        if group.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        if avifArrayCreate(
-            &mut (*group).entityIDs as *mut avifCodecEntityIDs as *mut core::ffi::c_void,
-            size_of::<u32>() as u32,
-            2,
-        ) == 0
-        {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        memcpy(
-            (*group).groupingType.as_mut_ptr() as *mut core::ffi::c_void,
-            groupHeader.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            4,
-        );
-        if avifROStreamReadU32(&mut groupStream, &mut (*group).groupID) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut numEntitiesInGroup: u32 = 0;
-        if avifROStreamReadU32(&mut groupStream, &mut numEntitiesInGroup) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        let mut i: u32 = 0;
-        while i < numEntitiesInGroup {
-            let entityId: *mut u32 = avifArrayPush(
-                &mut (*group).entityIDs as *mut avifCodecEntityIDs as *mut core::ffi::c_void,
-            ) as *mut u32;
-            if entityId.is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            if avifROStreamReadU32(&mut groupStream, entityId) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            i = i.wrapping_add(1);
-        }
-        if avifROStreamSkip(&mut s, groupHeader.size) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifParseMetaBox(
-    meta: *mut avifMeta,
-    rawOffset: u64,
-    raw: *const u8,
-    rawLen: usize,
-    diag: *mut avifDiagnostics,
-) -> avifResult {
-    let mut s: avifROStream = avifROStream {
-        raw: core::ptr::null_mut(),
-        offset: 0,
-        numUsedBitsInPartialByte: 0,
-        diag: core::ptr::null_mut(),
-        diagContext: core::ptr::null(),
-    };
-    let mut s_roData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
-    };
-    s_roData.data = raw;
-    s_roData.size = rawLen;
-    avifROStreamStart(&mut s, &mut s_roData, diag, c"Box[meta]".as_ptr());
-    let mut flags: u32 = 0;
-    if avifROStreamReadAndEnforceVersion(&mut s, 0, &mut flags) == 0 {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    (*meta).idatID = (*meta).idatID.wrapping_add(1);
-    let mut firstBox: avifBool = AVIF_TRUE;
-    let mut uniqueBoxFlags: u32 = 0;
-    while avifROStreamHasBytesLeft(&s, 1) != 0 {
-        let mut header: avifBoxHeader = avifBoxHeader {
-            isSizeZeroBox: 0,
-            size: 0,
-            type_0: [0; 4],
-            usertype: [0; 16],
-        };
-        if avifROStreamReadBoxHeader(&mut s, &mut header) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        if firstBox != 0 {
-            if memcmp(
-                header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-                c"hdlr".as_ptr() as *const core::ffi::c_void,
-                4,
-            ) == 0
-            {
-                let content = slice_from_raw(avifROStreamCurrent(&mut s), header.size);
-                let handler_type = match boxes::handler(content, &mut diagnostics(diag)) {
-                    Ok(handler_type) => handler_type,
-                    Err(result) => return result,
-                };
-                if &handler_type != b"pict" {
-                    avifDiagnosticsPrintf(diag, c"Box[hdlr] handler_type is not 'pict'".as_ptr());
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                firstBox = AVIF_FALSE;
-            } else {
-                avifDiagnosticsPrintf(
-                    diag,
-                    c"Box[meta] does not have a Box[hdlr] as its first child box".as_ptr(),
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"hdlr".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            avifDiagnosticsPrintf(
-                diag,
-                c"Box[meta] contains a duplicate unique box of type 'hdlr'".as_ptr(),
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"iloc".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if uniqueBoxSeen(
-                &mut uniqueBoxFlags,
-                AVIF_UNIQUE_ILOC,
-                c"meta".as_ptr(),
-                c"iloc".as_ptr(),
-                diag,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let result__: avifResult =
-                avifParseItemLocationBox(meta, avifROStreamCurrent(&mut s), header.size, diag);
-            if result__ != AVIF_RESULT_OK {
-                return result__;
-            }
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"pitm".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if uniqueBoxSeen(
-                &mut uniqueBoxFlags,
-                AVIF_UNIQUE_PITM,
-                c"meta".as_ptr(),
-                c"pitm".as_ptr(),
-                diag,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if avifParsePrimaryItemBox(meta, avifROStreamCurrent(&mut s), header.size, diag) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"idat".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if uniqueBoxSeen(
-                &mut uniqueBoxFlags,
-                AVIF_UNIQUE_IDAT,
-                c"meta".as_ptr(),
-                c"idat".as_ptr(),
-                diag,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if avifParseItemDataBox(meta, avifROStreamCurrent(&mut s), header.size, diag) == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"iprp".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if uniqueBoxSeen(
-                &mut uniqueBoxFlags,
-                AVIF_UNIQUE_IPRP,
-                c"meta".as_ptr(),
-                c"iprp".as_ptr(),
-                diag,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let result___0: avifResult = avifParseItemPropertiesBox(
-                meta,
-                rawOffset.wrapping_add(avifROStreamOffset(&s) as u64),
-                avifROStreamCurrent(&mut s),
-                header.size,
-                diag,
-            ) as avifResult;
-            if result___0 != AVIF_RESULT_OK {
-                return result___0;
-            }
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"iinf".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if uniqueBoxSeen(
-                &mut uniqueBoxFlags,
-                AVIF_UNIQUE_IINF,
-                c"meta".as_ptr(),
-                c"iinf".as_ptr(),
-                diag,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let result___1: avifResult =
-                avifParseItemInfoBox(meta, avifROStreamCurrent(&mut s), header.size, diag);
-            if result___1 != AVIF_RESULT_OK {
-                return result___1;
-            }
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"iref".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if uniqueBoxSeen(
-                &mut uniqueBoxFlags,
-                AVIF_UNIQUE_IREF,
-                c"meta".as_ptr(),
-                c"iref".as_ptr(),
-                diag,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let result___2: avifResult =
-                avifParseItemReferenceBox(meta, avifROStreamCurrent(&mut s), header.size, diag);
-            if result___2 != AVIF_RESULT_OK {
-                return result___2;
-            }
-        } else if memcmp(
-            header.type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"grpl".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            if uniqueBoxSeen(
-                &mut uniqueBoxFlags,
-                AVIF_UNIQUE_GRPL,
-                c"meta".as_ptr(),
-                c"grpl".as_ptr(),
-                diag,
-            ) == 0
-            {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let result___3: avifResult =
-                avifParseGroupsListBox(meta, avifROStreamCurrent(&mut s), header.size, diag);
-            if result___3 != AVIF_RESULT_OK {
-                return result___3;
-            }
-        }
-        if avifROStreamSkip(&mut s, header.size) == 0 {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-    }
-    if firstBox != 0 {
-        avifDiagnosticsPrintf(diag, c"Box[meta] has no child boxes".as_ptr());
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-    AVIF_RESULT_OK
 }
 unsafe extern "C" fn avifParse(decoder: *mut avifDecoder) -> avifResult {
     let mut readResult: avifResult = AVIF_RESULT_OK;
@@ -3483,33 +1325,17 @@ unsafe extern "C" fn avifParse(decoder: *mut avifDecoder) -> avifResult {
             if metaSeen != 0 {
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            let result__: avifResult = avifParseMetaBox(
-                (*data).meta,
+            let meta = &mut (*data).meta;
+            let result__: avifResult = status(meta.parse(
                 boxOffset,
-                boxContents.data,
-                boxContents.size,
-                (*data).diag,
-            );
+                boxContents.as_slice(),
+                &mut diagnostics((*data).diag),
+            ));
             if result__ != AVIF_RESULT_OK {
                 return result__;
             }
             metaSeen = AVIF_TRUE;
-            let mut itemIndex: u32 = 0;
-            while itemIndex < (*(*data).meta).items.count {
-                if memcmp(
-                    (**(*(*data).meta).items.item.offset(itemIndex as isize))
-                        .type_0
-                        .as_mut_ptr() as *const core::ffi::c_void,
-                    c"tmap".as_ptr() as *const core::ffi::c_void,
-                    4,
-                ) == 0
-                {
-                    tmapSeen = AVIF_TRUE;
-                    break;
-                } else {
-                    itemIndex = itemIndex.wrapping_add(1);
-                }
-            }
+            tmapSeen = meta.has_tone_mapped_image().into();
         } else if isMoov != 0 {
             if moovSeen != 0 {
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
@@ -3703,16 +1529,14 @@ pub unsafe extern "C" fn avifDecoderNthImageMaxExtent(
                 .offset(currentFrameIndex as isize);
             let mut sampleExtent: avifExtent = avifExtent { offset: 0, size: 0 };
             if (*sample).itemID != 0 {
-                let mut item: *mut avifDecoderItem = core::ptr::null_mut();
-                let result__: avifResult =
-                    avifMetaFindOrCreateItem((*(*decoder).data).meta, (*sample).itemID, &mut item);
-                if result__ != AVIF_RESULT_OK {
-                    return result__;
-                }
-                let maxExtentResult: avifResult =
-                    avifDecoderItemMaxExtent(item, sample, &mut sampleExtent);
-                if maxExtentResult != AVIF_RESULT_OK {
-                    return maxExtentResult;
+                let meta = &mut (*(*decoder).data).meta;
+                let item = match meta.find_or_create((*sample).itemID) {
+                    Ok(item) => &meta.items[item],
+                    Err(result) => return result,
+                };
+                match item.max_extent(&meta.item_data, (*sample).offset, (*sample).size) {
+                    Ok(extent) => sampleExtent = extent,
+                    Err(result) => return result,
                 }
             } else {
                 sampleExtent.offset = (*sample).offset;
@@ -3731,94 +1555,60 @@ pub unsafe extern "C" fn avifDecoderNthImageMaxExtent(
     }
     AVIF_RESULT_OK
 }
-pub(crate) unsafe extern "C" fn avifDecoderPrepareSample(
+pub(crate) unsafe fn avifDecoderPrepareSample(
     decoder: *mut avifDecoder,
     sample: *mut avifDecodeSample,
     partialByteCount: usize,
 ) -> avifResult {
-    if (*sample).data.size == 0 || (*sample).partialData != 0 {
-        let mut bytesToRead: usize = (*sample).size;
-        if partialByteCount != 0 && bytesToRead > partialByteCount {
-            bytesToRead = partialByteCount;
-        }
-        if (*sample).itemID != 0 {
-            let mut item: *mut avifDecoderItem = core::ptr::null_mut();
-            let result__: avifResult =
-                avifMetaFindOrCreateItem((*(*decoder).data).meta, (*sample).itemID, &mut item);
-            if result__ != AVIF_RESULT_OK {
-                return result__;
-            }
-            let mut itemContents: avifROData = avifROData {
-                data: core::ptr::null(),
-                size: 0,
-            };
-            let offset: usize = (*sample).offset as usize;
-            let readResult: avifResult = avifDecoderItemRead(
-                item,
-                (*decoder).io,
-                &mut itemContents,
-                offset,
-                bytesToRead,
-                &raw mut (*decoder).diag,
-            );
-            if readResult != AVIF_RESULT_OK {
-                return readResult;
-            }
-            (*sample).data = itemContents;
-            (*sample).ownsData = AVIF_FALSE;
-            (*sample).partialData = (*item).partialMergedExtents;
-        } else {
-            let mut sampleContents: avifROData = avifROData {
-                data: core::ptr::null(),
-                size: 0,
-            };
-            if (*(*decoder).io).sizeHint > 0 && (*sample).offset > (*(*decoder).io).sizeHint {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            let readResult_0: avifResult =
-                (*(*decoder).io).read.expect("non-null function pointer")(
-                    (*decoder).io as *mut avifIO,
-                    0,
-                    (*sample).offset,
-                    bytesToRead,
-                    &mut sampleContents,
-                );
-            if readResult_0 != AVIF_RESULT_OK {
-                return readResult_0;
-            }
-            if sampleContents.size != bytesToRead {
-                return AVIF_RESULT_TRUNCATED_DATA;
-            }
-            (*sample).ownsData = ((*(*decoder).io).persistent == 0) as i32 as avifBool;
-            (*sample).partialData = (bytesToRead != (*sample).size) as i32 as avifBool;
-            if (*(*decoder).io).persistent != 0 {
-                (*sample).data = sampleContents;
-            } else {
-                let result___0: avifResult = avifRWDataSet(
-                    &mut (*sample).data as *mut avifROData as *mut avifRWData,
-                    sampleContents.data,
-                    sampleContents.size,
-                );
-                if result___0 != AVIF_RESULT_OK {
-                    return result___0;
-                }
-            }
-        }
-    }
-    AVIF_RESULT_OK
+    status(prepareSample(decoder, sample, partialByteCount))
 }
-pub(crate) unsafe extern "C" fn avifDecoderItemShouldBeSkipped(
-    item: *const avifDecoderItem,
-) -> avifBool {
-    ((*item).size == 0
-        || (*item).hasUnsupportedEssentialProperty != 0
-        || codec_type(&(*item).type_0) == AVIF_CODEC_TYPE_UNKNOWN
-            && memcmp(
-                (*item).type_0.as_ptr() as *const core::ffi::c_void,
-                c"grid".as_ptr() as *const core::ffi::c_void,
-                4,
-            ) != 0
-        || (*item).references.contains_kind(b"thmb")) as i32
+/// Reads the data of a sample, or at least `partialByteCount` bytes if this is not zero.
+unsafe fn prepareSample(
+    decoder: *mut avifDecoder,
+    sample: *mut avifDecodeSample,
+    partialByteCount: usize,
+) -> Result<(), avifResult> {
+    if (*sample).data.size != 0 && (*sample).partialData == 0 {
+        return Ok(());
+    }
+    let mut bytesToRead: usize = (*sample).size;
+    if partialByteCount != 0 && bytesToRead > partialByteCount {
+        bytesToRead = partialByteCount;
+    }
+    let io = (*decoder).io;
+    if (*sample).itemID != 0 {
+        let meta = &mut (*(*decoder).data).meta;
+        let item = meta.find_or_create((*sample).itemID)?;
+        let offset = (*sample).offset as usize;
+        let diag = &raw mut (*decoder).diag;
+        (*sample).data = avifDecoderItemRead(meta, item, io, offset, bytesToRead, diag)?;
+        (*sample).ownsData = AVIF_FALSE;
+        (*sample).partialData = meta.items[item].is_data_partial.into();
+        return Ok(());
+    }
+
+    if (*io).sizeHint > 0 && (*sample).offset > (*io).sizeHint {
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
+    }
+    let mut contents = avifROData {
+        data: ptr::null(),
+        size: 0,
+    };
+    let read = (*io).read.expect("non-null function pointer");
+    check(read(io, 0, (*sample).offset, bytesToRead, &mut contents))?;
+    if contents.size != bytesToRead {
+        return Err(AVIF_RESULT_TRUNCATED_DATA);
+    }
+    let isPersistent = (*io).persistent != 0;
+    (*sample).ownsData = (!isPersistent).into();
+    (*sample).partialData = (bytesToRead != (*sample).size).into();
+    if isPersistent {
+        (*sample).data = contents;
+    } else {
+        let data = (&raw mut (*sample).data).cast::<avifRWData>();
+        check(avifRWDataSet(data, contents.data, contents.size))?;
+    }
+    Ok(())
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderParse")]
@@ -3846,61 +1636,15 @@ pub unsafe extern "C" fn avifDecoderParse(decoder: *mut avifDecoder) -> avifResu
     if result__ != AVIF_RESULT_OK {
         return result__;
     }
-    let data: *mut avifDecoderData = (*decoder).data as *mut avifDecoderData;
-    let mut itemIndex: u32 = 0;
-    while itemIndex < (*(*data).meta).items.count {
-        let item: *mut avifDecoderItem = *(*(*data).meta).items.item.offset(itemIndex as isize);
-        if avifDecoderItemShouldBeSkipped(item) == 0 {
-            if let Some(&SpatialExtents { width, height }) = (*item).properties.spatial_extents() {
-                (*item).width = width;
-                (*item).height = height;
-                if (*item).width == 0 || (*item).height == 0 {
-                    avifDiagnosticsPrintf(
-                        (*data).diag,
-                        c"Item ID [%u] has an invalid size [%ux%u]".as_ptr(),
-                        (*item).id,
-                        (*item).width,
-                        (*item).height,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                if avifDimensionsTooLarge(
-                    (*item).width,
-                    (*item).height,
-                    (*decoder).imageSizeLimit,
-                    (*decoder).imageDimensionLimit,
-                ) != 0
-                {
-                    avifDiagnosticsPrintf(
-                        (*data).diag,
-                        c"Item ID [%u] dimensions are too large [%ux%u]".as_ptr(),
-                        (*item).id,
-                        (*item).width,
-                        (*item).height,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-            } else {
-                if (*item).properties.is_alpha() {
-                    if (*decoder).strictFlags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0 {
-                        avifDiagnosticsPrintf(
-                            (*data).diag,
-                            c"[Strict] Alpha auxiliary image item ID [%u] is missing a mandatory ispe property".as_ptr(),
-                            (*item).id,
-                        );
-                        return AVIF_RESULT_BMFF_PARSE_FAILED;
-                    }
-                } else {
-                    avifDiagnosticsPrintf(
-                        (*data).diag,
-                        c"Item ID [%u] is missing a mandatory ispe property".as_ptr(),
-                        (*item).id,
-                    );
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-            }
-        }
-        itemIndex = itemIndex.wrapping_add(1);
+    let data = (*decoder).data;
+    let result___0: avifResult = status((&mut (*data).meta).set_dimensions(
+        (*decoder).imageSizeLimit,
+        (*decoder).imageDimensionLimit,
+        (*decoder).strictFlags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0,
+        &mut diagnostics((*data).diag),
+    ));
+    if result___0 != AVIF_RESULT_OK {
+        return result___0;
     }
     avifDecoderReset(decoder)
 }
@@ -3916,14 +1660,14 @@ unsafe extern "C" fn avifCodecCreateInternal(
         avifDiagnosticsPrintf(
             diag,
             c"Tile type is %s but there is no compatible codec available to decode it".as_ptr(),
-            avifGetConfigurationPropertyName((*tile).codecType),
+            c"av1C".as_ptr(),
         );
         return AVIF_RESULT_NO_CODEC_AVAILABLE;
     } else if choice != AVIF_CODEC_CHOICE_AUTO && codecTypeFromChoice != (*tile).codecType {
         avifDiagnosticsPrintf(
             diag,
             c"Tile type is %s but incompatible %s codec was explicitly set as decoding implementation".as_ptr(),
-            avifGetConfigurationPropertyName((*tile).codecType),
+            c"av1C".as_ptr(),
             avifCodecName(
                 choice,
                 AVIF_CODEC_FLAG_CAN_DECODE,
@@ -4050,170 +1794,6 @@ unsafe extern "C" fn avifDecoderCreateCodecs(decoder: *mut avifDecoder) -> avifR
     }
     AVIF_RESULT_OK
 }
-pub(crate) unsafe extern "C" fn avifMetaFindColorItem(meta: *mut avifMeta) -> *mut avifDecoderItem {
-    let mut itemIndex: u32 = 0;
-    while itemIndex < (*meta).items.count {
-        let item: *mut avifDecoderItem = *(*meta).items.item.offset(itemIndex as isize);
-        if avifDecoderItemShouldBeSkipped(item) == 0 {
-            if (*item).id == (*meta).primaryItemID {
-                return item;
-            }
-        }
-        itemIndex = itemIndex.wrapping_add(1);
-    }
-    core::ptr::null_mut()
-}
-pub(crate) unsafe fn avifDecoderItemIsAlphaAux(
-    item: *const avifDecoderItem,
-    colorItemId: u32,
-) -> avifBool {
-    let item = &*item;
-    (item.references.contains(b"auxl", colorItemId) && item.properties.is_alpha()).into()
-}
-unsafe extern "C" fn avifMetaFindAlphaItem(
-    meta: *mut avifMeta,
-    colorItem: *const avifDecoderItem,
-    colorInfo: *const avifTileInfo,
-    alphaItem: *mut *mut avifDecoderItem,
-    alphaInfo: *mut avifTileInfo,
-    isAlphaItemInInput: *mut avifBool,
-) -> avifResult {
-    let mut itemIndex: u32 = 0;
-    while itemIndex < (*meta).items.count {
-        let item: *mut avifDecoderItem = *(*meta).items.item.offset(itemIndex as isize);
-        if avifDecoderItemShouldBeSkipped(item) == 0 {
-            if avifDecoderItemIsAlphaAux(item, (*colorItem).id) != 0 {
-                *alphaItem = item;
-                *isAlphaItemInInput = AVIF_TRUE;
-                return AVIF_RESULT_OK;
-            }
-        }
-        itemIndex = itemIndex.wrapping_add(1);
-    }
-    if memcmp(
-        (*colorItem).type_0.as_ptr() as *const core::ffi::c_void,
-        c"grid".as_ptr() as *const core::ffi::c_void,
-        4,
-    ) != 0
-    {
-        *alphaItem = core::ptr::null_mut();
-        *isAlphaItemInInput = AVIF_FALSE;
-        return AVIF_RESULT_OK;
-    }
-    let tileCount: u32 = (*colorInfo)
-        .grid
-        .rows
-        .wrapping_mul((*colorInfo).grid.columns);
-    if tileCount == 0 {
-        *alphaItem = core::ptr::null_mut();
-        *isAlphaItemInInput = AVIF_FALSE;
-        return AVIF_RESULT_OK;
-    }
-    let dimgIdxToAlphaItemIdx: *mut u32 =
-        avifAlloc((tileCount as usize).wrapping_mul(size_of::<u32>())) as *mut u32;
-    if dimgIdxToAlphaItemIdx.is_null() {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    let itemIndexNotSet: u32 = u32::MAX;
-    let mut dimgIdx: u32 = 0;
-    while dimgIdx < tileCount {
-        *dimgIdxToAlphaItemIdx.offset(dimgIdx as isize) = itemIndexNotSet;
-        dimgIdx = dimgIdx.wrapping_add(1);
-    }
-    let mut alphaItemCount: u32 = 0;
-    let mut i: u32 = 0;
-    while i < (*meta).items.count {
-        let item_0: *const avifDecoderItem = *(*meta).items.item.offset(i as isize);
-        let mut colorTileIdx: u32 = 0;
-        if avifIsDimgInput(colorItem, (*item_0).id, &mut colorTileIdx) != 0 {
-            let mut seenAlphaForCurrentItem: avifBool = AVIF_FALSE;
-            let mut j: u32 = 0;
-            while j < (*meta).items.count {
-                let auxlItem: *mut avifDecoderItem = *(*meta).items.item.offset(j as isize);
-                if avifDecoderItemIsAlphaAux(auxlItem, (*item_0).id) != 0 {
-                    if seenAlphaForCurrentItem != 0
-                        || colorTileIdx >= tileCount
-                        || *dimgIdxToAlphaItemIdx.offset(colorTileIdx as isize) != itemIndexNotSet
-                    {
-                        avifFree(dimgIdxToAlphaItemIdx as *mut core::ffi::c_void);
-                        return AVIF_RESULT_INVALID_IMAGE_GRID;
-                    }
-                    *dimgIdxToAlphaItemIdx.offset(colorTileIdx as isize) = j;
-                    alphaItemCount = alphaItemCount.wrapping_add(1);
-                    seenAlphaForCurrentItem = AVIF_TRUE;
-                }
-                j = j.wrapping_add(1);
-            }
-            if seenAlphaForCurrentItem == 0 {
-                avifFree(dimgIdxToAlphaItemIdx as *mut core::ffi::c_void);
-                *alphaItem = core::ptr::null_mut();
-                *isAlphaItemInInput = AVIF_FALSE;
-                return AVIF_RESULT_OK;
-            }
-        }
-        i = i.wrapping_add(1);
-    }
-    if alphaItemCount != tileCount {
-        avifFree(dimgIdxToAlphaItemIdx as *mut core::ffi::c_void);
-        return AVIF_RESULT_INVALID_IMAGE_GRID;
-    }
-    let mut result: avifResult = AVIF_RESULT_OK;
-    if (*meta).items.count >= u32::MAX.wrapping_sub(1) {
-        result = AVIF_RESULT_DECODE_ALPHA_FAILED;
-    } else {
-        let mut newItemID: u32 = 0;
-        let mut isUsed: avifBool = 0;
-        loop {
-            newItemID = newItemID.wrapping_add(1);
-            isUsed = AVIF_FALSE;
-            let mut i_0: u32 = 0;
-            while i_0 < (*meta).items.count {
-                if (**(*meta).items.item.offset(i_0 as isize)).id == newItemID {
-                    isUsed = AVIF_TRUE;
-                    break;
-                } else {
-                    i_0 = i_0.wrapping_add(1);
-                }
-            }
-            if !(isUsed != 0 && newItemID != 0) {
-                break;
-            }
-        }
-        result = avifMetaFindOrCreateItem(meta, newItemID, alphaItem);
-    }
-    if result != AVIF_RESULT_OK {
-        avifFree(dimgIdxToAlphaItemIdx as *mut core::ffi::c_void);
-        return result;
-    }
-    memcpy(
-        (**alphaItem).type_0.as_mut_ptr() as *mut core::ffi::c_void,
-        c"grid".as_ptr() as *const core::ffi::c_void,
-        4,
-    );
-    (**alphaItem).width = (*colorItem).width;
-    (**alphaItem).height = (*colorItem).height;
-    let mut dimgIdx_0: u32 = 0;
-    while dimgIdx_0 < tileCount {
-        if *dimgIdxToAlphaItemIdx.offset(dimgIdx_0 as isize) >= (*meta).items.count {
-            avifFree(dimgIdxToAlphaItemIdx as *mut core::ffi::c_void);
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        let alphaTileItem: *mut avifDecoderItem = *(*meta)
-            .items
-            .item
-            .offset(*dimgIdxToAlphaItemIdx.offset(dimgIdx_0 as isize) as isize);
-        let addResult: avifResult = avifAddDimgInput(*alphaItem, alphaTileItem);
-        if addResult != AVIF_RESULT_OK {
-            avifFree(dimgIdxToAlphaItemIdx as *mut core::ffi::c_void);
-            return addResult;
-        }
-        dimgIdx_0 = dimgIdx_0.wrapping_add(1);
-    }
-    avifFree(dimgIdxToAlphaItemIdx as *mut core::ffi::c_void);
-    *isAlphaItemInInput = AVIF_FALSE;
-    (*alphaInfo).grid = (*colorInfo).grid;
-    AVIF_RESULT_OK
-}
 unsafe extern "C" fn avifReadColorNclxProperty(
     properties: *const Properties,
     colorPrimaries: *mut avifColorPrimaries,
@@ -4291,293 +1871,133 @@ unsafe extern "C" fn avifReadColorProperties(
         cicpSet,
     )
 }
-unsafe extern "C" fn avifDecoderDataFindToneMappedImageItem(
-    data: *const avifDecoderData,
-    colorItem: *const avifDecoderItem,
-    toneMappedImageItem: *mut *mut avifDecoderItem,
-    gainMapItemID: *mut u32,
-) -> avifResult {
-    let mut itemIndex: u32 = 0;
-    while itemIndex < (*(*data).meta).items.count {
-        let item: *mut avifDecoderItem = *(*(*data).meta).items.item.offset(itemIndex as isize);
-        if !((*item).size == 0
-            || (*item).hasUnsupportedEssentialProperty != 0
-            || (*item).references.contains_kind(b"thmb"))
-        {
-            if memcmp(
-                (*item).type_0.as_mut_ptr() as *const core::ffi::c_void,
-                c"tmap".as_ptr() as *const core::ffi::c_void,
-                4,
-            ) == 0
-            {
-                let mut dimgItemIDs: [u32; 2] = [0, 0];
-                let mut numDimgItemIDs: u32 = 0;
-                let mut otherItemIndex: u32 = 0;
-                while otherItemIndex < (*(*data).meta).items.count {
-                    let otherItem: *mut avifDecoderItem =
-                        *(*(*data).meta).items.item.offset(otherItemIndex as isize);
-                    let mut otherDimgIdx: u32 = 0;
-                    if avifIsDimgInput(item, (*otherItem).id, &mut otherDimgIdx) != 0 {
-                        if otherDimgIdx < 2 {
-                            if dimgItemIDs[otherDimgIdx as usize] != 0 {
-                                return AVIF_RESULT_INTERNAL_ERROR;
-                            }
-                            dimgItemIDs[otherDimgIdx as usize] = (*otherItem).id;
-                        }
-                        numDimgItemIDs = numDimgItemIDs.wrapping_add(1);
-                    }
-                    otherItemIndex = otherItemIndex.wrapping_add(1);
-                }
-                if numDimgItemIDs != 2 || dimgItemIDs[0] == 0 || dimgItemIDs[1] == 0 {
-                    avifDiagnosticsPrintf(
-                        (*data).diag,
-                        c"box[dimg] for 'tmap' item %d must have exactly 2 entries with distinct ids".as_ptr(),
-                        (*item).id,
-                    );
-                    return AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
-                }
-                if dimgItemIDs[0] == (*colorItem).id {
-                    *toneMappedImageItem = item;
-                    *gainMapItemID = dimgItemIDs[1];
-                    return AVIF_RESULT_OK;
-                }
-            }
-        }
-        itemIndex = itemIndex.wrapping_add(1);
-    }
-    *toneMappedImageItem = core::ptr::null_mut();
-    *gainMapItemID = 0;
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifIsPreferredAlternativeTo(
-    data: *const avifDecoderData,
-    id1: u32,
-    id2: u32,
-) -> avifBool {
-    let mut i: u32 = 0;
-    while i < (*(*data).meta).entityToGroups.count {
-        let group: *mut avifEntityToGroup =
-            (*(*data).meta).entityToGroups.groups.offset(i as isize);
-        if memcmp(
-            (*group).groupingType.as_mut_ptr() as *const core::ffi::c_void,
-            c"altr".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            let mut id1Found: avifBool = AVIF_FALSE;
-            let mut j: u32 = 0;
-            while j < (*group).entityIDs.count {
-                if *(*group).entityIDs.ids.offset(j as isize) == id1 {
-                    id1Found = AVIF_TRUE;
-                } else if *(*group).entityIDs.ids.offset(j as isize) == id2 {
-                    return id1Found;
-                }
-                j = j.wrapping_add(1);
-            }
-        }
-        i = i.wrapping_add(1);
-    }
-    AVIF_FALSE
-}
-unsafe extern "C" fn avifDecoderFindGainMapItem(
+/// Finds the gain map of the image, and stores its metadata.
+unsafe fn avifDecoderFindGainMapItem(
     decoder: *const avifDecoder,
-    colorItem: *const avifDecoderItem,
-    gainMapItem: *mut *mut avifDecoderItem,
-    gainMapCodecType: *mut avifCodecType,
-) -> avifResult {
-    *gainMapItem = core::ptr::null_mut();
-    *gainMapCodecType = AVIF_CODEC_TYPE_UNKNOWN;
-    let data: *mut avifDecoderData = (*decoder).data as *mut avifDecoderData;
-    let mut gainMapItemID: u32 = 0;
-    let mut toneMappedImageItemTmp: *mut avifDecoderItem = core::ptr::null_mut();
-    let result__: avifResult = avifDecoderDataFindToneMappedImageItem(
-        data,
-        colorItem,
-        &mut toneMappedImageItemTmp,
-        &mut gainMapItemID,
-    );
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    if toneMappedImageItemTmp.is_null() || gainMapItemID == 0 {
-        return AVIF_RESULT_OK;
-    }
-    if avifIsPreferredAlternativeTo(data, (*toneMappedImageItemTmp).id, (*colorItem).id) == 0 {
-        return AVIF_RESULT_OK;
-    }
-    let mut tmapData: avifROData = avifROData {
-        data: core::ptr::null(),
-        size: 0,
+    meta: &mut Meta,
+    colorItem: usize,
+) -> Result<Option<usize>, avifResult> {
+    let data = (*decoder).data;
+    let diag = (*data).diag;
+    let Item {
+        id: colorId,
+        width,
+        height,
+        ..
+    } = meta.items[colorItem];
+    let Some((toneMappedItem, gainMapId)) =
+        meta.tone_mapped_item(colorId, &mut diagnostics(diag))?
+    else {
+        return Ok(None);
     };
-    let result___0: avifResult = avifDecoderItemRead(
-        toneMappedImageItemTmp,
+    if !meta.is_preferred_alternative(meta.items[toneMappedItem].id, colorId) {
+        return Ok(None);
+    }
+    let contents = avifDecoderItemRead(meta, toneMappedItem, (*decoder).io, 0, 0, diag)?;
+    let mut gainMap = GainMap(mem::zeroed());
+    avifGainMapSetDefaults(&mut gainMap.0);
+    match avifParseToneMappedImageBox(&mut gainMap.0, contents.as_slice(), diag) {
+        AVIF_RESULT_NOT_IMPLEMENTED => return Ok(None),
+        result => check(result)?,
+    }
+
+    let gainMapItem = meta.find_or_create(gainMapId)?;
+    if !meta.items[gainMapItem].is_usable_image() {
+        return Err(AVIF_RESULT_NOT_IMPLEMENTED);
+    }
+    let grid = &mut (*data).tileInfos[AVIF_ITEM_GAIN_MAP as usize].grid;
+    match avifDecoderItemReadAndParse(decoder, meta, gainMapItem, true, grid) {
+        Err(AVIF_RESULT_NOT_IMPLEMENTED) => return Ok(None),
+        result => result?,
+    }
+
+    let properties = &meta.items[toneMappedItem].properties;
+    let GainMap(metadata) = &mut gainMap;
+    check(avifReadColorProperties(
         (*decoder).io,
-        &mut tmapData,
-        0,
-        0,
-        (*data).diag,
-    );
-    if result___0 != AVIF_RESULT_OK {
-        return result___0;
-    }
-    let mut gainMapTmp: avifGainMap = avifGainMap {
-        image: core::ptr::null_mut(),
-        gainMapMin: [avifSignedFraction { n: 0, d: 0 }; 3],
-        gainMapMax: [avifSignedFraction { n: 0, d: 0 }; 3],
-        gainMapGamma: [avifUnsignedFraction { n: 0, d: 0 }; 3],
-        baseOffset: [avifSignedFraction { n: 0, d: 0 }; 3],
-        alternateOffset: [avifSignedFraction { n: 0, d: 0 }; 3],
-        baseHdrHeadroom: avifUnsignedFraction { n: 0, d: 0 },
-        alternateHdrHeadroom: avifUnsignedFraction { n: 0, d: 0 },
-        useBaseColorSpace: 0,
-        altICC: avifRWData {
-            data: core::ptr::null_mut(),
-            size: 0,
-        },
-        altColorPrimaries: 0,
-        altTransferCharacteristics: 0,
-        altMatrixCoefficients: 0,
-        altYUVRange: AVIF_RANGE_LIMITED,
-        altDepth: 0,
-        altPlaneCount: 0,
-        altCLLI: avifContentLightLevelInformationBox {
-            maxCLL: 0,
-            maxPALL: 0,
-        },
-    };
-    avifGainMapSetDefaults(&mut gainMapTmp);
-    let mut result: avifResult =
-        avifParseToneMappedImageBox(&mut gainMapTmp, tmapData.as_slice(), (*data).diag);
-    if result == AVIF_RESULT_NOT_IMPLEMENTED {
-        return AVIF_RESULT_OK;
-    }
-    let result___1: avifResult = result;
-    if result___1 != AVIF_RESULT_OK {
-        return result___1;
-    }
-    let mut gainMapItemTmp: *mut avifDecoderItem = core::ptr::null_mut();
-    let result___2: avifResult =
-        avifMetaFindOrCreateItem((*data).meta, gainMapItemID, &mut gainMapItemTmp);
-    if result___2 != AVIF_RESULT_OK {
-        return result___2;
-    }
-    if avifDecoderItemShouldBeSkipped(gainMapItemTmp) != 0 {
-        return AVIF_RESULT_NOT_IMPLEMENTED;
-    }
-    let mut gainMapCodecTypeTmp: avifCodecType = AVIF_CODEC_TYPE_UNKNOWN;
-    result = avifDecoderItemReadAndParse(
-        decoder,
-        gainMapItemTmp,
-        AVIF_TRUE,
-        &mut (*(*data)
-            .tileInfos
-            .as_mut_ptr()
-            .offset(AVIF_ITEM_GAIN_MAP as i32 as isize))
-        .grid,
-        &mut gainMapCodecTypeTmp,
-    );
-    if result == AVIF_RESULT_NOT_IMPLEMENTED {
-        return AVIF_RESULT_OK;
-    }
-    let result___3: avifResult = result;
-    if result___3 != AVIF_RESULT_OK {
-        return result___3;
-    }
-    result = avifReadColorProperties(
-        (*decoder).io,
-        &(*toneMappedImageItemTmp).properties,
+        properties,
         if (*decoder).ignoreICC != 0 {
-            core::ptr::null_mut()
+            ptr::null_mut()
         } else {
-            &mut gainMapTmp.altICC
+            &mut metadata.altICC
         },
-        &mut gainMapTmp.altColorPrimaries,
-        &mut gainMapTmp.altTransferCharacteristics,
-        &mut gainMapTmp.altMatrixCoefficients,
-        &mut gainMapTmp.altYUVRange,
-        core::ptr::null_mut(),
-    );
-    if result != AVIF_RESULT_OK {
-        avifRWDataFree(&mut gainMapTmp.altICC);
-        return result;
-    }
-    let properties = &(*toneMappedImageItemTmp).properties;
+        &mut metadata.altColorPrimaries,
+        &mut metadata.altTransferCharacteristics,
+        &mut metadata.altMatrixCoefficients,
+        &mut metadata.altYUVRange,
+        ptr::null_mut(),
+    ))?;
     if let Some(clli) = properties.content_light_level() {
-        gainMapTmp.altCLLI = *clli;
+        metadata.altCLLI = *clli;
     }
     if let Some(pixi) = properties.pixel_information() {
-        gainMapTmp.altPlaneCount = pixi.plane_count.into();
-        gainMapTmp.altDepth = pixi.depth.into();
+        metadata.altPlaneCount = pixi.plane_count.into();
+        metadata.altDepth = pixi.depth.into();
     }
     let Some(ispe) = properties.spatial_extents() else {
-        avifDiagnosticsPrintf(
-            (*data).diag,
-            c"Box[tmap] missing mandatory ispe property".as_ptr(),
-        );
-        avifRWDataFree(&mut gainMapTmp.altICC);
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
+        diagnostics(diag).report("Box[tmap] missing mandatory ispe property");
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
     };
-    if ispe.width != (*colorItem).width || ispe.height != (*colorItem).height {
-        avifDiagnosticsPrintf(
-            (*data).diag,
-            c"Box[tmap] ispe property width/height does not match base image".as_ptr(),
-        );
-        avifRWDataFree(&mut gainMapTmp.altICC);
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
+    if (ispe.width, ispe.height) != (width, height) {
+        diagnostics(diag).report("Box[tmap] ispe property width/height does not match base image");
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     if properties.pixel_aspect_ratio().is_some()
         || properties.clean_aperture().is_some()
         || properties.rotation().is_some()
         || properties.mirror().is_some()
     {
-        avifDiagnosticsPrintf(
-            (*data).diag,
-            c"Box[tmap] 'pasp', 'clap', 'irot' and 'imir' properties must be associated with base and gain map items instead of 'tmap'".as_ptr(),
+        diagnostics(diag).report(
+            "Box[tmap] 'pasp', 'clap', 'irot' and 'imir' properties must be associated with base \
+             and gain map items instead of 'tmap'",
         );
-        avifRWDataFree(&mut gainMapTmp.altICC);
-        return AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
+        return Err(AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE);
     }
-    let mut colorPrimaries: avifColorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED;
-    let mut transferCharacteristics: avifTransferCharacteristics =
-        AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
-    let mut matrixCoefficients: avifMatrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED;
-    let mut yuvRange: avifRange = AVIF_RANGE_FULL;
-    let mut cicpSet: avifBool = AVIF_FALSE;
-    result = avifReadColorNclxProperty(
-        &(*gainMapItemTmp).properties,
+
+    let mut colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED;
+    let mut transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
+    let mut matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED;
+    let mut yuvRange = AVIF_RANGE_FULL;
+    let mut cicpSet = AVIF_FALSE;
+    check(avifReadColorNclxProperty(
+        &meta.items[gainMapItem].properties,
         &mut colorPrimaries,
         &mut transferCharacteristics,
         &mut matrixCoefficients,
         &mut yuvRange,
         &mut cicpSet,
-    );
-    if result != AVIF_RESULT_OK {
-        avifRWDataFree(&mut gainMapTmp.altICC);
-        return result;
-    }
-    (*(*decoder).image).gainMap = avifGainMapCreate();
-    if (*(*decoder).image).gainMap.is_null() {
-        avifRWDataFree(&mut gainMapTmp.altICC);
-        return AVIF_RESULT_OUT_OF_MEMORY;
+    ))?;
+
+    let image = (*decoder).image;
+    (*image).gainMap = avifGainMapCreate();
+    if (*image).gainMap.is_null() {
+        return Err(AVIF_RESULT_OUT_OF_MEMORY);
     }
     if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_GAIN_MAP != 0 {
-        let image: *mut avifImage = avifImageCreateEmpty();
-        if image.is_null() {
-            avifRWDataFree(&mut gainMapTmp.altICC);
-            return AVIF_RESULT_OUT_OF_MEMORY;
+        let gainMapImage = avifImageCreateEmpty();
+        if gainMapImage.is_null() {
+            return Err(AVIF_RESULT_OUT_OF_MEMORY);
         }
         if cicpSet != 0 {
-            (*image).colorPrimaries = colorPrimaries;
-            (*image).transferCharacteristics = transferCharacteristics;
-            (*image).matrixCoefficients = matrixCoefficients;
-            (*image).yuvRange = yuvRange;
+            (*gainMapImage).colorPrimaries = colorPrimaries;
+            (*gainMapImage).transferCharacteristics = transferCharacteristics;
+            (*gainMapImage).matrixCoefficients = matrixCoefficients;
+            (*gainMapImage).yuvRange = yuvRange;
         }
-        gainMapTmp.image = image as *mut avifImage;
+        gainMap.0.image = gainMapImage;
     }
-    *(*(*decoder).image).gainMap = gainMapTmp;
-    *gainMapItem = gainMapItemTmp;
-    *gainMapCodecType = gainMapCodecTypeTmp;
-    AVIF_RESULT_OK
+    // The image gets the ICC profile too.
+    ptr::copy_nonoverlapping(&raw const gainMap.0, (*image).gainMap, 1);
+    mem::forget(gainMap);
+    Ok(Some(gainMapItem))
+}
+/// Gain map metadata that owns its ICC profile.
+struct GainMap(avifGainMap);
+impl Drop for GainMap {
+    fn drop(&mut self) {
+        // SAFETY: the profile belongs to the metadata.
+        unsafe { avifRWDataFree(&mut self.0.altICC) };
+    }
 }
 /// The value of a transform property if the flag for it is set.
 fn transform<T>(image: &avifImage, flag: avifTransformFlags, value: T) -> Option<T> {
@@ -4629,95 +2049,39 @@ unsafe fn avifDecoderCheckGainMapProperties(
     avifDiagnosticsPrintf(&raw mut (*decoder).diag, message.as_ptr());
     AVIF_RESULT_DECODE_GAIN_MAP_FAILED
 }
-unsafe extern "C" fn avifDecoderDataFindSampleTransformImageItem(
-    data: *mut avifDecoderData,
-) -> *mut avifDecoderItem {
-    let mut itemIndex: u32 = 0;
-    while itemIndex < (*(*data).meta).items.count {
-        let item: *mut avifDecoderItem = *(*(*data).meta).items.item.offset(itemIndex as isize);
-        if memcmp(
-            (*item).type_0.as_mut_ptr() as *const core::ffi::c_void,
-            c"sato".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-            && (*item).id != (*(*data).meta).primaryItemID
-            && (*item).size != 0
-            && (*item).hasUnsupportedEssentialProperty == 0
-            && !(*item).references.contains_kind(b"thmb")
-            && avifIsPreferredAlternativeTo(data, (*item).id, (*(*data).meta).primaryItemID) != 0
-        {
-            return item;
-        }
-        itemIndex = itemIndex.wrapping_add(1);
-    }
-    core::ptr::null_mut()
-}
-unsafe extern "C" fn avifDecoderGenerateImageTiles(
+unsafe fn avifDecoderGenerateImageTiles(
     decoder: *mut avifDecoder,
+    meta: &mut Meta,
+    item: usize,
     info: *mut avifTileInfo,
-    item: *mut avifDecoderItem,
     itemCategory: avifItemCategory,
-) -> avifResult {
+) -> Result<(), avifResult> {
     let previousTileCount: u32 = (*(*decoder).data).tiles.count;
-    if (*info).grid.rows > 0 && (*info).grid.columns > 0 {
-        let numTiles: u32 = (*info).grid.rows.wrapping_mul((*info).grid.columns);
-        let dimgIdxToItemIdx: *mut u32 =
-            avifAlloc((numTiles as usize).wrapping_mul(size_of::<u32>())) as *mut u32;
-        if dimgIdxToItemIdx.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
+    if let Some(cellCount) = (*info).grid.cell_count() {
+        let mut isProgressive = true;
+        for cell in meta.grid_cells(item, cellCount)? {
+            let cell = &mut meta.items[cell];
+            if cell.codec_type() == AVIF_CODEC_TYPE_UNKNOWN {
+                return Err(AVIF_RESULT_INVALID_IMAGE_GRID);
+            }
+            avifDecoderGenerateImageTile(decoder, cell, itemCategory)?;
+            isProgressive &= cell.is_progressive;
         }
-        let mut result: avifResult =
-            avifFillDimgIdxToItemIdxArray(dimgIdxToItemIdx, numTiles, item);
-        if result == AVIF_RESULT_OK {
-            result = avifDecoderGenerateImageGridTiles(
-                decoder,
-                item,
-                itemCategory,
-                dimgIdxToItemIdx,
-                numTiles,
-            );
-        }
-        avifFree(dimgIdxToItemIdx as *mut core::ffi::c_void);
-        let result__: avifResult = result;
-        if result__ != AVIF_RESULT_OK {
-            return result__;
+        if itemCategory == AVIF_ITEM_COLOR && isProgressive {
+            meta.items[item].is_progressive = true;
         }
     } else {
-        if (*item).size == 0 {
-            return AVIF_RESULT_MISSING_IMAGE_ITEM;
+        let item = &mut meta.items[item];
+        if item.size == 0 {
+            return Err(AVIF_RESULT_MISSING_IMAGE_ITEM);
         }
-        let codecType: avifCodecType = codec_type(&(*item).type_0);
-        if codecType == AVIF_CODEC_TYPE_UNKNOWN {
-            return AVIF_RESULT_INTERNAL_ERROR;
+        if item.codec_type() == AVIF_CODEC_TYPE_UNKNOWN {
+            return Err(AVIF_RESULT_INTERNAL_ERROR);
         }
-        let tile: *mut avifTile = avifDecoderDataCreateTile(
-            (*decoder).data as *mut avifDecoderData,
-            codecType,
-            (*item).width,
-            (*item).height,
-            avifDecoderItemOperatingPoint(item),
-        );
-        if tile.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        let result___0: avifResult = avifCodecDecodeInputFillFromDecoderItem(
-            (*tile).input,
-            item,
-            (*decoder).allowProgressive,
-            (*decoder).imageCountLimit,
-            (*(*decoder).io).sizeHint,
-            &raw mut (*decoder).diag,
-        );
-        if result___0 != AVIF_RESULT_OK {
-            return result___0;
-        }
-        (*(*tile).input).itemCategory = itemCategory;
+        avifDecoderGenerateImageTile(decoder, item, itemCategory)?;
     }
-    (*info).tileCount = (*(*decoder).data)
-        .tiles
-        .count
-        .wrapping_sub(previousTileCount);
-    AVIF_RESULT_OK
+    (*info).tileCount = (*(*decoder).data).tiles.count - previousTileCount;
+    Ok(())
 }
 unsafe fn avifReadCodecConfigProperty(
     image: *mut avifImage,
@@ -4726,7 +2090,7 @@ unsafe fn avifReadCodecConfigProperty(
     let Some(config) = (*properties).codec_configuration() else {
         return AVIF_RESULT_BMFF_PARSE_FAILED;
     };
-    (*image).depth = avifCodecConfigurationBoxGetDepth(config);
+    (*image).depth = items::depth(config);
     (*image).yuvFormat = if config.monochrome != 0 {
         AVIF_PIXEL_FORMAT_YUV400
     } else if config.chromaSubsamplingX != 0 && config.chromaSubsamplingY != 0 {
@@ -4760,809 +2124,428 @@ unsafe fn avifImagePushOpaqueProperties(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDecoderReset")]
 pub unsafe extern "C" fn avifDecoderReset(decoder: *mut avifDecoder) -> avifResult {
-    avifDiagnosticsClearError(&raw mut (*decoder).diag);
-    let data: *mut avifDecoderData = (*decoder).data as *mut avifDecoderData;
+    status(avifDecoderResetImage(decoder))
+}
+/// Where the properties of the images are.
+struct ImageProperties {
+    color: PropertiesOf,
+    alpha: Option<PropertiesOf>,
+    gainMap: Option<PropertiesOf>,
+}
+unsafe fn avifDecoderResetImage(decoder: *mut avifDecoder) -> Result<(), avifResult> {
+    let diag = &raw mut (*decoder).diag;
+    avifDiagnosticsClearError(diag);
+    let data = (*decoder).data;
     if data.is_null() {
-        return AVIF_RESULT_OK;
+        return Ok(());
     }
-    let mut c: i32 = 0;
-    while c < AVIF_ITEM_CATEGORY_COUNT as i32 {
-        memset(
-            &mut (*(*data).tileInfos.as_mut_ptr().offset(c as isize)).grid as *mut avifImageGrid
-                as *mut core::ffi::c_void,
-            0,
-            size_of::<avifImageGrid>(),
-        );
-        c += 1;
+    for info in &mut (*data).tileInfos {
+        info.grid = mem::zeroed();
     }
     avifDecoderDataClearTiles(data);
     (*data).sampleTransformNumInputImageItems = 0;
-    avifArrayDestroy(
-        &mut (*(*data).meta).sampleTransformExpression as *mut avifSampleTransformExpression
-            as *mut core::ffi::c_void,
-    );
-    (*(*data).meta).sampleTransformDepth = 0;
+    (*data).sampleTransformExpression = Vec::new();
+    (*data).sampleTransformDepth = 0;
     if !(*decoder).image.is_null() {
         avifImageDestroy((*decoder).image);
     }
     (*decoder).image = avifImageCreateEmpty();
-    if (*decoder).image.is_null() {
-        return AVIF_RESULT_OUT_OF_MEMORY;
+    let image = (*decoder).image;
+    if image.is_null() {
+        return Err(AVIF_RESULT_OUT_OF_MEMORY);
     }
     (*decoder).progressiveState = AVIF_PROGRESSIVE_STATE_UNAVAILABLE;
     (*data).cicpSet = AVIF_FALSE;
-    memset(
-        &mut (*decoder).ioStats as *mut avifIOStats as *mut core::ffi::c_void,
-        0,
-        size_of::<avifIOStats>(),
-    );
+    (*decoder).ioStats = mem::zeroed();
     if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA
         == AVIF_IMAGE_CONTENT_ALPHA
     {
-        avifDiagnosticsPrintf(
-            &raw mut (*decoder).diag,
-            c"imageContentToDecode set to only alpha is not supported".as_ptr(),
-        );
-        return AVIF_RESULT_NOT_IMPLEMENTED;
+        diagnostics(diag).report("imageContentToDecode set to only alpha is not supported");
+        return Err(AVIF_RESULT_NOT_IMPLEMENTED);
     }
     (*data).sourceTrack = None;
-    if (*decoder).requestedSource == AVIF_DECODER_SOURCE_AUTO {
-        if memcmp(
-            (*data).majorBrand.as_mut_ptr() as *const core::ffi::c_void,
-            c"avis".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            (*data).source = AVIF_DECODER_SOURCE_TRACKS;
-        } else if memcmp(
-            (*data).majorBrand.as_mut_ptr() as *const core::ffi::c_void,
-            c"avif".as_ptr() as *const core::ffi::c_void,
-            4,
-        ) == 0
-        {
-            (*data).source = AVIF_DECODER_SOURCE_PRIMARY_ITEM;
-        } else if !(*data).tracks.is_empty() {
-            (*data).source = AVIF_DECODER_SOURCE_TRACKS;
-        } else {
-            (*data).source = AVIF_DECODER_SOURCE_PRIMARY_ITEM;
+    (*data).source = match ((*decoder).requestedSource, &(*data).majorBrand) {
+        (AVIF_DECODER_SOURCE_AUTO, b"avis") => AVIF_DECODER_SOURCE_TRACKS,
+        (AVIF_DECODER_SOURCE_AUTO, b"avif") => AVIF_DECODER_SOURCE_PRIMARY_ITEM,
+        (AVIF_DECODER_SOURCE_AUTO, _) if (*data).tracks.is_empty() => {
+            AVIF_DECODER_SOURCE_PRIMARY_ITEM
         }
+        (AVIF_DECODER_SOURCE_AUTO, _) => AVIF_DECODER_SOURCE_TRACKS,
+        (source, _) => source,
+    };
+    let properties = if (*data).source == AVIF_DECODER_SOURCE_TRACKS {
+        avifDecoderResetFromTracks(decoder)?
     } else {
-        (*data).source = (*decoder).requestedSource;
-    }
-    let mut colorCodecType: avifCodecType = AVIF_CODEC_TYPE_UNKNOWN;
-    let mut colorProperties: *const Properties = core::ptr::null();
-    let mut alphaProperties: *const Properties = core::ptr::null();
-    let mut gainMapProperties: *const Properties = core::ptr::null();
-    if (*data).source == AVIF_DECODER_SOURCE_TRACKS {
-        // Nothing changes the tracks after `avifParse`.
-        let tracks = &(*data).tracks;
-        let colorTrack = tracks.iter().enumerate().find_map(|(index, track)| {
-            let table = track.usable_sample_table()?;
-            let (codec, properties) = table.codec()?;
-            (!track.references.contains_kind(b"auxl"))
-                .then_some((index, track, table, codec, properties))
-        });
-        let Some((colorTrackIndex, colorTrack, colorTable, codec, properties)) = colorTrack else {
-            avifDiagnosticsPrintf(
-                &raw mut (*decoder).diag,
-                c"Failed to find AV1 color track".as_ptr(),
-            );
-            return AVIF_RESULT_NO_CONTENT;
-        };
-        colorCodecType = codec;
-        colorProperties = properties;
-        let findResult: avifResult =
-            avifDecoderFindMetadata(decoder, colorTrack.meta.as_ptr(), (*decoder).image, 0);
-        if findResult != AVIF_RESULT_OK {
-            return findResult;
-        }
-        let alphaTrack = tracks.iter().find_map(|track| {
-            let table = track.usable_sample_table()?;
-            let (codec, properties) = table.codec()?;
-            let mayBeAlpha = properties
-                .auxiliary_type()
-                .is_none_or(|value| value.is_alpha);
-            (mayBeAlpha && track.references.contains(b"auxl", colorTrack.id))
-                .then_some((track, table, codec, properties))
-        });
-        if let Some((_, _, _, properties)) = alphaTrack {
-            alphaProperties = properties;
-        }
-        let operatingPoint: u8 = 0;
-        let mut colorTile: *mut avifTile = core::ptr::null_mut();
-        if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR != 0 {
-            colorTile = avifDecoderDataCreateTile(
-                data,
-                colorCodecType,
-                colorTrack.width,
-                colorTrack.height,
-                operatingPoint,
-            );
-            if colorTile.is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            let result__: avifResult = avifCodecDecodeInputFillFromSampleTable(
-                (*colorTile).input,
-                colorTable,
-                (*decoder).imageCountLimit,
-                (*(*decoder).io).sizeHint,
-                (*data).diag,
-            );
-            if result__ != AVIF_RESULT_OK {
-                return result__;
-            }
-            (*data).tileInfos[AVIF_ITEM_COLOR as i32 as usize].tileCount = 1;
-        }
-        if let Some((alphaTrack, alphaTable, alphaCodecType, _)) =
-            alphaTrack.filter(|_| (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_ALPHA != 0)
-        {
-            let alphaTile: *mut avifTile = avifDecoderDataCreateTile(
-                data,
-                alphaCodecType,
-                alphaTrack.width,
-                alphaTrack.height,
-                operatingPoint,
-            );
-            if alphaTile.is_null() {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            let result___0: avifResult = avifCodecDecodeInputFillFromSampleTable(
-                (*alphaTile).input,
-                alphaTable,
-                (*decoder).imageCountLimit,
-                (*(*decoder).io).sizeHint,
-                (*data).diag,
-            );
-            if result___0 != AVIF_RESULT_OK {
-                return result___0;
-            }
-            (*(*alphaTile).input).itemCategory = AVIF_ITEM_ALPHA;
-            (*data).tileInfos[AVIF_ITEM_ALPHA as i32 as usize].tileCount = 1;
-        }
-        (*data).sourceTrack = Some(colorTrackIndex);
-        (*decoder).imageIndex = -(1);
-        let mut imageCount: u32 = 0;
-        if !colorTile.is_null() {
-            imageCount = (*(*colorTile).input).samples.count;
-        } else {
-            match colorTable.sample_count(&mut diagnostics((*data).diag)) {
-                Ok(sampleCount) => imageCount = sampleCount,
-                Err(result) => return result,
-            }
-        }
-        if imageCount > i32::MAX as u32 {
-            avifDiagnosticsPrintf(
-                (*data).diag,
-                c"Total number of samples exceeds INT_MAX".as_ptr(),
-            );
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        (*decoder).imageCount = imageCount as i32;
-        (*decoder).timescale = colorTrack.media_timescale as u64;
-        (*decoder).durationInTimescales = colorTrack.media_duration;
-        if colorTrack.media_timescale != 0 {
-            (*decoder).duration =
-                (*decoder).durationInTimescales as f64 / colorTrack.media_timescale as f64;
-        } else {
-            (*decoder).duration = 0.0;
-        }
-        (*decoder).repetitionCount = colorTrack.repetition_count;
-        memset(
-            &mut (*decoder).imageTiming as *mut avifImageTiming as *mut core::ffi::c_void,
-            0,
-            size_of::<avifImageTiming>(),
-        );
-        (*(*decoder).image).width = colorTrack.width;
-        (*(*decoder).image).height = colorTrack.height;
-        (*decoder).alphaPresent = alphaTrack.is_some().into();
-        (*(*decoder).image).alphaPremultiplied = alphaTrack
-            .is_some_and(|(track, ..)| colorTrack.references.contains(b"prem", track.id))
-            .into();
-    } else {
-        if (*(*data).meta).primaryItemID == 0 {
-            avifDiagnosticsPrintf(
-                &raw mut (*decoder).diag,
-                c"Primary item not specified".as_ptr(),
-            );
-            return AVIF_RESULT_MISSING_IMAGE_ITEM;
-        }
-        let mut mainItems: [*mut avifDecoderItem; 8] = [core::ptr::null_mut(); 8];
-        let mut codecType: [avifCodecType; 8] = [AVIF_CODEC_TYPE_UNKNOWN; 8];
-        let mut c_0: i32 = 0;
-        while c_0 < AVIF_ITEM_CATEGORY_COUNT as i32 {
-            mainItems[c_0 as usize] = core::ptr::null_mut();
-            codecType[c_0 as usize] = AVIF_CODEC_TYPE_UNKNOWN;
-            c_0 += 1;
-        }
-        mainItems[AVIF_ITEM_COLOR as i32 as usize] = avifMetaFindColorItem((*data).meta);
-        if mainItems[AVIF_ITEM_COLOR as i32 as usize].is_null() {
-            avifDiagnosticsPrintf(&raw mut (*decoder).diag, c"Primary item not found".as_ptr());
-            return AVIF_RESULT_MISSING_IMAGE_ITEM;
-        }
-        let result___1: avifResult = avifDecoderItemReadAndParse(
-            decoder,
-            mainItems[AVIF_ITEM_COLOR as i32 as usize],
-            1,
-            &mut (*(*data)
-                .tileInfos
-                .as_mut_ptr()
-                .offset(AVIF_ITEM_COLOR as i32 as isize))
-            .grid,
-            codecType
-                .as_mut_ptr()
-                .offset(AVIF_ITEM_COLOR as i32 as isize),
-        ) as avifResult;
-        if result___1 != AVIF_RESULT_OK {
-            return result___1;
-        }
-        colorProperties = &raw const (*mainItems[AVIF_ITEM_COLOR as usize]).properties;
-        colorCodecType = codecType[AVIF_ITEM_COLOR as i32 as usize];
-        let mut isAlphaItemInInput: avifBool = 0;
-        let result___2: avifResult = avifMetaFindAlphaItem(
-            (*data).meta,
-            mainItems[AVIF_ITEM_COLOR as i32 as usize],
-            (*data)
-                .tileInfos
-                .as_mut_ptr()
-                .offset(AVIF_ITEM_COLOR as i32 as isize),
-            mainItems
-                .as_mut_ptr()
-                .offset(AVIF_ITEM_ALPHA as i32 as isize),
-            (*data)
-                .tileInfos
-                .as_mut_ptr()
-                .offset(AVIF_ITEM_ALPHA as i32 as isize),
-            &mut isAlphaItemInInput,
-        ) as avifResult;
-        if result___2 != AVIF_RESULT_OK {
-            return result___2;
-        }
-        if !(mainItems[AVIF_ITEM_ALPHA as i32 as usize]).is_null() {
-            let result___3: avifResult = avifDecoderItemReadAndParse(
-                decoder,
-                mainItems[AVIF_ITEM_ALPHA as i32 as usize],
-                isAlphaItemInInput,
-                &mut (*(*data)
-                    .tileInfos
-                    .as_mut_ptr()
-                    .offset(AVIF_ITEM_ALPHA as i32 as isize))
-                .grid,
-                codecType
-                    .as_mut_ptr()
-                    .offset(AVIF_ITEM_ALPHA as i32 as isize),
-            ) as avifResult;
-            if result___3 != AVIF_RESULT_OK {
-                return result___3;
-            }
-        }
-        if (*data).hasCompatibleTmap {
-            let mut gainMapItem: *mut avifDecoderItem = core::ptr::null_mut();
-            let mut gainMapCodecType: avifCodecType = AVIF_CODEC_TYPE_UNKNOWN;
-            let result___4: avifResult = avifDecoderFindGainMapItem(
-                decoder,
-                mainItems[AVIF_ITEM_COLOR as i32 as usize],
-                &mut gainMapItem,
-                &mut gainMapCodecType,
-            ) as avifResult;
-            if result___4 != AVIF_RESULT_OK {
-                return result___4;
-            }
-            if !gainMapItem.is_null()
-                && (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_GAIN_MAP != 0
-            {
-                mainItems[AVIF_ITEM_GAIN_MAP as i32 as usize] = gainMapItem;
-                codecType[AVIF_ITEM_GAIN_MAP as i32 as usize] = gainMapCodecType;
-            }
-        }
-        let sampleTransformItem: *mut avifDecoderItem =
-            avifDecoderDataFindSampleTransformImageItem(data) as *mut avifDecoderItem;
-        if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR != 0
-            && (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS != 0
-            && !sampleTransformItem.is_null()
-        {
-            if (*data).sampleTransformNumInputImageItems as i32 != 0 {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            let mut i: u32 = 0;
-            while i < (*(*data).meta).items.count {
-                let inputImageItem: *mut avifDecoderItem =
-                    *(*(*data).meta).items.item.offset(i as isize);
-                if avifIsDimgInput(
-                    sampleTransformItem,
-                    (*inputImageItem).id,
-                    core::ptr::null_mut(),
-                ) != 0
-                {
-                    (*data).sampleTransformNumInputImageItems =
-                        (*data).sampleTransformNumInputImageItems.wrapping_add(1);
-                }
-                i = i.wrapping_add(1);
-            }
-            if (*data).sampleTransformNumInputImageItems as i32 == 0 {
-                avifDiagnosticsPrintf(
-                    (*data).diag,
-                    c"Box[sato] item %u has no input image items".as_ptr(),
-                    (*sampleTransformItem).id,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if (*data).sampleTransformNumInputImageItems as i32 > 32 {
-                avifDiagnosticsPrintf(
-                    (*data).diag,
-                    c"Box[sato] too many input items, format allows up to 32, got %d".as_ptr(),
-                    (*data).sampleTransformNumInputImageItems as i32,
-                );
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            if (*data).sampleTransformNumInputImageItems as i32
-                > 1 + (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
-                    - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32)
-            {
-                return AVIF_RESULT_NOT_IMPLEMENTED;
-            }
-            let mut numExtraInputImageItems: u32 = 0;
-            let mut i_0: u32 = 0;
-            while i_0 < (*(*data).meta).items.count {
-                let inputImageItem_0: *mut avifDecoderItem =
-                    *(*(*data).meta).items.item.offset(i_0 as isize);
-                let mut inputDimgIdx: u32 = 0;
-                if avifIsDimgInput(
-                    sampleTransformItem,
-                    (*inputImageItem_0).id,
-                    &mut inputDimgIdx,
-                ) != 0
-                {
-                    if avifDecoderItemShouldBeSkipped(inputImageItem_0) != 0 {
-                        avifDiagnosticsPrintf(
-                            (*data).diag,
-                            c"Box[sato] input item %u is not a supported image type".as_ptr(),
-                            (*inputImageItem_0).id,
-                        );
-                        return AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED;
-                    }
-                    if inputDimgIdx
-                        >= (1
-                            + (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
-                                - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32))
-                            as u32
-                    {
-                        return AVIF_RESULT_INTERNAL_ERROR;
-                    }
-                    let category: *mut avifItemCategory = (*data)
-                        .sampleTransformInputImageItems
-                        .as_mut_ptr()
-                        .offset(inputDimgIdx as isize);
-                    let mut foundItem: avifBool = AVIF_FALSE;
-                    let mut c_1: i32 = AVIF_ITEM_COLOR as i32;
-                    while c_1 < AVIF_ITEM_CATEGORY_COUNT as i32 {
-                        if !(mainItems[c_1 as usize]).is_null()
-                            && (*inputImageItem_0).id == (*mainItems[c_1 as usize]).id
-                        {
-                            *category = c_1 as avifItemCategory;
-                            if *category != AVIF_ITEM_COLOR {
-                                return AVIF_RESULT_NOT_IMPLEMENTED;
-                            }
-                            foundItem = AVIF_TRUE;
-                            break;
-                        } else {
-                            c_1 += 1;
-                        }
-                    }
-                    if foundItem == 0 {
-                        if numExtraInputImageItems
-                            >= (AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
-                                - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32)
-                                as u32
-                        {
-                            return AVIF_RESULT_NOT_IMPLEMENTED;
-                        }
-                        *category = AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR
-                            .wrapping_add(numExtraInputImageItems);
-                        let alphaCategory: avifItemCategory =
-                            AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA
-                                .wrapping_add(numExtraInputImageItems);
-                        mainItems[*category as usize] = inputImageItem_0;
-                        numExtraInputImageItems = numExtraInputImageItems.wrapping_add(1);
-                        let result___5: avifResult = avifDecoderItemReadAndParse(
-                            decoder,
-                            inputImageItem_0,
-                            1,
-                            &mut (*(*data).tileInfos.as_mut_ptr().offset(*category as isize)).grid,
-                            codecType.as_mut_ptr().offset(*category as isize),
-                        ) as avifResult;
-                        if result___5 != AVIF_RESULT_OK {
-                            return result___5;
-                        }
-                        if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_ALPHA != 0 {
-                            let mut isAlphaInputImageItemInInput: avifBool = AVIF_FALSE;
-                            let result___6: avifResult = avifMetaFindAlphaItem(
-                                (*data).meta,
-                                mainItems[*category as usize],
-                                (*data).tileInfos.as_mut_ptr().offset(*category as isize),
-                                mainItems.as_mut_ptr().offset(alphaCategory as isize),
-                                (*data)
-                                    .tileInfos
-                                    .as_mut_ptr()
-                                    .offset(alphaCategory as isize),
-                                &mut isAlphaInputImageItemInInput,
-                            )
-                                as avifResult;
-                            if result___6 != AVIF_RESULT_OK {
-                                return result___6;
-                            }
-                            if mainItems[alphaCategory as usize].is_null()
-                                != mainItems[AVIF_ITEM_ALPHA as i32 as usize].is_null()
-                            {
-                                return AVIF_RESULT_NOT_IMPLEMENTED;
-                            }
-                            if !(mainItems[alphaCategory as usize]).is_null() {
-                                if isAlphaInputImageItemInInput != isAlphaItemInInput {
-                                    return AVIF_RESULT_NOT_IMPLEMENTED;
-                                }
-                                let isPremultiplied = |color, alpha| {
-                                    let color: *mut avifDecoderItem = mainItems[color as usize];
-                                    let alpha: *mut avifDecoderItem = mainItems[alpha as usize];
-                                    (*color).references.contains(b"prem", (*alpha).id)
-                                };
-                                if isPremultiplied(*category, alphaCategory)
-                                    != isPremultiplied(AVIF_ITEM_COLOR, AVIF_ITEM_ALPHA)
-                                {
-                                    return AVIF_RESULT_NOT_IMPLEMENTED;
-                                }
-                                let result___7: avifResult = avifDecoderItemReadAndParse(
-                                    decoder,
-                                    mainItems[alphaCategory as usize],
-                                    isAlphaInputImageItemInInput,
-                                    &mut (*(*data)
-                                        .tileInfos
-                                        .as_mut_ptr()
-                                        .offset(alphaCategory as isize))
-                                    .grid,
-                                    codecType.as_mut_ptr().offset(alphaCategory as isize),
-                                )
-                                    as avifResult;
-                                if result___7 != AVIF_RESULT_OK {
-                                    return result___7;
-                                }
-                            }
-                        }
-                    }
-                }
-                i_0 = i_0.wrapping_add(1);
-            }
-            if !((*(*data).meta).sampleTransformExpression.tokens).is_null() {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            let mut satoData: avifROData = avifROData {
-                data: core::ptr::null(),
-                size: 0,
-            };
-            let result___8: avifResult = avifDecoderItemRead(
-                sampleTransformItem,
-                (*decoder).io,
-                &mut satoData,
-                0,
-                0,
-                (*data).diag,
-            );
-            if result___8 != AVIF_RESULT_OK {
-                return result___8;
-            }
-            let result___9: avifResult = avifParseSampleTransformImageBox(
-                satoData.as_slice(),
-                (*data).sampleTransformNumInputImageItems as u32,
-                &mut (*(*data).meta).sampleTransformExpression,
-                (*data).diag,
-            ) as avifResult;
-            if result___9 != AVIF_RESULT_OK {
-                return result___9;
-            }
-            let result___10: avifResult =
-                avifDecoderSampleTransformItemValidateProperties(sampleTransformItem, (*data).diag);
-            if result___10 != AVIF_RESULT_OK {
-                return result___10;
-            }
-            let Some(pixi) = (*sampleTransformItem).properties.pixel_information() else {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            };
-            (*(*data).meta).sampleTransformDepth = pixi.depth.into();
-        }
-        let result___11: avifResult = avifDecoderFindMetadata(
-            decoder,
-            (*data).meta,
-            (*decoder).image,
-            (*mainItems[AVIF_ITEM_COLOR as i32 as usize]).id,
-        ) as avifResult;
-        if result___11 != AVIF_RESULT_OK {
-            return result___11;
-        }
-        (*decoder).imageIndex = -(1);
-        (*decoder).imageCount = 1;
-        (*decoder).imageTiming.timescale = 1;
-        (*decoder).imageTiming.pts = 0.0;
-        (*decoder).imageTiming.ptsInTimescales = 0;
-        (*decoder).imageTiming.duration = 1.0;
-        (*decoder).imageTiming.durationInTimescales = 1;
-        (*decoder).timescale = 1;
-        (*decoder).duration = 1.0;
-        (*decoder).durationInTimescales = 1;
-        let mut current_block_380: u64;
-        let mut c_2: i32 = AVIF_ITEM_COLOR as i32;
-        while c_2 < AVIF_ITEM_CATEGORY_COUNT as i32 {
-            if !(mainItems[c_2 as usize]).is_null() {
-                if c_2 == AVIF_ITEM_SAMPLE_TRANSFORM as i32 {
-                    return AVIF_RESULT_INTERNAL_ERROR;
-                }
-                if avifIsAlpha(c_2 as avifItemCategory) != 0
-                    && (*mainItems[c_2 as usize]).width == 0
-                    && (*mainItems[c_2 as usize]).height == 0
-                {
-                    if (*decoder).strictFlags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0 {
-                        return AVIF_RESULT_INTERNAL_ERROR;
-                    }
-                    (*mainItems[c_2 as usize]).width =
-                        (*mainItems[AVIF_ITEM_COLOR as i32 as usize]).width;
-                    (*mainItems[c_2 as usize]).height =
-                        (*mainItems[AVIF_ITEM_COLOR as i32 as usize]).height;
-                }
-                let result___12: avifResult = avifDecoderAdoptGridTileCodecTypeIfNeeded(
-                    decoder,
-                    mainItems[c_2 as usize],
-                    (*data).tileInfos.as_mut_ptr().offset(c_2 as isize),
-                ) as avifResult;
-                if result___12 != AVIF_RESULT_OK {
-                    return result___12;
-                }
-                if c_2 == AVIF_ITEM_COLOR as i32 {
-                    if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR == 0 {
-                        current_block_380 = 2;
-                    } else {
-                        current_block_380 = 3;
-                    }
-                } else if c_2 == AVIF_ITEM_ALPHA as i32 {
-                    if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_ALPHA == 0 {
-                        current_block_380 = 2;
-                    } else {
-                        current_block_380 = 3;
-                    }
-                } else if c_2 == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32
-                    || c_2 == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_COLOR as i32
-                {
-                    if !((*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR != 0
-                        && (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS
-                            != 0)
-                    {
-                        return AVIF_RESULT_INTERNAL_ERROR;
-                    }
-                    current_block_380 = 3;
-                } else if c_2 == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_ALPHA as i32
-                    || c_2 == AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_1_ALPHA as i32
-                {
-                    if !((*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_ALPHA != 0
-                        && (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS
-                            != 0)
-                    {
-                        return AVIF_RESULT_INTERNAL_ERROR;
-                    }
-                    current_block_380 = 3;
-                } else {
-                    if c_2 != AVIF_ITEM_GAIN_MAP as i32 {
-                        return AVIF_RESULT_INTERNAL_ERROR;
-                    }
-                    if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_GAIN_MAP == 0 {
-                        current_block_380 = 2;
-                    } else {
-                        current_block_380 = 3;
-                    }
-                }
-                match current_block_380 {
-                    2 => {}
-                    _ => {
-                        let result___13: avifResult = avifDecoderGenerateImageTiles(
-                            decoder,
-                            (*data).tileInfos.as_mut_ptr().offset(c_2 as isize),
-                            mainItems[c_2 as usize],
-                            c_2 as avifItemCategory,
-                        ) as avifResult;
-                        if result___13 != AVIF_RESULT_OK {
-                            return result___13;
-                        }
-                        let mut strictFlags: avifStrictFlags = (*decoder).strictFlags;
-                        if avifIsAlpha(c_2 as avifItemCategory) != 0 && isAlphaItemInInput == 0 {
-                            strictFlags &= !(AVIF_STRICT_PIXI_REQUIRED);
-                        }
-                        let result___14: avifResult = avifDecoderItemValidateProperties(
-                            mainItems[c_2 as usize],
-                            avifGetConfigurationPropertyName(codecType[c_2 as usize]),
-                            &raw mut (*decoder).diag,
-                            strictFlags,
-                        ) as avifResult;
-                        if result___14 != AVIF_RESULT_OK {
-                            return result___14;
-                        }
-                    }
-                }
-            }
-            c_2 += 1;
-        }
-        if (*mainItems[AVIF_ITEM_COLOR as i32 as usize]).progressive != 0 {
-            (*decoder).progressiveState = AVIF_PROGRESSIVE_STATE_AVAILABLE;
-            let colorTile_0: *const avifTile = &mut *((*data).tiles.tile) as *mut avifTile;
-            if (*(*colorTile_0).input).samples.count > 1 {
-                (*decoder).progressiveState = AVIF_PROGRESSIVE_STATE_ACTIVE;
-                (*decoder).imageCount = (*(*colorTile_0).input).samples.count as i32;
-            }
-        }
-        (*(*decoder).image).width = (*mainItems[AVIF_ITEM_COLOR as i32 as usize]).width;
-        (*(*decoder).image).height = (*mainItems[AVIF_ITEM_COLOR as i32 as usize]).height;
-        (*decoder).alphaPresent =
-            !mainItems[AVIF_ITEM_ALPHA as i32 as usize].is_null() as i32 as avifBool;
-        (*(*decoder).image).alphaPremultiplied = ((*decoder).alphaPresent != 0
-            && (*mainItems[AVIF_ITEM_COLOR as i32 as usize])
-                .references
-                .contains(b"prem", (*mainItems[AVIF_ITEM_ALPHA as i32 as usize]).id))
-            as i32 as avifBool;
-        if !(mainItems[AVIF_ITEM_ALPHA as i32 as usize]).is_null() {
-            alphaProperties = &raw const (*mainItems[AVIF_ITEM_ALPHA as usize]).properties;
-        }
-        if !(mainItems[AVIF_ITEM_GAIN_MAP as i32 as usize]).is_null() {
-            if !(!((*(*decoder).image).gainMap).is_null()
-                && !((*(*(*decoder).image).gainMap).image).is_null())
-            {
-                return AVIF_RESULT_INTERNAL_ERROR;
-            }
-            (*(*(*(*decoder).image).gainMap).image).width =
-                (*mainItems[AVIF_ITEM_GAIN_MAP as i32 as usize]).width;
-            (*(*(*(*decoder).image).gainMap).image).height =
-                (*mainItems[AVIF_ITEM_GAIN_MAP as i32 as usize]).height;
-            let result___15: avifResult = avifReadCodecConfigProperty(
-                (*(*(*decoder).image).gainMap).image as *mut avifImage,
-                &(**mainItems
-                    .as_mut_ptr()
-                    .offset(AVIF_ITEM_GAIN_MAP as i32 as isize))
-                .properties,
-            ) as avifResult;
-            if result___15 != AVIF_RESULT_OK {
-                return result___15;
-            }
-            gainMapProperties = &raw const (*mainItems[AVIF_ITEM_GAIN_MAP as usize]).properties;
-        }
-    }
+        avifDecoderResetFromItems(decoder)?
+    };
+
     let mut firstTileIndex: u32 = 0;
-    let mut c_3: i32 = 0;
-    while c_3 < AVIF_ITEM_CATEGORY_COUNT as i32 {
-        (*data).tileInfos[c_3 as usize].firstTileIndex = firstTileIndex;
-        firstTileIndex = firstTileIndex.wrapping_add((*data).tileInfos[c_3 as usize].tileCount);
-        c_3 += 1;
+    for info in &mut (*data).tileInfos {
+        info.firstTileIndex = firstTileIndex;
+        firstTileIndex += info.tileCount;
     }
-    let mut tileIndex: u32 = 0;
-    while tileIndex < (*data).tiles.count {
-        let tile: *mut avifTile = (*data).tiles.tile.offset(tileIndex as isize);
-        let mut sampleIndex: u32 = 0;
-        while sampleIndex < (*(*tile).input).samples.count {
-            let sample: *mut avifDecodeSample =
-                (*(*tile).input).samples.sample.offset(sampleIndex as isize);
-            if (*sample).size == 0 {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
+    for tileIndex in 0..(*data).tiles.count as usize {
+        let input = (*(*data).tiles.tile.add(tileIndex)).input;
+        for sampleIndex in 0..(*input).samples.count as usize {
+            let size = (*(*input).samples.sample.add(sampleIndex)).size;
+            if size == 0 {
+                return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
             }
-            if (*(*tile).input).itemCategory == AVIF_ITEM_COLOR {
-                (*decoder).ioStats.colorOBUSize =
-                    (*decoder).ioStats.colorOBUSize.wrapping_add((*sample).size);
-            } else if (*(*tile).input).itemCategory == AVIF_ITEM_ALPHA {
-                (*decoder).ioStats.alphaOBUSize =
-                    (*decoder).ioStats.alphaOBUSize.wrapping_add((*sample).size);
-            }
-            sampleIndex = sampleIndex.wrapping_add(1);
+            let total = match (*input).itemCategory {
+                AVIF_ITEM_COLOR => &mut (*decoder).ioStats.colorOBUSize,
+                AVIF_ITEM_ALPHA => &mut (*decoder).ioStats.alphaOBUSize,
+                _ => continue,
+            };
+            *total = total.wrapping_add(size);
         }
-        tileIndex = tileIndex.wrapping_add(1);
     }
-    let result___16: avifResult = avifReadColorProperties(
+
+    let colorProperties = (&*data).properties(properties.color)?;
+    check(avifReadColorProperties(
         (*decoder).io,
         colorProperties,
         if (*decoder).ignoreICC != 0 {
-            core::ptr::null_mut()
+            ptr::null_mut()
         } else {
-            &mut (*(*decoder).image).icc
+            &mut (*image).icc
         },
-        &mut (*(*decoder).image).colorPrimaries,
-        &mut (*(*decoder).image).transferCharacteristics,
-        &mut (*(*decoder).image).matrixCoefficients,
-        &mut (*(*decoder).image).yuvRange,
-        &mut (*data).cicpSet,
-    ) as avifResult;
-    if result___16 != AVIF_RESULT_OK {
-        return result___16;
+        &mut (*image).colorPrimaries,
+        &mut (*image).transferCharacteristics,
+        &mut (*image).matrixCoefficients,
+        &mut (*image).yuvRange,
+        &raw mut (*data).cicpSet,
+    ))?;
+    if let Some(clli) = colorProperties.content_light_level() {
+        (*image).clli = *clli;
     }
-    {
-        let image = &mut *(*decoder).image;
-        let properties = &*colorProperties;
-        if let Some(clli) = properties.content_light_level() {
-            image.clli = *clli;
-        }
-        if let Some(pasp) = properties.pixel_aspect_ratio() {
-            image.transformFlags |= AVIF_TRANSFORM_PASP;
-            image.pasp = *pasp;
-        }
-        if let Some(clap) = properties.clean_aperture() {
-            image.transformFlags |= AVIF_TRANSFORM_CLAP;
-            image.clap = *clap;
-        }
-        if let Some(irot) = properties.rotation() {
-            image.transformFlags |= AVIF_TRANSFORM_IROT;
-            image.irot = *irot;
-        }
-        if let Some(imir) = properties.mirror() {
-            image.transformFlags |= AVIF_TRANSFORM_IMIR;
-            image.imir = *imir;
-        }
+    if let Some(pasp) = colorProperties.pixel_aspect_ratio() {
+        (*image).transformFlags |= AVIF_TRANSFORM_PASP;
+        (*image).pasp = *pasp;
     }
-    if !alphaProperties.is_null() {
-        let result___17: avifResult = avifDecoderCheckAlphaProperties(decoder, alphaProperties);
-        if result___17 != AVIF_RESULT_OK {
-            return result___17;
-        }
+    if let Some(clap) = colorProperties.clean_aperture() {
+        (*image).transformFlags |= AVIF_TRANSFORM_CLAP;
+        (*image).clap = *clap;
     }
-    if !gainMapProperties.is_null() {
-        let result___18: avifResult = avifDecoderCheckGainMapProperties(decoder, gainMapProperties);
-        if result___18 != AVIF_RESULT_OK {
-            return result___18;
-        }
+    if let Some(irot) = colorProperties.rotation() {
+        (*image).transformFlags |= AVIF_TRANSFORM_IROT;
+        (*image).irot = *irot;
     }
+    if let Some(imir) = colorProperties.mirror() {
+        (*image).transformFlags |= AVIF_TRANSFORM_IMIR;
+        (*image).imir = *imir;
+    }
+    if let Some(alpha) = properties.alpha {
+        check(avifDecoderCheckAlphaProperties(
+            decoder,
+            (&*data).properties(alpha)?,
+        ))?;
+    }
+    if let Some(gainMap) = properties.gainMap {
+        check(avifDecoderCheckGainMapProperties(
+            decoder,
+            (&*data).properties(gainMap)?,
+        ))?;
+    }
+
     if (*data).cicpSet == 0 && (*data).tiles.count > 0 {
-        let firstTile: *mut avifTile = &mut *((*data).tiles.tile) as *mut avifTile;
-        if (*(*firstTile).input).samples.count > 0 {
-            let sample_0: *mut avifDecodeSample =
-                &mut *((*(*firstTile).input).samples.sample) as *mut avifDecodeSample;
-            const searchSampleChunkIncrement: usize = 64;
-            const searchSampleSizeMax: usize = 4096;
-            let mut searchSampleSize: usize = 0;
-            loop {
-                searchSampleSize = searchSampleSize.wrapping_add(searchSampleChunkIncrement);
-                if searchSampleSize > (*sample_0).size {
-                    searchSampleSize = (*sample_0).size;
-                }
-                let prepareResult: avifResult =
-                    avifDecoderPrepareSample(decoder, sample_0, searchSampleSize);
-                if prepareResult != AVIF_RESULT_OK {
-                    return prepareResult;
-                }
-                if let Some(sequenceHeader) =
-                    parse_sequence_header((*sample_0).data.as_slice(), (*firstTile).codecType)
-                {
-                    (*data).cicpSet = AVIF_TRUE;
-                    (*(*decoder).image).colorPrimaries = sequenceHeader.colorPrimaries;
-                    (*(*decoder).image).transferCharacteristics =
-                        sequenceHeader.transferCharacteristics;
-                    (*(*decoder).image).matrixCoefficients = sequenceHeader.matrixCoefficients;
-                    (*(*decoder).image).yuvRange = sequenceHeader.range;
-                    break;
-                } else if !(searchSampleSize != (*sample_0).size
-                    && searchSampleSize < searchSampleSizeMax)
-                {
-                    break;
-                }
+        avifDecoderReadSequenceHeader(decoder)?;
+    }
+
+    // Reading a sample may have changed the items, but not their properties.
+    let colorProperties = (&*data).properties(properties.color)?;
+    check(avifReadCodecConfigProperty(image, colorProperties))?;
+    if !(&(*data).sampleTransformExpression).is_empty() {
+        if (*data).sampleTransformDepth == 0 {
+            return Err(AVIF_RESULT_INTERNAL_ERROR);
+        }
+        (*image).depth = (*data).sampleTransformDepth;
+    }
+    check(avifImagePushOpaqueProperties(image, colorProperties))?;
+    if let Some(gainMap) = properties.gainMap {
+        check(avifImagePushOpaqueProperties(
+            (*(*image).gainMap).image,
+            (&*data).properties(gainMap)?,
+        ))?;
+    }
+    Ok(())
+}
+/// Takes the color signaling of the image from the sequence header of the first tile. The
+/// header is somewhere at the start of the first sample.
+unsafe fn avifDecoderReadSequenceHeader(decoder: *mut avifDecoder) -> Result<(), avifResult> {
+    const CHUNK_SIZE: usize = 64;
+    const MAX_SIZE: usize = 4096;
+
+    let data = (*decoder).data;
+    let image = (*decoder).image;
+    let tile = (*data).tiles.tile;
+    let samples = &raw const (*(*tile).input).samples;
+    if (*samples).count == 0 {
+        return Ok(());
+    }
+    let sample = (*samples).sample;
+    let mut size = 0;
+    loop {
+        size = (*sample).size.min(size + CHUNK_SIZE);
+        check(avifDecoderPrepareSample(decoder, sample, size))?;
+        if let Some(header) = parse_sequence_header((*sample).data.as_slice(), (*tile).codecType) {
+            (*data).cicpSet = AVIF_TRUE;
+            (*image).colorPrimaries = header.colorPrimaries;
+            (*image).transferCharacteristics = header.transferCharacteristics;
+            (*image).matrixCoefficients = header.matrixCoefficients;
+            (*image).yuvRange = header.range;
+            return Ok(());
+        }
+        if size == (*sample).size || size >= MAX_SIZE {
+            return Ok(());
+        }
+    }
+}
+unsafe fn avifDecoderResetFromTracks(
+    decoder: *mut avifDecoder,
+) -> Result<ImageProperties, avifResult> {
+    let data = (*decoder).data;
+    let image = (*decoder).image;
+    let diag = (*data).diag;
+    let isColorTrack = |track: &Track| {
+        track
+            .usable_sample_table()
+            .is_some_and(|table| table.codec().is_some())
+            && !track.references.contains_kind(b"auxl")
+    };
+    let Some(colorIndex) = (&(*data).tracks).iter().position(isColorTrack) else {
+        diagnostics(diag).report("Failed to find AV1 color track");
+        return Err(AVIF_RESULT_NO_CONTENT);
+    };
+    let colorMeta = &mut (&mut (*data).tracks)[colorIndex].meta;
+    avifDecoderFindMetadata(decoder, colorMeta, image, 0)?;
+
+    // Nothing changes the tracks from here on.
+    let tracks = &(*data).tracks;
+    let colorTrack = &tracks[colorIndex];
+    let (Some(colorTable), Some((colorCodecType, _))) = (
+        &colorTrack.sample_table,
+        colorTrack
+            .sample_table
+            .as_ref()
+            .and_then(SampleTable::codec),
+    ) else {
+        return Err(AVIF_RESULT_INTERNAL_ERROR);
+    };
+    let alphaTrack = tracks.iter().enumerate().find_map(|(index, track)| {
+        let table = track.usable_sample_table()?;
+        let (codecType, properties) = table.codec()?;
+        let mayBeAlpha = properties
+            .auxiliary_type()
+            .is_none_or(|value| value.is_alpha);
+        (mayBeAlpha && track.references.contains(b"auxl", colorTrack.id))
+            .then_some((index, track, table, codecType))
+    });
+
+    let createTile = |track: &Track, table: &SampleTable, codecType, category| {
+        let tile = avifDecoderDataCreateTile(data, codecType, track.width, track.height, 0);
+        if tile.is_null() {
+            return Err(AVIF_RESULT_OUT_OF_MEMORY);
+        }
+        check(avifCodecDecodeInputFillFromSampleTable(
+            (*tile).input,
+            table,
+            (*decoder).imageCountLimit,
+            (*(*decoder).io).sizeHint,
+            diag,
+        ))?;
+        (*(*tile).input).itemCategory = category;
+        (*data).tileInfos[category as usize].tileCount = 1;
+        Ok((*(*tile).input).samples.count)
+    };
+    let mut colorSampleCount = None;
+    if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR != 0 {
+        let count = createTile(colorTrack, colorTable, colorCodecType, AVIF_ITEM_COLOR)?;
+        colorSampleCount = Some(count);
+    }
+    if (*decoder).imageContentToDecode & AVIF_IMAGE_CONTENT_ALPHA != 0 {
+        if let Some((_, track, table, codecType)) = alphaTrack {
+            createTile(track, table, codecType, AVIF_ITEM_ALPHA)?;
+        }
+    }
+
+    (*data).sourceTrack = Some(colorIndex);
+    (*decoder).imageIndex = -1;
+    let imageCount = match colorSampleCount {
+        Some(count) => count,
+        None => colorTable.sample_count(&mut diagnostics(diag))?,
+    };
+    (*decoder).imageCount = i32::try_from(imageCount).map_err(|_| {
+        diagnostics(diag).report("Total number of samples exceeds INT_MAX");
+        AVIF_RESULT_BMFF_PARSE_FAILED
+    })?;
+    (*decoder).timescale = colorTrack.media_timescale.into();
+    (*decoder).durationInTimescales = colorTrack.media_duration;
+    (*decoder).duration = match colorTrack.media_timescale {
+        0 => 0.0,
+        timescale => colorTrack.media_duration as f64 / f64::from(timescale),
+    };
+    (*decoder).repetitionCount = colorTrack.repetition_count;
+    (*decoder).imageTiming = mem::zeroed();
+    (*image).width = colorTrack.width;
+    (*image).height = colorTrack.height;
+    (*decoder).alphaPresent = alphaTrack.is_some().into();
+    (*image).alphaPremultiplied = alphaTrack
+        .is_some_and(|(_, track, ..)| colorTrack.references.contains(b"prem", track.id))
+        .into();
+    Ok(ImageProperties {
+        color: PropertiesOf::Track(colorIndex),
+        alpha: alphaTrack.map(|(index, ..)| PropertiesOf::Track(index)),
+        gainMap: None,
+    })
+}
+unsafe fn avifDecoderResetFromItems(
+    decoder: *mut avifDecoder,
+) -> Result<ImageProperties, avifResult> {
+    let data = (*decoder).data;
+    let image = (*decoder).image;
+    let diag = (*data).diag;
+    let content = (*decoder).imageContentToDecode;
+    // The functions below that also get the decoder do not use its metadata.
+    let meta = &mut (*data).meta;
+    let gridOf = |category: avifItemCategory| &raw mut (*data).tileInfos[category as usize].grid;
+
+    if meta.primary_item_id == 0 {
+        diagnostics(diag).report("Primary item not specified");
+        return Err(AVIF_RESULT_MISSING_IMAGE_ITEM);
+    }
+    let Some(colorItem) = meta.color_item() else {
+        diagnostics(diag).report("Primary item not found");
+        return Err(AVIF_RESULT_MISSING_IMAGE_ITEM);
+    };
+    // The item of each category, for example a grid
+    let mut mainItems = [None; AVIF_ITEM_CATEGORY_COUNT as usize];
+    mainItems[AVIF_ITEM_COLOR as usize] = Some(colorItem);
+    let colorGrid = &mut *gridOf(AVIF_ITEM_COLOR);
+    avifDecoderItemReadAndParse(decoder, meta, colorItem, true, colorGrid)?;
+
+    let alphaGrid = &mut *gridOf(AVIF_ITEM_ALPHA);
+    let alphaItem = meta.alpha_item(colorItem, colorGrid)?;
+    let isAlphaItemInInput = matches!(alphaItem, Some(AlphaItem::InFile(_)));
+    let alphaItem = match alphaItem {
+        None => None,
+        Some(AlphaItem::InFile(item)) => Some(item),
+        Some(AlphaItem::Synthetic(item)) => {
+            *alphaGrid = *colorGrid;
+            Some(item)
+        }
+    };
+    mainItems[AVIF_ITEM_ALPHA as usize] = alphaItem;
+    if let Some(item) = alphaItem {
+        avifDecoderItemReadAndParse(decoder, meta, item, isAlphaItemInInput, alphaGrid)?;
+    }
+
+    // Without the brand, the file is not valid, but `avifParse` may not have seen all items.
+    if (*data).hasCompatibleTmap {
+        let gainMapItem = avifDecoderFindGainMapItem(decoder, meta, colorItem)?;
+        if content & AVIF_IMAGE_CONTENT_GAIN_MAP != 0 {
+            mainItems[AVIF_ITEM_GAIN_MAP as usize] = gainMapItem;
+        }
+    }
+    let gainMapItem = mainItems[AVIF_ITEM_GAIN_MAP as usize];
+
+    if content & AVIF_IMAGE_CONTENT_COLOR != 0
+        && content & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS != 0
+    {
+        if let Some(item) = meta.sample_transform_item() {
+            avifDecoderFindSampleTransformInputs(
+                decoder,
+                meta,
+                item,
+                &mut mainItems,
+                isAlphaItemInInput,
+            )?;
+            let contents = avifDecoderItemRead(meta, item, (*decoder).io, 0, 0, diag)?;
+            (*data).sampleTransformExpression = boxes::sample_transform(
+                contents.as_slice(),
+                (*data).sampleTransformNumInputImageItems.into(),
+                &mut diagnostics(diag),
+            )?;
+            let depth = meta.check_sample_transform(item, &mut diagnostics(diag))?;
+            (*data).sampleTransformDepth = depth.into();
+        }
+    }
+
+    let colorId = meta.items[colorItem].id;
+    avifDecoderFindMetadata(decoder, meta, image, colorId)?;
+
+    // An image has the timing of a sequence with one second.
+    (*decoder).imageIndex = -1;
+    (*decoder).imageCount = 1;
+    (*decoder).imageTiming.timescale = 1;
+    (*decoder).imageTiming.pts = 0.0;
+    (*decoder).imageTiming.ptsInTimescales = 0;
+    (*decoder).imageTiming.duration = 1.0;
+    (*decoder).imageTiming.durationInTimescales = 1;
+    (*decoder).timescale = 1;
+    (*decoder).duration = 1.0;
+    (*decoder).durationInTimescales = 1;
+
+    let Item { width, height, .. } = meta.items[colorItem];
+    for (category, item) in (0..).zip(mainItems) {
+        let Some(item) = item else {
+            continue;
+        };
+        let isAlpha = avifIsAlpha(category) != 0;
+        let mainItem = &mut meta.items[item];
+        if isAlpha && (mainItem.width, mainItem.height) == (0, 0) {
+            // `avifDecoderParse` has checked this.
+            if (*decoder).strictFlags & AVIF_STRICT_ALPHA_ISPE_REQUIRED != 0 {
+                return Err(AVIF_RESULT_INTERNAL_ERROR);
             }
+            mainItem.width = width;
+            mainItem.height = height;
+        }
+        let info = &raw mut (*data).tileInfos[category as usize];
+        avifDecoderAdoptGridTileCodecTypeIfNeeded(meta, item, &(*info).grid, diag)?;
+        // The items of the other categories are only there if the decoder needs them.
+        if category == AVIF_ITEM_COLOR && content & AVIF_IMAGE_CONTENT_COLOR == 0
+            || category == AVIF_ITEM_ALPHA && content & AVIF_IMAGE_CONTENT_ALPHA == 0
+        {
+            continue;
+        }
+        avifDecoderGenerateImageTiles(decoder, meta, item, info, category)?;
+        let mut strictFlags = (*decoder).strictFlags;
+        if isAlpha && !isAlphaItemInInput {
+            // A grid that is not in the file has no property for the depth.
+            strictFlags &= !AVIF_STRICT_PIXI_REQUIRED;
+        }
+        avifDecoderItemValidateProperties(meta, item, diag, strictFlags)?;
+    }
+
+    if meta.items[colorItem].is_progressive && (*data).tiles.count > 0 {
+        (*decoder).progressiveState = AVIF_PROGRESSIVE_STATE_AVAILABLE;
+        let sampleCount = (*(*(*data).tiles.tile).input).samples.count;
+        if sampleCount > 1 {
+            (*decoder).progressiveState = AVIF_PROGRESSIVE_STATE_ACTIVE;
+            (*decoder).imageCount = sampleCount as i32;
         }
     }
-    let result___19: avifResult = avifReadCodecConfigProperty((*decoder).image, colorProperties);
-    if result___19 != AVIF_RESULT_OK {
-        return result___19;
-    }
-    if (*(*(*decoder).data).meta).sampleTransformExpression.count > 0 {
-        if (*(*(*decoder).data).meta).sampleTransformDepth == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
+    (*image).width = width;
+    (*image).height = height;
+    (*decoder).alphaPresent = alphaItem.is_some().into();
+    (*image).alphaPremultiplied =
+        avifIsPremultiplied(meta, &mainItems, AVIF_ITEM_COLOR, AVIF_ITEM_ALPHA).into();
+    if let Some(item) = gainMapItem {
+        let gainMap = (*image).gainMap;
+        if gainMap.is_null() || (*gainMap).image.is_null() {
+            return Err(AVIF_RESULT_INTERNAL_ERROR);
         }
-        (*(*decoder).image).depth = (*(*(*decoder).data).meta).sampleTransformDepth;
+        let gainMapImage = (*gainMap).image;
+        let item = &meta.items[item];
+        (*gainMapImage).width = item.width;
+        (*gainMapImage).height = item.height;
+        check(avifReadCodecConfigProperty(gainMapImage, &item.properties))?;
     }
-    let result___20: avifResult = avifImagePushOpaqueProperties((*decoder).image, colorProperties);
-    if result___20 != AVIF_RESULT_OK {
-        return result___20;
-    }
-    if !gainMapProperties.is_null() {
-        let gainMapImage = (*(*(*decoder).image).gainMap).image;
-        return avifImagePushOpaqueProperties(gainMapImage, gainMapProperties);
-    }
-    AVIF_RESULT_OK
+    Ok(ImageProperties {
+        color: PropertiesOf::Item(colorItem),
+        alpha: alphaItem.map(PropertiesOf::Item),
+        gainMap: gainMapItem.map(PropertiesOf::Item),
+    })
 }
 unsafe extern "C" fn avifDecoderPrepareTiles(
     decoder: *mut avifDecoder,
@@ -5727,7 +2710,7 @@ unsafe extern "C" fn avifDecoderDecodeTiles(
         (*info).decodedTileCount = (*info).decodedTileCount.wrapping_add(1);
         let isGrid: avifBool = ((*info).grid.rows > 0 && (*info).grid.columns > 0) as i32;
         let mut stealPlanes: avifBool = (isGrid == 0) as i32;
-        if (*(*(*decoder).data).meta).sampleTransformExpression.count > 0 {
+        if (*(*decoder).data).hasSampleTransform() {
             stealPlanes = AVIF_FALSE;
         }
         if !((*(*tile).input).itemCategory >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR
@@ -5931,8 +2914,7 @@ unsafe extern "C" fn avifDecoderApplySampleTransformForPlanesImpl(
         }
         i = i.wrapping_add(1);
     }
-    let expression = &(*(*(*decoder).data).meta).sampleTransformExpression;
-    let tokens = slice_from_raw(expression.tokens, expression.count as usize);
+    let tokens = &(*(*decoder).data).sampleTransformExpression;
     let numInputs = (*(*decoder).data).sampleTransformNumInputImageItems as usize;
     let mut inputs = [[None; 4]; 3];
     for (input, &image) in inputs[..numInputs].iter_mut().zip(&inputImages) {
@@ -5980,7 +2962,7 @@ unsafe extern "C" fn avifDecoderApplySampleTransform(
     decoder: *const avifDecoder,
     dstImage: *mut avifImage,
 ) -> avifResult {
-    if (*dstImage).depth != (*(*(*decoder).data).meta).sampleTransformDepth {
+    if (*dstImage).depth != (*(*decoder).data).sampleTransformDepth {
         if (*dstImage).yuvPlanes[0].is_null() {
             return AVIF_RESULT_INTERNAL_ERROR;
         }
@@ -5990,7 +2972,7 @@ unsafe extern "C" fn avifDecoderApplySampleTransform(
         let dstImageWithCorrectDepth: *mut avifImage = avifImageCreate(
             (*dstImage).width,
             (*dstImage).height,
-            (*(*(*decoder).data).meta).sampleTransformDepth,
+            (*(*decoder).data).sampleTransformDepth,
             (*dstImage).yuvFormat,
         );
         if dstImageWithCorrectDepth.is_null() {
@@ -6130,7 +3112,7 @@ pub unsafe extern "C" fn avifDecoderNextImage(decoder: *mut avifDecoder) -> avif
         c_3 += 1;
     }
     if (*(*decoder).data).tileInfos[AVIF_ITEM_COLOR as i32 as usize].tileCount != 0
-        && (*(*(*decoder).data).meta).sampleTransformExpression.count > 0
+        && (*(*decoder).data).hasSampleTransform()
     {
         let result___2: avifResult = avifDecoderApplySampleTransform(decoder, (*decoder).image);
         if result___2 != AVIF_RESULT_OK {
@@ -6280,7 +3262,7 @@ unsafe extern "C" fn avifGetDecodedRowCount(
     if (*info).decodedTileCount == 0 {
         return 0;
     }
-    if (*(*(*decoder).data).meta).sampleTransformExpression.count > 0 {
+    if (*(*decoder).data).hasSampleTransform() {
         return 0;
     }
     if (*info).grid.rows > 0 && (*info).grid.columns > 0 {

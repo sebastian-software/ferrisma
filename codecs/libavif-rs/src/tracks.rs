@@ -14,7 +14,7 @@
 use crate::avif::dimensions_too_large;
 use crate::boxes::{self, codec_type, parse_box, Properties, References};
 use crate::diag::Diagnostics;
-use crate::read::TrackMeta;
+use crate::items::Meta;
 use crate::stream::{ReadError, Reader};
 use crate::types::*;
 use crate::utils::push;
@@ -33,7 +33,7 @@ pub(crate) struct Track {
     pub width: u32,
     pub height: u32,
     pub sample_table: Option<SampleTable>,
-    pub meta: TrackMeta,
+    pub meta: Meta,
 }
 
 #[derive(Default)]
@@ -375,8 +375,8 @@ fn parse_children(
 }
 
 impl Track {
-    fn new() -> Result<Self, avifResult> {
-        Ok(Self {
+    fn new() -> Self {
+        Self {
             id: 0,
             handler_type: [0; 4],
             references: References::default(),
@@ -386,8 +386,8 @@ impl Track {
             width: 0,
             height: 0,
             sample_table: None,
-            meta: TrackMeta::new()?,
-        })
+            meta: Meta::default(),
+        }
     }
 
     /// The sample table, if it has chunks and the track has an ID.
@@ -547,7 +547,7 @@ pub(crate) fn parse_movie(
         if child.box_type != b"trak" {
             return Ok(());
         }
-        let track = push(tracks, Track::new()?)?;
+        let track = push(tracks, Track::new())?;
         track.parse(child.offset, child.content, diag)?;
         has_track = true;
         let &mut Track {
@@ -579,23 +579,9 @@ pub(crate) fn parse_movie(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boxes::tests::push_box;
+    use crate::boxes::tests::{boxes, push_box, words};
 
     const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
-
-    /// The content of a full box of version 0.
-    fn words(values: &[u32]) -> Vec<u8> {
-        let words = [0].iter().chain(values);
-        words.flat_map(|value| value.to_be_bytes()).collect()
-    }
-
-    fn boxes(list: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for (box_type, content) in list {
-            push_box(&mut bytes, box_type, content);
-        }
-        bytes
-    }
 
     fn sample_table(list: &[(&[u8; 4], &[u8])]) -> Result<SampleTable, avifResult> {
         let mut table = SampleTable::default();

@@ -33,11 +33,6 @@ impl<'a> Diagnostics<'a> {
         Self::new(None)
     }
 
-    /// Takes the buffer, so that later messages have no effect.
-    pub fn take_buffer(&mut self) -> Option<&'a mut ErrorBuffer> {
-        self.buffer.take()
-    }
-
     pub fn report(&mut self, message: impl fmt::Display) {
         self.store(b"", message);
     }
