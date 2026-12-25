@@ -1124,6 +1124,18 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — The libavif sources lose what C2Rust had only written out: about
+  7,400 integer and 2,000 pointer casts, `mut` on bindings that never change,
+  and `return` at the end of a function. The crate has 3,300 lines less. The compiler checked for each dropped cast that
+  the value already had the type. The release machine code of all 542 functions
+  was the same after the casts, on ARM64 and x86-64, except for the instruction
+  order in two of them; the later steps also change the order of blocks and the
+  width of comparisons. The 44 `static mut` are constants or immutable statics.
+  Three modules had filled table lengths in functions that ran before `main`;
+  those functions are gone. A record that never leaves its module is a private
+  `struct` without a C layout, which `tools/check_abi.py` therefore does not
+  probe. No function lost its `unsafe` except the lookup in the codec table. The
+  modules become safe Rust in the next steps.
 - 2026-12-25 — The identical copies of helpers and tables in the SIMD kernels
   are merged as well. What was the same in several of them comes from the module
   named after the C header, which the translated C uses too, for example
