@@ -12,9 +12,10 @@
 // Ported from upstream/aom/av1/encoder/speed_features.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::encoder::encoder::{
-    frame_is_kf_gf_arf, has_no_stats_stage, is_lossless_requested, is_psnr_calc_enabled,
-    is_stat_generation_stage,
+    frame_is_kf_gf_arf, get_frame_update_type, has_no_stats_stage, is_lossless_requested,
+    is_one_pass_rt_lag_params, is_psnr_calc_enabled, is_stat_generation_stage,
 };
 use crate::av1::encoder::mcomp::{
     av1_find_best_sub_pixel_tree, av1_find_best_sub_pixel_tree_pruned,
@@ -39,24 +40,6 @@ pub const UV_INTRA_DC_TM: u32 = 4097;
 pub const UV_INTRA_DC_CFL: u32 = 8193;
 pub const UV_INTRA_DC: u32 = 1;
 pub const UV_INTRA_ALL: u32 = 16383;
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
-        && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_frame_update_type(
-    gf_group: *const GF_GROUP,
-    gf_frame_index: i32,
-) -> FRAME_UPDATE_TYPE {
-    return (*gf_group).update_type[gf_frame_index as usize];
-}
 static good_quality_mesh_patterns: [[MESH_PATTERN; 4]; 6] = [
     [
         {

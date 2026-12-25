@@ -12,32 +12,11 @@
 // Ported from upstream/aom/av1/encoder/cost.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
+use crate::aom_ports::bitops::get_msb;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
 #[inline]
 unsafe extern "C-unwind" fn get_prob(num: u32, den: u32) -> u8 {
     if cfg!(debug_assertions) as i32 != 0 && !(den != 0 as u32) {

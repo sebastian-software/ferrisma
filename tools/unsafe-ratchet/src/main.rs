@@ -1,13 +1,16 @@
 use std::{env, process::ExitCode, time::Instant};
 
 use ferrisma_unsafe_ratchet::{
-    BASELINE, CHECK, REPORT, WRITE, against, check, measure_crate, repository, summary, write,
+    Against, BASELINE, CHECK, REPORT, WRITE, against, check, measure_crate, repository, summary,
+    write,
 };
 
 const USAGE: &str = "usage: ferrisma-unsafe-ratchet [--write] [--base REVISION]
   (no argument)    measure crates/aom/src and compare with the committed baseline and UNSAFE.md
   --write          record the measurement; refuses a regression
-  --base REVISION  also require that the committed baseline is no worse than REVISION's";
+  --base REVISION  also require that the committed baseline is no worse than REVISION's,
+                   identical copies of functions merged since considered; with --write,
+                   compare with REVISION instead of the committed baseline";
 
 fn run(args: &[String]) -> Result<(), String> {
     let mut record = false;
@@ -37,7 +40,7 @@ fn run(args: &[String]) -> Result<(), String> {
         tree.test_files.len()
     );
     if record {
-        let changed = write(&root, &tree)?;
+        let changed = write(&root, &tree, base.map(String::as_str))?;
         if changed.is_empty() {
             println!("{BASELINE} and {REPORT} are up to date");
         }
@@ -51,10 +54,13 @@ fn run(args: &[String]) -> Result<(), String> {
         );
     }
     if let Some(revision) = base {
-        if against(&root, revision)? {
-            println!("{BASELINE} is no worse than at {revision}");
-        } else {
-            println!("{revision} has no {BASELINE}: nothing to compare with");
+        match against(&root, &tree, revision)? {
+            Against::NoWorse => println!("{BASELINE} is no worse than at {revision}"),
+            Against::Nothing => println!("{revision} has no {BASELINE}: nothing to compare with"),
+            Against::Merges(merged) => println!(
+                "{BASELINE} is no worse than at {revision}, given that {} functions have {} fewer identical copies ({} functions moved to another module for it)",
+                merged.functions, merged.copies, merged.moved
+            ),
         }
     }
     Ok(())

@@ -12,22 +12,14 @@
 // Ported from upstream/aom/av1/encoder/global_motion.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::sad::{aom_highbd_sad32x32_c, aom_sad32x32_c};
+use crate::av1::common::convolve::get_conv_params;
 use crate::av1::common::warped_motion::{av1_get_shear_params, highbd_warp_plane, warp_plane};
 use crate::platform::libm::{floor, lrint};
 use crate::types::*;
 use libc::{abs, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
 #[inline]
 unsafe extern "C-unwind" fn get_wmtype(gm: *const WarpedMotionParams) -> TransformationType {
     if (*gm).wmmat[5] == 1 << WARPEDMODEL_PREC_BITS
@@ -46,80 +38,6 @@ unsafe extern "C-unwind" fn get_wmtype(gm: *const WarpedMotionParams) -> Transfo
     } else {
         return AFFINE as i32 as TransformationType;
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_conv_params_no_round(
-    cmp_index: i32,
-    plane: i32,
-    dst: *mut CONV_BUF_TYPE,
-    dst_stride: i32,
-    is_compound: i32,
-    bd: i32,
-) -> ConvolveParams {
-    let mut conv_params: ConvolveParams = ConvolveParams {
-        do_average: 0,
-        dst: 0 as *mut CONV_BUF_TYPE,
-        dst_stride: 0,
-        round_0: 0,
-        round_1: 0,
-        plane: 0,
-        is_compound: 0,
-        use_dist_wtd_comp_avg: 0,
-        fwd_offset: 0,
-        bck_offset: 0,
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(cmp_index == 0 || is_compound != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cmp_index, is_compound)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
-            73 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"get_conv_params_no_round\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    conv_params.is_compound = is_compound;
-    conv_params.use_dist_wtd_comp_avg = 0;
-    conv_params.round_0 = ROUND0_BITS;
-    conv_params.round_1 = if is_compound != 0 {
-        COMPOUND_ROUND1_BITS
-    } else {
-        2 * FILTER_BITS - conv_params.round_0
-    };
-    let intbufrange: i32 = bd + FILTER_BITS - conv_params.round_0 + 2;
-    if cfg!(debug_assertions) as i32 != 0 && !(!(bd < 12) || intbufrange <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(bd < 12, intbufrange <= 16)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
-            82 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"get_conv_params_no_round\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if intbufrange > 16 {
-        conv_params.round_0 += intbufrange - 16;
-        if is_compound == 0 {
-            conv_params.round_1 -= intbufrange - 16;
-        }
-    }
-    conv_params.dst = dst;
-    conv_params.dst_stride = dst_stride;
-    conv_params.plane = plane;
-    conv_params.do_average = cmp_index;
-    return conv_params;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_conv_params(
-    do_average: i32,
-    plane: i32,
-    bd: i32,
-) -> ConvolveParams {
-    return get_conv_params_no_round(do_average, plane, 0 as *mut CONV_BUF_TYPE, 0, 0, bd);
 }
 static erroradv_prod_tr: f64 = 20000 as f64;
 static erroradv_early_tr: f64 = 0.70f64;

@@ -17,6 +17,7 @@
 // Ported from upstream/aom/av1/decoder/grain_synthesis.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::types::*;
 use libc::{fprintf, memcpy, memset};
@@ -32,16 +33,6 @@ pub struct aom_grain_scaling_lut_t {
     pub y: [i32; 256],
     pub cb: [i32; 256],
     pub cr: [i32; 256],
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
 }
 static gaussian_sequence: [i32; 2048] = [
     56, 568, -180, 172, 124, -84, 172, -64, -900, 24, 820, 224, 1248, 996, 272, -8, -916, -388,

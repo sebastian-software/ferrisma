@@ -12,6 +12,9 @@
 // Ported from upstream/aom/av1/encoder/aq_variance.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
+use crate::av1::common::av1_common_int::frame_is_intra_only;
+use crate::av1::common::blockd::is_cur_buf_hbd;
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high, mi_size_wide, num_pels_log2_lookup,
 };
@@ -27,29 +30,6 @@ use crate::platform::libm::{log1p, qsort, round};
 use crate::types::*;
 use libc::memset;
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
 static rate_ratio: [f64; 8] = [
     2.2f64, 1.7f64, 1.3f64, 1.0f64, 0.9f64, 0.8f64, 0.7f64, 0.6f64,
 ];

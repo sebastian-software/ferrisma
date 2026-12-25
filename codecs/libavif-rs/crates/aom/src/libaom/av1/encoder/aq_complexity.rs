@@ -12,10 +12,11 @@
 // Ported from upstream/aom/av1/encoder/aq_complexity.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only};
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
 use crate::av1::common::seg_common::{
-    av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata,
+    av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata, set_segment_id,
 };
 use crate::av1::encoder::aq_variance::av1_log_block_var;
 use crate::av1::encoder::encodeframe::av1_setup_src_planes;
@@ -29,40 +30,6 @@ use crate::platform::libm::exp;
 use crate::types::*;
 use libc::memset;
 
-#[inline]
-unsafe extern "C-unwind" fn set_segment_id(
-    mut segment_ids: *mut u8,
-    mi_offset: i32,
-    x_mis: i32,
-    y_mis: i32,
-    mi_stride: i32,
-    segment_id: u8,
-) {
-    segment_ids = segment_ids.offset(mi_offset as isize);
-    let mut y: i32 = 0;
-    while y < y_mis {
-        memset(
-            &raw mut *segment_ids.offset((y * mi_stride) as isize) as *mut u8
-                as *mut core::ffi::c_void,
-            segment_id as i32,
-            (x_mis as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        );
-        y += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
 pub const AQ_C_SEGMENTS: i32 = 5;
 pub const DEFAULT_AQ2_SEG: i32 = 3;
 static aq_c_q_adj_factor: [[f64; 5]; 3] = [

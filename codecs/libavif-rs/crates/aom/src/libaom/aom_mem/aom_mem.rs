@@ -149,3 +149,21 @@ pub unsafe extern "C-unwind" fn aom_free(memblk: *mut core::ffi::c_void) {
         free(addr);
     }
 }
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn aom_memset16(
+    dest: *mut core::ffi::c_void,
+    val: i32,
+    length: usize,
+) -> *mut core::ffi::c_void {
+    let mut i: usize = 0;
+    let mut dest16: *mut u16 = dest as *mut u16;
+    i = 0 as usize;
+    while i < length {
+        let fresh0 = dest16;
+        dest16 = dest16.offset(1);
+        *fresh0 = val as u16;
+        i = i.wrapping_add(1);
+    }
+    return dest;
+}

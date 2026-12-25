@@ -13,15 +13,18 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::aom_dsp_rtcd::{
     aom_mse_16xh_16bit, aom_mse_wxh_16bit, aom_mse_wxh_16bit_highbd, aom_sse,
 };
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::aom_ports::bitops::get_msb;
+use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only};
 use crate::av1::common::blockd::get_plane_block_size;
 use crate::av1::common::cdef::{
     av1_cdef_compute_sb_list, av1_cdef_copy_sb8_16_highbd, av1_cdef_copy_sb8_16_lowbd,
 };
-use crate::av1::common::cdef_block::av1_cdef_filter_fb;
+use crate::av1::common::cdef_block::{av1_cdef_filter_fb, fill_rect};
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
 };
@@ -33,54 +36,6 @@ use crate::platform::libm::roundf;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn fill_rect(dst: *mut u16, dstride: i32, v: i32, h: i32, x: u16) {
-    let mut i: i32 = 0;
-    while i < v {
-        let mut j: i32 = 0;
-        while j < h {
-            *dst.offset((i * dstride + j) as isize) = x;
-            j += 1;
-        }
-        i += 1;
-    }
-}
 static priconv_lvl1: [i32; 8] = [0, 1, 2, 3, 5, 7, 10, 13];
 static priconv_lvl2: [i32; 5] = [0, 2, 4, 8, 14];
 static priconv_lvl4: [i32; 2] = [0, 11];

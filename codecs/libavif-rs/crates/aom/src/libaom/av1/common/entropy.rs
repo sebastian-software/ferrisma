@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/entropy.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::common_data::{txsize_sqr_map, txsize_sqr_up_map};
 use crate::types::*;
 use libc::memcpy;
 
@@ -24565,4 +24566,127 @@ pub unsafe extern "C-unwind" fn av1_reset_cdf_symbol_counters(fc: *mut FRAME_CON
         as i32;
     let num_cdfs_72: i32 = array_size_72 / ((1 << 4) + 1);
     reset_cdf_symbol_counter(cdf_ptr_72, num_cdfs_72, (1 << 4) + 1, 1 << 4);
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn combine_entropy_contexts(
+    a: ENTROPY_CONTEXT,
+    b: ENTROPY_CONTEXT,
+) -> i32 {
+    return (a as i32 != 0) as i32 + (b as i32 != 0) as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_entropy_context(
+    tx_size: TX_SIZE,
+    a: *const ENTROPY_CONTEXT,
+    l: *const ENTROPY_CONTEXT,
+) -> i32 {
+    let mut above_ec: ENTROPY_CONTEXT = 0 as ENTROPY_CONTEXT;
+    let mut left_ec: ENTROPY_CONTEXT = 0 as ENTROPY_CONTEXT;
+    match tx_size as i32 {
+        0 => {
+            above_ec = (*a.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*l.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        5 => {
+            above_ec = (*a.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        6 => {
+            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*l.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        7 => {
+            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        8 => {
+            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        9 => {
+            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        10 => {
+            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        1 => {
+            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        2 => {
+            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        3 => {
+            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        4 => {
+            above_ec =
+                (*(a as *const u64) | *(a.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec =
+                (*(l as *const u64) | *(l.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        11 => {
+            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec =
+                (*(l as *const u64) | *(l.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        12 => {
+            above_ec =
+                (*(a as *const u64) | *(a.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        13 => {
+            above_ec = (*a.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        14 => {
+            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*l.offset(0) as i32 != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        15 => {
+            above_ec = (*(a as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        16 => {
+            above_ec = (*(a as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u16) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        17 => {
+            above_ec = (*(a as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec =
+                (*(l as *const u64) | *(l.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        18 => {
+            above_ec =
+                (*(a as *const u64) | *(a.offset(8) as *const u64) != 0) as i32 as ENTROPY_CONTEXT;
+            left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
+        }
+        _ => {
+            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
+                crate::platform::ferrisma_assert_fail(
+                    b"0 && \"Invalid transform size.\"\0" as *const u8 as *const core::ffi::c_char,
+                    b"upstream/aom/av1/common/entropy.h\0" as *const u8 as *const core::ffi::c_char,
+                    168 as u32,
+                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
+                        *b"get_entropy_context\0",
+                    ))
+                    .as_ptr(),
+                );
+            } else {
+            };
+        }
+    }
+    return combine_entropy_contexts(above_ec, left_ec);
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn get_txsize_entropy_ctx(txsize: TX_SIZE) -> TX_SIZE {
+    return (txsize_sqr_map[txsize as usize] as i32 + txsize_sqr_up_map[txsize as usize] as i32 + 1
+        >> 1) as TX_SIZE;
 }

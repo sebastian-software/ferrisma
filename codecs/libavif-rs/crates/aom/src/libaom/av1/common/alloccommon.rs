@@ -16,24 +16,13 @@
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc, aom_memalign};
 use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
+use crate::av1::common::av1_common_int::{av1_num_planes, calc_mi_size};
 use crate::av1::common::common_data::mi_size_wide;
 use crate::av1::common::restoration::av1_free_restoration_struct;
 use crate::platform::{pthread_cond_t, pthread_condattr_t, pthread_mutex_t, pthread_mutexattr_t};
 use crate::types::*;
 use libc::memcpy;
 
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-extern "C-unwind" fn calc_mi_size(len: i32) -> i32 {
-    return len + ((1 << 7 - 2) - 1) & !((1 << 7 - 2) - 1);
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_MBs")]
 pub extern "C-unwind" fn av1_get_MBs(width: i32, height: i32) -> i32 {

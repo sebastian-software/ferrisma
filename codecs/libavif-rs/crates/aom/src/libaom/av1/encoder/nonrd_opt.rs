@@ -19,119 +19,39 @@ use crate::aom_dsp::aom_dsp_rtcd::{
 };
 use crate::aom_dsp::avg::{aom_satd_c, aom_satd_lp_c};
 use crate::aom_dsp::fwd_txfm::{aom_fdct4x4_c, aom_fdct4x4_lp_c};
+use crate::aom_ports::bitops::get_msb;
+use crate::av1::common::av1_common_int::{
+    av1_num_planes, get_ref_scale_factors, max_block_high, max_block_wide,
+};
 use crate::av1::common::av1_rtcd::{
     av1_block_error_lp, av1_highbd_block_error, av1_quantize_fp, av1_quantize_lp,
 };
-use crate::av1::common::blockd::get_plane_block_size;
+use crate::av1::common::blockd::{get_plane_block_size, is_cur_buf_hbd};
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, max_txsize_lookup, mi_size_high, mi_size_wide,
     num_pels_log2_lookup, tx_mode_to_biggest_tx_size, txsize_to_bsize,
 };
-use crate::av1::common::reconintra::{av1_predict_intra_block, av1_predict_intra_block_facade};
-use crate::av1::common::scan::av1_scan_orders;
-use crate::av1::encoder::encodemb::av1_foreach_transformed_block_in_plane;
-use crate::av1::encoder::rd::{
-    av1_get_intra_cost_penalty, av1_model_rd_from_var_lapndz, mode_offset,
+use crate::av1::common::mvref_common::av1_find_mv_refs;
+use crate::av1::common::reconinter::av1_count_overlappable_neighbors;
+use crate::av1::common::reconintra::{
+    av1_filter_intra_allowed_bsize, av1_is_directional_mode, av1_predict_intra_block,
+    av1_predict_intra_block_facade, av1_use_angle_delta,
 };
+use crate::av1::common::scan::av1_scan_orders;
+use crate::av1::encoder::aq_cyclicrefresh::cyclic_refresh_segment_id_boosted;
+use crate::av1::encoder::encodemb::av1_foreach_transformed_block_in_plane;
+use crate::av1::encoder::encodemv::av1_find_best_ref_mvs_from_stack;
+use crate::av1::encoder::encoder::{get_ref_frame_yv12_buf, is_one_pass_rt_lag_params};
+use crate::av1::encoder::rd::{
+    av1_get_intra_cost_penalty, av1_get_scaled_ref_frame, av1_invalid_rd_stats,
+    av1_model_rd_from_var_lapndz, av1_mv_pred, av1_setup_pred_block, mode_offset,
+    rd_less_than_thresh,
+};
+use crate::av1::encoder::rdopt_utils::av1_copy_usable_ref_mv_stack_and_weight;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::abs;
 
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn max_block_wide(
-    xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    plane: i32,
-) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1569 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"max_block_wide\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    let mut max_blocks_wide: i32 = block_size_wide[bsize as usize] as i32;
-    if (*xd).mb_to_right_edge < 0 {
-        let pd: *const macroblockd_plane =
-            &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
-        max_blocks_wide += (*xd).mb_to_right_edge >> 3 + (*pd).subsampling_x;
-    }
-    return max_blocks_wide >> MI_SIZE_LOG2;
-}
-#[inline]
-unsafe extern "C-unwind" fn max_block_high(
-    xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    plane: i32,
-) -> i32 {
-    let mut max_blocks_high: i32 = block_size_high[bsize as usize] as i32;
-    if (*xd).mb_to_bottom_edge < 0 {
-        let pd: *const macroblockd_plane =
-            &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
-        max_blocks_high += (*xd).mb_to_bottom_edge >> 3 + (*pd).subsampling_y;
-    }
-    return max_blocks_high >> MI_SIZE_LOG2;
-}
-#[inline]
-extern "C-unwind" fn av1_is_directional_mode(mode: PREDICTION_MODE) -> i32 {
-    return (mode as i32 >= V_PRED as i32 && mode as i32 <= D67_PRED as i32) as i32;
-}
-#[inline]
-extern "C-unwind" fn av1_use_angle_delta(bsize: BLOCK_SIZE) -> i32 {
-    return (bsize as i32 >= BLOCK_8X8 as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_filter_intra_allowed_bsize(
-    cm: *const AV1_COMMON,
-    bs: BLOCK_SIZE,
-) -> i32 {
-    if (*(*cm).seq_params).enable_filter_intra == 0 || bs as i32 == BLOCK_INVALID as i32 {
-        return 0;
-    }
-    return (block_size_wide[bs as usize] as i32 <= 32 && block_size_high[bs as usize] as i32 <= 32)
-        as i32;
-}
-#[inline]
-extern "C-unwind" fn cyclic_refresh_segment_id_boosted(segment_id: i32) -> i32 {
-    return (segment_id == CR_SEGMENT_ID_BOOST1 || segment_id == CR_SEGMENT_ID_BOOST2) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_invalid_rd_stats(rd_stats: *mut RD_STATS) {
-    (*rd_stats).rate = i32::MAX;
-    (*rd_stats).dist = i64::MAX as i64;
-    (*rd_stats).rdcost = i64::MAX as i64;
-    (*rd_stats).sse = i64::MAX as i64;
-    (*rd_stats).skip_txfm = 0 as u8;
-    (*rd_stats).zero_rate = 0;
-}
-#[inline]
-extern "C-unwind" fn rd_less_than_thresh(best_rd: i64, thresh: i64, thresh_fact: i32) -> i32 {
-    return (best_rd < thresh * thresh_fact as i64 >> 5 || thresh == i32::MAX as i64) as i32;
-}
 pub(crate) static b_width_log2_lookup: [u8; 16] = [0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5];
 pub(crate) static b_height_log2_lookup: [u8; 16] = [0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5];
 pub(crate) static intra_mode_list: [PREDICTION_MODE; 4] = [
@@ -1657,4 +1577,124 @@ pub unsafe extern "C-unwind" fn av1_estimate_intra_mode(
     (*mi).tx_size = (*best_pickmode).best_tx_size;
     *best_sad_norm = args.best_sad
         >> b_width_log2_lookup[bsize as usize] as i32 + b_height_log2_lookup[bsize as usize] as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn find_predictors(
+    cpi: *mut AV1_COMP,
+    x: *mut MACROBLOCK,
+    ref_frame: MV_REFERENCE_FRAME,
+    frame_mv: *mut [int_mv; 8],
+    yv12_mb: *mut [buf_2d; 3],
+    bsize: BLOCK_SIZE,
+    force_skip_low_temp_var: i32,
+    skip_pred_mv: i32,
+    use_scaled_ref_frame: *mut bool,
+) {
+    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
+    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
+    let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
+    let mbmi_ext: *mut MB_MODE_INFO_EXT = &raw mut (*x).mbmi_ext;
+    let ref_0: *const YV12_BUFFER_CONFIG = get_ref_frame_yv12_buf(cm, ref_frame);
+    let ref_is_scaled: bool = (*ref_0).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
+        != (*cm).height
+        || (*ref_0).c2rust_unnamed_1.c2rust_unnamed.y_crop_width != (*cm).width;
+    let scaled_ref: *const YV12_BUFFER_CONFIG = av1_get_scaled_ref_frame(cpi, ref_frame as i32);
+    let yv12: *const YV12_BUFFER_CONFIG = if ref_is_scaled as i32 != 0 && !scaled_ref.is_null() {
+        scaled_ref
+    } else {
+        ref_0
+    };
+    let num_planes: i32 = av1_num_planes(cm) as i32;
+    (*x).pred_mv_sad[ref_frame as usize] = i32::MAX;
+    (*x).pred_mv0_sad[ref_frame as usize] = i32::MAX;
+    (*x).pred_mv1_sad[ref_frame as usize] = i32::MAX;
+    (*frame_mv.offset(NEWMV as i32 as isize))[ref_frame as usize].as_int = INVALID_MV as u32;
+    if cfg!(debug_assertions) as i32 != 0 && yv12.is_null() {
+        crate::platform::ferrisma_assert_fail(
+            b"yv12 != NULL\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/encoder/nonrd_opt.h\0" as *const u8 as *const core::ffi::c_char,
+            486 as u32,
+            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_predictors\0"))
+                .as_ptr(),
+        );
+    } else {
+    };
+    if !yv12.is_null() {
+        let sf: *mut scale_factors = if !scaled_ref.is_null() {
+            0 as *mut scale_factors
+        } else {
+            get_ref_scale_factors(cm, ref_frame) as *mut scale_factors
+        };
+        av1_setup_pred_block(
+            xd,
+            (*yv12_mb.offset(ref_frame as isize)).as_mut_ptr(),
+            yv12,
+            sf,
+            sf,
+            num_planes,
+        );
+        av1_find_mv_refs(
+            cm,
+            xd,
+            mbmi,
+            ref_frame,
+            ((*mbmi_ext).ref_mv_count).as_mut_ptr(),
+            ((*xd).ref_mv_stack).as_mut_ptr(),
+            ((*xd).weight).as_mut_ptr(),
+            0 as *mut [int_mv; 2],
+            ((*mbmi_ext).global_mvs).as_mut_ptr(),
+            ((*mbmi_ext).mode_context).as_mut_ptr(),
+        );
+        av1_copy_usable_ref_mv_stack_and_weight(xd, mbmi_ext, ref_frame);
+        av1_find_best_ref_mvs_from_stack(
+            (*cm).features.allow_high_precision_mv as i32,
+            mbmi_ext,
+            ref_frame,
+            &raw mut *(*frame_mv.offset(NEARESTMV as i32 as isize))
+                .as_mut_ptr()
+                .offset(ref_frame as isize),
+            &raw mut *(*frame_mv.offset(NEARMV as i32 as isize))
+                .as_mut_ptr()
+                .offset(ref_frame as isize),
+            0,
+        );
+        (*frame_mv.offset(GLOBALMV as i32 as isize))[ref_frame as usize] =
+            (*mbmi_ext).global_mvs[ref_frame as usize];
+        if is_one_pass_rt_lag_params(cpi) == 0
+            && !ref_is_scaled
+            && bsize as i32 >= BLOCK_8X8 as i32
+            && skip_pred_mv == 0
+            && !(force_skip_low_temp_var != 0 && ref_frame as i32 != LAST_FRAME as i32)
+        {
+            av1_mv_pred(
+                cpi,
+                x,
+                (*yv12_mb.offset(ref_frame as isize))[0].buf,
+                (*yv12).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+                ref_frame as i32,
+                bsize,
+            );
+        }
+    }
+    if (*cm).features.switchable_motion_mode {
+        av1_count_overlappable_neighbors(cm, xd);
+    }
+    (*mbmi).num_proj_ref = 1 as u8;
+    *use_scaled_ref_frame = ref_is_scaled as i32 != 0 && !scaled_ref.is_null();
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_model_rd_flag(
+    cpi: *const AV1_COMP,
+    xd: *const MACROBLOCKD,
+    bsize: BLOCK_SIZE,
+) -> i32 {
+    let cm: *const AV1_COMMON = &(*cpi).common;
+    let large_block: i32 = (bsize as i32 >= BLOCK_32X32 as i32) as i32;
+    return ((*cpi).oxcf.rc_cfg.mode as u32 == AOM_CBR as i32 as u32
+        && large_block != 0
+        && cyclic_refresh_segment_id_boosted((**((*xd).mi).offset(0)).segment_id() as i32) == 0
+        && (*cm).quant_params.base_qindex != 0
+        && !(*cpi).oxcf.use_highbitdepth) as i32;
 }

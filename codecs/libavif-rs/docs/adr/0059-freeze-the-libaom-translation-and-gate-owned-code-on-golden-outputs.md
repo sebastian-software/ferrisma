@@ -2,6 +2,8 @@
 
 Status: Accepted (superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md), 2026-11-13; finalized 2026-11-26 as a living record, owner decision; last reviewed 2026-12-24)
 
+> **2026-12-24: identical copies may be merged, and new ones are refused.** By owner decision, the safety ratchet lets a function move to another module when identical copies of it disappear and the crate has fewer `unsafe` regions afterwards, even if the safe share falls with the safe copies. The tool finds the merged copies itself by comparing with the sources of the base revision. In return no change may add an identical copy of a function or table. See [Merging identical copies](#merging-identical-copies).
+
 > **2026-12-24: the C2Rust tools are removed.** The replay lock was already retired on 2026-12-18; the tools it replayed were still in the repository, and most no longer reproduced the owned code: the check modes of `enable_aom_dispatch`, `stable_rust`, `optimize_aom_overheads`, `prefix_c_abi_symbols`, and `aom_codec_features` failed on the current tree. This step deletes the translators, importers, and rewriting tools for libaom, dav1d, libavif, and SharpYUV with their tests, `translations/codec-registry.json`, and `crates/dav1d/dispatch.txt`. No tool writes the owned Rust sources any more, except the x86-64 kernel printer `tools/x86_c2r` ([ADR 0058](0058-dispatch-hand-translated-x86-simd-on-gnu-linux.md)), which is our own and still checked in CI. The generated macro test subjects become one handwritten export (`crates/aom/src/test_macros.rs`, see [ADR 0043](0043-generate-macro-test-subjects-from-original-c-headers.md)). The root harness validates only the `ferrisma-libavif` package; its separately generated profiles are gone. Checks of the owned code that lived in these tools are kept without them: `tools/check_aom_dispatch.py` and `tests/ports/aom_dispatch_test.py` (dispatch headers regenerated with the original `cmake/rtcd.pl`, kernel selection, CPU guards, calls that bypass the dispatch, no libc nonlocal jumps), `tests/ports/dav1d_dispatch_test.py` (kernel initialization and entropy-decoder symbol sizes), and `tests/ports/c_abi_symbols_test.py` (prefixed symbols named after their item). The original C sources, the `TRANSLATION.json` and `translations/` records of origin, and every comparison with the C original stay. Dated text below that names a removed tool describes the state of its day.
 
 > **2026-12-24: no C2Rust runtime dependency; first dav1d unit rewritten in idiomatic Rust.** By owner decision, what is left of the C2Rust translation is being removed and the affected code rewritten as ordinary Rust, in reviewable steps under "Owned code" and the unchanged verification contract of 2026-12-18. This first step drops `c2rust-bitfields` and with it `c2rust-bitfields-derive`, `syn` 1, `quote`, `proc-macro2`, and `unicode-ident` from the published dependency graph. `ferrisma-libaom` had not used it since `#121`. In `ferrisma-dav1d` only the intra-edge preparation (`ipred_prepare_tmpl.c`) did, for a table of bit-field flags that a load-time constructor filled into a `static mut`. The 8-bit and 16-bit copies of that unit now share one generic implementation, `crates/dav1d/src/intra_neighbors.rs`; `b8/` and `b16/ipred_prepare_tmpl.rs` keep only the C entry points. The new code returned the same predictor, angle, and edge samples as the translated code for 2,000,000 random blocks each at 8, 10, and 12 bits.
@@ -457,8 +459,12 @@ No change may
 
 - lower the safe share of the crate,
 - raise the number of `unsafe` regions of a module,
-- raise the number of a module's regions without a `SAFETY:` comment, or
-- take `#![forbid(unsafe_code)]` from a module that has it.
+- raise the number of a module's regions without a `SAFETY:` comment,
+- take `#![forbid(unsafe_code)]` from a module that has it, or
+- add an identical copy of a function or table (since 2026-12-24).
+
+The exception, by owner decision of 2026-12-24, is a change that
+[merges identical copies](#merging-identical-copies).
 
 A module the baseline does not know starts at zero. A change that improves a
 number must record it with `--write`, in the same pull request, so that the
@@ -472,11 +478,61 @@ by the tool:
 - A new kernel file written as `unsafe fn` lowers the safe share and adds a
   module with regions, so it is refused. The hand-translated and printed
   kernels of ADR 0056 and 0058 were all added in that form.
-- Moving a region to another module raises that module's count.
-- Deleting safe code lowers the share.
+- Moving a region to another module raises that module's count, unless the
+  move merges identical copies.
+- Deleting safe code lowers the share, unless what is deleted are identical
+  copies.
 
 If one of them blocks wanted work, that needs an owner decision and a change
 to this section, not a re-recorded baseline.
+
+#### Merging identical copies
+
+Owner decision of 2026-12-24. The translation left a copy of each C header's
+inline functions and tables in every module that included the header. The rule
+as first written kept most of these copies in place: the header's module gains
+regions when it takes the one function that remains, and the safe share falls
+when safe copies go.
+
+A function may therefore move to another module, and the safe share may fall
+with it, when identical copies disappear and the crate has fewer `unsafe`
+regions afterwards. The tool checks this and takes nobody's word for it. When
+the plain comparison with a revision (`--base`) finds something worse, it reads
+the sources of that revision, merges there the copies that the change has
+merged, and requires the change to be no worse than the result:
+
+- A function counts as merged when it has fewer identical copies than before,
+  at least one is left, and at most one is in a module that had none.
+- The lines and regions of each copy that is gone are taken from its module.
+  Those of the copy that moved are given to its new module, and nothing else
+  is. The result is held like any baseline: the safe share of the crate and the
+  counts of each module, not each function.
+- If a region had a `SAFETY:` comment in one of the copies, the same region
+  needs one in the copy that moved. This is checked whenever copies are merged,
+  also when the numbers got no worse.
+- A copy gets no credit when its numbers are not its own: when a module has two
+  of them, or when it shares a source line with other code.
+
+Two copies are identical when the kind, the name and the tokens after the
+visibility are the same. Comments, line breaks and attributes do not matter,
+except `#[target_feature]`: the SSE4.1 and the AVX2 version of a kernel are two
+functions. Two more differences are ignored, both syntactic: the last comma of
+a parameter list or of a table, and the number in the name of a C2Rust
+temporary (`let fresh12 = ..`) where the name stands for that variable. The
+tokens do not say whether a name means the same item in two modules; that is
+review.
+
+The other half of the decision is that the copies do not come back. The
+baseline counts every function and `static` that stands identically in more
+than one place, by name, and no change may raise a count. Against a revision
+from before this record, the counts come from its sources. What stays on purpose
+is listed there: `aom_once`, whose copies each have their own `Once`, the
+initializer lists `INIT_ARRAY`, and copies below `src/simd`, where each file
+mirrors one original file and `tools/x86_c2r` prints part of them. Methods,
+nested functions, constants and macro input are not compared.
+
+A merge is recorded with `cargo xtask aom-unsafe --write --base origin/main`.
+Without `--base` the tool cannot see what was merged and refuses.
 
 ### Starting point
 
@@ -1068,6 +1124,25 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-24 — Owner decision: the ratchet lets a change merge identical copies
+  of a function although the module that takes it gains regions and the safe
+  share falls, and it lets no new identical copy in (section "Merging identical
+  copies"). With that, the other shared functions of the libaom headers stand
+  once as well: the crate has 1,345 identical copies of functions and tables
+  less, and 140 are left, of which 9 are in `src/libaom`. The modules
+  that were missing for a header are new, for example `av1_common_int.rs`,
+  `aom_dsp_common.rs` and `encoder_alloc.rs`. As before, only copies with the
+  same text were merged, and only when every name in them means the same item.
+  Four tables that C2Rust had made `static mut`, and that nothing writes, are
+  merged too. `ref_frame_map` is an ordinary `static` now, because two reads in
+  the encoder went through a mutable reference, which a table that the decoder
+  shares must not have. Two functions were changed for it: `av1_zero_above_context` lost a
+  cast to the type the value already had, in two of its four copies, and
+  `approx_exp` is safe Rust now, with `f32::from_bits` in the place of a union;
+  the public `FloatBits`, `A`, `B` and `C` that `ml` and `temporal_filter` had
+  for it are gone.
+  The crate has 8,743 `unsafe` regions (9,768 before). The safe share is 1.05 %
+  (1.43 % before), because 1,620 safe lines went with the copies.
 - 2026-12-24 — The libaom modules share the tables of the C headers and the
   first part of their `static inline` functions. Each stands once, in the module
   named after its header; `filter.rs`, `mv.rs`, `mathutils.rs`, and

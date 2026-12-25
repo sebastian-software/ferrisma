@@ -12,18 +12,9 @@
 // Ported from upstream/aom/aom_dsp/loopfilter.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
 use libc::abs;
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
 #[inline]
 extern "C-unwind" fn signed_char_clamp(t: i32) -> i8 {
     return clamp(t, -128, 127) as i8;

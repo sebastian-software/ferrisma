@@ -19,16 +19,20 @@ use crate::aom_dsp::variance::{
     aom_highbd_comp_mask_pred_c,
 };
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
-use crate::av1::common::blockd::is_intrabc_block;
+use crate::av1::common::blockd::{is_cur_buf_hbd, is_intrabc_block};
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
     mi_size_wide_log2,
 };
-use crate::av1::common::mv::kZeroFullMv;
-use crate::av1::common::mvref_common::{av1_selectSamples, lower_mv_precision};
+use crate::av1::common::mv::{
+    clamp_fullmv, convert_fullmv_to_mv, get_fullmv_from_mv, get_mv_from_fullmv, kZeroFullMv,
+};
+use crate::av1::common::mvref_common::{av1_is_dv_valid, av1_selectSamples, lower_mv_precision};
 use crate::av1::common::reconinter::av1_setup_pre_planes;
+use crate::av1::common::scale::av1_is_scaled;
 use crate::av1::common::warped_motion::av1_find_projection;
 use crate::av1::encoder::encodemv::av1_get_mv_joint;
+use crate::av1::encoder::encoder::av1_use_hash_me;
 use crate::av1::encoder::hash_motion::{
     av1_get_block_hash_value, av1_hash_get_first_iterator, av1_hash_table_count,
 };
@@ -43,170 +47,6 @@ use crate::third_party::vector::vector::{aom_iterator_get, aom_iterator_incremen
 use crate::types::*;
 use libc::{abs, memcpy};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_fullmv_from_mv(subpel_mv: *const MV) -> FULLPEL_MV {
-    let full_mv: FULLPEL_MV = {
-        let init = fullpel_mv {
-            row: ((*subpel_mv).row as i32 + 3 + ((*subpel_mv).row as i32 >= 0) as i32 >> 3) as i16,
-            col: ((*subpel_mv).col as i32 + 3 + ((*subpel_mv).col as i32 >= 0) as i32 >> 3) as i16,
-        };
-        init
-    };
-    return full_mv;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_mv_from_fullmv(full_mv: *const FULLPEL_MV) -> MV {
-    let subpel_mv: MV = {
-        let init = mv {
-            row: ((*full_mv).row as i32 * 8) as i16,
-            col: ((*full_mv).col as i32 * 8) as i16,
-        };
-        init
-    };
-    return subpel_mv;
-}
-#[inline]
-unsafe extern "C-unwind" fn convert_fullmv_to_mv(mv: *mut int_mv) {
-    (*mv).as_mv = get_mv_from_fullmv(&raw mut (*mv).as_fullmv);
-}
-#[inline]
-unsafe extern "C-unwind" fn clamp_fullmv(mv: *mut FULLPEL_MV, mv_limits: *const FullMvLimits) {
-    (*mv).col = clamp((*mv).col as i32, (*mv_limits).col_min, (*mv_limits).col_max) as i16;
-    (*mv).row = clamp((*mv).row as i32, (*mv_limits).row_min, (*mv_limits).row_max) as i16;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_valid_scale(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            65 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_is_valid_scale\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return ((*sf).x_scale_fp != REF_INVALID_SCALE && (*sf).y_scale_fp != REF_INVALID_SCALE) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_scaled(sf: *const scale_factors) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && sf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"sf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/scale.h\0" as *const u8 as *const core::ffi::c_char,
-            71 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_is_scaled\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return (av1_is_valid_scale(sf) != 0
-        && ((*sf).x_scale_fp != REF_NO_SCALE || (*sf).y_scale_fp != REF_NO_SCALE))
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_dv_valid(
-    dv: MV,
-    cm: *const AV1_COMMON,
-    xd: *const MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-    bsize: BLOCK_SIZE,
-    mib_size_log2: i32,
-) -> i32 {
-    let bw: i32 = block_size_wide[bsize as usize] as i32;
-    let bh: i32 = block_size_high[bsize as usize] as i32;
-    let SCALE_PX_TO_MV: i32 = 8;
-    if dv.row as i32 & SCALE_PX_TO_MV - 1 != 0 || dv.col as i32 & SCALE_PX_TO_MV - 1 != 0 {
-        return 0;
-    }
-    let tile: *const TileInfo = &(*xd).tile;
-    let src_top_edge: i32 = mi_row * MI_SIZE * SCALE_PX_TO_MV + dv.row as i32;
-    let tile_top_edge: i32 = (*tile).mi_row_start * MI_SIZE * SCALE_PX_TO_MV;
-    if src_top_edge < tile_top_edge {
-        return 0;
-    }
-    let src_left_edge: i32 = mi_col * MI_SIZE * SCALE_PX_TO_MV + dv.col as i32;
-    let tile_left_edge: i32 = (*tile).mi_col_start * MI_SIZE * SCALE_PX_TO_MV;
-    if src_left_edge < tile_left_edge {
-        return 0;
-    }
-    let src_bottom_edge: i32 = (mi_row * MI_SIZE + bh) * SCALE_PX_TO_MV + dv.row as i32;
-    let tile_bottom_edge: i32 = (*tile).mi_row_end * MI_SIZE * SCALE_PX_TO_MV;
-    if src_bottom_edge > tile_bottom_edge {
-        return 0;
-    }
-    let src_right_edge: i32 = (mi_col * MI_SIZE + bw) * SCALE_PX_TO_MV + dv.col as i32;
-    let tile_right_edge: i32 = (*tile).mi_col_end * MI_SIZE * SCALE_PX_TO_MV;
-    if src_right_edge > tile_right_edge {
-        return 0;
-    }
-    if (*xd).is_chroma_ref as i32 != 0 && av1_num_planes(cm) > 1 {
-        let pd: *const macroblockd_plane =
-            &*((*xd).plane).as_ptr().offset(1) as *const macroblockd_plane;
-        if bw < 8 && (*pd).subsampling_x != 0 {
-            if src_left_edge < tile_left_edge + 4 * SCALE_PX_TO_MV {
-                return 0;
-            }
-        }
-        if bh < 8 && (*pd).subsampling_y != 0 {
-            if src_top_edge < tile_top_edge + 4 * SCALE_PX_TO_MV {
-                return 0;
-            }
-        }
-    }
-    let max_mib_size: i32 = 1 << mib_size_log2;
-    let active_sb_row: i32 = mi_row >> mib_size_log2;
-    let active_sb64_col: i32 = mi_col * MI_SIZE >> 6;
-    let sb_size: i32 = max_mib_size * MI_SIZE;
-    let src_sb_row: i32 = ((src_bottom_edge >> 3) - 1) / sb_size;
-    let src_sb64_col: i32 = (src_right_edge >> 3) - 1 >> 6;
-    let total_sb64_per_row: i32 = ((*tile).mi_col_end - (*tile).mi_col_start - 1 >> 4) + 1;
-    let active_sb64: i32 = active_sb_row * total_sb64_per_row + active_sb64_col;
-    let src_sb64: i32 = src_sb_row * total_sb64_per_row + src_sb64_col;
-    if src_sb64 >= active_sb64 - INTRABC_DELAY_SB64 {
-        return 0;
-    }
-    let gradient: i32 = 1 + INTRABC_DELAY_SB64 + (sb_size > 64) as i32;
-    let wf_offset: i32 = gradient * (active_sb_row - src_sb_row);
-    if src_sb_row > active_sb_row
-        || src_sb64_col >= active_sb64_col - INTRABC_DELAY_SB64 + wf_offset
-    {
-        return 0;
-    }
-    return 1;
-}
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn av1_set_ms_compound_refs(
     ms_buffers: *mut MSBuffers,
@@ -330,12 +170,6 @@ pub(crate) unsafe extern "C-unwind" fn get_buf_from_fullmv(
         as unsafe extern "C-unwind" fn(*const FULLPEL_MV, i32) -> i32)(
         mv, (*buf).stride
     ) as isize) as *mut u8;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_use_hash_me(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).common.features.allow_screen_content_tools as i32 != 0
-        && (*cpi).common.features.allow_intrabc as i32 != 0
-        && frame_is_intra_only(&(*cpi).common) != 0) as i32;
 }
 #[inline]
 unsafe extern "C-unwind" fn cond_cost_list_const(
@@ -8240,4 +8074,68 @@ pub unsafe extern "C-unwind" fn av1_get_mvpred_sse(
         &raw mut sse,
     );
     return sse.wrapping_add(mv_err_cost_(&mv, mv_cost_params) as u32) as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_refresh_search_site_config(
+    ss_cfg_buf: *mut search_site_config,
+    mut search_method: SEARCH_METHODS,
+    ref_stride: i32,
+) {
+    let level: i32 = (search_method as i32 == NSTEP_8PT as i32
+        || search_method as i32 == CLAMPED_DIAMOND as i32) as i32;
+    search_method = search_method_lookup[search_method as usize];
+    (av1_init_motion_compensation[search_method as usize]).expect("non-null function pointer")(
+        &raw mut *ss_cfg_buf.offset(search_method as isize),
+        ref_stride,
+        level,
+    );
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_set_mv_col_limits(
+    mi_params: *const CommonModeInfoParams,
+    mv_limits: *mut FullMvLimits,
+    mi_col: i32,
+    mi_width: i32,
+    border: i32,
+) {
+    let min1: i32 = -(mi_col * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
+    let min2: i32 = -((mi_col + mi_width) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
+    (*mv_limits).col_min = if min1 > min2 { min1 } else { min2 };
+    let max1: i32 =
+        ((*mi_params).mi_cols - mi_col - mi_width) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
+    let max2: i32 = ((*mi_params).mi_cols - mi_col) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
+    (*mv_limits).col_max = if max1 < max2 { max1 } else { max2 };
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_set_mv_limits(
+    mi_params: *const CommonModeInfoParams,
+    mv_limits: *mut FullMvLimits,
+    mi_row: i32,
+    mi_col: i32,
+    mi_height: i32,
+    mi_width: i32,
+    border: i32,
+) {
+    av1_set_mv_row_limits(mi_params, mv_limits, mi_row, mi_height, border);
+    av1_set_mv_col_limits(mi_params, mv_limits, mi_col, mi_width, border);
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_set_mv_row_limits(
+    mi_params: *const CommonModeInfoParams,
+    mv_limits: *mut FullMvLimits,
+    mi_row: i32,
+    mi_height: i32,
+    border: i32,
+) {
+    let min1: i32 = -(mi_row * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
+    let min2: i32 = -((mi_row + mi_height) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
+    (*mv_limits).row_min = if min1 > min2 { min1 } else { min2 };
+    let max1: i32 =
+        ((*mi_params).mi_rows - mi_row - mi_height) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
+    let max2: i32 = ((*mi_params).mi_rows - mi_row) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
+    (*mv_limits).row_max = if max1 < max2 { max1 } else { max2 };
 }

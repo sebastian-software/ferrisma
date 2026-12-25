@@ -12,26 +12,9 @@
 // Ported from upstream/aom/aom_dsp/blend_a64_mask.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::{clip_pixel, negative_to_zero};
 use crate::types::*;
 
-#[inline]
-extern "C-unwind" fn clip_pixel(val: i32) -> u8 {
-    return (if val > 255 {
-        255
-    } else if val < 0 {
-        0
-    } else {
-        val
-    }) as u8;
-}
-#[inline]
-extern "C-unwind" fn negative_to_zero(value: i32) -> u32 {
-    return (value
-        & !(value
-            >> (::core::mem::size_of::<i32>() as usize)
-                .wrapping_mul(8 as usize)
-                .wrapping_sub(1 as usize))) as u32;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

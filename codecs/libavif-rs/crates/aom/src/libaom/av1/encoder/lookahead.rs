@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/encoder/lookahead.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_scale::generic::yv12config::{
     aom_alloc_frame_buffer, aom_copy_metadata_to_frame_buffer, aom_free_frame_buffer,
     aom_realloc_frame_buffer, aom_remove_metadata_from_frame_buffer,
@@ -21,16 +22,6 @@ use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::{calloc, free, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
 unsafe extern "C-unwind" fn pop(ctx: *mut lookahead_ctx, idx: *mut i32) -> *mut lookahead_entry {
     let mut index: i32 = *idx;
     let buf: *mut lookahead_entry = ((*ctx).buf).offset(index as isize);

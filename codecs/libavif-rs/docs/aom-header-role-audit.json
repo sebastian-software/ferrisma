@@ -393,7 +393,7 @@
     }
   },
   "indirect_helper_calls": {
-    "translated_libaom_units_audited": 173,
+    "translated_libaom_units_audited": 190,
     "rtcd_function_pointers": 633,
     "rtcd_units": {
       "aom_dsp/aom_dsp_rtcd.rs": {
@@ -420,10 +420,10 @@
     "rtcd_x86_64_simd_targets_verified": 542,
     "non_rtcd_function_pointer_targets_verified": 1829,
     "unresolved_indirect_codec_targets": 0,
-    "rust_indirect_call_sites_total": 626,
+    "rust_indirect_call_sites_total": 604,
     "rust_indirect_call_units": 64,
-    "rust_indirect_calls_rtcd_dispatch": 304,
-    "rust_indirect_calls_table_or_callback": 322,
+    "rust_indirect_calls_rtcd_dispatch": 292,
+    "rust_indirect_calls_table_or_callback": 312,
     "test_external_codec_global_bindings": 1110
   },
   "scalar_self_comparisons": {

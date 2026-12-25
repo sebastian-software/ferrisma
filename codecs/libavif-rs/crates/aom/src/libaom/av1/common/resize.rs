@@ -14,139 +14,20 @@
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::aom_convolve::aom_scaled_2d_c;
-use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
+use crate::aom_dsp::aom_dsp_common::{clamp, clip_pixel, clip_pixel_highbd};
+use crate::aom_mem::aom_mem::{aom_free, aom_malloc, aom_memset16};
 use crate::aom_scale::generic::yv12config::{
     aom_alloc_frame_buffer, aom_copy_metadata_to_frame_buffer, aom_free_frame_buffer,
     aom_realloc_frame_buffer,
 };
 use crate::aom_scale::generic::yv12extend::{aom_extend_frame_borders_c, aom_yv12_copy_frame_c};
+use crate::av1::common::av1_common_int::{av1_num_planes, lock_buffer_pool, unlock_buffer_pool};
 use crate::av1::common::convolve::{av1_convolve_horiz_rs_c, av1_highbd_convolve_horiz_rs_c};
-use crate::av1::common::filter::{
-    av1_bilinear_filters, av1_sub_pel_filters_12sharp, av1_sub_pel_filters_8,
-    av1_sub_pel_filters_8sharp, av1_sub_pel_filters_8smooth,
-};
+use crate::av1::common::filter::av1_interp_filter_params_list;
 use crate::av1::common::tile_common::av1_tile_set_col;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-extern "C-unwind" fn clip_pixel(val: i32) -> u8 {
-    return (if val > 255 {
-        255
-    } else if val < 0 {
-        0
-    } else {
-        val
-    }) as u8;
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
-    match bd {
-        10 => {
-            return clamp(val, 0, 1023) as u16;
-        }
-        12 => {
-            return clamp(val, 0, 4095) as u16;
-        }
-        8 | _ => {
-            return clamp(val, 0, 255) as u16;
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn aom_memset16(
-    dest: *mut core::ffi::c_void,
-    val: i32,
-    length: usize,
-) -> *mut core::ffi::c_void {
-    let mut i: usize = 0;
-    let mut dest16: *mut u16 = dest as *mut u16;
-    i = 0 as usize;
-    while i < length {
-        let fresh0 = dest16;
-        dest16 = dest16.offset(1);
-        *fresh0 = val as u16;
-        i = i.wrapping_add(1);
-    }
-    return dest;
-}
-static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
-    [
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8.0).cast::<InterpKernel>()
-                    as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: EIGHTTAP_REGULAR,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8smooth.0)
-                    .cast::<InterpKernel>() as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: EIGHTTAP_SMOOTH,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8sharp.0).cast::<InterpKernel>()
-                    as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: MULTITAP_SHARP,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_bilinear_filters.0).cast::<InterpKernel>()
-                    as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: BILINEAR,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_12sharp.0).cast::<[i16; 12]>()
-                    as *const i16,
-                taps: 12,
-                interp_filter: MULTITAP_SHARP2,
-            };
-            init
-        },
-    ]
-};
-unsafe extern "C-unwind" fn lock_buffer_pool(pool: *mut BufferPool) {
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
-        &raw mut (*pool).pool_mutex,
-    ));
-}
-unsafe extern "C-unwind" fn unlock_buffer_pool(pool: *mut BufferPool) {
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
-        &raw mut (*pool).pool_mutex,
-    ));
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
 static av1_down2_symeven_half_filter: [i16; 4] = [56, 12, -3, -1];
 static av1_down2_symodd_half_filter: [i16; 4] = [64, 35, 0, -3];
 #[inline]
@@ -154,7 +35,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_superres_scaled(cm: *const AV1_COMMON
     return ((*cm).width != (*cm).superres_upscaled_width) as i32;
 }
 #[inline]
-extern "C-unwind" fn av1_has_optimized_scaler(
+pub(crate) extern "C-unwind" fn av1_has_optimized_scaler(
     src_width: i32,
     src_height: i32,
     dst_width: i32,

@@ -100,6 +100,7 @@ pub mod aom {
 #[path = "libaom/aom_dsp"]
 pub mod aom_dsp {
     pub mod aom_convolve;
+    pub(crate) mod aom_dsp_common;
     pub mod aom_dsp_rtcd;
     pub mod avg;
     pub mod binary_codes_reader;
@@ -124,9 +125,11 @@ pub mod aom_dsp {
     pub mod noise_model;
     pub mod noise_util;
     pub mod odintrin;
+    pub(crate) mod prob;
     pub mod psnr;
     pub mod pyramid;
     pub mod quantize;
+    pub(crate) mod recenter;
     pub mod sad;
     pub mod sad_av1;
     pub mod sse;
@@ -147,6 +150,14 @@ pub mod aom_dsp {
 #[path = "libaom/aom_mem"]
 pub mod aom_mem {
     pub mod aom_mem;
+}
+
+#[path = "libaom/aom_ports"]
+pub mod aom_ports {
+    pub(crate) mod bitops;
+    pub(crate) mod mem_ops;
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) mod x86;
 }
 
 #[path = "libaom/aom_scale"]
@@ -171,9 +182,11 @@ pub mod av1 {
     pub mod av1_cx_iface;
     #[cfg(feature = "decode")]
     pub mod av1_dx_iface;
+    pub(crate) mod av1_iface_common;
 
     pub mod common {
         pub mod alloccommon;
+        pub(crate) mod av1_common_int;
         pub mod av1_inv_txfm1d;
         pub mod av1_inv_txfm2d;
         pub mod av1_loopfilter;
@@ -183,6 +196,7 @@ pub mod av1 {
         pub mod cdef;
         pub mod cdef_block;
         pub mod cfl;
+        pub(crate) mod common;
         pub mod common_data;
         pub mod convolve;
         pub mod debugmodes;
@@ -194,6 +208,7 @@ pub mod av1 {
         pub mod idct;
         pub(crate) mod mv;
         pub mod mvref_common;
+        pub(crate) mod obmc;
         pub mod obu_util;
         pub mod pred_common;
         pub mod quant_common;
@@ -240,6 +255,7 @@ pub mod av1 {
         pub mod av1_noise_estimate;
         pub mod av1_quantize;
         pub mod bitstream;
+        pub(crate) mod block;
         pub mod cnn;
         pub mod compound_type;
         pub mod context_tree;
@@ -251,6 +267,7 @@ pub mod av1 {
         pub mod encodemb;
         pub mod encodemv;
         pub mod encoder;
+        pub(crate) mod encoder_alloc;
         pub mod encoder_utils;
         pub mod encodetxb;
         pub mod ethread;
@@ -265,10 +282,12 @@ pub mod av1 {
         pub mod hybrid_fwd_txfm;
         pub mod interp_search;
         pub mod intra_mode_search;
+        pub(crate) mod intra_mode_search_utils;
         pub mod level;
         pub mod lookahead;
         pub mod mcomp;
         pub mod ml;
+        pub(crate) mod model_rd;
         pub mod motion_search_facade;
         pub mod mv_prec;
         pub mod nonrd_opt;
@@ -280,7 +299,9 @@ pub mod av1 {
         pub mod pickcdef;
         pub mod picklpf;
         pub mod pickrst;
+        pub(crate) mod random;
         pub mod ratectrl;
+        pub(crate) mod rc_utils;
         pub mod rd;
         pub mod rdopt;
         pub(crate) mod rdopt_utils;
@@ -294,6 +315,7 @@ pub mod av1 {
         pub mod tpl_model;
         pub mod tx_search;
         pub mod txb_rdopt;
+        pub(crate) mod txb_rdopt_utils;
         pub mod types;
         pub mod var_based_part;
         pub mod wedge_utils;

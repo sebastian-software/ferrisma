@@ -16,18 +16,19 @@ use crate::aom::aom_codec::{aom_internal_error, aom_internal_error_copy};
 use crate::aom::aom_encoder::{aom_codec_pkt_list_add, aom_codec_pkt_list_get};
 use crate::aom::aom_image::{aom_img_plane_height, aom_img_plane_width};
 use crate::aom::aom_integer::aom_uleb_size_in_bytes;
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::arg_defs::g_av1_codec_arg_defs;
+use crate::av1::av1_iface_common::{image2yuvconfig, yuvconfig2image};
 use crate::av1::common::alloccommon::av1_free_ref_frame_buffers;
-use crate::av1::common::common_data::{block_size_wide, mi_size_wide_log2};
-use crate::av1::encoder::allintra_vis::av1_dealloc_mb_wiener_var_pred_buf;
+use crate::av1::common::av1_common_int::{
+    frame_is_intra_only, get_ref_frame, is_valid_seq_level_idx,
+};
+use crate::av1::common::common_data::mi_size_wide_log2;
+use crate::av1::common::scale::valid_ref_frame_size;
 use crate::av1::encoder::av1_ext_ratectrl::{av1_extrc_create, av1_extrc_delete};
 use crate::av1::encoder::av1_quantize::{av1_qindex_to_quantizer, av1_quantizer_to_qindex};
 use crate::av1::encoder::bitstream::{av1_write_obu_header, av1_write_uleb_obu_size};
-use crate::av1::encoder::context_tree::{
-    av1_free_pc_tree_recursive, av1_free_pmc, av1_free_shared_coeff_buffer, av1_free_sms_tree,
-};
-use crate::av1::encoder::encodeframe_utils::av1_dealloc_src_diff_buf;
 use crate::av1::encoder::encoder::{
     av1_apply_encoding_flags, av1_change_config, av1_change_config_seq, av1_check_initial_width,
     av1_convert_sect5obus_to_annexb, av1_copy_new_frame_enc, av1_copy_reference_enc,
@@ -37,11 +38,13 @@ use crate::av1::encoder::encoder::{
     av1_init_sc_decisions, av1_initialize_enc, av1_new_framerate, av1_post_encode_updates,
     av1_receive_raw_frame, av1_remove_compressor, av1_remove_primary_compressor,
     av1_set_active_map, av1_set_internal_size, av1_set_reference_enc, av1_set_roi_map,
-    av1_set_svc_seq_params, av1_use_as_reference, is_one_pass_rt_params, is_stat_consumption_stage,
-    is_stat_generation_stage,
+    av1_set_svc_seq_params, av1_use_as_reference, is_one_pass_rt_lag_params, is_one_pass_rt_params,
+    is_stat_consumption_stage, is_stat_generation_stage, ticks_to_timebase_units,
 };
+use crate::av1::encoder::encoder_alloc::free_thread_data;
 use crate::av1::encoder::encoder_utils::{
-    av1_save_all_coding_context, av1_select_sb_size, release_scaled_references,
+    av1_get_enc_border_size, av1_is_resize_needed, av1_save_all_coding_context, av1_select_sb_size,
+    restore_all_coding_context,
 };
 use crate::av1::encoder::ethread::{
     av1_check_fpmt_config, av1_compress_parallel_frames, av1_compute_num_fp_contexts,
@@ -51,16 +54,13 @@ use crate::av1::encoder::ethread::{
 };
 use crate::av1::encoder::external_partition::av1_ext_part_create;
 use crate::av1::encoder::firstpass::av1_twopass_zero_stats;
-use crate::av1::encoder::global_motion_facade::gm_dealloc_data;
 use crate::av1::encoder::level::{av1_get_seq_level_idx, av1_get_target_seq_level_idx};
 use crate::av1::encoder::lookahead::av1_lookahead_init;
+use crate::av1::encoder::rc_utils::{check_reset_rc_flag, set_primary_rc_buffer_sizes};
 use crate::av1::encoder::svc_layercontext::{
     av1_alloc_layer_context, av1_free_svc_cyclic_refresh, av1_init_layer_context,
-    av1_set_svc_fixed_mode, av1_svc_check_reset_layer_rc_flag,
-    av1_update_layer_context_change_config,
+    av1_set_svc_fixed_mode, av1_update_layer_context_change_config,
 };
-use crate::av1::encoder::temporal_filter::tf_dealloc_data;
-use crate::av1::encoder::tpl_model::tpl_dealloc_temp_buffers;
 use crate::av1::encoder::types::*;
 use crate::common::args_helper::{
     arg_match_helper, arg_parse_enum_helper, arg_parse_int_helper, arg_parse_list_helper,
@@ -255,87 +255,11 @@ pub struct av1_extracfg {
 }
 pub const CONFIG_AV1_HIGHBITDEPTH: i32 = 1;
 #[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn valid_ref_frame_size(
-    ref_width: i32,
-    ref_height: i32,
-    this_width: i32,
-    this_height: i32,
-) -> i32 {
-    return (2 * this_width >= ref_width
-        && 2 * this_height >= ref_height
-        && this_width <= 16 * ref_width
-        && this_height <= 16 * ref_height) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame(
-    cm: *mut AV1_COMMON,
-    index: i32,
-) -> *mut YV12_BUFFER_CONFIG {
-    if index < 0 || index >= REF_FRAMES as i32 {
-        return 0 as *mut YV12_BUFFER_CONFIG;
-    }
-    if ((*cm).ref_frame_map[index as usize]).is_null() {
-        return 0 as *mut YV12_BUFFER_CONFIG;
-    }
-    return &raw mut (**((*cm).ref_frame_map).as_mut_ptr().offset(index as isize)).buf;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
-    return (seq_level_idx as i32 == SEQ_LEVEL_MAX as i32
-        || (seq_level_idx as i32) < SEQ_LEVELS as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_3 as i32) as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn timebase_units_to_ticks(
     timestamp_ratio: *const aom_rational64_t,
     n: i64,
 ) -> i64 {
     return n * (*timestamp_ratio).num / (*timestamp_ratio).den as i64;
-}
-#[inline]
-unsafe extern "C-unwind" fn ticks_to_timebase_units(
-    timestamp_ratio: *const aom_rational64_t,
-    n: i64,
-) -> i64 {
-    let mut round: i64 = (*timestamp_ratio).num / 2 as i64;
-    if round > 0 as i64 {
-        round -= 1;
-    }
-    return (n * (*timestamp_ratio).den as i64 + round) / (*timestamp_ratio).num;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
-        && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
 }
 #[inline]
 extern "C-unwind" fn get_stats_buf_size(num_lap_buffer: i32, num_lag_buffer: i32) -> i32 {
@@ -347,373 +271,6 @@ extern "C-unwind" fn get_stats_buf_size(num_lap_buffer: i32, num_lag_buffer: i32
         };
     }
     return num_lag_buffer;
-}
-#[inline]
-unsafe extern "C-unwind" fn yuvconfig2image(
-    img: *mut aom_image_t,
-    yv12: *const YV12_BUFFER_CONFIG,
-    user_priv: *mut core::ffi::c_void,
-) {
-    let mut bps: i32 = 0;
-    if (*yv12).subsampling_y == 0 {
-        if (*yv12).subsampling_x == 0 {
-            (*img).fmt = AOM_IMG_FMT_I444;
-            bps = 24;
-        } else {
-            (*img).fmt = AOM_IMG_FMT_I422;
-            bps = 16;
-        }
-    } else {
-        (*img).fmt = AOM_IMG_FMT_I420;
-        bps = 12;
-    }
-    (*img).cp = (*yv12).color_primaries;
-    (*img).tc = (*yv12).transfer_characteristics;
-    (*img).mc = (*yv12).matrix_coefficients;
-    (*img).monochrome = (*yv12).monochrome as i32;
-    (*img).csp = (*yv12).chroma_sample_position;
-    (*img).range = (*yv12).color_range;
-    (*img).bit_depth = 8 as u32;
-    (*img).w = (*yv12).c2rust_unnamed.c2rust_unnamed.y_width as u32;
-    (*img).h = (*yv12).c2rust_unnamed_0.c2rust_unnamed.y_height as u32;
-    (*img).d_w = (*yv12).c2rust_unnamed_1.c2rust_unnamed.y_crop_width as u32;
-    (*img).d_h = (*yv12).c2rust_unnamed_2.c2rust_unnamed.y_crop_height as u32;
-    (*img).r_w = (*yv12).render_width as u32;
-    (*img).r_h = (*yv12).render_height as u32;
-    (*img).x_chroma_shift = (*yv12).subsampling_x as u32;
-    (*img).y_chroma_shift = (*yv12).subsampling_y as u32;
-    (*img).planes[AOM_PLANE_Y as usize] =
-        (*yv12).c2rust_unnamed_4.c2rust_unnamed.y_buffer as *mut u8;
-    (*img).planes[AOM_PLANE_U as usize] =
-        (*yv12).c2rust_unnamed_4.c2rust_unnamed.u_buffer as *mut u8;
-    (*img).planes[AOM_PLANE_V as usize] =
-        (*yv12).c2rust_unnamed_4.c2rust_unnamed.v_buffer as *mut u8;
-    (*img).stride[AOM_PLANE_Y as usize] = (*yv12).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    (*img).stride[AOM_PLANE_U as usize] = (*yv12).c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-    (*img).stride[AOM_PLANE_V as usize] = (*yv12).c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-    if (*yv12).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        bps *= 2;
-        (*img).fmt = ((*img).fmt as u32 | AOM_IMG_FMT_HIGHBITDEPTH as u32) as aom_img_fmt_t;
-        (*img).bit_depth = (*yv12).bit_depth;
-        (*img).planes[AOM_PLANE_Y as usize] = (((*yv12).c2rust_unnamed_4.c2rust_unnamed.y_buffer
-            as usize)
-            << 1) as *mut u16 as *mut u8 as *mut u8;
-        (*img).planes[AOM_PLANE_U as usize] = (((*yv12).c2rust_unnamed_4.c2rust_unnamed.u_buffer
-            as usize)
-            << 1) as *mut u16 as *mut u8 as *mut u8;
-        (*img).planes[AOM_PLANE_V as usize] = (((*yv12).c2rust_unnamed_4.c2rust_unnamed.v_buffer
-            as usize)
-            << 1) as *mut u16 as *mut u8 as *mut u8;
-        (*img).stride[AOM_PLANE_Y as usize] = 2 * (*yv12).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-        (*img).stride[AOM_PLANE_U as usize] = 2 * (*yv12).c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-        (*img).stride[AOM_PLANE_V as usize] = 2 * (*yv12).c2rust_unnamed_3.c2rust_unnamed.uv_stride;
-    }
-    (*img).bps = bps;
-    (*img).user_priv = user_priv;
-    (*img).img_data = (*yv12).buffer_alloc as *mut u8;
-    (*img).img_data_owner = 0;
-    (*img).self_allocd = 0;
-    (*img).sz = (*yv12).frame_size;
-    if cfg!(debug_assertions) as i32 != 0 && !((*yv12).metadata).is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"!yv12->metadata\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/av1_iface_common.h\0" as *const u8 as *const core::ffi::c_char,
-            82 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"yuvconfig2image\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    (*img).metadata = 0 as *mut aom_metadata_array_t;
-}
-#[inline]
-unsafe extern "C-unwind" fn image2yuvconfig(
-    img: *const aom_image_t,
-    yv12: *mut YV12_BUFFER_CONFIG,
-) -> aom_codec_err_t {
-    (*yv12).c2rust_unnamed_4.c2rust_unnamed.y_buffer =
-        (*img).planes[AOM_PLANE_Y as usize] as *mut u8;
-    (*yv12).c2rust_unnamed_4.c2rust_unnamed.u_buffer =
-        (*img).planes[AOM_PLANE_U as usize] as *mut u8;
-    (*yv12).c2rust_unnamed_4.c2rust_unnamed.v_buffer =
-        (*img).planes[AOM_PLANE_V as usize] as *mut u8;
-    (*yv12).c2rust_unnamed_1.c2rust_unnamed.y_crop_width = (*img).d_w as i32;
-    (*yv12).c2rust_unnamed_2.c2rust_unnamed.y_crop_height = (*img).d_h as i32;
-    (*yv12).render_width = (*img).r_w as i32;
-    (*yv12).render_height = (*img).r_h as i32;
-    (*yv12).c2rust_unnamed.c2rust_unnamed.y_width = (*img).w as i32;
-    (*yv12).c2rust_unnamed_0.c2rust_unnamed.y_height = (*img).h as i32;
-    (*yv12).c2rust_unnamed.c2rust_unnamed.uv_width =
-        (((*yv12).c2rust_unnamed.c2rust_unnamed.y_width as u32).wrapping_add((*img).x_chroma_shift)
-            >> (*img).x_chroma_shift) as i32;
-    (*yv12).c2rust_unnamed_0.c2rust_unnamed.uv_height =
-        (((*yv12).c2rust_unnamed_0.c2rust_unnamed.y_height as u32)
-            .wrapping_add((*img).y_chroma_shift)
-            >> (*img).y_chroma_shift) as i32;
-    (*yv12).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width =
-        (((*yv12).c2rust_unnamed_1.c2rust_unnamed.y_crop_width as u32)
-            .wrapping_add((*img).x_chroma_shift)
-            >> (*img).x_chroma_shift) as i32;
-    (*yv12).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height =
-        (((*yv12).c2rust_unnamed_2.c2rust_unnamed.y_crop_height as u32)
-            .wrapping_add((*img).y_chroma_shift)
-            >> (*img).y_chroma_shift) as i32;
-    (*yv12).c2rust_unnamed_3.c2rust_unnamed.y_stride = (*img).stride[AOM_PLANE_Y as usize];
-    (*yv12).c2rust_unnamed_3.c2rust_unnamed.uv_stride = (*img).stride[AOM_PLANE_U as usize];
-    (*yv12).color_primaries = (*img).cp;
-    (*yv12).transfer_characteristics = (*img).tc;
-    (*yv12).matrix_coefficients = (*img).mc;
-    (*yv12).monochrome = (*img).monochrome as u8;
-    (*yv12).chroma_sample_position = (*img).csp;
-    (*yv12).color_range = (*img).range;
-    if (*img).fmt as u32 & AOM_IMG_FMT_HIGHBITDEPTH as u32 != 0 {
-        (*yv12).c2rust_unnamed_4.c2rust_unnamed.y_buffer =
-            ((*yv12).c2rust_unnamed_4.c2rust_unnamed.y_buffer as usize >> 1) as *mut u8;
-        (*yv12).c2rust_unnamed_4.c2rust_unnamed.u_buffer =
-            ((*yv12).c2rust_unnamed_4.c2rust_unnamed.u_buffer as usize >> 1) as *mut u8;
-        (*yv12).c2rust_unnamed_4.c2rust_unnamed.v_buffer =
-            ((*yv12).c2rust_unnamed_4.c2rust_unnamed.v_buffer as usize >> 1) as *mut u8;
-        (*yv12).c2rust_unnamed_3.c2rust_unnamed.y_stride >>= 1;
-        (*yv12).c2rust_unnamed_3.c2rust_unnamed.uv_stride >>= 1;
-        (*yv12).flags = YV12_FLAG_HIGHBITDEPTH;
-    } else {
-        (*yv12).flags = 0;
-    }
-    let border: i32 = ((*yv12).c2rust_unnamed_3.c2rust_unnamed.y_stride
-        - (((*img).w).wrapping_add(31 as u32) & !(31 as u32)) as i32)
-        / 2;
-    (*yv12).border = if border < 0 { 0 } else { border };
-    (*yv12).subsampling_x = (*img).x_chroma_shift as i32;
-    (*yv12).subsampling_y = (*img).y_chroma_shift as i32;
-    (*yv12).metadata = (*img).metadata;
-    return AOM_CODEC_OK;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_dealloc_mb_data(mb: *mut macroblock, num_planes: i32) {
-    aom_free((*mb).txfm_search_info.mb_rd_record as *mut core::ffi::c_void);
-    (*mb).txfm_search_info.mb_rd_record = 0 as *mut MB_RD_RECORD;
-    aom_free((*mb).inter_modes_info as *mut core::ffi::c_void);
-    (*mb).inter_modes_info = 0 as *mut inter_modes_info;
-    av1_dealloc_src_diff_buf(mb, num_planes);
-    aom_free((*mb).e_mbd.seg_mask as *mut core::ffi::c_void);
-    (*mb).e_mbd.seg_mask = 0 as *mut u8;
-    aom_free((*mb).winner_mode_stats as *mut core::ffi::c_void);
-    (*mb).winner_mode_stats = 0 as *mut WinnerModeStats;
-    aom_free((*mb).dqcoeff_buf as *mut core::ffi::c_void);
-    (*mb).dqcoeff_buf = 0 as *mut tran_low_t;
-}
-#[inline]
-unsafe extern "C-unwind" fn restore_cdef_coding_context(dst: *mut CdefInfo, src: *const CdefInfo) {
-    (*dst).cdef_bits = (*src).cdef_bits;
-    (*dst).cdef_damping = (*src).cdef_damping;
-    memcpy(
-        ((*dst).cdef_strengths).as_mut_ptr() as *mut core::ffi::c_void,
-        ((*src).cdef_strengths).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[i32; 16]>() as usize,
-    );
-    memcpy(
-        ((*dst).cdef_uv_strengths).as_mut_ptr() as *mut core::ffi::c_void,
-        ((*src).cdef_uv_strengths).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[i32; 16]>() as usize,
-    );
-    (*dst).nb_cdef_strengths = (*src).nb_cdef_strengths;
-}
-#[inline]
-unsafe extern "C-unwind" fn restore_extra_coding_context(cpi: *mut AV1_COMP) {
-    let cc: *mut CODING_CONTEXT = &raw mut (*cpi).coding_context;
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    (*cm).lf = (*cc).lf;
-    restore_cdef_coding_context(&raw mut (*cm).cdef_info, &raw mut (*cc).cdef_info);
-    (*cpi).rc = (*cc).rc;
-    (*(*cpi).ppi).mv_stats = (*cc).mv_stats;
-    (*cpi).common.current_frame.frame_number = (*cc).frame_number;
-    (*cpi).frame_index_set = (*cc).frame_index_set;
-}
-#[inline]
-unsafe extern "C-unwind" fn restore_all_coding_context(cpi: *mut AV1_COMP) {
-    restore_extra_coding_context(cpi);
-    if frame_is_intra_only(&raw mut (*cpi).common) == 0 {
-        release_scaled_references(cpi);
-    }
-}
-#[inline]
-extern "C-unwind" fn av1_get_enc_border_size(
-    resize: bool,
-    all_intra: bool,
-    sb_size: BLOCK_SIZE,
-) -> i32 {
-    if resize {
-        return AOM_BORDER_IN_PIXELS;
-    }
-    if all_intra {
-        return AOM_ENC_ALLINTRA_BORDER;
-    }
-    return block_size_wide[sb_size as usize] as i32 + 32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_resize_needed(oxcf: *const AV1EncoderConfig) -> bool {
-    let resize_cfg: *const ResizeCfg = &(*oxcf).resize_cfg;
-    let superres_cfg: *const SuperResCfg = &(*oxcf).superres_cfg;
-    return (*resize_cfg).resize_mode as i32 != 0 || (*superres_cfg).superres_mode as u32 != 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn release_obmc_buffers(obmc_buffer: *mut OBMCBuffer) {
-    aom_free((*obmc_buffer).mask as *mut core::ffi::c_void);
-    aom_free((*obmc_buffer).above_pred as *mut core::ffi::c_void);
-    aom_free((*obmc_buffer).left_pred as *mut core::ffi::c_void);
-    aom_free((*obmc_buffer).wsrc as *mut core::ffi::c_void);
-    (*obmc_buffer).mask = 0 as *mut i32;
-    (*obmc_buffer).above_pred = 0 as *mut u8;
-    (*obmc_buffer).left_pred = 0 as *mut u8;
-    (*obmc_buffer).wsrc = 0 as *mut i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn release_compound_type_rd_buffers(bufs: *mut CompoundTypeRdBuffers) {
-    aom_free((*bufs).pred0 as *mut core::ffi::c_void);
-    aom_free((*bufs).pred1 as *mut core::ffi::c_void);
-    aom_free((*bufs).residual1 as *mut core::ffi::c_void);
-    aom_free((*bufs).diff10 as *mut core::ffi::c_void);
-    aom_free((*bufs).tmp_best_mask_buf as *mut core::ffi::c_void);
-    memset(
-        bufs as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<CompoundTypeRdBuffers>() as usize,
-    );
-}
-#[inline]
-unsafe extern "C-unwind" fn free_thread_data(ppi: *mut AV1_PRIMARY) {
-    let p_mt_info: *mut PrimaryMultiThreadInfo = &raw mut (*ppi).p_mt_info;
-    let num_tf_workers: i32 =
-        if (*p_mt_info).num_mod_workers[MOD_TF as i32 as usize] < (*p_mt_info).num_workers {
-            (*p_mt_info).num_mod_workers[MOD_TF as i32 as usize]
-        } else {
-            (*p_mt_info).num_workers
-        };
-    let num_tpl_workers: i32 =
-        if (*p_mt_info).num_mod_workers[MOD_TPL as i32 as usize] < (*p_mt_info).num_workers {
-            (*p_mt_info).num_mod_workers[MOD_TPL as i32 as usize]
-        } else {
-            (*p_mt_info).num_workers
-        };
-    let is_highbitdepth: i32 = (*ppi).seq_params.use_highbitdepth as i32;
-    let num_planes: i32 = if (*ppi).seq_params.monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-    let mut t: i32 = 1;
-    while t < (*p_mt_info).num_workers {
-        let thread_data: *mut EncWorkerData =
-            &raw mut *((*p_mt_info).tile_thr_data).offset(t as isize) as *mut EncWorkerData;
-        (*thread_data).td = (*thread_data).original_td;
-        let td: *mut ThreadData = (*thread_data).td as *mut ThreadData;
-        if !td.is_null() {
-            aom_free((*td).tctx as *mut core::ffi::c_void);
-            aom_free((*td).palette_buffer as *mut core::ffi::c_void);
-            aom_free((*td).tmp_conv_dst as *mut core::ffi::c_void);
-            aom_free((*td).upsample_pred as *mut core::ffi::c_void);
-            release_compound_type_rd_buffers(&raw mut (*td).comp_rd_buffer);
-            let mut j: i32 = 0;
-            while j < 2 {
-                aom_free((*td).tmp_pred_bufs[j as usize] as *mut core::ffi::c_void);
-                j += 1;
-            }
-            aom_free((*td).pixel_gradient_info as *mut core::ffi::c_void);
-            aom_free((*td).src_var_info_of_4x4_sub_blocks as *mut core::ffi::c_void);
-            release_obmc_buffers(&raw mut (*td).obmc_buffer);
-            aom_free((*td).vt64x64 as *mut core::ffi::c_void);
-            let mut x: i32 = 0;
-            while x < 2 {
-                aom_free((*td).hash_value_buffer[x as usize] as *mut core::ffi::c_void);
-                (*td).hash_value_buffer[x as usize] = 0 as *mut u32;
-                x += 1;
-            }
-            aom_free((*td).mv_costs_alloc as *mut core::ffi::c_void);
-            (*td).mv_costs_alloc = 0 as *mut MvCosts;
-            aom_free((*td).dv_costs_alloc as *mut core::ffi::c_void);
-            (*td).dv_costs_alloc = 0 as *mut IntraBCMVCosts;
-            aom_free((*td).counts as *mut core::ffi::c_void);
-            av1_free_pmc((*td).firstpass_ctx, num_planes);
-            (*td).firstpass_ctx = 0 as *mut PICK_MODE_CONTEXT;
-            av1_free_shared_coeff_buffer(&raw mut (*td).shared_coeff_buf);
-            av1_free_sms_tree(td as *mut ThreadData);
-            if t < num_tf_workers {
-                tf_dealloc_data(&raw mut (*td).tf_data, is_highbitdepth);
-            }
-            if t < num_tpl_workers {
-                tpl_dealloc_temp_buffers(&raw mut (*td).tpl_tmp_buffers);
-            }
-            gm_dealloc_data(&raw mut (*td).gm_data);
-            av1_dealloc_mb_data(&raw mut (*td).mb, num_planes);
-            aom_free((*td).mb.sb_stats_cache as *mut core::ffi::c_void);
-            (*td).mb.sb_stats_cache = 0 as *mut SB_FIRST_PASS_STATS;
-            aom_free((*td).mb.sb_fp_stats as *mut core::ffi::c_void);
-            (*td).mb.sb_fp_stats = 0 as *mut SB_FIRST_PASS_STATS;
-            av1_free_pc_tree_recursive(
-                (*td).pc_root,
-                num_planes,
-                0,
-                0,
-                SEARCH_PARTITION as i32 as PARTITION_SEARCH_TYPE,
-            );
-            (*td).pc_root = 0 as *mut PC_TREE;
-            av1_dealloc_mb_wiener_var_pred_buf(td);
-            aom_free(td as *mut core::ffi::c_void);
-            (*thread_data).td = 0 as *mut ThreadData;
-            (*thread_data).original_td = 0 as *mut ThreadData;
-        }
-        t += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn check_reset_rc_flag(cpi: *mut AV1_COMP) {
-    let rc: *mut RATE_CONTROL = &raw mut (*cpi).rc;
-    let p_rc: *mut PRIMARY_RATE_CONTROL = &raw mut (*(*cpi).ppi).p_rc;
-    if (*cpi).common.current_frame.frame_number > (*cpi).svc.number_spatial_layers as u32 {
-        if (*(*cpi).ppi).use_svc != 0 {
-            av1_svc_check_reset_layer_rc_flag(cpi as *mut AV1_COMP);
-        } else if (*rc).avg_frame_bandwidth / 3 > (*rc).prev_avg_frame_bandwidth >> 1
-            || (*rc).avg_frame_bandwidth < (*rc).prev_avg_frame_bandwidth >> 1
-        {
-            (*rc).rc_1_frame = 0;
-            (*rc).rc_2_frame = 0;
-            (*p_rc).bits_off_target = (*p_rc).optimal_buffer_level;
-            (*p_rc).buffer_level = (*p_rc).optimal_buffer_level;
-        }
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn set_primary_rc_buffer_sizes(
-    oxcf: *const AV1EncoderConfig,
-    ppi: *mut AV1_PRIMARY,
-) {
-    let p_rc: *mut PRIMARY_RATE_CONTROL = &raw mut (*ppi).p_rc;
-    let rc_cfg: *const RateControlCfg = &(*oxcf).rc_cfg;
-    let bandwidth: i64 = (*rc_cfg).target_bandwidth;
-    let starting: i64 = (*rc_cfg).starting_buffer_level_ms;
-    let optimal: i64 = (*rc_cfg).optimal_buffer_level_ms;
-    let maximum: i64 = (*rc_cfg).maximum_buffer_size_ms;
-    (*p_rc).starting_buffer_level = starting * bandwidth / 1000 as i64;
-    (*p_rc).optimal_buffer_level = if optimal == 0 as i64 {
-        bandwidth / 8 as i64
-    } else {
-        optimal * bandwidth / 1000 as i64
-    };
-    (*p_rc).maximum_buffer_size = if maximum == 0 as i64 {
-        bandwidth / 8 as i64
-    } else {
-        maximum * bandwidth / 1000 as i64
-    };
-    (*p_rc).bits_off_target = if (*p_rc).bits_off_target < (*p_rc).maximum_buffer_size {
-        (*p_rc).bits_off_target
-    } else {
-        (*p_rc).maximum_buffer_size
-    };
-    (*p_rc).buffer_level = if (*p_rc).buffer_level < (*p_rc).maximum_buffer_size {
-        (*p_rc).buffer_level
-    } else {
-        (*p_rc).maximum_buffer_size
-    };
 }
 static mut default_extra_cfg: av1_extracfg = {
     let init = av1_extracfg {

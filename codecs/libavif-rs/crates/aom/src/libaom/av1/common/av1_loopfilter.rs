@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/av1_loopfilter.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::aom_dsp_rtcd::{
     aom_highbd_lpf_horizontal_14, aom_highbd_lpf_horizontal_14_dual, aom_highbd_lpf_horizontal_4,
     aom_highbd_lpf_horizontal_4_dual, aom_highbd_lpf_horizontal_6,
@@ -27,11 +28,14 @@ use crate::aom_dsp::aom_dsp_rtcd::{
     aom_lpf_vertical_4_dual, aom_lpf_vertical_4_quad, aom_lpf_vertical_6, aom_lpf_vertical_6_dual,
     aom_lpf_vertical_6_quad, aom_lpf_vertical_8, aom_lpf_vertical_8_dual, aom_lpf_vertical_8_quad,
 };
-use crate::av1::common::blockd::{get_plane_block_size, is_inter_block};
-use crate::av1::common::common_data::{
-    block_size_high, block_size_wide, max_txsize_rect_lookup, mi_size_high, mi_size_wide,
-    tx_size_high, tx_size_high_unit, tx_size_wide, tx_size_wide_unit,
+use crate::av1::common::blockd::{
+    av1_get_max_uv_txsize, av1_get_txb_size_index, get_plane_block_size, is_inter_block,
 };
+use crate::av1::common::common_data::{
+    block_size_high, block_size_wide, mi_size_high, mi_size_wide, tx_size_high, tx_size_high_unit,
+    tx_size_wide, tx_size_wide_unit,
+};
+use crate::av1::common::seg_common::{get_segdata, segfeature_active};
 use crate::types::*;
 use libc::memset;
 
@@ -39,108 +43,10 @@ pub type USE_FILTER_TYPE = u8;
 pub const USE_SINGLE: u32 = 0;
 pub const USE_DUAL: u32 = 1;
 pub const USE_QUAD: u32 = 2;
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
 static tx_size_wide_unit_log2: [i32; 19] =
     [0, 1, 2, 3, 4, 0, 1, 1, 2, 2, 3, 3, 4, 0, 2, 1, 3, 2, 4];
 static tx_size_high_unit_log2: [i32; 19] =
     [0, 1, 2, 3, 4, 1, 0, 2, 1, 3, 2, 4, 3, 2, 0, 3, 1, 4, 2];
-#[inline]
-unsafe extern "C-unwind" fn segfeature_active(
-    seg: *const segmentation,
-    segment_id: u8,
-    feature_id: SEG_LVL_FEATURES,
-) -> i32 {
-    return ((*seg).enabled as i32 != 0
-        && (*seg).feature_mask[segment_id as usize] & (1 << feature_id as i32) as u32 != 0)
-        as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_segdata(
-    seg: *const segmentation,
-    segment_id: i32,
-    feature_id: SEG_LVL_FEATURES,
-) -> i32 {
-    return (*seg).feature_data[segment_id as usize][feature_id as usize] as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_txb_size_index(
-    bsize: BLOCK_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-) -> i32 {
-    static tw_w_log2_table: [u8; 22] = [
-        0 as u8, 0 as u8, 0 as u8, 0 as u8, 1 as u8, 1 as u8, 1 as u8, 2 as u8, 2 as u8, 2 as u8,
-        3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 0 as u8, 1 as u8, 1 as u8, 2 as u8,
-        2 as u8, 3 as u8,
-    ];
-    static tw_h_log2_table: [u8; 22] = [
-        0 as u8, 0 as u8, 0 as u8, 0 as u8, 1 as u8, 1 as u8, 1 as u8, 2 as u8, 2 as u8, 2 as u8,
-        3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 1 as u8, 0 as u8, 2 as u8, 1 as u8,
-        3 as u8, 2 as u8,
-    ];
-    static stride_log2_table: [u8; 22] = [
-        0 as u8, 0 as u8, 1 as u8, 1 as u8, 0 as u8, 1 as u8, 1 as u8, 0 as u8, 1 as u8, 1 as u8,
-        0 as u8, 1 as u8, 1 as u8, 1 as u8, 2 as u8, 2 as u8, 0 as u8, 1 as u8, 0 as u8, 1 as u8,
-        0 as u8, 1 as u8,
-    ];
-    let index: i32 = ((blk_row >> tw_h_log2_table[bsize as usize] as i32)
-        << stride_log2_table[bsize as usize] as i32)
-        + (blk_col >> tw_w_log2_table[bsize as usize] as i32);
-    if cfg!(debug_assertions) as i32 != 0 && !(index < 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"index < INTER_TX_SIZE_BUF_LEN\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1225 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_get_txb_size_index\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return index;
-}
-#[inline]
-extern "C-unwind" fn av1_get_adjusted_tx_size(tx_size: TX_SIZE) -> TX_SIZE {
-    match tx_size as i32 {
-        4 | 12 | 11 => return TX_32X32 as i32 as TX_SIZE,
-        18 => return TX_32X16 as i32 as TX_SIZE,
-        17 => return TX_16X32 as i32 as TX_SIZE,
-        _ => return tx_size,
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_max_uv_txsize(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> TX_SIZE {
-    let plane_bsize: BLOCK_SIZE =
-        get_plane_block_size(bsize, subsampling_x, subsampling_y) as BLOCK_SIZE;
-    if cfg!(debug_assertions) as i32 != 0 && !((plane_bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane_bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1381 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_get_max_uv_txsize\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    let uv_tx: TX_SIZE = max_txsize_rect_lookup[plane_bsize as usize];
-    return av1_get_adjusted_tx_size(uv_tx);
-}
 static seg_lvl_lf_lut: [[SEG_LVL_FEATURES; 2]; 3] = [
     [
         SEG_LVL_ALT_LF_Y_V as i32 as SEG_LVL_FEATURES,

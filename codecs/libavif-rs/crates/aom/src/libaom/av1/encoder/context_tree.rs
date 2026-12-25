@@ -14,29 +14,14 @@
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels_log2_lookup};
 use crate::av1::encoder::encoder::is_stat_generation_stage;
+use crate::av1::encoder::rd::av1_invalid_rd_stats;
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_invalid_rd_stats(rd_stats: *mut RD_STATS) {
-    (*rd_stats).rate = i32::MAX;
-    (*rd_stats).dist = i64::MAX as i64;
-    (*rd_stats).rdcost = i64::MAX as i64;
-    (*rd_stats).sse = i64::MAX as i64;
-    (*rd_stats).skip_txfm = 0 as u8;
-    (*rd_stats).zero_rate = 0;
-}
 pub(crate) static square: [BLOCK_SIZE; 6] = [
     BLOCK_4X4,
     BLOCK_8X8,
@@ -46,7 +31,10 @@ pub(crate) static square: [BLOCK_SIZE; 6] = [
     BLOCK_128X128,
 ];
 #[inline]
-extern "C-unwind" fn av1_get_pc_tree_nodes(is_sb_size_128: i32, stat_generation_stage: i32) -> i32 {
+pub(crate) extern "C-unwind" fn av1_get_pc_tree_nodes(
+    is_sb_size_128: i32,
+    stat_generation_stage: i32,
+) -> i32 {
     let tree_nodes_inc: i32 = if is_sb_size_128 != 0 { 1024 } else { 0 };
     let tree_nodes: i32 = if stat_generation_stage != 0 {
         1

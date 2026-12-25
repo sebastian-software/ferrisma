@@ -13,28 +13,10 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::common::av1_txfm::{
-    av1_cospi_arr_data, av1_range_check_buf, av1_sinpi_arr_data, cos_bit_min, round_shift, NewSqrt2,
+    av1_range_check_buf, cospi_arr, half_btf, range_check_value, round_shift, sinpi_arr, NewSqrt2,
 };
 use crate::types::*;
 
-#[inline]
-extern "C-unwind" fn cospi_arr(n: i32) -> *const i32 {
-    return (av1_cospi_arr_data[(n - cos_bit_min) as usize]).as_ptr();
-}
-#[inline]
-extern "C-unwind" fn sinpi_arr(n: i32) -> *const i32 {
-    return (av1_sinpi_arr_data[(n - cos_bit_min) as usize]).as_ptr();
-}
-#[inline]
-extern "C-unwind" fn range_check_value(value: i32, bit: i8) -> i32 {
-    return value;
-}
-#[inline]
-extern "C-unwind" fn half_btf(w0: i32, in0: i32, w1: i32, in1: i32, bit: i32) -> i32 {
-    let result_64: i64 = (w0 * in0) as i64 + (w1 * in1) as i64;
-    let intermediate: i64 = result_64 + ((1 as i64) << bit - 1);
-    return (intermediate >> bit) as i32;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_fdct4")]
 pub unsafe extern "C-unwind" fn av1_fdct4(

@@ -13,9 +13,10 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::flow_estimation::flow_estimation::kIdentityParams;
-use crate::aom_dsp::mathutils::TINY_NEAR_ZERO;
+use crate::aom_dsp::mathutils::linsolve;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
-use crate::platform::libm::{fabs, qsort, rint};
+use crate::av1::encoder::random::lcg_next;
+use crate::platform::libm::{qsort, rint};
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -38,72 +39,6 @@ pub struct RANSAC_MOTION {
 }
 pub type FindTransformationFunc =
     Option<unsafe extern "C-unwind" fn(*const Correspondence, *const i32, i32, *mut f64) -> bool>;
-#[inline]
-unsafe extern "C-unwind" fn linsolve(
-    n: i32,
-    A: *mut f64,
-    stride: i32,
-    b: *mut f64,
-    x: *mut f64,
-) -> i32 {
-    let mut i: i32 = 0;
-    let mut j: i32 = 0;
-    let mut k: i32 = 0;
-    let mut c: f64 = 0.;
-    k = 0;
-    while k < n - 1 {
-        i = n - 1;
-        while i > k {
-            if fabs(*A.offset(((i - 1) * stride + k) as isize))
-                < fabs(*A.offset((i * stride + k) as isize))
-            {
-                j = 0;
-                while j < n {
-                    c = *A.offset((i * stride + j) as isize);
-                    *A.offset((i * stride + j) as isize) =
-                        *A.offset(((i - 1) * stride + j) as isize);
-                    *A.offset(((i - 1) * stride + j) as isize) = c;
-                    j += 1;
-                }
-                c = *b.offset(i as isize);
-                *b.offset(i as isize) = *b.offset((i - 1) as isize);
-                *b.offset((i - 1) as isize) = c;
-            }
-            i -= 1;
-        }
-        i = k;
-        while i < n - 1 {
-            if fabs(*A.offset((k * stride + k) as isize)) < TINY_NEAR_ZERO {
-                return 0;
-            }
-            c = *A.offset(((i + 1) * stride + k) as isize) / *A.offset((k * stride + k) as isize);
-            j = 0;
-            while j < n {
-                *A.offset(((i + 1) * stride + j) as isize) -=
-                    c * *A.offset((k * stride + j) as isize);
-                j += 1;
-            }
-            *b.offset((i + 1) as isize) -= c * *b.offset(k as isize);
-            i += 1;
-        }
-        k += 1;
-    }
-    i = n - 1;
-    while i >= 0 {
-        if fabs(*A.offset((i * stride + i) as isize)) < TINY_NEAR_ZERO {
-            return 0;
-        }
-        c = 0 as f64;
-        j = i + 1;
-        while j <= n - 1 {
-            c += *A.offset((i * stride + j) as isize) * *x.offset(j as isize);
-            j += 1;
-        }
-        *x.offset(i as isize) = (*b.offset(i as isize) - c) / *A.offset((i * stride + i) as isize);
-        i -= 1;
-    }
-    return 1;
-}
 #[inline]
 unsafe extern "C-unwind" fn least_squares_init(mat: *mut f64, y: *mut f64, n: i32) {
     memset(
@@ -148,13 +83,6 @@ unsafe extern "C-unwind" fn least_squares_solve(
     n: i32,
 ) -> i32 {
     return linsolve(n, mat, n, y, x);
-}
-#[inline]
-unsafe extern "C-unwind" fn lcg_next(state: *mut u32) -> u32 {
-    *state = (*state as u64)
-        .wrapping_mul(1103515245 as u64)
-        .wrapping_add(12345 as u64) as u32;
-    return *state;
 }
 #[inline]
 unsafe extern "C-unwind" fn lcg_randint(state: *mut u32, n: u32) -> u32 {

@@ -13,30 +13,33 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::mathutils::approx_exp;
 use crate::aom_dsp::odintrin::OD_DIVU_SMALL_CONSTS;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_memalign};
+use crate::aom_ports::bitops::get_msb;
 use crate::aom_scale::generic::yv12config::{aom_free_frame_buffer, aom_realloc_frame_buffer};
 use crate::aom_scale::generic::yv12extend::aom_extend_frame_borders_c;
-use crate::av1::common::blockd::av1_setup_block_planes;
+use crate::av1::common::av1_common_int::av1_num_planes;
+use crate::av1::common::blockd::{av1_setup_block_planes, is_cur_buf_hbd};
 use crate::av1::common::common_data::{
     av1_ss_size_lookup, block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
 };
-use crate::av1::common::filter::{
-    av1_bilinear_filters, av1_intrabc_bilinear_filter, av1_sub_pel_filters_12sharp,
-    av1_sub_pel_filters_4, av1_sub_pel_filters_4smooth, av1_sub_pel_filters_8,
-    av1_sub_pel_filters_8sharp, av1_sub_pel_filters_8smooth,
-};
-use crate::av1::common::mv::kZeroMv;
+use crate::av1::common::convolve::get_conv_params;
+use crate::av1::common::filter::av1_broadcast_interp_filter;
+use crate::av1::common::mv::{get_fullmv_from_mv, get_mv_from_fullmv, kZeroMv};
 use crate::av1::common::quant_common::av1_ac_quant_QTX;
+use crate::av1::common::reconinter::av1_init_inter_params;
 use crate::av1::common::scale::av1_setup_scale_factors_for_frame;
 use crate::av1::encoder::encodeframe::av1_setup_src_planes;
+use crate::av1::encoder::encoder::{cond_cost_list, get_num_blocks};
 use crate::av1::encoder::ethread::av1_tf_do_filtering_mt;
 use crate::av1::encoder::gop_structure::av1_gop_check_forward_keyframe;
 use crate::av1::encoder::intra_mode_search::av1_calc_normalized_variance;
 use crate::av1::encoder::lookahead::{av1_lookahead_depth, av1_lookahead_peek};
 use crate::av1::encoder::mcomp::{
     av1_full_pixel_search, av1_init_search_range, av1_is_subpelmv_in_range,
-    av1_make_default_fullpel_ms_params, av1_make_default_subpel_ms_params,
+    av1_make_default_fullpel_ms_params, av1_make_default_subpel_ms_params, av1_set_mv_col_limits,
+    av1_set_mv_row_limits,
 };
 use crate::av1::encoder::motion_search_facade::av1_get_search_site_config;
 use crate::av1::encoder::pass2_strategy::av1_calc_arf_boost;
@@ -47,12 +50,6 @@ use crate::platform::libm::{exp, log, log1p, pow, sqrt};
 use crate::types::*;
 use libc::{abs, memset};
 
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub union FloatBits {
-    pub as_float: f32,
-    pub as_int32: i32,
-}
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub union PredictionBuffer {
@@ -74,381 +71,6 @@ unsafe extern "C-unwind" fn iroundpf(x: f32) -> i32 {
     } else {
     };
     return (x + 0.5f32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn approx_exp(y: f32) -> f32 {
-    let mut container: FloatBits = FloatBits { as_float: 0. };
-    container.as_int32 = (y * A) as i32 + (((B as i32) << 23) - C as i32);
-    return container.as_float;
-}
-pub const A: f32 = (1 << 23) as f32 / 0.69314718056f32;
-pub const B: i32 = 127;
-pub const C: i32 = 60801;
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_fullmv_from_mv(subpel_mv: *const MV) -> FULLPEL_MV {
-    let full_mv: FULLPEL_MV = {
-        let init = fullpel_mv {
-            row: ((*subpel_mv).row as i32 + 3 + ((*subpel_mv).row as i32 >= 0) as i32 >> 3) as i16,
-            col: ((*subpel_mv).col as i32 + 3 + ((*subpel_mv).col as i32 >= 0) as i32 >> 3) as i16,
-        };
-        init
-    };
-    return full_mv;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_mv_from_fullmv(full_mv: *const FULLPEL_MV) -> MV {
-    let subpel_mv: MV = {
-        let init = mv {
-            row: ((*full_mv).row as i32 * 8) as i16,
-            col: ((*full_mv).col as i32 * 8) as i16,
-        };
-        init
-    };
-    return subpel_mv;
-}
-#[inline]
-extern "C-unwind" fn av1_broadcast_interp_filter(filter: InterpFilter) -> int_interpfilters {
-    let mut filters: int_interpfilters = int_interpfilters { as_int: 0 };
-    filters.as_filters.x_filter = filter as u16;
-    filters.as_filters.y_filter = filter as u16;
-    return filters;
-}
-static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
-    [
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8.0).cast::<InterpKernel>()
-                    as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: EIGHTTAP_REGULAR,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8smooth.0)
-                    .cast::<InterpKernel>() as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: EIGHTTAP_SMOOTH,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8sharp.0).cast::<InterpKernel>()
-                    as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: MULTITAP_SHARP,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_bilinear_filters.0).cast::<InterpKernel>()
-                    as *const i16,
-                taps: SUBPEL_TAPS as u16,
-                interp_filter: BILINEAR,
-            };
-            init
-        },
-        {
-            let init = InterpFilterParams {
-                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_12sharp.0).cast::<[i16; 12]>()
-                    as *const i16,
-                taps: 12,
-                interp_filter: MULTITAP_SHARP2,
-            };
-            init
-        },
-    ]
-};
-static mut av1_intrabc_filter_params: InterpFilterParams = {
-    let init = InterpFilterParams {
-        filter_ptr: core::ptr::addr_of!(av1_intrabc_bilinear_filter.0).cast::<i16>(),
-        taps: 2,
-        interp_filter: BILINEAR,
-    };
-    init
-};
-static mut av1_interp_4tap: [InterpFilterParams; 4] = [
-    {
-        let init = InterpFilterParams {
-            filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_4.0).cast::<InterpKernel>()
-                as *const i16,
-            taps: SUBPEL_TAPS as u16,
-            interp_filter: EIGHTTAP_REGULAR,
-        };
-        init
-    },
-    {
-        let init = InterpFilterParams {
-            filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_4smooth.0).cast::<InterpKernel>()
-                as *const i16,
-            taps: SUBPEL_TAPS as u16,
-            interp_filter: EIGHTTAP_SMOOTH,
-        };
-        init
-    },
-    {
-        let init = InterpFilterParams {
-            filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_4.0).cast::<InterpKernel>()
-                as *const i16,
-            taps: SUBPEL_TAPS as u16,
-            interp_filter: EIGHTTAP_REGULAR,
-        };
-        init
-    },
-    {
-        let init = InterpFilterParams {
-            filter_ptr: core::ptr::addr_of!(av1_bilinear_filters.0).cast::<InterpKernel>()
-                as *const i16,
-            taps: SUBPEL_TAPS as u16,
-            interp_filter: BILINEAR,
-        };
-        init
-    },
-];
-#[inline]
-unsafe extern "C-unwind" fn av1_get_interp_filter_params_with_block_size(
-    interp_filter: InterpFilter,
-    w: i32,
-) -> *const InterpFilterParams {
-    if w <= 4 && interp_filter as i32 != MULTITAP_SHARP2 as i32 {
-        return &*core::ptr::addr_of!(av1_interp_4tap)
-            .cast::<InterpFilterParams>()
-            .offset(interp_filter as isize) as *const InterpFilterParams;
-    }
-    return &*core::ptr::addr_of!(av1_interp_filter_params_list)
-        .cast::<InterpFilterParams>()
-        .offset(interp_filter as isize) as *const InterpFilterParams;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_conv_params_no_round(
-    cmp_index: i32,
-    plane: i32,
-    dst: *mut CONV_BUF_TYPE,
-    dst_stride: i32,
-    is_compound: i32,
-    bd: i32,
-) -> ConvolveParams {
-    let mut conv_params: ConvolveParams = ConvolveParams {
-        do_average: 0,
-        dst: 0 as *mut CONV_BUF_TYPE,
-        dst_stride: 0,
-        round_0: 0,
-        round_1: 0,
-        plane: 0,
-        is_compound: 0,
-        use_dist_wtd_comp_avg: 0,
-        fwd_offset: 0,
-        bck_offset: 0,
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(cmp_index == 0 || is_compound != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cmp_index, is_compound)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
-            73 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"get_conv_params_no_round\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    conv_params.is_compound = is_compound;
-    conv_params.use_dist_wtd_comp_avg = 0;
-    conv_params.round_0 = ROUND0_BITS;
-    conv_params.round_1 = if is_compound != 0 {
-        COMPOUND_ROUND1_BITS
-    } else {
-        2 * FILTER_BITS - conv_params.round_0
-    };
-    let intbufrange: i32 = bd + FILTER_BITS - conv_params.round_0 + 2;
-    if cfg!(debug_assertions) as i32 != 0 && !(!(bd < 12) || intbufrange <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(bd < 12, intbufrange <= 16)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
-            82 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"get_conv_params_no_round\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if intbufrange > 16 {
-        conv_params.round_0 += intbufrange - 16;
-        if is_compound == 0 {
-            conv_params.round_1 -= intbufrange - 16;
-        }
-    }
-    conv_params.dst = dst;
-    conv_params.dst_stride = dst_stride;
-    conv_params.plane = plane;
-    conv_params.do_average = cmp_index;
-    return conv_params;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_conv_params(
-    do_average: i32,
-    plane: i32,
-    bd: i32,
-) -> ConvolveParams {
-    return get_conv_params_no_round(do_average, plane, 0 as *mut CONV_BUF_TYPE, 0, 0, bd);
-}
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn init_interp_filter_params(
-    interp_filter_params: *mut *const InterpFilterParams,
-    filter: *const InterpFilters,
-    block_width: i32,
-    block_height: i32,
-    is_intrabc: i32,
-) {
-    if is_intrabc as core::ffi::c_long != 0 {
-        let fresh3 = &raw mut *interp_filter_params.offset(0);
-        *fresh3 = &raw const av1_intrabc_filter_params;
-        let fresh4 = &raw mut *interp_filter_params.offset(1);
-        *fresh4 = &raw const av1_intrabc_filter_params;
-    } else {
-        let fresh5 = &raw mut *interp_filter_params.offset(0);
-        *fresh5 = av1_get_interp_filter_params_with_block_size(
-            (*filter).x_filter as InterpFilter,
-            block_width,
-        );
-        let fresh6 = &raw mut *interp_filter_params.offset(1);
-        *fresh6 = av1_get_interp_filter_params_with_block_size(
-            (*filter).y_filter as InterpFilter,
-            block_height,
-        );
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn init_inter_block_params(
-    inter_pred_params: *mut InterPredParams,
-    block_width: i32,
-    block_height: i32,
-    pix_row: i32,
-    pix_col: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
-    bit_depth: i32,
-    use_hbd_buf: i32,
-    is_intrabc: i32,
-) {
-    (*inter_pred_params).block_width = block_width;
-    (*inter_pred_params).block_height = block_height;
-    (*inter_pred_params).pix_row = pix_row;
-    (*inter_pred_params).pix_col = pix_col;
-    (*inter_pred_params).subsampling_x = subsampling_x;
-    (*inter_pred_params).subsampling_y = subsampling_y;
-    (*inter_pred_params).bit_depth = bit_depth;
-    (*inter_pred_params).use_hbd_buf = use_hbd_buf;
-    (*inter_pred_params).is_intrabc = is_intrabc;
-    (*inter_pred_params).mode = TRANSLATION_PRED;
-    (*inter_pred_params).comp_mode = UNIFORM_SINGLE;
-    (*inter_pred_params).top =
-        -((AOM_BORDER_IN_PIXELS >> subsampling_y) - AOM_INTERP_EXTEND << SCALE_SUBPEL_BITS);
-    (*inter_pred_params).left =
-        -((AOM_BORDER_IN_PIXELS >> subsampling_x) - AOM_INTERP_EXTEND << SCALE_SUBPEL_BITS);
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_init_inter_params(
-    inter_pred_params: *mut InterPredParams,
-    block_width: i32,
-    block_height: i32,
-    pix_row: i32,
-    pix_col: i32,
-    subsampling_x: i32,
-    subsampling_y: i32,
-    bit_depth: i32,
-    use_hbd_buf: i32,
-    is_intrabc: i32,
-    sf: *const scale_factors,
-    ref_buf: *const buf_2d,
-    mut interp_filters: int_interpfilters,
-) {
-    init_inter_block_params(
-        inter_pred_params,
-        block_width,
-        block_height,
-        pix_row,
-        pix_col,
-        subsampling_x,
-        subsampling_y,
-        bit_depth,
-        use_hbd_buf,
-        is_intrabc,
-    );
-    init_interp_filter_params(
-        ((*inter_pred_params).interp_filter_params).as_mut_ptr(),
-        &raw mut interp_filters.as_filters,
-        block_width,
-        block_height,
-        is_intrabc,
-    );
-    (*inter_pred_params).scale_factors = sf;
-    (*inter_pred_params).ref_frame_buf = *ref_buf;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_set_mv_row_limits(
-    mi_params: *const CommonModeInfoParams,
-    mv_limits: *mut FullMvLimits,
-    mi_row: i32,
-    mi_height: i32,
-    border: i32,
-) {
-    let min1: i32 = -(mi_row * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
-    let min2: i32 = -((mi_row + mi_height) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
-    (*mv_limits).row_min = if min1 > min2 { min1 } else { min2 };
-    let max1: i32 =
-        ((*mi_params).mi_rows - mi_row - mi_height) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
-    let max2: i32 = ((*mi_params).mi_rows - mi_row) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
-    (*mv_limits).row_max = if max1 < max2 { max1 } else { max2 };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_set_mv_col_limits(
-    mi_params: *const CommonModeInfoParams,
-    mv_limits: *mut FullMvLimits,
-    mi_col: i32,
-    mi_width: i32,
-    border: i32,
-) {
-    let min1: i32 = -(mi_col * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
-    let min2: i32 = -((mi_col + mi_width) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
-    (*mv_limits).col_min = if min1 > min2 { min1 } else { min2 };
-    let max1: i32 =
-        ((*mi_params).mi_cols - mi_col - mi_width) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
-    let max2: i32 = ((*mi_params).mi_cols - mi_col) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
-    (*mv_limits).col_max = if max1 < max2 { max1 } else { max2 };
 }
 static SQRT_PI_BY_2: f64 = 1.25331413732f64;
 #[inline]
@@ -522,7 +144,7 @@ pub(crate) unsafe extern "C-unwind" fn tf_dealloc_data(
     (*tf_data).pred = 0 as *mut u8;
 }
 #[inline]
-unsafe extern "C-unwind" fn tf_save_state(
+pub(crate) unsafe extern "C-unwind" fn tf_save_state(
     mbd: *mut MACROBLOCKD,
     input_mbmi: *mut *mut *mut MB_MODE_INFO,
     input_buffer: *mut *mut u8,
@@ -549,20 +171,6 @@ pub(crate) unsafe extern "C-unwind" fn tf_restore_state(
         i += 1;
     }
     (*mbd).mi = input_mbmi;
-}
-#[inline]
-extern "C-unwind" fn get_num_blocks(frame_length: i32, mb_length: i32) -> i32 {
-    return (frame_length + mb_length - 1) / mb_length;
-}
-#[inline]
-unsafe extern "C-unwind" fn cond_cost_list(cpi: *const AV1_COMP, cost_list: *mut i32) -> *mut i32 {
-    let use_cost_list: i32 = ((*cpi).sf.mv_sf.subpel_search_method as i32 != SUBPEL_TREE as i32
-        && (*cpi).sf.mv_sf.use_fullpel_costlist != 0) as i32;
-    return if use_cost_list != 0 {
-        cost_list
-    } else {
-        0 as *mut i32
-    };
 }
 unsafe extern "C-unwind" fn subblock_motion_search(
     cpi: *mut AV1_COMP,

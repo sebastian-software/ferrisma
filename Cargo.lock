@@ -265,6 +265,7 @@ name = "ferrisma-unsafe-ratchet"
 version = "0.4.0"
 dependencies = [
  "proc-macro2",
+ "quote",
  "syn",
 ]
 

@@ -12,17 +12,18 @@
 // Ported from upstream/aom/av1/encoder/superres_scale.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
+use crate::av1::common::av1_common_int::frame_is_intra_only;
 use crate::av1::common::av1_rtcd::av1_fwd_txfm2d_16x4;
 use crate::av1::common::resize::{
-    av1_calculate_scaled_size, av1_calculate_scaled_superres_size,
-    av1_resize_and_extend_frame_nonnormative, av1_superres_upscale,
+    av1_calculate_scaled_size, av1_calculate_scaled_superres_size, av1_superres_upscale,
 };
 use crate::av1::common::tile_common::av1_is_min_tile_width_satisfied;
 use crate::av1::encoder::encoder::{
-    av1_set_frame_size, has_no_stats_stage, is_lossless_requested, is_stat_generation_stage,
+    av1_resize_scaled, av1_set_frame_size, has_no_stats_stage, is_lossless_requested,
+    is_stat_generation_stage,
 };
+use crate::av1::encoder::encoder_alloc::realloc_and_scale_source;
+use crate::av1::encoder::random::lcg_rand16;
 use crate::av1::encoder::ratectrl::{
     av1_convert_qindex_to_q, av1_rc_pick_q_and_bounds, av1_set_target_rate,
 };
@@ -30,135 +31,6 @@ use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::memset;
 
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_resize_scaled(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).superres_upscaled_width != (*cm).render_width
-        || (*cm).superres_upscaled_height != (*cm).render_height) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn realloc_and_scale_source(
-    cpi: *mut AV1_COMP,
-    scaled_width: i32,
-    scaled_height: i32,
-) -> *mut YV12_BUFFER_CONFIG {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    let num_planes: i32 = av1_num_planes(cm) as i32;
-    if scaled_width
-        == (*(*cpi).unscaled_source)
-            .c2rust_unnamed_1
-            .c2rust_unnamed
-            .y_crop_width
-        && scaled_height
-            == (*(*cpi).unscaled_source)
-                .c2rust_unnamed_2
-                .c2rust_unnamed
-                .y_crop_height
-    {
-        return (*cpi).unscaled_source;
-    }
-    if aom_realloc_frame_buffer(
-        &raw mut (*cpi).scaled_source,
-        scaled_width,
-        scaled_height,
-        (*(*cm).seq_params).subsampling_x,
-        (*(*cm).seq_params).subsampling_y,
-        (*(*cm).seq_params).use_highbitdepth as i32,
-        AOM_BORDER_IN_PIXELS,
-        (*cm).features.byte_alignment,
-        0 as *mut aom_codec_frame_buffer_t,
-        None,
-        core::ptr::null_mut::<core::ffi::c_void>(),
-        (*cpi).alloc_pyramid,
-        0,
-    ) != 0
-    {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_MEM_ERROR,
-            b"Failed to reallocate scaled source buffer\0" as *const u8 as *const core::ffi::c_char,
-        );
-    }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi)
-            .scaled_source
-            .c2rust_unnamed_1
-            .c2rust_unnamed
-            .y_crop_width
-            == scaled_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->scaled_source.y_crop_width == scaled_width\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            460 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"realloc_and_scale_source\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi)
-            .scaled_source
-            .c2rust_unnamed_2
-            .c2rust_unnamed
-            .y_crop_height
-            == scaled_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->scaled_source.y_crop_height == scaled_height\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            461 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"realloc_and_scale_source\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if !av1_resize_and_extend_frame_nonnormative(
-        (*cpi).unscaled_source,
-        &raw mut (*cpi).scaled_source,
-        (*(*cm).seq_params).bit_depth as i32,
-        num_planes,
-    ) {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_MEM_ERROR,
-            b"Failed to reallocate buffers during resize\0" as *const u8
-                as *const core::ffi::c_char,
-        );
-    }
-    return &raw mut (*cpi).scaled_source;
-}
-#[inline]
-unsafe extern "C-unwind" fn lcg_next(state: *mut u32) -> u32 {
-    *state = (*state as u64)
-        .wrapping_mul(1103515245 as u64)
-        .wrapping_add(12345 as u64) as u32;
-    return *state;
-}
-#[inline]
-unsafe extern "C-unwind" fn lcg_rand16(state: *mut u32) -> u32 {
-    return (lcg_next(state))
-        .wrapping_div(65536 as u32)
-        .wrapping_rem(32768 as u32);
-}
 unsafe extern "C-unwind" fn analyze_hor_freq(cpi: *const AV1_COMP, energy: *mut f64) {
     let mut freq_energy: [u64; 16] = [0 as u64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let buf: *const YV12_BUFFER_CONFIG = (*cpi).source;

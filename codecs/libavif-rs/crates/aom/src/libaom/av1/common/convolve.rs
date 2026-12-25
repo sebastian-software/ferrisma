@@ -12,51 +12,15 @@
 // Ported from upstream/aom/av1/common/convolve.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::aom_convolve::{aom_convolve_copy_c, aom_highbd_convolve_copy_c};
+use crate::aom_dsp::aom_convolve::{
+    aom_convolve_copy_c, aom_highbd_convolve_copy_c, get_filter_base, get_filter_offset,
+    highbd_horz_scalar_product, highbd_vert_scalar_product, horz_scalar_product,
+};
+use crate::aom_dsp::aom_dsp_common::{clamp, clip_pixel, clip_pixel_highbd};
+use crate::av1::common::filter::av1_get_interp_filter_subpel_kernel;
 use crate::types::*;
 use libc::memset;
 
-#[inline]
-extern "C-unwind" fn clip_pixel(val: i32) -> u8 {
-    return (if val > 255 {
-        255
-    } else if val < 0 {
-        0
-    } else {
-        val
-    }) as u8;
-}
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clip_pixel_highbd(val: i32, bd: i32) -> u16 {
-    match bd {
-        10 => {
-            return clamp(val, 0, 1023) as u16;
-        }
-        12 => {
-            return clamp(val, 0, 4095) as u16;
-        }
-        8 | _ => {
-            return clamp(val, 0, 255) as u16;
-        }
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_interp_filter_subpel_kernel(
-    filter_params: *const InterpFilterParams,
-    subpel: i32,
-) -> *const i16 {
-    return ((*filter_params).filter_ptr).offset(((*filter_params).taps as i32 * subpel) as isize);
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
@@ -2892,46 +2856,6 @@ pub unsafe extern "C-unwind" fn av1_highbd_convolve_2d_facade(
         );
     };
 }
-#[inline]
-unsafe extern "C-unwind" fn horz_scalar_product(a: *const u8, b: *const i16) -> i32 {
-    let mut sum: i32 = 0;
-    let mut k: i32 = 0;
-    while k < SUBPEL_TAPS {
-        sum += *a.offset(k as isize) as i32 * *b.offset(k as isize) as i32;
-        k += 1;
-    }
-    return sum;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_horz_scalar_product(a: *const u16, b: *const i16) -> i32 {
-    let mut sum: i32 = 0;
-    let mut k: i32 = 0;
-    while k < SUBPEL_TAPS {
-        sum += *a.offset(k as isize) as i32 * *b.offset(k as isize) as i32;
-        k += 1;
-    }
-    return sum;
-}
-#[inline]
-unsafe extern "C-unwind" fn highbd_vert_scalar_product(
-    a: *const u16,
-    a_stride: isize,
-    b: *const i16,
-) -> i32 {
-    let mut sum: i32 = 0;
-    let mut k: i32 = 0;
-    while k < SUBPEL_TAPS {
-        sum += *a.offset((k as isize * a_stride) as isize) as i32 * *b.offset(k as isize) as i32;
-        k += 1;
-    }
-    return sum;
-}
-extern "C-unwind" fn get_filter_base(filter: *const i16) -> *const InterpKernel {
-    return (filter as isize & !(0xff as isize)) as *const InterpKernel;
-}
-unsafe extern "C-unwind" fn get_filter_offset(f: *const i16, base: *const InterpKernel) -> i32 {
-    return (f as isize as *const InterpKernel).offset_from(base) as isize as i32;
-}
 unsafe extern "C-unwind" fn convolve_add_src_horiz_hip(
     mut src: *const u8,
     src_stride: isize,
@@ -3305,4 +3229,80 @@ pub unsafe extern "C-unwind" fn av1_highbd_wiener_convolve_add_src_c(
         (*conv_params).round_1,
         bd,
     );
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_conv_params(
+    do_average: i32,
+    plane: i32,
+    bd: i32,
+) -> ConvolveParams {
+    return get_conv_params_no_round(do_average, plane, 0 as *mut CONV_BUF_TYPE, 0, 0, bd);
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_conv_params_no_round(
+    cmp_index: i32,
+    plane: i32,
+    dst: *mut CONV_BUF_TYPE,
+    dst_stride: i32,
+    is_compound: i32,
+    bd: i32,
+) -> ConvolveParams {
+    let mut conv_params: ConvolveParams = ConvolveParams {
+        do_average: 0,
+        dst: 0 as *mut CONV_BUF_TYPE,
+        dst_stride: 0,
+        round_0: 0,
+        round_1: 0,
+        plane: 0,
+        is_compound: 0,
+        use_dist_wtd_comp_avg: 0,
+        fwd_offset: 0,
+        bck_offset: 0,
+    };
+    if cfg!(debug_assertions) as i32 != 0 && !(cmp_index == 0 || is_compound != 0) {
+        crate::platform::ferrisma_assert_fail(
+            b"IMPLIES(cmp_index, is_compound)\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
+            73 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"get_conv_params_no_round\0",
+            ))
+            .as_ptr(),
+        );
+    } else {
+    };
+    conv_params.is_compound = is_compound;
+    conv_params.use_dist_wtd_comp_avg = 0;
+    conv_params.round_0 = ROUND0_BITS;
+    conv_params.round_1 = if is_compound != 0 {
+        COMPOUND_ROUND1_BITS
+    } else {
+        2 * FILTER_BITS - conv_params.round_0
+    };
+    let intbufrange: i32 = bd + FILTER_BITS - conv_params.round_0 + 2;
+    if cfg!(debug_assertions) as i32 != 0 && !(!(bd < 12) || intbufrange <= 16) {
+        crate::platform::ferrisma_assert_fail(
+            b"IMPLIES(bd < 12, intbufrange <= 16)\0" as *const u8 as *const core::ffi::c_char,
+            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
+            82 as u32,
+            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
+                *b"get_conv_params_no_round\0",
+            ))
+            .as_ptr(),
+        );
+    } else {
+    };
+    if intbufrange > 16 {
+        conv_params.round_0 += intbufrange - 16;
+        if is_compound == 0 {
+            conv_params.round_1 -= intbufrange - 16;
+        }
+    }
+    conv_params.dst = dst;
+    conv_params.dst_stride = dst_stride;
+    conv_params.plane = plane;
+    conv_params.do_average = cmp_index;
+    return conv_params;
 }

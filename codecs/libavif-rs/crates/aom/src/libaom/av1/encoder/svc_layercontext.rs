@@ -13,11 +13,12 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
-use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
-use crate::av1::common::alloccommon::av1_alloc_context_buffers;
-use crate::av1::common::common_data::mi_size_wide;
+use crate::aom_dsp::aom_dsp_common::saturate_cast_double_to_int;
+use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
+use crate::av1::common::av1_common_int::{frame_is_intra_only, get_ref_frame_map_idx};
 use crate::av1::encoder::av1_quantize::av1_quantizer_to_qindex;
-use crate::av1::encoder::encoder::{av1_update_frame_size, is_stat_generation_stage};
+use crate::av1::encoder::encoder::av1_update_frame_size;
+use crate::av1::encoder::encoder_alloc::alloc_mb_mode_info_buffers;
 use crate::av1::encoder::types::*;
 use crate::platform::libm::round;
 use crate::types::*;
@@ -29,110 +30,6 @@ pub const SVC_LAST3_FRAME: u32 = 2;
 pub const SVC_ALTREF_FRAME: u32 = 6;
 pub const SVC_ALTREF2_FRAME: u32 = 5;
 pub const SVC_BWDREF_FRAME: u32 = 4;
-#[inline]
-extern "C-unwind" fn saturate_cast_double_to_int(d: f64) -> i32 {
-    if d > i32::MAX as f64 {
-        return i32::MAX;
-    }
-    return d as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn dealloc_context_buffers_ext(
-    mbmi_ext_info: *mut MBMIExtFrameBufferInfo,
-) {
-    aom_free((*mbmi_ext_info).frame_base as *mut core::ffi::c_void);
-    (*mbmi_ext_info).frame_base = 0 as *mut MB_MODE_INFO_EXT_FRAME;
-    (*mbmi_ext_info).alloc_size = 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn alloc_context_buffers_ext(
-    cm: *mut AV1_COMMON,
-    mbmi_ext_info: *mut MBMIExtFrameBufferInfo,
-) {
-    let mi_params: *const CommonModeInfoParams = &raw mut (*cm).mi_params;
-    let mi_alloc_size_1d: i32 = mi_size_wide[(*mi_params).mi_alloc_bsize as usize] as i32;
-    let mi_alloc_rows: i32 = ((*mi_params).mi_rows + mi_alloc_size_1d - 1) / mi_alloc_size_1d;
-    let mi_alloc_cols: i32 = ((*mi_params).mi_cols + mi_alloc_size_1d - 1) / mi_alloc_size_1d;
-    let new_ext_mi_size: i32 = mi_alloc_rows * mi_alloc_cols;
-    if new_ext_mi_size > (*mbmi_ext_info).alloc_size {
-        dealloc_context_buffers_ext(mbmi_ext_info);
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                51 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"alloc_context_buffers_ext\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        (*mbmi_ext_info).frame_base = aom_malloc(
-            (new_ext_mi_size as usize)
-                .wrapping_mul(::core::mem::size_of::<MB_MODE_INFO_EXT_FRAME>() as usize),
-        ) as *mut MB_MODE_INFO_EXT_FRAME;
-        if ((*mbmi_ext_info).frame_base).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate mbmi_ext_info->frame_base at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    51,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate mbmi_ext_info->frame_base\0" as *const u8
-                        as *const core::ffi::c_char,
-                );
-            }
-        }
-        (*mbmi_ext_info).alloc_size = new_ext_mi_size;
-    }
-    (*mbmi_ext_info).stride = mi_alloc_cols;
-}
-#[inline]
-unsafe extern "C-unwind" fn alloc_mb_mode_info_buffers(cpi: *mut AV1_COMP) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    if av1_alloc_context_buffers(
-        cm as *mut AV1Common,
-        (*cm).width,
-        (*cm).height,
-        (*cpi).sf.part_sf.default_min_partition_size,
-    ) != 0
-    {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_MEM_ERROR,
-            b"Failed to allocate context buffers\0" as *const u8 as *const core::ffi::c_char,
-        );
-    }
-    if is_stat_generation_stage(cpi) == 0 {
-        alloc_context_buffers_ext(cm, &raw mut (*cpi).mbmi_ext_info);
-    }
-}
 unsafe extern "C-unwind" fn swap_ptr(a: *mut core::ffi::c_void, b: *mut core::ffi::c_void) {
     let a_p: *mut *mut core::ffi::c_void = a as *mut *mut core::ffi::c_void;
     let b_p: *mut *mut core::ffi::c_void = b as *mut *mut core::ffi::c_void;
