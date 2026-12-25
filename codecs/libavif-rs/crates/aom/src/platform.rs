@@ -633,7 +633,7 @@ mod tests {
 
         // SAFETY: passes valid NUL-terminated C strings and stack error buffers.
         unsafe {
-            let mut err = [0 as c_char; 256];
+            let mut err = [0 as core::ffi::c_char; 256];
 
             // Unsigned boundaries and overflows (LLP64 32-bit c_ulong hazard).
             let a = make_arg(b"4294967295\0");
