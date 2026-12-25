@@ -37,79 +37,57 @@ static avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT709 as i32 as avifColorPrimaries,
         name: c"BT.709",
-        primaries: [
-            0.64f32, 0.33f32, 0.3f32, 0.6f32, 0.15f32, 0.06f32, 0.3127f32, 0.329f32,
-        ],
+        primaries: [0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470M as i32 as avifColorPrimaries,
         name: c"BT.470-6 System M",
-        primaries: [
-            0.67f32, 0.33f32, 0.21f32, 0.71f32, 0.14f32, 0.08f32, 0.310f32, 0.316f32,
-        ],
+        primaries: [0.67, 0.33, 0.21, 0.71, 0.14, 0.08, 0.310, 0.316],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470BG as i32 as avifColorPrimaries,
         name: c"BT.470-6 System BG",
-        primaries: [
-            0.64f32, 0.33f32, 0.29f32, 0.60f32, 0.15f32, 0.06f32, 0.3127f32, 0.3290f32,
-        ],
+        primaries: [0.64, 0.33, 0.29, 0.60, 0.15, 0.06, 0.3127, 0.3290],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT601 as i32 as avifColorPrimaries,
         name: c"BT.601",
-        primaries: [
-            0.630f32, 0.340f32, 0.310f32, 0.595f32, 0.155f32, 0.070f32, 0.3127f32, 0.3290f32,
-        ],
+        primaries: [0.630, 0.340, 0.310, 0.595, 0.155, 0.070, 0.3127, 0.3290],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE240 as i32 as avifColorPrimaries,
         name: c"SMPTE 240M",
-        primaries: [
-            0.630f32, 0.340f32, 0.310f32, 0.595f32, 0.155f32, 0.070f32, 0.3127f32, 0.3290f32,
-        ],
+        primaries: [0.630, 0.340, 0.310, 0.595, 0.155, 0.070, 0.3127, 0.3290],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_GENERIC_FILM as i32 as avifColorPrimaries,
         name: c"Generic film",
-        primaries: [
-            0.681f32, 0.319f32, 0.243f32, 0.692f32, 0.145f32, 0.049f32, 0.310f32, 0.316f32,
-        ],
+        primaries: [0.681, 0.319, 0.243, 0.692, 0.145, 0.049, 0.310, 0.316],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT2020 as i32 as avifColorPrimaries,
         name: c"BT.2020",
-        primaries: [
-            0.708f32, 0.292f32, 0.170f32, 0.797f32, 0.131f32, 0.046f32, 0.3127f32, 0.3290f32,
-        ],
+        primaries: [0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_XYZ as i32 as avifColorPrimaries,
         name: c"XYZ",
-        primaries: [
-            1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.3333f32, 0.3333f32,
-        ],
+        primaries: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3333, 0.3333],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE431 as i32 as avifColorPrimaries,
         name: c"SMPTE RP 431-2",
-        primaries: [
-            0.680f32, 0.320f32, 0.265f32, 0.690f32, 0.150f32, 0.060f32, 0.314f32, 0.351f32,
-        ],
+        primaries: [0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.314, 0.351],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE432 as i32 as avifColorPrimaries,
         name: c"SMPTE EG 432-1 (DCI P3)",
-        primaries: [
-            0.680f32, 0.320f32, 0.265f32, 0.690f32, 0.150f32, 0.060f32, 0.3127f32, 0.3290f32,
-        ],
+        primaries: [0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.3127, 0.3290],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_EBU3213 as i32 as avifColorPrimaries,
         name: c"EBU Tech. 3213-E",
-        primaries: [
-            0.630f32, 0.340f32, 0.295f32, 0.605f32, 0.155f32, 0.077f32, 0.3127f32, 0.3290f32,
-        ],
+        primaries: [0.630, 0.340, 0.295, 0.605, 0.155, 0.077, 0.3127, 0.3290],
     },
 ];
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -123,7 +101,7 @@ pub unsafe extern "C" fn avifColorPrimariesGetValues(
 ) {
     let mut i: i32 = 0;
     while i < avifColorPrimariesTables.len() as i32 {
-        if avifColorPrimariesTables[i as usize].colorPrimariesEnum as i32 == acp as i32 {
+        if avifColorPrimariesTables[i as usize].colorPrimariesEnum == acp {
             memcpy(
                 outPrimaries as *mut core::ffi::c_void,
                 avifColorPrimariesTables[i as usize].primaries.as_ptr() as *const core::ffi::c_void,
@@ -140,7 +118,7 @@ pub unsafe extern "C" fn avifColorPrimariesGetValues(
     );
 }
 unsafe extern "C" fn matchesTo3RoundedPlaces(a: f32, b: f32) -> avifBool {
-    (fabsf(a - b) < 0.001f32) as i32
+    (fabsf(a - b) < 0.001) as i32
 }
 unsafe extern "C" fn primariesMatch(p1: *const f32, p2: *const f32) -> avifBool {
     (matchesTo3RoundedPlaces(*p1, *p2) != 0
@@ -194,15 +172,15 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGamma(
     }
     match atc as i32 {
         4 => {
-            *gamma = 2.2f32;
+            *gamma = 2.2;
             AVIF_RESULT_OK
         }
         5 => {
-            *gamma = 2.8f32;
+            *gamma = 2.8;
             AVIF_RESULT_OK
         }
         8 => {
-            *gamma = 1.0f32;
+            *gamma = 1.0;
             AVIF_RESULT_OK
         }
         _ => AVIF_RESULT_NOT_IMPLEMENTED,
@@ -216,11 +194,11 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGamma(
 pub unsafe extern "C" fn avifTransferCharacteristicsFindByGamma(
     gamma: f32,
 ) -> avifTransferCharacteristics {
-    if matchesTo3RoundedPlaces(gamma, 2.2f32) != 0 {
+    if matchesTo3RoundedPlaces(gamma, 2.2) != 0 {
         return AVIF_TRANSFER_CHARACTERISTICS_BT470M;
-    } else if matchesTo3RoundedPlaces(gamma, 1.0f32) != 0 {
+    } else if matchesTo3RoundedPlaces(gamma, 1.0) != 0 {
         return AVIF_TRANSFER_CHARACTERISTICS_LINEAR;
-    } else if matchesTo3RoundedPlaces(gamma, 2.8f32) != 0 {
+    } else if matchesTo3RoundedPlaces(gamma, 2.8) != 0 {
         return AVIF_TRANSFER_CHARACTERISTICS_BT470BG;
     }
     AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN
@@ -229,43 +207,43 @@ static matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT709 as i32 as avifMatrixCoefficients,
         name: c"BT.709",
-        kr: 0.2126f32,
-        kb: 0.0722f32,
+        kr: 0.2126,
+        kb: 0.0722,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_FCC as i32 as avifMatrixCoefficients,
         name: c"FCC USFC 73.682",
-        kr: 0.30f32,
-        kb: 0.11f32,
+        kr: 0.30,
+        kb: 0.11,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT470BG as i32 as avifMatrixCoefficients,
         name: c"BT.470-6 System BG",
-        kr: 0.299f32,
-        kb: 0.114f32,
+        kr: 0.299,
+        kb: 0.114,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT601 as i32 as avifMatrixCoefficients,
         name: c"BT.601",
-        kr: 0.299f32,
-        kb: 0.114f32,
+        kr: 0.299,
+        kb: 0.114,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_SMPTE240 as i32 as avifMatrixCoefficients,
         name: c"SMPTE ST 240",
-        kr: 0.212f32,
-        kb: 0.087f32,
+        kr: 0.212,
+        kb: 0.087,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT2020_NCL as i32
             as avifMatrixCoefficients,
         name: c"BT.2020 (non-constant luminance)",
-        kr: 0.2627f32,
-        kb: 0.0593f32,
+        kr: 0.2627,
+        kb: 0.0593,
     },
 ];
 unsafe extern "C" fn calcYUVInfoFromCICP(image: *const avifImage, coeffs: *mut f32) -> avifBool {
-    if (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL as i32 {
+    if (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL {
         avifColorPrimariesComputeYCoeffs((*image).colorPrimaries, coeffs);
         return AVIF_TRUE;
     } else {
@@ -275,10 +253,10 @@ unsafe extern "C" fn calcYUVInfoFromCICP(image: *const avifImage, coeffs: *mut f
                 &*core::ptr::addr_of!(matrixCoefficientsTables)
                     .cast::<avifMatrixCoefficientsTable>()
                     .offset(i as isize) as *const avifMatrixCoefficientsTable;
-            if (*table).matrixCoefficientsEnum as i32 == (*image).matrixCoefficients as i32 {
+            if (*table).matrixCoefficientsEnum == (*image).matrixCoefficients {
                 *coeffs = (*table).kr;
                 *coeffs.add(2) = (*table).kb;
-                *coeffs.add(1) = 1.0f32 - *coeffs - *coeffs.add(2);
+                *coeffs.add(1) = 1.0 - *coeffs - *coeffs.add(2);
                 return AVIF_TRUE;
             }
             i += 1;
@@ -297,9 +275,9 @@ pub unsafe extern "C" fn avifCalcYUVCoefficients(
     outG: *mut f32,
     outB: *mut f32,
 ) {
-    let mut kr: f32 = 0.299f32;
-    let mut kb: f32 = 0.114f32;
-    let mut kg: f32 = 1.0f32 - kr - kb;
+    let mut kr: f32 = 0.299;
+    let mut kb: f32 = 0.114;
+    let mut kg: f32 = 1.0 - kr - kb;
     let mut coeffs: [f32; 3] = [0.; 3];
     if calcYUVInfoFromCICP(image, coeffs.as_mut_ptr()) != 0 {
         kr = coeffs[0];
@@ -311,307 +289,280 @@ pub unsafe extern "C" fn avifCalcYUVCoefficients(
     *outB = kb;
 }
 unsafe extern "C" fn avifToLinear709(gamma: f32) -> f32 {
-    if gamma < 0.0f32 {
-        0.0f32
-    } else if gamma < 4.5f32 * 0.018053968510807f32 {
-        gamma / 4.5f32
-    } else if gamma < 1.0f32 {
-        powf(
-            (gamma + 0.09929682680944f32) / 1.09929682680944f32,
-            1.0f32 / 0.45f32,
-        )
+    if gamma < 0.0 {
+        0.0
+    } else if gamma < 4.5 * 0.018053968510807 {
+        gamma / 4.5
+    } else if gamma < 1.0 {
+        powf((gamma + 0.09929682680944) / 1.09929682680944, 1.0 / 0.45)
     } else {
-        1.0f32
+        1.0
     }
 }
 unsafe extern "C" fn avifToGamma709(linear: f32) -> f32 {
-    if linear < 0.0f32 {
-        0.0f32
-    } else if linear < 0.018053968510807f32 {
-        linear * 4.5f32
-    } else if linear < 1.0f32 {
-        1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32
+    if linear < 0.0 {
+        0.0
+    } else if linear < 0.018053968510807 {
+        linear * 4.5
+    } else if linear < 1.0 {
+        1.09929682680944 * powf(linear, 0.45) - 0.09929682680944
     } else {
-        1.0f32
+        1.0
     }
 }
 unsafe extern "C" fn avifToLinear470M(gamma: f32) -> f32 {
     powf(
-        if gamma < 0.0f32 {
-            0.0f32
-        } else if 1.0f32 < gamma {
-            1.0f32
+        if gamma < 0.0 {
+            0.0
+        } else if 1.0 < gamma {
+            1.0
         } else {
             gamma
         },
-        2.2f32,
+        2.2,
     )
 }
 unsafe extern "C" fn avifToGamma470M(linear: f32) -> f32 {
     powf(
-        if linear < 0.0f32 {
-            0.0f32
-        } else if 1.0f32 < linear {
-            1.0f32
+        if linear < 0.0 {
+            0.0
+        } else if 1.0 < linear {
+            1.0
         } else {
             linear
         },
-        1.0f32 / 2.2f32,
+        1.0 / 2.2,
     )
 }
 unsafe extern "C" fn avifToLinear470BG(gamma: f32) -> f32 {
     powf(
-        if gamma < 0.0f32 {
-            0.0f32
-        } else if 1.0f32 < gamma {
-            1.0f32
+        if gamma < 0.0 {
+            0.0
+        } else if 1.0 < gamma {
+            1.0
         } else {
             gamma
         },
-        2.8f32,
+        2.8,
     )
 }
 unsafe extern "C" fn avifToGamma470BG(linear: f32) -> f32 {
     powf(
-        if linear < 0.0f32 {
-            0.0f32
-        } else if 1.0f32 < linear {
-            1.0f32
+        if linear < 0.0 {
+            0.0
+        } else if 1.0 < linear {
+            1.0
         } else {
             linear
         },
-        1.0f32 / 2.8f32,
+        1.0 / 2.8,
     )
 }
 unsafe extern "C" fn avifToLinearSMPTE240(gamma: f32) -> f32 {
-    if gamma < 0.0f32 {
-        0.0f32
-    } else if gamma < 4.0f32 * 0.022821585529445f32 {
-        gamma / 4.0f32
-    } else if gamma < 1.0f32 {
-        powf(
-            (gamma + 0.111572195921731f32) / 1.111572195921731f32,
-            1.0f32 / 0.45f32,
-        )
+    if gamma < 0.0 {
+        0.0
+    } else if gamma < 4.0 * 0.022821585529445 {
+        gamma / 4.0
+    } else if gamma < 1.0 {
+        powf((gamma + 0.111572195921731) / 1.111572195921731, 1.0 / 0.45)
     } else {
-        1.0f32
+        1.0
     }
 }
 unsafe extern "C" fn avifToGammaSMPTE240(linear: f32) -> f32 {
-    if linear < 0.0f32 {
-        0.0f32
-    } else if linear < 0.022821585529445f32 {
-        linear * 4.0f32
-    } else if linear < 1.0f32 {
-        1.111572195921731f32 * powf(linear, 0.45f32) - 0.111572195921731f32
+    if linear < 0.0 {
+        0.0
+    } else if linear < 0.022821585529445 {
+        linear * 4.0
+    } else if linear < 1.0 {
+        1.111572195921731 * powf(linear, 0.45) - 0.111572195921731
     } else {
-        1.0f32
+        1.0
     }
 }
 unsafe extern "C" fn avifToGammaLinear(gamma: f32) -> f32 {
-    if gamma < 0.0f32 {
-        0.0f32
-    } else if 1.0f32 < gamma {
-        1.0f32
+    if gamma < 0.0 {
+        0.0
+    } else if 1.0 < gamma {
+        1.0
     } else {
         gamma
     }
 }
 unsafe extern "C" fn avifToLinearLog100(gamma: f32) -> f32 {
-    let mid_interval: f32 = 0.01f32 / 2.0f32;
-    if gamma <= 0.0f32 {
+    let mid_interval: f32 = 0.01 / 2.0;
+    if gamma <= 0.0 {
         mid_interval
     } else {
-        powf(
-            10.0f32,
-            2.0f32 * ((if gamma < 1.0f32 { gamma } else { 1.0f32 }) - 1.0f32),
-        )
+        powf(10.0, 2.0 * ((if gamma < 1.0 { gamma } else { 1.0 }) - 1.0))
     }
 }
 unsafe extern "C" fn avifToGammaLog100(linear: f32) -> f32 {
-    if linear <= 0.01f32 {
-        0.0f32
+    if linear <= 0.01 {
+        0.0
     } else {
-        1.0f32 + log10f(if linear < 1.0f32 { linear } else { 1.0f32 }) / 2.0f32
+        1.0 + log10f(if linear < 1.0 { linear } else { 1.0 }) / 2.0
     }
 }
 unsafe extern "C" fn avifToLinearLog100Sqrt10(gamma: f32) -> f32 {
-    let mid_interval: f32 = 0.00316227766f32 / 2.0f32;
-    if gamma <= 0.0f32 {
+    let mid_interval: f32 = 0.00316227766 / 2.0;
+    if gamma <= 0.0 {
         mid_interval
     } else {
-        powf(
-            10.0f32,
-            2.5f32 * ((if gamma < 1.0f32 { gamma } else { 1.0f32 }) - 1.0f32),
-        )
+        powf(10.0, 2.5 * ((if gamma < 1.0 { gamma } else { 1.0 }) - 1.0))
     }
 }
 unsafe extern "C" fn avifToGammaLog100Sqrt10(linear: f32) -> f32 {
-    if linear <= 0.00316227766f32 {
-        0.0f32
+    if linear <= 0.00316227766 {
+        0.0
     } else {
-        1.0f32 + log10f(if linear < 1.0f32 { linear } else { 1.0f32 }) / 2.5f32
+        1.0 + log10f(if linear < 1.0 { linear } else { 1.0 }) / 2.5
     }
 }
 unsafe extern "C" fn avifToLinearIEC61966(gamma: f32) -> f32 {
-    if gamma < -4.5f32 * 0.018053968510807f32 {
-        -powf(
-            (gamma - 0.09929682680944f32) / -1.09929682680944f32,
-            1.0f32 / 0.45f32,
-        )
-    } else if gamma < 4.5f32 * 0.018053968510807f32 {
-        gamma / 4.5f32
+    if gamma < -4.5 * 0.018053968510807 {
+        -powf((gamma - 0.09929682680944) / -1.09929682680944, 1.0 / 0.45)
+    } else if gamma < 4.5 * 0.018053968510807 {
+        gamma / 4.5
     } else {
-        powf(
-            (gamma + 0.09929682680944f32) / 1.09929682680944f32,
-            1.0f32 / 0.45f32,
-        )
+        powf((gamma + 0.09929682680944) / 1.09929682680944, 1.0 / 0.45)
     }
 }
 unsafe extern "C" fn avifToGammaIEC61966(linear: f32) -> f32 {
-    if linear < -0.018053968510807f32 {
-        -1.09929682680944f32 * powf(-linear, 0.45f32) + 0.09929682680944f32
-    } else if linear < 0.018053968510807f32 {
-        linear * 4.5f32
+    if linear < -0.018053968510807 {
+        -1.09929682680944 * powf(-linear, 0.45) + 0.09929682680944
+    } else if linear < 0.018053968510807 {
+        linear * 4.5
     } else {
-        1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32
+        1.09929682680944 * powf(linear, 0.45) - 0.09929682680944
     }
 }
 unsafe extern "C" fn avifToLinearBT1361(gamma: f32) -> f32 {
-    if gamma < -0.25f32 {
-        -0.25f32
-    } else if gamma < 0.0f32 {
-        powf(
-            (gamma - 0.02482420670236f32) / -0.27482420670236f32,
-            1.0f32 / 0.45f32,
-        ) / -4.0f32
-    } else if gamma < 4.5f32 * 0.018053968510807f32 {
-        gamma / 4.5f32
-    } else if gamma < 1.0f32 {
-        powf(
-            (gamma + 0.09929682680944f32) / 1.09929682680944f32,
-            1.0f32 / 0.45f32,
-        )
+    if gamma < -0.25 {
+        -0.25
+    } else if gamma < 0.0 {
+        powf((gamma - 0.02482420670236) / -0.27482420670236, 1.0 / 0.45) / -4.0
+    } else if gamma < 4.5 * 0.018053968510807 {
+        gamma / 4.5
+    } else if gamma < 1.0 {
+        powf((gamma + 0.09929682680944) / 1.09929682680944, 1.0 / 0.45)
     } else {
-        1.0f32
+        1.0
     }
 }
 unsafe extern "C" fn avifToGammaBT1361(linear: f32) -> f32 {
-    if linear < -0.25f32 {
-        -0.25f32
-    } else if linear < 0.0f32 {
-        -0.27482420670236f32 * powf(-4.0f32 * linear, 0.45f32) + 0.02482420670236f32
-    } else if linear < 0.018053968510807f32 {
-        linear * 4.5f32
-    } else if linear < 1.0f32 {
-        1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32
+    if linear < -0.25 {
+        -0.25
+    } else if linear < 0.0 {
+        -0.27482420670236 * powf(-4.0 * linear, 0.45) + 0.02482420670236
+    } else if linear < 0.018053968510807 {
+        linear * 4.5
+    } else if linear < 1.0 {
+        1.09929682680944 * powf(linear, 0.45) - 0.09929682680944
     } else {
-        1.0f32
+        1.0
     }
 }
 unsafe extern "C" fn avifToLinearSRGB(gamma: f32) -> f32 {
-    if gamma < 0.0f32 {
-        0.0f32
-    } else if gamma < 12.92f32 * 0.0030412825601275209f32 {
-        gamma / 12.92f32
-    } else if gamma < 1.0f32 {
-        powf(
-            (gamma + 0.0550107189475866f32) / 1.0550107189475866f32,
-            2.4f32,
-        )
+    if gamma < 0.0 {
+        0.0
+    } else if gamma < 12.92 * 0.0030412825601275209 {
+        gamma / 12.92
+    } else if gamma < 1.0 {
+        powf((gamma + 0.0550107189475866) / 1.0550107189475866, 2.4)
     } else {
-        1.0f32
+        1.0
     }
 }
 unsafe extern "C" fn avifToGammaSRGB(linear: f32) -> f32 {
-    if linear < 0.0f32 {
-        0.0f32
-    } else if linear < 0.0030412825601275209f32 {
-        linear * 12.92f32
-    } else if linear < 1.0f32 {
-        1.0550107189475866f32 * powf(linear, 1.0f32 / 2.4f32) - 0.0550107189475866f32
+    if linear < 0.0 {
+        0.0
+    } else if linear < 0.0030412825601275209 {
+        linear * 12.92
+    } else if linear < 1.0 {
+        1.0550107189475866 * powf(linear, 1.0 / 2.4) - 0.0550107189475866
     } else {
-        1.0f32
+        1.0
     }
 }
-pub const PQ_MAX_NITS: f32 = 10000.0f32;
-pub const HLG_PEAK_LUMINANCE_NITS: f32 = 1000.0f32;
-pub const SDR_WHITE_NITS: f32 = 203.0f32;
+pub const PQ_MAX_NITS: f32 = 10000.0;
+pub const HLG_PEAK_LUMINANCE_NITS: f32 = 1000.0;
+pub const SDR_WHITE_NITS: f32 = 203.0;
 unsafe extern "C" fn avifToLinearPQ(gamma: f32) -> f32 {
-    if gamma > 0.0f32 {
-        let powGamma: f32 = powf(gamma, 1.0f32 / 78.84375f32);
-        let num: f32 = if powGamma - 0.8359375f32 > 0.0f32 {
-            powGamma - 0.8359375f32
+    if gamma > 0.0 {
+        let powGamma: f32 = powf(gamma, 1.0 / 78.84375);
+        let num: f32 = if powGamma - 0.8359375 > 0.0 {
+            powGamma - 0.8359375
         } else {
-            0.0f32
+            0.0
         };
-        let den: f32 = if 18.8515625f32 - 18.6875f32 * powGamma > 1.17549435e-38f32 {
-            18.8515625f32 - 18.6875f32 * powGamma
+        let den: f32 = if 18.8515625 - 18.6875 * powGamma > 1.17549435e-38 {
+            18.8515625 - 18.6875 * powGamma
         } else {
-            1.17549435e-38f32
+            1.17549435e-38
         };
-        let linear: f32 = powf(num / den, 1.0f32 / 0.1593017578125f32);
+        let linear: f32 = powf(num / den, 1.0 / 0.1593017578125);
         linear * PQ_MAX_NITS / SDR_WHITE_NITS
     } else {
-        0.0f32
+        0.0
     }
 }
 unsafe extern "C" fn avifToGammaPQ(mut linear: f32) -> f32 {
-    if linear > 0.0f32 {
-        linear = if linear * 203.0f32 / 10000.0f32 < 0.0f32 {
-            0.0f32
-        } else if 1.0f32 < linear * 203.0f32 / 10000.0f32 {
-            1.0f32
+    if linear > 0.0 {
+        linear = if linear * 203.0 / 10000.0 < 0.0 {
+            0.0
+        } else if 1.0 < linear * 203.0 / 10000.0 {
+            1.0
         } else {
-            linear * 203.0f32 / 10000.0f32
+            linear * 203.0 / 10000.0
         };
-        let powLinear: f32 = powf(linear, 0.1593017578125f32);
-        let num: f32 = 0.1640625f32 * powLinear - 0.1640625f32;
-        let den: f32 = 1.0f32 + 18.6875f32 * powLinear;
-        powf(1.0f32 + num / den, 78.84375f32)
+        let powLinear: f32 = powf(linear, 0.1593017578125);
+        let num: f32 = 0.1640625 * powLinear - 0.1640625;
+        let den: f32 = 1.0 + 18.6875 * powLinear;
+        powf(1.0 + num / den, 78.84375)
     } else {
-        0.0f32
+        0.0
     }
 }
 unsafe extern "C" fn avifToLinearSMPTE428(gamma: f32) -> f32 {
-    powf(if gamma > 0.0f32 { gamma } else { 0.0f32 }, 2.6f32) / 0.91655527974030934f32
+    powf(if gamma > 0.0 { gamma } else { 0.0 }, 2.6) / 0.91655527974030934
 }
 unsafe extern "C" fn avifToGammaSMPTE428(linear: f32) -> f32 {
     powf(
-        0.91655527974030934f32 * (if linear > 0.0f32 { linear } else { 0.0f32 }),
-        1.0f32 / 2.6f32,
+        0.91655527974030934 * (if linear > 0.0 { linear } else { 0.0 }),
+        1.0 / 2.6,
     )
 }
 unsafe extern "C" fn avifToLinearHLG(gamma: f32) -> f32 {
-    if gamma < 0.0f32 {
-        return 0.0f32;
+    if gamma < 0.0 {
+        return 0.0;
     }
-    let mut linear: f32 = 0.0f32;
-    if gamma <= 0.5f32 {
-        linear = powf(gamma * gamma * (1.0f32 / 3.0f32), 1.2f32);
+    let mut linear: f32 = 0.0;
+    if gamma <= 0.5 {
+        linear = powf(gamma * gamma * (1.0 / 3.0), 1.2);
     } else {
         linear = powf(
-            (expf((gamma - 0.55991073f32) / 0.17883277f32) + 0.28466892f32) / 12.0f32,
-            1.2f32,
+            (expf((gamma - 0.55991073) / 0.17883277) + 0.28466892) / 12.0,
+            1.2,
         );
     }
     linear * HLG_PEAK_LUMINANCE_NITS / SDR_WHITE_NITS
 }
 unsafe extern "C" fn avifToGammaHLG(mut linear: f32) -> f32 {
-    linear = if linear * 203.0f32 / 1000.0f32 < 0.0f32 {
-        0.0f32
-    } else if 1.0f32 < linear * 203.0f32 / 1000.0f32 {
-        1.0f32
+    linear = if linear * 203.0 / 1000.0 < 0.0 {
+        0.0
+    } else if 1.0 < linear * 203.0 / 1000.0 {
+        1.0
     } else {
-        linear * 203.0f32 / 1000.0f32
+        linear * 203.0 / 1000.0
     };
-    linear = powf(linear, 1.0f32 / 1.2f32);
-    if linear < 0.0f32 {
-        0.0f32
-    } else if linear <= 1.0f32 / 12.0f32 {
-        sqrtf(3.0f32 * linear)
+    linear = powf(linear, 1.0 / 1.2);
+    if linear < 0.0 {
+        0.0
+    } else if linear <= 1.0 / 12.0 {
+        sqrtf(3.0 * linear)
     } else {
-        0.17883277f32 * logf(12.0f32 * linear - 0.28466892f32) + 0.55991073f32
+        0.17883277 * logf(12.0 * linear - 0.28466892) + 0.55991073
     }
 }
 static transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16] = [
@@ -742,7 +693,7 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGammaToLinearFunction(
             &*core::ptr::addr_of!(transferCharacteristicsTables)
                 .cast::<avifTransferCharacteristicsTable>()
                 .offset(i as isize) as *const avifTransferCharacteristicsTable;
-        if (*table).transferCharacteristicsEnum as i32 == atc as i32 {
+        if (*table).transferCharacteristicsEnum == atc {
             return (*table).toLinear;
         }
         i += 1;
@@ -763,7 +714,7 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetLinearToGammaFunction(
             &*core::ptr::addr_of!(transferCharacteristicsTables)
                 .cast::<avifTransferCharacteristicsTable>()
                 .offset(i as isize) as *const avifTransferCharacteristicsTable;
-        if (*table).transferCharacteristicsEnum as i32 == atc as i32 {
+        if (*table).transferCharacteristicsEnum == atc {
             return (*table).toGamma;
         }
         i += 1;
@@ -789,10 +740,10 @@ pub unsafe extern "C" fn avifColorPrimariesComputeYCoeffs(
     let bY: f32 = primaries[5];
     let wX: f32 = primaries[6];
     let wY: f32 = primaries[7];
-    let rZ: f32 = 1.0f32 - (rX + rY);
-    let gZ: f32 = 1.0f32 - (gX + gY);
-    let bZ: f32 = 1.0f32 - (bX + bY);
-    let wZ: f32 = 1.0f32 - (wX + wY);
+    let rZ: f32 = 1.0 - (rX + rY);
+    let gZ: f32 = 1.0 - (gX + gY);
+    let bZ: f32 = 1.0 - (bX + bY);
+    let wZ: f32 = 1.0 - (wX + wY);
     let kr: f32 = rY
         * (wX * (gY * bZ - bY * gZ) + wY * (bX * gZ - gX * bZ) + wZ * (gX * bY - bX * gY))
         / (wY * (rX * (gY * bZ - bY * gZ) + gX * (bY * rZ - rY * bZ) + bX * (rY * gZ - gY * rZ)));
@@ -801,5 +752,5 @@ pub unsafe extern "C" fn avifColorPrimariesComputeYCoeffs(
         / (wY * (rX * (gY * bZ - bY * gZ) + gX * (bY * rZ - rY * bZ) + bX * (rY * gZ - gY * rZ)));
     *coeffs = kr;
     *coeffs.add(2) = kb;
-    *coeffs.add(1) = 1.0f32 - *coeffs - *coeffs.add(2);
+    *coeffs.add(1) = 1.0 - *coeffs - *coeffs.add(2);
 }

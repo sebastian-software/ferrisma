@@ -22,8 +22,8 @@ pub unsafe extern "C" fn avifGetExifTiffHeaderOffset(
     mut exifSize: usize,
     offset: *mut usize,
 ) -> avifResult {
-    let tiffHeaderBE: [u8; 4] = ['M' as i32 as u8, 'M' as i32 as u8, 0, 42];
-    let tiffHeaderLE: [u8; 4] = ['I' as i32 as u8, 'I' as i32 as u8, 42, 0];
+    let tiffHeaderBE: [u8; 4] = [b'M', b'M', 0, 42];
+    let tiffHeaderLE: [u8; 4] = [b'I', b'I', 42, 0];
     exifSize = if exifSize < 4294967295 {
         exifSize
     } else {
@@ -107,7 +107,7 @@ pub unsafe extern "C" fn avifGetExifOrientationOffset(
             return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
         }
         let shortType: u16 = 0x3;
-        if tag as i32 == 0x112 && type_0 as i32 == shortType as i32 && count == 0x1 {
+        if tag as i32 == 0x112 && type_0 == shortType && count == 0x1 {
             if firstHalfOfValueOffset as i32 >= 1 && firstHalfOfValueOffset as i32 <= 8 {
                 *offset = (*offset).wrapping_add(
                     avifROStreamOffset(&stream)

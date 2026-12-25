@@ -12,12 +12,12 @@ use crate::platform::fabsf;
 extern "C" {
     fn fabs(_: f64) -> f64;
 }
-const epsilon: f64 = 1e-12f64;
+const epsilon: f64 = 1e-12;
 unsafe extern "C" fn avifXyToXYZ(xy: *const f32, XYZ: *mut f64) -> avifBool {
     if (fabsf(*xy.add(1)) as f64) < epsilon {
         return AVIF_FALSE;
     }
-    let factor: f64 = 1.0f64 / *xy.add(1) as f64;
+    let factor: f64 = 1.0 / *xy.add(1) as f64;
     *XYZ = *xy as f64 * factor;
     *XYZ.add(1) = 1.0;
     *XYZ.add(2) = (1.0 - *xy - *xy.add(1)) as f64 * factor;
@@ -31,7 +31,7 @@ unsafe extern "C" fn avifMatInv(M: *const [f64; 3], I: *mut [f64; 3]) -> avifBoo
     if fabs(det) < epsilon {
         return AVIF_FALSE;
     }
-    det = 1.0f64 / det;
+    det = 1.0 / det;
     (*I)[0] = ((*M.add(1))[1] * (*M.add(2))[2] - (*M.add(2))[1] * (*M.add(1))[2]) * det;
     (*I)[1] = ((*M)[2] * (*M.add(2))[1] - (*M)[1] * (*M.add(2))[2]) * det;
     (*I)[2] = ((*M)[1] * (*M.add(1))[2] - (*M)[2] * (*M.add(1))[1]) * det;
@@ -83,11 +83,11 @@ unsafe extern "C" fn avifVecMul(M: *const [f64; 3], x: *const f64, y: *mut f64) 
     *y.add(2) = (*M.add(2))[0] * *x + (*M.add(2))[1] * *x.add(1) + (*M.add(2))[2] * *x.add(2);
 }
 static avifBradford: [[f64; 3]; 3] = [
-    [0.8951f64, 0.2664f64, -0.1614f64],
-    [-0.7502f64, 1.7135f64, 0.0367f64],
-    [0.0389f64, -0.0685f64, 1.0296f64],
+    [0.8951, 0.2664, -0.1614],
+    [-0.7502, 1.7135, 0.0367],
+    [0.0389, -0.0685, 1.0296],
 ];
-static avifLmsD50: [f64; 3] = [0.996284f64, 1.02043f64, 0.818644f64];
+static avifLmsD50: [f64; 3] = [0.996284, 1.02043, 0.818644];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
@@ -119,9 +119,9 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
             primaries[5] as f64,
         ],
         [
-            1.0f64 - primaries[0] as f64 - primaries[1] as f64,
-            1.0f64 - primaries[2] as f64 - primaries[3] as f64,
-            1.0f64 - primaries[4] as f64 - primaries[5] as f64,
+            1.0 - primaries[0] as f64 - primaries[1] as f64,
+            1.0 - primaries[2] as f64 - primaries[3] as f64,
+            1.0 - primaries[4] as f64 - primaries[5] as f64,
         ],
     ];
     let mut rgbPrimariesInv: [[f64; 3]; 3] = [[0.; 3]; 3];

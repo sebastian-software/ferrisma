@@ -108,7 +108,7 @@ pub unsafe extern "C" fn avifReformatAlpha(params: *const avifAlphaParams) {
                 while i_1 < (*params).width {
                     let srcAlpha: i32 = *(srcPixel_1 as *const u16) as i32;
                     let alphaF: f32 = srcAlpha as f32 / srcMaxChannelF;
-                    let mut dstAlpha: i32 = (0.5f32 + alphaF * dstMaxChannelF) as i32;
+                    let mut dstAlpha: i32 = (0.5 + alphaF * dstMaxChannelF) as i32;
                     dstAlpha = if dstAlpha < 0 {
                         0
                     } else if dstMaxChannel < dstAlpha {
@@ -138,7 +138,7 @@ pub unsafe extern "C" fn avifReformatAlpha(params: *const avifAlphaParams) {
                 while i_2 < (*params).width {
                     let srcAlpha_0: i32 = *(srcPixel_2 as *const u16) as i32;
                     let alphaF_0: f32 = srcAlpha_0 as f32 / srcMaxChannelF;
-                    let mut dstAlpha_0: i32 = (0.5f32 + alphaF_0 * dstMaxChannelF) as i32;
+                    let mut dstAlpha_0: i32 = (0.5 + alphaF_0 * dstMaxChannelF) as i32;
                     dstAlpha_0 = if dstAlpha_0 < 0 {
                         0
                     } else if dstMaxChannel < dstAlpha_0 {
@@ -167,7 +167,7 @@ pub unsafe extern "C" fn avifReformatAlpha(params: *const avifAlphaParams) {
             while i_3 < (*params).width {
                 let srcAlpha_1: i32 = *srcPixel_3 as i32;
                 let alphaF_1: f32 = srcAlpha_1 as f32 / srcMaxChannelF;
-                let mut dstAlpha_1: i32 = (0.5f32 + alphaF_1 * dstMaxChannelF) as i32;
+                let mut dstAlpha_1: i32 = (0.5 + alphaF_1 * dstMaxChannelF) as i32;
                 dstAlpha_1 = if dstAlpha_1 < 0 {
                     0
                 } else if dstMaxChannel < dstAlpha_1 {

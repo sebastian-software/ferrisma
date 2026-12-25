@@ -605,14 +605,10 @@ unsafe extern "C" fn avifImageHasEquivalentTransformProperties(
     {
         return AVIF_FALSE;
     }
-    if lhsTransformFlags & AVIF_TRANSFORM_IROT != 0
-        && (*lhs).irot.angle as i32 != (*rhs).irot.angle as i32
-    {
+    if lhsTransformFlags & AVIF_TRANSFORM_IROT != 0 && (*lhs).irot.angle != (*rhs).irot.angle {
         return AVIF_FALSE;
     }
-    if lhsTransformFlags & AVIF_TRANSFORM_IMIR != 0
-        && (*lhs).imir.axis as i32 != (*rhs).imir.axis as i32
-    {
+    if lhsTransformFlags & AVIF_TRANSFORM_IMIR != 0 && (*lhs).imir.axis != (*rhs).imir.axis {
         return AVIF_FALSE;
     }
     AVIF_TRUE
@@ -2841,12 +2837,10 @@ unsafe extern "C" fn avifValidateGrid(
         if (*cellImage).depth != (*firstCell).depth
             || (*cellImage).yuvFormat != (*firstCell).yuvFormat
             || (*cellImage).yuvRange != (*firstCell).yuvRange
-            || (*cellImage).colorPrimaries as i32 != (*firstCell).colorPrimaries as i32
-            || (*cellImage).transferCharacteristics as i32
-                != (*firstCell).transferCharacteristics as i32
-            || (*cellImage).matrixCoefficients as i32 != (*firstCell).matrixCoefficients as i32
-            || !(*cellImage).alphaPlane.is_null() as i32
-                != !(*firstCell).alphaPlane.is_null() as i32
+            || (*cellImage).colorPrimaries != (*firstCell).colorPrimaries
+            || (*cellImage).transferCharacteristics != (*firstCell).transferCharacteristics
+            || (*cellImage).matrixCoefficients != (*firstCell).matrixCoefficients
+            || !(*cellImage).alphaPlane.is_null() != !(*firstCell).alphaPlane.is_null()
             || (*cellImage).alphaPremultiplied != (*firstCell).alphaPremultiplied
         {
             avifDiagnosticsPrintf(
@@ -2855,7 +2849,7 @@ unsafe extern "C" fn avifValidateGrid(
             );
             return AVIF_RESULT_INVALID_IMAGE_GRID;
         }
-        if (*cellImage).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
+        if (*cellImage).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY
             && (*cellImage).yuvFormat != AVIF_PIXEL_FORMAT_YUV444
         {
             avifDiagnosticsPrintf(
@@ -3002,10 +2996,9 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
         if result___1 != AVIF_RESULT_OK {
             return result___1;
         }
-        if (*(*(*firstCell).gainMap).image).colorPrimaries as i32
-            != AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32
-            || (*(*(*firstCell).gainMap).image).transferCharacteristics as i32
-                != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32
+        if (*(*(*firstCell).gainMap).image).colorPrimaries != AVIF_COLOR_PRIMARIES_UNSPECIFIED
+            || (*(*(*firstCell).gainMap).image).transferCharacteristics
+                != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED
         {
             avifDiagnosticsPrintf(
                 &mut (*encoder).diag as *mut avifDiagnostics,
@@ -3321,10 +3314,9 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             || (*imageMetadata).yuvFormat != (*firstCell).yuvFormat
             || (*imageMetadata).yuvRange != (*firstCell).yuvRange
             || (*imageMetadata).yuvChromaSamplePosition != (*firstCell).yuvChromaSamplePosition
-            || (*imageMetadata).colorPrimaries as i32 != (*firstCell).colorPrimaries as i32
-            || (*imageMetadata).transferCharacteristics as i32
-                != (*firstCell).transferCharacteristics as i32
-            || (*imageMetadata).matrixCoefficients as i32 != (*firstCell).matrixCoefficients as i32
+            || (*imageMetadata).colorPrimaries != (*firstCell).colorPrimaries
+            || (*imageMetadata).transferCharacteristics != (*firstCell).transferCharacteristics
+            || (*imageMetadata).matrixCoefficients != (*firstCell).matrixCoefficients
             || (*imageMetadata).alphaPremultiplied != (*firstCell).alphaPremultiplied
             || (*(*encoder).data).alphaPresent != 0 && (*firstCell).alphaPlane.is_null()
         {

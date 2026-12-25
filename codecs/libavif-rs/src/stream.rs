@@ -231,11 +231,11 @@ pub unsafe extern "C" fn avifROStreamSkipBits(
             .wrapping_add(padding)
             .wrapping_rem(8_usize);
         bitCount = bitCount.wrapping_sub(padding);
-        if bitCount == 0_usize {
+        if bitCount == 0 {
             return AVIF_TRUE;
         }
     }
-    let num_bytes: usize = bitCount.wrapping_add(7_usize).wrapping_div(8);
+    let num_bytes: usize = bitCount.wrapping_add(7).wrapping_div(8);
     if avifROStreamSkip(stream, num_bytes) == 0 {
         return AVIF_FALSE;
     }
@@ -297,7 +297,7 @@ pub unsafe extern "C" fn avifROStreamReadBitsU32(
     }
     *v = 0;
     while bitCount != 0 {
-        if (*stream).numUsedBitsInPartialByte == 0_usize {
+        if (*stream).numUsedBitsInPartialByte == 0 {
             if avifROStreamSkip(stream, size_of::<u8>()) == 0 {
                 return AVIF_FALSE;
             }
@@ -319,8 +319,8 @@ pub unsafe extern "C" fn avifROStreamReadBitsU32(
             >> (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
             & ((1_i32) << numBits) - 1_i32) as u32;
         *v |= bits << bitCount;
-        if (*stream).numUsedBitsInPartialByte == 8_usize {
-            (*stream).numUsedBitsInPartialByte = 0_usize;
+        if (*stream).numUsedBitsInPartialByte == 8 {
+            (*stream).numUsedBitsInPartialByte = 0;
         }
     }
     AVIF_TRUE
@@ -497,7 +497,7 @@ pub unsafe extern "C" fn avifROStreamReadAndEnforceVersion(
     if avifROStreamReadVersionAndFlags(stream, &mut version, flags) == 0 {
         return AVIF_FALSE;
     }
-    if version as i32 != enforcedVersion as i32 {
+    if version != enforcedVersion {
         avifDiagnosticsPrintf(
             (*stream).diag,
             c"%s: Expecting box version %u, got version %u".as_ptr(),
@@ -777,7 +777,7 @@ pub unsafe extern "C" fn avifRWStreamWriteBits(
                 return result__;
             }
             *(*(*stream).raw).data.add((*stream).offset) = 0;
-            (*stream).offset = (*stream).offset.wrapping_add(1_usize);
+            (*stream).offset = (*stream).offset.wrapping_add(1);
         }
         let packedBits: *mut u8 = (*(*stream).raw)
             .data
@@ -796,8 +796,8 @@ pub unsafe extern "C" fn avifRWStreamWriteBits(
         *packedBits = (*packedBits as u32
             | bits << (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte))
             as u8;
-        if (*stream).numUsedBitsInPartialByte == 8_usize {
-            (*stream).numUsedBitsInPartialByte = 0_usize;
+        if (*stream).numUsedBitsInPartialByte == 8 {
+            (*stream).numUsedBitsInPartialByte = 0;
         }
     }
     AVIF_RESULT_OK

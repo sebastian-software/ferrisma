@@ -37,7 +37,7 @@ unsafe extern "C" fn __inline_isnanl(mut __x: f64) -> i32 {
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRoundf")]
 pub unsafe extern "C" fn avifRoundf(v: f32) -> f32 {
-    floorf(v + 0.5f32)
+    floorf(v + 0.5)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifHTONS")]
@@ -210,10 +210,10 @@ pub unsafe extern "C" fn avifArrayDestroy(arrayStruct: *mut core::ffi::c_void) {
 }
 unsafe extern "C" fn calcGCD(mut a: i64, mut b: i64) -> i64 {
     if a < 0 {
-        a *= -1_i64;
+        a *= -1;
     }
     if b < 0 {
-        b *= -1_i64;
+        b *= -1;
     }
     while b != 0 {
         let r: i64 = a % b;
@@ -329,10 +329,10 @@ unsafe extern "C" fn avifDoubleToUnsignedFractionImpl(
     while iter < maxIter {
         let numeratorDouble: f64 = *denominator as f64 * v;
         *numerator = round(numeratorDouble) as u32;
-        if fabs(numeratorDouble - *numerator as f64) == 0.0f64 {
+        if fabs(numeratorDouble - *numerator as f64) == 0.0 {
             return AVIF_TRUE;
         }
-        currentV = 1.0f64 / currentV;
+        currentV = 1.0 / currentV;
         let newD: f64 = previousD as f64 + floor(currentV) * *denominator as f64;
         if newD > maxD as f64 {
             return AVIF_TRUE;

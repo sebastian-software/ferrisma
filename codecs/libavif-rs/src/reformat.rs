@@ -83,9 +83,7 @@ pub unsafe extern "C" fn avifGetRGBColorSpaceInfo(
             return AVIF_FALSE;
         }
     }
-    if !((*rgb).format as i32 >= AVIF_RGB_FORMAT_RGB as i32
-        && (*rgb).format < AVIF_RGB_FORMAT_COUNT)
-    {
+    if !((*rgb).format >= AVIF_RGB_FORMAT_RGB && (*rgb).format < AVIF_RGB_FORMAT_COUNT) {
         return AVIF_FALSE;
     }
     (*info).channelBytes = (if (*rgb).depth > 8 { 2 } else { 1 }) as u32;
@@ -178,19 +176,19 @@ pub unsafe extern "C" fn avifGetYUVColorSpaceInfo(
         return AVIF_FALSE;
     }
     if (*image).matrixCoefficients as i32 == 3
-        || ((*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_YCGCO as i32
-            || (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_YCGCO_RE as i32
-            || (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_YCGCO_RO as i32)
+        || ((*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO
+            || (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO_RE
+            || (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO_RO)
             && (*image).yuvRange == AVIF_RANGE_LIMITED
-        || (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_BT2020_CL as i32
-        || (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_SMPTE2085 as i32
-        || (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL as i32
-        || (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_ICTCP as i32
-        || (*image).matrixCoefficients as i32 >= AVIF_MATRIX_COEFFICIENTS_LAST as i32
+        || (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_BT2020_CL
+        || (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_SMPTE2085
+        || (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_CL
+        || (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_ICTCP
+        || (*image).matrixCoefficients >= AVIF_MATRIX_COEFFICIENTS_LAST
     {
         return AVIF_FALSE;
     }
-    if (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
+    if (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY
         && (*image).yuvFormat != AVIF_PIXEL_FORMAT_YUV444
         && (*image).yuvFormat != AVIF_PIXEL_FORMAT_YUV400
     {
@@ -205,7 +203,7 @@ pub unsafe extern "C" fn avifGetYUVColorSpaceInfo(
     (*info).biasY = if (*info).range == AVIF_RANGE_LIMITED {
         ((16) << (*info).depth.wrapping_sub(8)) as f32
     } else {
-        0.0f32
+        0.0
     };
     (*info).biasUV = ((1) << (*info).depth.wrapping_sub(1)) as f32;
     (*info).rangeY = (if (*info).range == AVIF_RANGE_LIMITED {
@@ -229,9 +227,9 @@ unsafe extern "C" fn avifPrepareReformatState(
         return AVIF_FALSE;
     }
     let useYCgCoRe: avifBool =
-        ((*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_YCGCO_RE as i32) as i32;
+        ((*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO_RE) as i32;
     let useYCgCoRo: avifBool =
-        ((*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_YCGCO_RO as i32) as i32;
+        ((*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO_RO) as i32;
     if useYCgCoRe != 0 || useYCgCoRo != 0 {
         let bitOffset: i32 = if useYCgCoRe != 0 { 2 } else { 1 };
         if (*image).depth.wrapping_sub(bitOffset as u32) != (*rgb).depth {
@@ -245,9 +243,9 @@ unsafe extern "C" fn avifPrepareReformatState(
         return AVIF_FALSE;
     }
     (*state).yuv.mode = AVIF_REFORMAT_MODE_YUV_COEFFICIENTS;
-    if (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32 {
+    if (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY {
         (*state).yuv.mode = AVIF_REFORMAT_MODE_IDENTITY;
-    } else if (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_YCGCO as i32 {
+    } else if (*image).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO {
         (*state).yuv.mode = AVIF_REFORMAT_MODE_YCGCO;
     } else if useYCgCoRe != 0 {
         (*state).yuv.mode = AVIF_REFORMAT_MODE_YCGCO_RE;
@@ -255,9 +253,9 @@ unsafe extern "C" fn avifPrepareReformatState(
         (*state).yuv.mode = AVIF_REFORMAT_MODE_YCGCO_RO;
     }
     if (*state).yuv.mode != AVIF_REFORMAT_MODE_YUV_COEFFICIENTS {
-        (*state).yuv.kr = 0.0f32;
-        (*state).yuv.kg = 0.0f32;
-        (*state).yuv.kb = 0.0f32;
+        (*state).yuv.kr = 0.0;
+        (*state).yuv.kg = 0.0;
+        (*state).yuv.kb = 0.0;
     }
     AVIF_TRUE
 }
@@ -484,7 +482,7 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                                     rgbPixel[0] = 0.0;
                                     rgbPixel[1] = 0.0;
                                     rgbPixel[2] = 0.0;
-                                } else if a < 1.0f32 {
+                                } else if a < 1.0 {
                                     rgbPixel[0] *= a;
                                     rgbPixel[1] *= a;
                                     rgbPixel[2] *= a;
@@ -493,25 +491,13 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                                 rgbPixel[0] = 0.0;
                                 rgbPixel[1] = 0.0;
                                 rgbPixel[2] = 0.0;
-                            } else if a < 1.0f32 {
+                            } else if a < 1.0 {
                                 rgbPixel[0] /= a;
                                 rgbPixel[1] /= a;
                                 rgbPixel[2] /= a;
-                                rgbPixel[0] = if rgbPixel[0] < 1.0f32 {
-                                    rgbPixel[0]
-                                } else {
-                                    1.0f32
-                                };
-                                rgbPixel[1] = if rgbPixel[1] < 1.0f32 {
-                                    rgbPixel[1]
-                                } else {
-                                    1.0f32
-                                };
-                                rgbPixel[2] = if rgbPixel[2] < 1.0f32 {
-                                    rgbPixel[2]
-                                } else {
-                                    1.0f32
-                                };
+                                rgbPixel[0] = if rgbPixel[0] < 1.0 { rgbPixel[0] } else { 1.0 };
+                                rgbPixel[1] = if rgbPixel[1] < 1.0 { rgbPixel[1] } else { 1.0 };
+                                rgbPixel[2] = if rgbPixel[2] < 1.0 { rgbPixel[2] } else { 1.0 };
                             }
                         }
                         if state.yuv.mode == AVIF_REFORMAT_MODE_IDENTITY {
@@ -520,30 +506,30 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                             yuvBlock[bI as usize][bJ as usize].v = rgbPixel[0];
                         } else if state.yuv.mode == AVIF_REFORMAT_MODE_YCGCO {
                             yuvBlock[bI as usize][bJ as usize].y =
-                                0.5f32 * rgbPixel[1] + 0.25f32 * (rgbPixel[0] + rgbPixel[2]);
+                                0.5 * rgbPixel[1] + 0.25 * (rgbPixel[0] + rgbPixel[2]);
                             yuvBlock[bI as usize][bJ as usize].u =
-                                0.5f32 * rgbPixel[1] - 0.25f32 * (rgbPixel[0] + rgbPixel[2]);
+                                0.5 * rgbPixel[1] - 0.25 * (rgbPixel[0] + rgbPixel[2]);
                             yuvBlock[bI as usize][bJ as usize].v =
-                                0.5f32 * (rgbPixel[0] - rgbPixel[2]);
+                                0.5 * (rgbPixel[0] - rgbPixel[2]);
                         } else if state.yuv.mode == AVIF_REFORMAT_MODE_YCGCO_RE
                             || state.yuv.mode == AVIF_REFORMAT_MODE_YCGCO_RO
                         {
-                            let R: i32 = avifRoundf(if rgbPixel[0] * rgbMaxChannelF < 0.0f32 {
-                                0.0f32
+                            let R: i32 = avifRoundf(if rgbPixel[0] * rgbMaxChannelF < 0.0 {
+                                0.0
                             } else if rgbMaxChannelF < rgbPixel[0] * rgbMaxChannelF {
                                 rgbMaxChannelF
                             } else {
                                 rgbPixel[0] * rgbMaxChannelF
                             }) as i32;
-                            let G: i32 = avifRoundf(if rgbPixel[1] * rgbMaxChannelF < 0.0f32 {
-                                0.0f32
+                            let G: i32 = avifRoundf(if rgbPixel[1] * rgbMaxChannelF < 0.0 {
+                                0.0
                             } else if rgbMaxChannelF < rgbPixel[1] * rgbMaxChannelF {
                                 rgbMaxChannelF
                             } else {
                                 rgbPixel[1] * rgbMaxChannelF
                             }) as i32;
-                            let B: i32 = avifRoundf(if rgbPixel[2] * rgbMaxChannelF < 0.0f32 {
-                                0.0f32
+                            let B: i32 = avifRoundf(if rgbPixel[2] * rgbMaxChannelF < 0.0 {
+                                0.0
                             } else if rgbMaxChannelF < rgbPixel[2] * rgbMaxChannelF {
                                 rgbMaxChannelF
                             } else {
@@ -613,8 +599,8 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                 }
                 if (*image).yuvFormat != AVIF_PIXEL_FORMAT_YUV400 {
                     if (*image).yuvFormat == AVIF_PIXEL_FORMAT_YUV420 {
-                        let mut sumU: f32 = 0.0f32;
-                        let mut sumV: f32 = 0.0f32;
+                        let mut sumU: f32 = 0.0;
+                        let mut sumV: f32 = 0.0;
                         let mut bJ_0: u32 = 0;
                         while bJ_0 < blockH {
                             let mut bI_0: u32 = 0;
@@ -652,8 +638,8 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                     } else if (*image).yuvFormat == AVIF_PIXEL_FORMAT_YUV422 {
                         let mut bJ_1: u32 = 0;
                         while bJ_1 < blockH {
-                            let mut sumU_0: f32 = 0.0f32;
-                            let mut sumV_0: f32 = 0.0f32;
+                            let mut sumU_0: f32 = 0.0;
+                            let mut sumV_0: f32 = 0.0;
                             let mut bI_1: u32 = 0;
                             while bI_1 < blockW {
                                 sumU_0 += yuvBlock[bI_1 as usize][bJ_1 as usize].u;
@@ -743,14 +729,14 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                     if alphaMode == AVIF_ALPHA_MULTIPLY_MODE_MULTIPLY {
                         if a_0 == 0.0 {
                             g = 0.0;
-                        } else if a_0 < 1.0f32 {
+                        } else if a_0 < 1.0 {
                             g *= a_0;
                         }
                     } else if a_0 == 0.0 {
                         g = 0.0;
-                    } else if a_0 < 1.0f32 {
+                    } else if a_0 < 1.0 {
                         g /= a_0;
-                        g = if g < 1.0f32 { g } else { 1.0f32 };
+                        g = if g < 1.0 { g } else { 1.0 };
                     }
                 }
                 let gInt: i32 = avifYUVColorSpaceInfoYToUNorm(&mut state.yuv, g);
@@ -1008,8 +994,8 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
         let mut i: u32 = 0;
         while i < (*image).width {
             let mut Y: f32 = 0.;
-            let mut Cb: f32 = 0.5f32;
-            let mut Cr: f32 = 0.5f32;
+            let mut Cb: f32 = 0.5;
+            let mut Cr: f32 = 0.5;
             let mut unormY: u16 = 0;
             if (*image).depth == 8 {
                 unormY = *ptrY8.offset(i as isize) as u16;
@@ -1132,29 +1118,21 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
                         Cb = *unormFloatTableUV.offset(unormU_0[0][0] as isize);
                         Cr = *unormFloatTableUV.offset(unormV_0[0][0] as isize);
                     } else {
-                        Cb = *unormFloatTableUV.offset(unormU_0[0][0] as isize)
-                            * (9.0f32 / 16.0f32)
-                            + *unormFloatTableUV.offset(unormU_0[1][0] as isize)
-                                * (3.0f32 / 16.0f32)
-                            + *unormFloatTableUV.offset(unormU_0[0][1] as isize)
-                                * (3.0f32 / 16.0f32)
-                            + *unormFloatTableUV.offset(unormU_0[1][1] as isize)
-                                * (1.0f32 / 16.0f32);
-                        Cr = *unormFloatTableUV.offset(unormV_0[0][0] as isize)
-                            * (9.0f32 / 16.0f32)
-                            + *unormFloatTableUV.offset(unormV_0[1][0] as isize)
-                                * (3.0f32 / 16.0f32)
-                            + *unormFloatTableUV.offset(unormV_0[0][1] as isize)
-                                * (3.0f32 / 16.0f32)
-                            + *unormFloatTableUV.offset(unormV_0[1][1] as isize)
-                                * (1.0f32 / 16.0f32);
+                        Cb = *unormFloatTableUV.offset(unormU_0[0][0] as isize) * (9.0 / 16.0)
+                            + *unormFloatTableUV.offset(unormU_0[1][0] as isize) * (3.0 / 16.0)
+                            + *unormFloatTableUV.offset(unormU_0[0][1] as isize) * (3.0 / 16.0)
+                            + *unormFloatTableUV.offset(unormU_0[1][1] as isize) * (1.0 / 16.0);
+                        Cr = *unormFloatTableUV.offset(unormV_0[0][0] as isize) * (9.0 / 16.0)
+                            + *unormFloatTableUV.offset(unormV_0[1][0] as isize) * (3.0 / 16.0)
+                            + *unormFloatTableUV.offset(unormV_0[0][1] as isize) * (3.0 / 16.0)
+                            + *unormFloatTableUV.offset(unormV_0[1][1] as isize) * (1.0 / 16.0);
                     }
                 }
             }
-            let mut Rc: f32 = 0.0f32;
-            let mut Gc: f32 = 0.0f32;
-            let mut Bc: f32 = 0.0f32;
-            let mut grayc: f32 = 0.0f32;
+            let mut Rc: f32 = 0.0;
+            let mut Gc: f32 = 0.0;
+            let mut Bc: f32 = 0.0;
+            let mut grayc: f32 = 0.0;
             if rgbHasColor != 0 {
                 let mut R: f32 = 0.;
                 let mut G: f32 = 0.;
@@ -1210,33 +1188,33 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
                     G = Y;
                     B = Y;
                 }
-                Rc = if R < 0.0f32 {
-                    0.0f32
-                } else if 1.0f32 < R {
-                    1.0f32
+                Rc = if R < 0.0 {
+                    0.0
+                } else if 1.0 < R {
+                    1.0
                 } else {
                     R
                 };
-                Gc = if G < 0.0f32 {
-                    0.0f32
-                } else if 1.0f32 < G {
-                    1.0f32
+                Gc = if G < 0.0 {
+                    0.0
+                } else if 1.0 < G {
+                    1.0
                 } else {
                     G
                 };
-                Bc = if B < 0.0f32 {
-                    0.0f32
-                } else if 1.0f32 < B {
-                    1.0f32
+                Bc = if B < 0.0 {
+                    0.0
+                } else if 1.0 < B {
+                    1.0
                 } else {
                     B
                 };
             } else {
                 let gray: f32 = Y;
-                grayc = if gray < 0.0f32 {
-                    0.0f32
-                } else if 1.0f32 < gray {
-                    1.0f32
+                grayc = if gray < 0.0 {
+                    0.0
+                } else if 1.0 < gray {
+                    1.0
                 } else {
                     gray
                 };
@@ -1253,73 +1231,73 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
                     }) as u16;
                 }
                 let A: f32 = unormA as i32 as f32 / (*state).yuv.maxChannel as f32;
-                let Ac: f32 = if A < 0.0f32 {
-                    0.0f32
-                } else if 1.0f32 < A {
-                    1.0f32
+                let Ac: f32 = if A < 0.0 {
+                    0.0
+                } else if 1.0 < A {
+                    1.0
                 } else {
                     A
                 };
                 if alphaMultiplyMode == AVIF_ALPHA_MULTIPLY_MODE_MULTIPLY {
                     if rgbHasColor != 0 {
-                        if Ac == 0.0f32 {
-                            Rc = 0.0f32;
-                            Gc = 0.0f32;
-                            Bc = 0.0f32;
-                        } else if Ac < 1.0f32 {
+                        if Ac == 0.0 {
+                            Rc = 0.0;
+                            Gc = 0.0;
+                            Bc = 0.0;
+                        } else if Ac < 1.0 {
                             Rc *= Ac;
                             Gc *= Ac;
                             Bc *= Ac;
                         }
-                    } else if Ac == 0.0f32 {
-                        grayc = 0.0f32;
-                    } else if Ac < 1.0f32 {
+                    } else if Ac == 0.0 {
+                        grayc = 0.0;
+                    } else if Ac < 1.0 {
                         grayc *= Ac;
                     }
                 } else if rgbHasColor != 0 {
-                    if Ac == 0.0f32 {
-                        Rc = 0.0f32;
-                        Gc = 0.0f32;
-                        Bc = 0.0f32;
-                    } else if Ac < 1.0f32 {
+                    if Ac == 0.0 {
+                        Rc = 0.0;
+                        Gc = 0.0;
+                        Bc = 0.0;
+                    } else if Ac < 1.0 {
                         Rc /= Ac;
                         Gc /= Ac;
                         Bc /= Ac;
-                        Rc = if Rc < 1.0f32 { Rc } else { 1.0f32 };
-                        Gc = if Gc < 1.0f32 { Gc } else { 1.0f32 };
-                        Bc = if Bc < 1.0f32 { Bc } else { 1.0f32 };
+                        Rc = if Rc < 1.0 { Rc } else { 1.0 };
+                        Gc = if Gc < 1.0 { Gc } else { 1.0 };
+                        Bc = if Bc < 1.0 { Bc } else { 1.0 };
                     }
-                } else if Ac == 0.0f32 {
-                    grayc = 0.0f32;
-                } else if Ac < 1.0f32 {
+                } else if Ac == 0.0 {
+                    grayc = 0.0;
+                } else if Ac < 1.0 {
                     grayc /= Ac;
-                    grayc = if grayc < 1.0f32 { grayc } else { 1.0f32 };
+                    grayc = if grayc < 1.0 { grayc } else { 1.0 };
                 }
             }
             if rgbHasColor != 0 {
                 if (*rgb).depth == 8 {
                     avifStoreRGB8Pixel(
                         (*rgb).format,
-                        (0.5f32 + Rc * rgbMaxChannelF) as u8,
-                        (0.5f32 + Gc * rgbMaxChannelF) as u8,
-                        (0.5f32 + Bc * rgbMaxChannelF) as u8,
+                        (0.5 + Rc * rgbMaxChannelF) as u8,
+                        (0.5 + Gc * rgbMaxChannelF) as u8,
+                        (0.5 + Bc * rgbMaxChannelF) as u8,
                         ptrR,
                         ptrG,
                         ptrB,
                     );
                 } else {
-                    *(ptrR as *mut u16) = (0.5f32 + Rc * rgbMaxChannelF) as u16;
-                    *(ptrG as *mut u16) = (0.5f32 + Gc * rgbMaxChannelF) as u16;
-                    *(ptrB as *mut u16) = (0.5f32 + Bc * rgbMaxChannelF) as u16;
+                    *(ptrR as *mut u16) = (0.5 + Rc * rgbMaxChannelF) as u16;
+                    *(ptrG as *mut u16) = (0.5 + Gc * rgbMaxChannelF) as u16;
+                    *(ptrB as *mut u16) = (0.5 + Bc * rgbMaxChannelF) as u16;
                 }
                 ptrR = ptrR.offset(rgbPixelBytes as isize);
                 ptrG = ptrG.offset(rgbPixelBytes as isize);
                 ptrB = ptrB.offset(rgbPixelBytes as isize);
             } else {
                 if (*rgb).depth == 8 {
-                    *ptrGray = (0.5f32 + grayc * rgbMaxChannelF) as u8;
+                    *ptrGray = (0.5 + grayc * rgbMaxChannelF) as u8;
                 } else {
-                    *(ptrGray as *mut u16) = (0.5f32 + grayc * rgbMaxChannelF) as u16;
+                    *(ptrGray as *mut u16) = (0.5 + grayc * rgbMaxChannelF) as u16;
                 }
                 ptrGray = ptrGray.offset(rgbPixelBytes as isize);
             }
@@ -1427,30 +1405,30 @@ unsafe extern "C" fn avifImageYUV16ToRGB16Color(
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
-            *(ptrR as *mut u16) = (0.5f32 + Rc * rgbMaxChannelF) as u16;
-            *(ptrG as *mut u16) = (0.5f32 + Gc * rgbMaxChannelF) as u16;
-            *(ptrB as *mut u16) = (0.5f32 + Bc * rgbMaxChannelF) as u16;
+            *(ptrR as *mut u16) = (0.5 + Rc * rgbMaxChannelF) as u16;
+            *(ptrG as *mut u16) = (0.5 + Gc * rgbMaxChannelF) as u16;
+            *(ptrB as *mut u16) = (0.5 + Bc * rgbMaxChannelF) as u16;
             ptrR = ptrR.offset(rgbPixelBytes as isize);
             ptrG = ptrG.offset(rgbPixelBytes as isize);
             ptrB = ptrB.offset(rgbPixelBytes as isize);
@@ -1516,35 +1494,35 @@ unsafe extern "C" fn avifImageYUV16ToRGB16Mono(
                 maxChannel as i32
             }) as u16;
             let Y: f32 = *unormFloatTableY.offset(unormY as isize);
-            let Cb: f32 = 0.0f32;
-            let Cr: f32 = 0.0f32;
+            let Cb: f32 = 0.0;
+            let Cr: f32 = 0.0;
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
-            *(ptrR as *mut u16) = (0.5f32 + Rc * maxChannelF) as u16;
-            *(ptrG as *mut u16) = (0.5f32 + Gc * maxChannelF) as u16;
-            *(ptrB as *mut u16) = (0.5f32 + Bc * maxChannelF) as u16;
+            *(ptrR as *mut u16) = (0.5 + Rc * maxChannelF) as u16;
+            *(ptrG as *mut u16) = (0.5 + Gc * maxChannelF) as u16;
+            *(ptrB as *mut u16) = (0.5 + Bc * maxChannelF) as u16;
             ptrR = ptrR.offset(rgbPixelBytes as isize);
             ptrG = ptrG.offset(rgbPixelBytes as isize);
             ptrB = ptrB.offset(rgbPixelBytes as isize);
@@ -1652,32 +1630,32 @@ unsafe extern "C" fn avifImageYUV16ToRGB8Color(
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
             avifStoreRGB8Pixel(
                 (*rgb).format,
-                (0.5f32 + Rc * rgbMaxChannelF) as u8,
-                (0.5f32 + Gc * rgbMaxChannelF) as u8,
-                (0.5f32 + Bc * rgbMaxChannelF) as u8,
+                (0.5 + Rc * rgbMaxChannelF) as u8,
+                (0.5 + Gc * rgbMaxChannelF) as u8,
+                (0.5 + Bc * rgbMaxChannelF) as u8,
                 ptrR,
                 ptrG,
                 ptrB,
@@ -1747,37 +1725,37 @@ unsafe extern "C" fn avifImageYUV16ToRGB8Mono(
                 yuvMaxChannel as i32
             }) as u16;
             let Y: f32 = *unormFloatTableY.offset(unormY as isize);
-            let Cb: f32 = 0.0f32;
-            let Cr: f32 = 0.0f32;
+            let Cb: f32 = 0.0;
+            let Cr: f32 = 0.0;
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
             avifStoreRGB8Pixel(
                 (*rgb).format,
-                (0.5f32 + Rc * rgbMaxChannelF) as u8,
-                (0.5f32 + Gc * rgbMaxChannelF) as u8,
-                (0.5f32 + Bc * rgbMaxChannelF) as u8,
+                (0.5 + Rc * rgbMaxChannelF) as u8,
+                (0.5 + Gc * rgbMaxChannelF) as u8,
+                (0.5 + Bc * rgbMaxChannelF) as u8,
                 ptrR,
                 ptrG,
                 ptrB,
@@ -1873,30 +1851,30 @@ unsafe extern "C" fn avifImageYUV8ToRGB16Color(
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
-            *(ptrR as *mut u16) = (0.5f32 + Rc * rgbMaxChannelF) as u16;
-            *(ptrG as *mut u16) = (0.5f32 + Gc * rgbMaxChannelF) as u16;
-            *(ptrB as *mut u16) = (0.5f32 + Bc * rgbMaxChannelF) as u16;
+            *(ptrR as *mut u16) = (0.5 + Rc * rgbMaxChannelF) as u16;
+            *(ptrG as *mut u16) = (0.5 + Gc * rgbMaxChannelF) as u16;
+            *(ptrB as *mut u16) = (0.5 + Bc * rgbMaxChannelF) as u16;
             ptrR = ptrR.offset(rgbPixelBytes as isize);
             ptrG = ptrG.offset(rgbPixelBytes as isize);
             ptrB = ptrB.offset(rgbPixelBytes as isize);
@@ -1956,35 +1934,35 @@ unsafe extern "C" fn avifImageYUV8ToRGB16Mono(
         let mut i: usize = 0;
         while i < (*image).width as usize {
             let Y: f32 = *unormFloatTableY.offset(*ptrY.add(i) as isize);
-            let Cb: f32 = 0.0f32;
-            let Cr: f32 = 0.0f32;
+            let Cb: f32 = 0.0;
+            let Cr: f32 = 0.0;
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
-            *(ptrR as *mut u16) = (0.5f32 + Rc * rgbMaxChannelF) as u16;
-            *(ptrG as *mut u16) = (0.5f32 + Gc * rgbMaxChannelF) as u16;
-            *(ptrB as *mut u16) = (0.5f32 + Bc * rgbMaxChannelF) as u16;
+            *(ptrR as *mut u16) = (0.5 + Rc * rgbMaxChannelF) as u16;
+            *(ptrG as *mut u16) = (0.5 + Gc * rgbMaxChannelF) as u16;
+            *(ptrB as *mut u16) = (0.5 + Bc * rgbMaxChannelF) as u16;
             ptrR = ptrR.offset(rgbPixelBytes as isize);
             ptrG = ptrG.offset(rgbPixelBytes as isize);
             ptrB = ptrB.offset(rgbPixelBytes as isize);
@@ -2158,32 +2136,32 @@ unsafe extern "C" fn avifImageYUV8ToRGB8Color(
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
             avifStoreRGB8Pixel(
                 (*rgb).format,
-                (0.5f32 + Rc * rgbMaxChannelF) as u8,
-                (0.5f32 + Gc * rgbMaxChannelF) as u8,
-                (0.5f32 + Bc * rgbMaxChannelF) as u8,
+                (0.5 + Rc * rgbMaxChannelF) as u8,
+                (0.5 + Gc * rgbMaxChannelF) as u8,
+                (0.5 + Bc * rgbMaxChannelF) as u8,
                 ptrR,
                 ptrG,
                 ptrB,
@@ -2247,37 +2225,37 @@ unsafe extern "C" fn avifImageYUV8ToRGB8Mono(
         let mut i: usize = 0;
         while i < (*image).width as usize {
             let Y: f32 = *unormFloatTableY.offset(*ptrY.add(i) as isize);
-            let Cb: f32 = 0.0f32;
-            let Cr: f32 = 0.0f32;
+            let Cb: f32 = 0.0;
+            let Cr: f32 = 0.0;
             let R: f32 = Y + 2.0 * (1.0 - kr) * Cr;
             let B: f32 = Y + 2.0 * (1.0 - kb) * Cb;
             let G: f32 = Y - 2.0 * (kr * (1.0 - kr) * Cr + kb * (1.0 - kb) * Cb) / kg;
-            let Rc: f32 = if R < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < R {
-                1.0f32
+            let Rc: f32 = if R < 0.0 {
+                0.0
+            } else if 1.0 < R {
+                1.0
             } else {
                 R
             };
-            let Gc: f32 = if G < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < G {
-                1.0f32
+            let Gc: f32 = if G < 0.0 {
+                0.0
+            } else if 1.0 < G {
+                1.0
             } else {
                 G
             };
-            let Bc: f32 = if B < 0.0f32 {
-                0.0f32
-            } else if 1.0f32 < B {
-                1.0f32
+            let Bc: f32 = if B < 0.0 {
+                0.0
+            } else if 1.0 < B {
+                1.0
             } else {
                 B
             };
             avifStoreRGB8Pixel(
                 (*rgb).format,
-                (0.5f32 + Rc * rgbMaxChannelF) as u8,
-                (0.5f32 + Gc * rgbMaxChannelF) as u8,
-                (0.5f32 + Bc * rgbMaxChannelF) as u8,
+                (0.5 + Rc * rgbMaxChannelF) as u8,
+                (0.5 + Gc * rgbMaxChannelF) as u8,
+                (0.5 + Bc * rgbMaxChannelF) as u8,
                 ptrR,
                 ptrG,
                 ptrB,
@@ -2292,7 +2270,7 @@ unsafe extern "C" fn avifImageYUV8ToRGB8Mono(
     avifFreeYUVToRGBLookUpTables(&mut unormFloatTableY, core::ptr::null_mut());
     AVIF_RESULT_OK
 }
-pub const F16_MULTIPLIER: f32 = 1.9259299444e-34f32;
+pub const F16_MULTIPLIER: f32 = 1.9259299444e-34;
 unsafe extern "C" fn avifRGBImageToF16(rgb: *mut avifRGBImage) -> avifResult {
     let mut libyuvResult: avifResult = AVIF_RESULT_NOT_IMPLEMENTED;
     if (*rgb).avoidLibYUV == 0 {
@@ -2302,7 +2280,7 @@ unsafe extern "C" fn avifRGBImageToF16(rgb: *mut avifRGBImage) -> avifResult {
         return libyuvResult;
     }
     let channelCount: usize = avifRGBFormatChannelCount((*rgb).format) as usize;
-    let scale: f32 = 1.0f32 / (((1) << (*rgb).depth) - 1) as f32;
+    let scale: f32 = 1.0 / (((1) << (*rgb).depth) - 1) as f32;
     let multiplier: f32 = F16_MULTIPLIER * scale;
     let mut pixelRowBase: *mut u16 = (*rgb).pixels as *mut u16;
     let stride: u32 = (*rgb).rowBytes >> 1;
@@ -2819,7 +2797,7 @@ pub unsafe extern "C" fn avifGetRGBAPixel(
             *rgbaPixel.add(3) = if avifRGBFormatHasAlpha((*src).format) != 0 {
                 avifF16ToFloat(a)
             } else {
-                1.0f32
+                1.0
             };
         } else {
             *rgbaPixel = r as i32 as f32 / (*info).maxChannelF;
@@ -2840,7 +2818,7 @@ pub unsafe extern "C" fn avifGetRGBAPixel(
         *rgbaPixel = r_0 as i32 as f32 / (*info).maxChannelF;
         *rgbaPixel.add(1) = g_0 as i32 as f32 / (*info).maxChannelF;
         *rgbaPixel.add(2) = b_0 as i32 as f32 / (*info).maxChannelF;
-        *rgbaPixel.add(3) = 1.0f32;
+        *rgbaPixel.add(3) = 1.0;
     } else {
         *rgbaPixel =
             *srcPixel.offset((*info).offsetBytesR as isize) as i32 as f32 / (*info).maxChannelF;
@@ -2851,7 +2829,7 @@ pub unsafe extern "C" fn avifGetRGBAPixel(
         *rgbaPixel.add(3) = if avifRGBFormatHasAlpha((*src).format) != 0 {
             *srcPixel.offset((*info).offsetBytesA as isize) as i32 as f32 / (*info).maxChannelF
         } else {
-            1.0f32
+            1.0
         };
     };
 }
@@ -2886,25 +2864,25 @@ pub unsafe extern "C" fn avifSetRGBAPixel(
                 *(ptrA as *mut u16) = avifFloatToF16(*rgbaPixel.add(3));
             }
         } else {
-            *(ptrR as *mut u16) = (0.5f32 + *rgbaPixel * (*info).maxChannelF) as u16;
-            *(ptrG as *mut u16) = (0.5f32 + *rgbaPixel.add(1) * (*info).maxChannelF) as u16;
-            *(ptrB as *mut u16) = (0.5f32 + *rgbaPixel.add(2) * (*info).maxChannelF) as u16;
+            *(ptrR as *mut u16) = (0.5 + *rgbaPixel * (*info).maxChannelF) as u16;
+            *(ptrG as *mut u16) = (0.5 + *rgbaPixel.add(1) * (*info).maxChannelF) as u16;
+            *(ptrB as *mut u16) = (0.5 + *rgbaPixel.add(2) * (*info).maxChannelF) as u16;
             if !ptrA.is_null() {
-                *(ptrA as *mut u16) = (0.5f32 + *rgbaPixel.add(3) * (*info).maxChannelF) as u16;
+                *(ptrA as *mut u16) = (0.5 + *rgbaPixel.add(3) * (*info).maxChannelF) as u16;
             }
         }
     } else {
         avifStoreRGB8Pixel(
             (*dst).format,
-            (0.5f32 + *rgbaPixel * (*info).maxChannelF) as u8,
-            (0.5f32 + *rgbaPixel.add(1) * (*info).maxChannelF) as u8,
-            (0.5f32 + *rgbaPixel.add(2) * (*info).maxChannelF) as u8,
+            (0.5 + *rgbaPixel * (*info).maxChannelF) as u8,
+            (0.5 + *rgbaPixel.add(1) * (*info).maxChannelF) as u8,
+            (0.5 + *rgbaPixel.add(2) * (*info).maxChannelF) as u8,
             ptrR,
             ptrG,
             ptrB,
         );
         if !ptrA.is_null() {
-            *ptrA = (0.5f32 + *rgbaPixel.add(3) * (*info).maxChannelF) as u8;
+            *ptrA = (0.5 + *rgbaPixel.add(3) * (*info).maxChannelF) as u8;
         }
     };
 }

@@ -14,364 +14,139 @@ pub struct avifKnownProperty {
 }
 static knownProperties: [avifKnownProperty; 45] = [
     avifKnownProperty {
-        fourcc: [
-            'f' as i32 as u8,
-            't' as i32 as u8,
-            'y' as i32 as u8,
-            'p' as i32 as u8,
-        ],
+        fourcc: [b'f', b't', b'y', b'p'],
     },
     avifKnownProperty {
-        fourcc: [
-            'u' as i32 as u8,
-            'u' as i32 as u8,
-            'i' as i32 as u8,
-            'd' as i32 as u8,
-        ],
+        fourcc: [b'u', b'u', b'i', b'd'],
     },
     avifKnownProperty {
-        fourcc: [
-            'm' as i32 as u8,
-            'e' as i32 as u8,
-            't' as i32 as u8,
-            'a' as i32 as u8,
-        ],
+        fourcc: [b'm', b'e', b't', b'a'],
     },
     avifKnownProperty {
-        fourcc: [
-            'h' as i32 as u8,
-            'd' as i32 as u8,
-            'l' as i32 as u8,
-            'r' as i32 as u8,
-        ],
+        fourcc: [b'h', b'd', b'l', b'r'],
     },
     avifKnownProperty {
-        fourcc: [
-            'p' as i32 as u8,
-            'i' as i32 as u8,
-            't' as i32 as u8,
-            'm' as i32 as u8,
-        ],
+        fourcc: [b'p', b'i', b't', b'm'],
     },
     avifKnownProperty {
-        fourcc: [
-            'd' as i32 as u8,
-            'i' as i32 as u8,
-            'n' as i32 as u8,
-            'f' as i32 as u8,
-        ],
+        fourcc: [b'd', b'i', b'n', b'f'],
     },
     avifKnownProperty {
-        fourcc: [
-            'd' as i32 as u8,
-            'r' as i32 as u8,
-            'e' as i32 as u8,
-            'f' as i32 as u8,
-        ],
+        fourcc: [b'd', b'r', b'e', b'f'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'd' as i32 as u8,
-            'a' as i32 as u8,
-            't' as i32 as u8,
-        ],
+        fourcc: [b'i', b'd', b'a', b't'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'l' as i32 as u8,
-            'o' as i32 as u8,
-            'c' as i32 as u8,
-        ],
+        fourcc: [b'i', b'l', b'o', b'c'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'i' as i32 as u8,
-            'n' as i32 as u8,
-            'f' as i32 as u8,
-        ],
+        fourcc: [b'i', b'i', b'n', b'f'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'n' as i32 as u8,
-            'f' as i32 as u8,
-            'e' as i32 as u8,
-        ],
+        fourcc: [b'i', b'n', b'f', b'e'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'p' as i32 as u8,
-            'r' as i32 as u8,
-            'p' as i32 as u8,
-        ],
+        fourcc: [b'i', b'p', b'r', b'p'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'p' as i32 as u8,
-            'c' as i32 as u8,
-            'o' as i32 as u8,
-        ],
+        fourcc: [b'i', b'p', b'c', b'o'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            'v' as i32 as u8,
-            '1' as i32 as u8,
-            'C' as i32 as u8,
-        ],
+        fourcc: [b'a', b'v', b'1', b'C'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            'v' as i32 as u8,
-            '2' as i32 as u8,
-            'C' as i32 as u8,
-        ],
+        fourcc: [b'a', b'v', b'2', b'C'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            's' as i32 as u8,
-            'p' as i32 as u8,
-            'e' as i32 as u8,
-        ],
+        fourcc: [b'i', b's', b'p', b'e'],
     },
     avifKnownProperty {
-        fourcc: [
-            'p' as i32 as u8,
-            'i' as i32 as u8,
-            'x' as i32 as u8,
-            'i' as i32 as u8,
-        ],
+        fourcc: [b'p', b'i', b'x', b'i'],
     },
     avifKnownProperty {
-        fourcc: [
-            'p' as i32 as u8,
-            'a' as i32 as u8,
-            's' as i32 as u8,
-            'p' as i32 as u8,
-        ],
+        fourcc: [b'p', b'a', b's', b'p'],
     },
     avifKnownProperty {
-        fourcc: [
-            'c' as i32 as u8,
-            'o' as i32 as u8,
-            'l' as i32 as u8,
-            'r' as i32 as u8,
-        ],
+        fourcc: [b'c', b'o', b'l', b'r'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            'u' as i32 as u8,
-            'x' as i32 as u8,
-            'C' as i32 as u8,
-        ],
+        fourcc: [b'a', b'u', b'x', b'C'],
     },
     avifKnownProperty {
-        fourcc: [
-            'c' as i32 as u8,
-            'l' as i32 as u8,
-            'a' as i32 as u8,
-            'p' as i32 as u8,
-        ],
+        fourcc: [b'c', b'l', b'a', b'p'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'r' as i32 as u8,
-            'o' as i32 as u8,
-            't' as i32 as u8,
-        ],
+        fourcc: [b'i', b'r', b'o', b't'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'm' as i32 as u8,
-            'i' as i32 as u8,
-            'r' as i32 as u8,
-        ],
+        fourcc: [b'i', b'm', b'i', b'r'],
     },
     avifKnownProperty {
-        fourcc: [
-            'c' as i32 as u8,
-            'l' as i32 as u8,
-            'l' as i32 as u8,
-            'i' as i32 as u8,
-        ],
+        fourcc: [b'c', b'l', b'l', b'i'],
     },
     avifKnownProperty {
-        fourcc: [
-            'c' as i32 as u8,
-            'c' as i32 as u8,
-            'l' as i32 as u8,
-            'v' as i32 as u8,
-        ],
+        fourcc: [b'c', b'c', b'l', b'v'],
     },
     avifKnownProperty {
-        fourcc: [
-            'm' as i32 as u8,
-            'd' as i32 as u8,
-            'c' as i32 as u8,
-            'v' as i32 as u8,
-        ],
+        fourcc: [b'm', b'd', b'c', b'v'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            'm' as i32 as u8,
-            'v' as i32 as u8,
-            'e' as i32 as u8,
-        ],
+        fourcc: [b'a', b'm', b'v', b'e'],
     },
     avifKnownProperty {
-        fourcc: [
-            'r' as i32 as u8,
-            'e' as i32 as u8,
-            'v' as i32 as u8,
-            'e' as i32 as u8,
-        ],
+        fourcc: [b'r', b'e', b'v', b'e'],
     },
     avifKnownProperty {
-        fourcc: [
-            'n' as i32 as u8,
-            'd' as i32 as u8,
-            'w' as i32 as u8,
-            't' as i32 as u8,
-        ],
+        fourcc: [b'n', b'd', b'w', b't'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            '1' as i32 as u8,
-            'o' as i32 as u8,
-            'p' as i32 as u8,
-        ],
+        fourcc: [b'a', b'1', b'o', b'p'],
     },
     avifKnownProperty {
-        fourcc: [
-            'l' as i32 as u8,
-            's' as i32 as u8,
-            'e' as i32 as u8,
-            'l' as i32 as u8,
-        ],
+        fourcc: [b'l', b's', b'e', b'l'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            '1' as i32 as u8,
-            'l' as i32 as u8,
-            'x' as i32 as u8,
-        ],
+        fourcc: [b'a', b'1', b'l', b'x'],
     },
     avifKnownProperty {
-        fourcc: [
-            'c' as i32 as u8,
-            'm' as i32 as u8,
-            'i' as i32 as u8,
-            'n' as i32 as u8,
-        ],
+        fourcc: [b'c', b'm', b'i', b'n'],
     },
     avifKnownProperty {
-        fourcc: [
-            'c' as i32 as u8,
-            'm' as i32 as u8,
-            'e' as i32 as u8,
-            'x' as i32 as u8,
-        ],
+        fourcc: [b'c', b'm', b'e', b'x'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'p' as i32 as u8,
-            'm' as i32 as u8,
-            'a' as i32 as u8,
-        ],
+        fourcc: [b'i', b'p', b'm', b'a'],
     },
     avifKnownProperty {
-        fourcc: [
-            'i' as i32 as u8,
-            'r' as i32 as u8,
-            'e' as i32 as u8,
-            'f' as i32 as u8,
-        ],
+        fourcc: [b'i', b'r', b'e', b'f'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            'u' as i32 as u8,
-            'x' as i32 as u8,
-            'l' as i32 as u8,
-        ],
+        fourcc: [b'a', b'u', b'x', b'l'],
     },
     avifKnownProperty {
-        fourcc: [
-            't' as i32 as u8,
-            'h' as i32 as u8,
-            'm' as i32 as u8,
-            'b' as i32 as u8,
-        ],
+        fourcc: [b't', b'h', b'm', b'b'],
     },
     avifKnownProperty {
-        fourcc: [
-            'd' as i32 as u8,
-            'i' as i32 as u8,
-            'm' as i32 as u8,
-            'g' as i32 as u8,
-        ],
+        fourcc: [b'd', b'i', b'm', b'g'],
     },
     avifKnownProperty {
-        fourcc: [
-            'p' as i32 as u8,
-            'r' as i32 as u8,
-            'e' as i32 as u8,
-            'm' as i32 as u8,
-        ],
+        fourcc: [b'p', b'r', b'e', b'm'],
     },
     avifKnownProperty {
-        fourcc: [
-            'c' as i32 as u8,
-            'd' as i32 as u8,
-            's' as i32 as u8,
-            'c' as i32 as u8,
-        ],
+        fourcc: [b'c', b'd', b's', b'c'],
     },
     avifKnownProperty {
-        fourcc: [
-            'g' as i32 as u8,
-            'r' as i32 as u8,
-            'p' as i32 as u8,
-            'l' as i32 as u8,
-        ],
+        fourcc: [b'g', b'r', b'p', b'l'],
     },
     avifKnownProperty {
-        fourcc: [
-            'a' as i32 as u8,
-            'l' as i32 as u8,
-            't' as i32 as u8,
-            'r' as i32 as u8,
-        ],
+        fourcc: [b'a', b'l', b't', b'r'],
     },
     avifKnownProperty {
-        fourcc: [
-            's' as i32 as u8,
-            't' as i32 as u8,
-            'e' as i32 as u8,
-            'r' as i32 as u8,
-        ],
+        fourcc: [b's', b't', b'e', b'r'],
     },
     avifKnownProperty {
-        fourcc: [
-            'm' as i32 as u8,
-            'd' as i32 as u8,
-            'a' as i32 as u8,
-            't' as i32 as u8,
-        ],
+        fourcc: [b'm', b'd', b'a', b't'],
     },
 ];
 const FOURCC_BYTES: usize = 4;

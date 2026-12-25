@@ -135,7 +135,7 @@ pub unsafe extern "C" fn avifImageRGBToYUVLibSharpYUV(
         transfer_type: 0 as SharpYuvTransferFunctionType,
     };
     SharpYuvOptionsInit(&matrix, &mut options);
-    if (*image).transferCharacteristics as i32 != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32 {
+    if (*image).transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED {
         options.transfer_type = (*image).transferCharacteristics as SharpYuvTransferFunctionType;
     }
     let sharpyuvRes: i32 = SharpYuvConvertWithOptions(

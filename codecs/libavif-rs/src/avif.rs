@@ -182,7 +182,7 @@ pub unsafe extern "C" fn avifImageCreate(
     if depth > 16 {
         return core::ptr::null_mut();
     }
-    if !(yuvFormat as i32 >= AVIF_PIXEL_FORMAT_NONE as i32 && yuvFormat < AVIF_PIXEL_FORMAT_COUNT) {
+    if !(yuvFormat >= AVIF_PIXEL_FORMAT_NONE && yuvFormat < AVIF_PIXEL_FORMAT_COUNT) {
         return core::ptr::null_mut();
     }
     let image: *mut avifImage = avifAlloc(size_of::<avifImage>()) as *mut avifImage;
@@ -564,7 +564,7 @@ pub unsafe extern "C" fn avifImagePushProperty(
     if properties.is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
-    if (*image).numProperties != 0_usize {
+    if (*image).numProperties != 0 {
         memcpy(
             properties as *mut core::ffi::c_void,
             (*image).properties as *const core::ffi::c_void,
@@ -629,12 +629,7 @@ pub unsafe extern "C" fn avifImageAddUUIDProperty(
     data: *const u8,
     dataSize: usize,
 ) -> avifResult {
-    let boxtype: [u8; 4] = [
-        'u' as i32 as u8,
-        'u' as i32 as u8,
-        'i' as i32 as u8,
-        'd' as i32 as u8,
-    ];
+    let boxtype: [u8; 4] = [b'u', b'u', b'i', b'd'];
     if avifIsValidUUID(uuid) == 0 {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
@@ -787,7 +782,7 @@ pub unsafe extern "C" fn avifImageIsOpaque(image: *const avifImage) -> avifBool 
     }
     let opaqueValue: u32 = ((1_u32) << (*image).depth).wrapping_sub(1_u32);
     let mut row: *const u8 = (*image).alphaPlane;
-    let mut y: u32 = 0_u32;
+    let mut y: u32 = 0;
     while y < (*image).height {
         if avifImageUsesU16(image) != 0 {
             let row16: *const u16 = row as *const u16;

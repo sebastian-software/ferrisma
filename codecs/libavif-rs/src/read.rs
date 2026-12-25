@@ -1509,24 +1509,18 @@ unsafe extern "C" fn avifDecoderItemValidateProperties(
                     );
                     return AVIF_RESULT_BMFF_PARSE_FAILED;
                 }
-                if (*tileConfigProp).u.av1C.seqProfile as i32
-                    != (*configProp).u.av1C.seqProfile as i32
-                    || (*tileConfigProp).u.av1C.seqLevelIdx0 as i32
-                        != (*configProp).u.av1C.seqLevelIdx0 as i32
-                    || (*tileConfigProp).u.av1C.seqTier0 as i32
-                        != (*configProp).u.av1C.seqTier0 as i32
-                    || (*tileConfigProp).u.av1C.highBitdepth as i32
-                        != (*configProp).u.av1C.highBitdepth as i32
-                    || (*tileConfigProp).u.av1C.twelveBit as i32
-                        != (*configProp).u.av1C.twelveBit as i32
-                    || (*tileConfigProp).u.av1C.monochrome as i32
-                        != (*configProp).u.av1C.monochrome as i32
-                    || (*tileConfigProp).u.av1C.chromaSubsamplingX as i32
-                        != (*configProp).u.av1C.chromaSubsamplingX as i32
-                    || (*tileConfigProp).u.av1C.chromaSubsamplingY as i32
-                        != (*configProp).u.av1C.chromaSubsamplingY as i32
-                    || (*tileConfigProp).u.av1C.chromaSamplePosition as i32
-                        != (*configProp).u.av1C.chromaSamplePosition as i32
+                if (*tileConfigProp).u.av1C.seqProfile != (*configProp).u.av1C.seqProfile
+                    || (*tileConfigProp).u.av1C.seqLevelIdx0 != (*configProp).u.av1C.seqLevelIdx0
+                    || (*tileConfigProp).u.av1C.seqTier0 != (*configProp).u.av1C.seqTier0
+                    || (*tileConfigProp).u.av1C.highBitdepth != (*configProp).u.av1C.highBitdepth
+                    || (*tileConfigProp).u.av1C.twelveBit != (*configProp).u.av1C.twelveBit
+                    || (*tileConfigProp).u.av1C.monochrome != (*configProp).u.av1C.monochrome
+                    || (*tileConfigProp).u.av1C.chromaSubsamplingX
+                        != (*configProp).u.av1C.chromaSubsamplingX
+                    || (*tileConfigProp).u.av1C.chromaSubsamplingY
+                        != (*configProp).u.av1C.chromaSubsamplingY
+                    || (*tileConfigProp).u.av1C.chromaSamplePosition
+                        != (*configProp).u.av1C.chromaSamplePosition
                 {
                     avifDiagnosticsPrintf(
                         diag,
@@ -2108,11 +2102,10 @@ unsafe extern "C" fn avifDecoderDataCopyTileToImage(
             || (*(*tile).image).depth != (*(*firstTile).image).depth
             || (*(*tile).image).yuvFormat != (*(*firstTile).image).yuvFormat
             || (*(*tile).image).yuvRange != (*(*firstTile).image).yuvRange
-            || (*(*tile).image).colorPrimaries as i32 != (*(*firstTile).image).colorPrimaries as i32
-            || (*(*tile).image).transferCharacteristics as i32
-                != (*(*firstTile).image).transferCharacteristics as i32
-            || (*(*tile).image).matrixCoefficients as i32
-                != (*(*firstTile).image).matrixCoefficients as i32
+            || (*(*tile).image).colorPrimaries != (*(*firstTile).image).colorPrimaries
+            || (*(*tile).image).transferCharacteristics
+                != (*(*firstTile).image).transferCharacteristics
+            || (*(*tile).image).matrixCoefficients != (*(*firstTile).image).matrixCoefficients
         {
             avifDiagnosticsPrintf(
                 (*data).diag,
@@ -2970,7 +2963,7 @@ unsafe extern "C" fn avifParseToneMappedImageBox(
         return AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
     }
     let supportedMetadataVersion: u16 = 0;
-    if minimumVersion as i32 > supportedMetadataVersion as i32 {
+    if minimumVersion > supportedMetadataVersion {
         avifDiagnosticsPrintf(
             diag,
             c"Box[tmap] has unsupported minimum version [%u]".as_ptr(),
@@ -2988,7 +2981,7 @@ unsafe extern "C" fn avifParseToneMappedImageBox(
     if avifParseGainMapMetadata(gainMap, &mut s) == 0 {
         return AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
     }
-    if writerVersion as i32 <= supportedMetadataVersion as i32 {
+    if writerVersion <= supportedMetadataVersion {
         if avifROStreamRemainingBytes(&s) != 0 {
             return AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
         }
@@ -3162,9 +3155,7 @@ unsafe extern "C" fn avifDecoderSampleTransformItemValidateProperties(
     }
     let mut i: u8 = 1;
     while (i as i32) < (*pixiProp).u.pixi.planeCount as i32 {
-        if (*pixiProp).u.pixi.planeDepths[i as usize] as i32
-            != (*pixiProp).u.pixi.planeDepths[0] as i32
-        {
+        if (*pixiProp).u.pixi.planeDepths[i as usize] != (*pixiProp).u.pixi.planeDepths[0] {
             return AVIF_RESULT_INTERNAL_ERROR;
         }
         i = i.wrapping_add(1);
@@ -3266,17 +3257,17 @@ unsafe extern "C" fn avifDecoderSampleTransformItemValidateProperties(
                         );
                         return AVIF_RESULT_BMFF_PARSE_FAILED;
                     }
-                    if (*inputImageItemCodecConfig).u.av1C.monochrome as i32
-                        != (*otherInputImageItemCodecConfig).u.av1C.monochrome as i32
-                        || (*inputImageItemCodecConfig).u.av1C.chromaSubsamplingX as i32
-                            != (*otherInputImageItemCodecConfig).u.av1C.chromaSubsamplingX as i32
-                        || (*inputImageItemCodecConfig).u.av1C.chromaSubsamplingY as i32
-                            != (*otherInputImageItemCodecConfig).u.av1C.chromaSubsamplingY as i32
-                        || (*inputImageItemCodecConfig).u.av1C.chromaSamplePosition as i32
+                    if (*inputImageItemCodecConfig).u.av1C.monochrome
+                        != (*otherInputImageItemCodecConfig).u.av1C.monochrome
+                        || (*inputImageItemCodecConfig).u.av1C.chromaSubsamplingX
+                            != (*otherInputImageItemCodecConfig).u.av1C.chromaSubsamplingX
+                        || (*inputImageItemCodecConfig).u.av1C.chromaSubsamplingY
+                            != (*otherInputImageItemCodecConfig).u.av1C.chromaSubsamplingY
+                        || (*inputImageItemCodecConfig).u.av1C.chromaSamplePosition
                             != (*otherInputImageItemCodecConfig)
                                 .u
                                 .av1C
-                                .chromaSamplePosition as i32
+                                .chromaSamplePosition
                     {
                         avifDiagnosticsPrintf(
                             diag,
@@ -3866,7 +3857,7 @@ unsafe extern "C" fn avifParsePixelInformationProperty(
             );
             return AVIF_RESULT_NOT_IMPLEMENTED;
         }
-        if (*pixi).planeDepths[i as usize] as i32 != (*pixi).planeDepths[0] as i32 {
+        if (*pixi).planeDepths[i as usize] != (*pixi).planeDepths[0] {
             avifDiagnosticsPrintf(
                 diag,
                 c"Box[pixi] contains unsupported mismatched plane depths [%u != %u]".as_ptr(),
@@ -7482,7 +7473,7 @@ unsafe extern "C" fn avifTilesCanBeDecodedWithSameCodecInstance(
     let mut i: u32 = 1;
     while i < (*data).tiles.count {
         let tile: *const avifTile = (*data).tiles.tile.offset(i as isize);
-        if (*tile).operatingPoint as i32 != firstTileOperatingPoint as i32
+        if (*tile).operatingPoint != firstTileOperatingPoint
             || (*(*tile).input).allLayers != firstTileAllLayers
         {
             return AVIF_FALSE;
@@ -8128,7 +8119,7 @@ unsafe extern "C" fn avifDecoderCheckAlphaProperties(
     if clapProp.is_null() && irotProp.is_null() && imirProp.is_null() {
         return AVIF_RESULT_OK;
     }
-    if clapProp.is_null() as i32 != ((*image).transformFlags & AVIF_TRANSFORM_CLAP == 0) as i32
+    if clapProp.is_null() != ((*image).transformFlags & AVIF_TRANSFORM_CLAP == 0)
         || !clapProp.is_null()
             && ((*clapProp).u.clap.widthN != (*image).clap.widthN
                 || (*clapProp).u.clap.widthD != (*image).clap.widthD
@@ -8146,8 +8137,8 @@ unsafe extern "C" fn avifDecoderCheckAlphaProperties(
         );
         return AVIF_RESULT_NOT_IMPLEMENTED;
     }
-    if irotProp.is_null() as i32 != ((*image).transformFlags & AVIF_TRANSFORM_IROT == 0) as i32
-        || !irotProp.is_null() && (*irotProp).u.irot.angle as i32 != (*image).irot.angle as i32
+    if irotProp.is_null() != ((*image).transformFlags & AVIF_TRANSFORM_IROT == 0)
+        || !irotProp.is_null() && (*irotProp).u.irot.angle != (*image).irot.angle
     {
         avifDiagnosticsPrintf(
             &mut (*decoder).diag as *mut avifDiagnostics,
@@ -8156,8 +8147,8 @@ unsafe extern "C" fn avifDecoderCheckAlphaProperties(
         );
         return AVIF_RESULT_NOT_IMPLEMENTED;
     }
-    if imirProp.is_null() as i32 != ((*image).transformFlags & AVIF_TRANSFORM_IMIR == 0) as i32
-        || !imirProp.is_null() && (*imirProp).u.imir.axis as i32 != (*image).imir.axis as i32
+    if imirProp.is_null() != ((*image).transformFlags & AVIF_TRANSFORM_IMIR == 0)
+        || !imirProp.is_null() && (*imirProp).u.imir.axis != (*image).imir.axis
     {
         avifDiagnosticsPrintf(
             &mut (*decoder).diag as *mut avifDiagnostics,
@@ -8174,7 +8165,7 @@ unsafe extern "C" fn avifDecoderCheckGainMapProperties(
 ) -> avifResult {
     let image: *const avifImage = (*decoder).image;
     let paspProp: *const avifProperty = avifPropertyArrayFind(gainMapProperties, c"pasp".as_ptr());
-    if paspProp.is_null() as i32 != ((*image).transformFlags & AVIF_TRANSFORM_PASP == 0) as i32
+    if paspProp.is_null() != ((*image).transformFlags & AVIF_TRANSFORM_PASP == 0)
         || !paspProp.is_null()
             && ((*paspProp).u.pasp.hSpacing != (*image).pasp.hSpacing
                 || (*paspProp).u.pasp.vSpacing != (*image).pasp.vSpacing)
@@ -8186,7 +8177,7 @@ unsafe extern "C" fn avifDecoderCheckGainMapProperties(
         return AVIF_RESULT_DECODE_GAIN_MAP_FAILED;
     }
     let clapProp: *const avifProperty = avifPropertyArrayFind(gainMapProperties, c"clap".as_ptr());
-    if clapProp.is_null() as i32 != ((*image).transformFlags & AVIF_TRANSFORM_CLAP == 0) as i32
+    if clapProp.is_null() != ((*image).transformFlags & AVIF_TRANSFORM_CLAP == 0)
         || !clapProp.is_null()
             && ((*clapProp).u.clap.widthN != (*image).clap.widthN
                 || (*clapProp).u.clap.widthD != (*image).clap.widthD
@@ -8204,8 +8195,8 @@ unsafe extern "C" fn avifDecoderCheckGainMapProperties(
         return AVIF_RESULT_DECODE_GAIN_MAP_FAILED;
     }
     let irotProp: *const avifProperty = avifPropertyArrayFind(gainMapProperties, c"irot".as_ptr());
-    if irotProp.is_null() as i32 != ((*image).transformFlags & AVIF_TRANSFORM_IROT == 0) as i32
-        || !irotProp.is_null() && (*irotProp).u.irot.angle as i32 != (*image).irot.angle as i32
+    if irotProp.is_null() != ((*image).transformFlags & AVIF_TRANSFORM_IROT == 0)
+        || !irotProp.is_null() && (*irotProp).u.irot.angle != (*image).irot.angle
     {
         avifDiagnosticsPrintf(
             &mut (*decoder).diag as *mut avifDiagnostics,
@@ -8215,8 +8206,8 @@ unsafe extern "C" fn avifDecoderCheckGainMapProperties(
         return AVIF_RESULT_DECODE_GAIN_MAP_FAILED;
     }
     let imirProp: *const avifProperty = avifPropertyArrayFind(gainMapProperties, c"imir".as_ptr());
-    if imirProp.is_null() as i32 != ((*image).transformFlags & AVIF_TRANSFORM_IMIR == 0) as i32
-        || !imirProp.is_null() && (*imirProp).u.imir.axis as i32 != (*image).imir.axis as i32
+    if imirProp.is_null() != ((*image).transformFlags & AVIF_TRANSFORM_IMIR == 0)
+        || !imirProp.is_null() && (*imirProp).u.imir.axis != (*image).imir.axis
     {
         avifDiagnosticsPrintf(
             &mut (*decoder).diag as *mut avifDiagnostics,
@@ -8857,8 +8848,8 @@ pub unsafe extern "C" fn avifDecoderReset(decoder: *mut avifDecoder) -> avifResu
                             if result___6 != AVIF_RESULT_OK {
                                 return result___6;
                             }
-                            if mainItems[alphaCategory as usize].is_null() as i32
-                                != mainItems[AVIF_ITEM_ALPHA as i32 as usize].is_null() as i32
+                            if mainItems[alphaCategory as usize].is_null()
+                                != mainItems[AVIF_ITEM_ALPHA as i32 as usize].is_null()
                             {
                                 return AVIF_RESULT_NOT_IMPLEMENTED;
                             }
@@ -9928,8 +9919,8 @@ pub unsafe extern "C" fn avifDecoderNthImageTiming(
         (*outTiming).duration =
             (*outTiming).durationInTimescales as f64 / (*outTiming).timescale as f64;
     } else {
-        (*outTiming).pts = 0.0f64;
-        (*outTiming).duration = 0.0f64;
+        (*outTiming).pts = 0.0;
+        (*outTiming).duration = 0.0;
     }
     AVIF_RESULT_OK
 }

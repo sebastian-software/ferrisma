@@ -125,7 +125,7 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
             }
             return AVIF_FALSE;
         } else if (*sample).spatialID as i32 != AVIF_SPATIAL_ID_UNSET
-            && (*sample).spatialID as i32 != (*nextFrame.frame_hdr).spatial_id as i32
+            && (*sample).spatialID != (*nextFrame.frame_hdr).spatial_id
         {
             dav1d_picture_unref(&mut nextFrame);
         } else {

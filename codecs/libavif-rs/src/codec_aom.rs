@@ -635,8 +635,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
                 } else {
                     libavifDefaultTuneMetric = AOM_TUNE_SSIM;
                     const aomVersion_3_13_0: i32 = (3) << 16 | (13) << 8;
-                    if (*image).matrixCoefficients as i32
-                        != AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
+                    if (*image).matrixCoefficients != AVIF_MATRIX_COEFFICIENTS_IDENTITY
                         && (aomUsage == AOM_USAGE_ALL_INTRA && aomVersion >= aomVersion_3_13_0
                             || (*encoder).extraLayerCount > 0 && aomVersion >= aomVersion_3_14_0)
                     {
@@ -916,23 +915,21 @@ unsafe extern "C" fn aomCodecEncodeImage(
                 AOM_CR_FULL_RANGE as i32,
             );
         } else {
-            if (*image).colorPrimaries as i32 != AVIF_COLOR_PRIMARIES_UNSPECIFIED as i32 {
+            if (*image).colorPrimaries != AVIF_COLOR_PRIMARIES_UNSPECIFIED {
                 aom_codec_control(
                     &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
                     AV1E_SET_COLOR_PRIMARIES as i32,
                     (*image).colorPrimaries as i32,
                 );
             }
-            if (*image).transferCharacteristics as i32
-                != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED as i32
-            {
+            if (*image).transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED {
                 aom_codec_control(
                     &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
                     AV1E_SET_TRANSFER_CHARACTERISTICS as i32,
                     (*image).transferCharacteristics as i32,
                 );
             }
-            if (*image).matrixCoefficients as i32 != AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED as i32 {
+            if (*image).matrixCoefficients != AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED {
                 aom_codec_control(
                     &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
                     AV1E_SET_MATRIX_COEFFICIENTS as i32,

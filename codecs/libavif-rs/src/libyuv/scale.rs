@@ -213,7 +213,7 @@ unsafe extern "C" fn ScalePlaneBox(
     );
     src_width = Abs(src_width);
     let row16_mem: *mut core::ffi::c_void = malloc((src_width * 2 + 63) as usize);
-    let mut row16: *mut u8 = (row16_mem as isize + 63 & !63_isize) as *mut u8;
+    let mut row16: *mut u8 = (row16_mem as isize + 63 & !63) as *mut u8;
     if row16.is_null() {
         return 1;
     }
@@ -294,7 +294,7 @@ unsafe extern "C" fn ScalePlaneBox_16(
     );
     src_width = Abs(src_width);
     let row32_mem: *mut core::ffi::c_void = malloc((src_width * 4 + 63) as usize);
-    let mut row32: *mut u8 = (row32_mem as isize + 63 & !63_isize) as *mut u8;
+    let mut row32: *mut u8 = (row32_mem as isize + 63 & !63) as *mut u8;
     if row32.is_null() {
         return 1;
     }
@@ -364,7 +364,7 @@ unsafe extern "C" fn ScalePlaneBilinearDown(
     let mut dx: i32 = 0;
     let mut dy: i32 = 0;
     let row_mem: *mut core::ffi::c_void = malloc((src_width + 63) as usize);
-    let mut row: *mut u8 = (row_mem as isize + 63 & !63_isize) as *mut u8;
+    let mut row: *mut u8 = (row_mem as isize + 63 & !63) as *mut u8;
     if row.is_null() {
         return 1;
     }
@@ -432,7 +432,7 @@ unsafe extern "C" fn ScalePlaneBilinearDown_16(
     let mut dx: i32 = 0;
     let mut dy: i32 = 0;
     let row_mem: *mut core::ffi::c_void = malloc((src_width * 2 + 63) as usize);
-    let mut row: *mut u8 = (row_mem as isize + 63 & !63_isize) as *mut u8;
+    let mut row: *mut u8 = (row_mem as isize + 63 & !63) as *mut u8;
     if row.is_null() {
         return 1;
     }
@@ -543,7 +543,7 @@ unsafe extern "C" fn ScalePlaneBilinearUp(
     let mut src: *const u8 = src_ptr.offset((yi as i64 * src_stride as i64) as isize);
     let row_size: i32 = dst_width + 31 & !(31);
     let row_mem: *mut core::ffi::c_void = malloc((row_size * 2 + 63) as usize);
-    let mut row: *mut u8 = (row_mem as isize + 63 & !63_isize) as *mut u8;
+    let mut row: *mut u8 = (row_mem as isize + 63 & !63) as *mut u8;
     if row.is_null() {
         return 1;
     }
@@ -874,7 +874,7 @@ unsafe extern "C" fn ScalePlaneBilinearUp_16(
     let mut src: *const u16 = src_ptr.offset((yi as i64 * src_stride as i64) as isize);
     let row_size: i32 = dst_width + 31 & !(31);
     let row_mem: *mut core::ffi::c_void = malloc((row_size * 4 + 63) as usize);
-    let mut row: *mut u8 = (row_mem as isize + 63 & !63_isize) as *mut u8;
+    let mut row: *mut u8 = (row_mem as isize + 63 & !63) as *mut u8;
     let mut rowstride: i32 = row_size;
     let mut lasty: i32 = yi;
     let mut rowptr: *mut u16 = row as *mut u16;

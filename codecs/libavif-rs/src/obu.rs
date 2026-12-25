@@ -118,7 +118,7 @@ unsafe extern "C" fn avifBitsReadVLC(bits: *mut avifBits) -> u32 {
     while avifBitsRead(bits, 1) == 0 {
         numBits += 1;
         if numBits == 32 {
-            return 0xffffffff_u32;
+            return 0xffffffff;
         }
     }
     if numBits != 0 {
@@ -296,9 +296,9 @@ unsafe extern "C" fn parseAV1SequenceHeaderColorConfig(
         (*header).av1C.chromaSubsamplingX = 1;
         (*header).av1C.chromaSubsamplingY = 1;
         (*header).yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
-    } else if (*header).colorPrimaries as i32 == AVIF_COLOR_PRIMARIES_BT709 as i32
-        && (*header).transferCharacteristics as i32 == AVIF_TRANSFER_CHARACTERISTICS_SRGB as i32
-        && (*header).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
+    } else if (*header).colorPrimaries == AVIF_COLOR_PRIMARIES_BT709
+        && (*header).transferCharacteristics == AVIF_TRANSFER_CHARACTERISTICS_SRGB
+        && (*header).matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY
     {
         (*header).range = AVIF_RANGE_FULL;
         (*header).av1C.chromaSubsamplingX = 0;
