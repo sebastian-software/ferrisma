@@ -12,6 +12,9 @@ byte roundtrips). A shared record is probed in every C unit that defines it, and
 at least one unit must define it. A record whose fields cannot be matched with C
 fails the check.
 
+A record that never leaves its module is a private `struct` in Rust. Its layout
+is free, so it is not probed.
+
 Toolchain baseline of the recorded libavif runs: libavif 1.4.2
 (9b07a9d7a874b159bb4e14b80a6f08bb469d06f7) on macOS Apple silicon
 (aarch64-apple-darwin), Release static library, AppleClang 21, CMake 4.4.5,

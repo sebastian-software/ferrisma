@@ -252,7 +252,7 @@ pub unsafe extern "C" fn avifROStreamReadBitsU8(
     v: *mut u8,
     bitCount: usize,
 ) -> avifBool {
-    if (bitCount > (size_of::<u8>()).wrapping_mul(8)) {
+    if bitCount > (size_of::<u8>()).wrapping_mul(8) {
         return AVIF_FALSE;
     }
     let mut vU32: u32 = 0;
@@ -272,7 +272,7 @@ pub unsafe extern "C" fn avifROStreamReadBitsU16(
     v: *mut u16,
     bitCount: usize,
 ) -> avifBool {
-    if (bitCount > (size_of::<u16>()).wrapping_mul(8)) {
+    if bitCount > (size_of::<u16>()).wrapping_mul(8) {
         return AVIF_FALSE;
     }
     let mut vU32: u32 = 0;
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn avifROStreamReadBitsU32(
     v: *mut u32,
     mut bitCount: usize,
 ) -> avifBool {
-    if (bitCount > (size_of::<u32>()).wrapping_mul(8)) {
+    if bitCount > (size_of::<u32>()).wrapping_mul(8) {
         return AVIF_FALSE;
     }
     *v = 0;
@@ -511,7 +511,7 @@ pub unsafe extern "C" fn avifROStreamReadAndEnforceVersion(
 }
 pub const AVIF_STREAM_BUFFER_INCREMENT: i32 = 1024 * 1024;
 unsafe extern "C" fn makeRoom(stream: *mut avifRWStream, size: usize) -> avifResult {
-    if (size > (18446744073709551615_usize).wrapping_sub((*stream).offset)) {
+    if size > (18446744073709551615_usize).wrapping_sub((*stream).offset) {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
     let mut newSize: usize = (*stream).offset.wrapping_add(size);
@@ -524,7 +524,7 @@ unsafe extern "C" fn makeRoom(stream: *mut avifRWStream, size: usize) -> avifRes
     } else {
         (AVIF_STREAM_BUFFER_INCREMENT as usize).wrapping_sub(rem)
     };
-    if (newSize > (18446744073709551615_usize).wrapping_sub(padding)) {
+    if newSize > (18446744073709551615_usize).wrapping_sub(padding) {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
     newSize = newSize.wrapping_add(padding);
@@ -663,10 +663,10 @@ pub unsafe extern "C" fn avifRWStreamFinishBox(
     marker: avifBoxMarker,
 ) -> avifResult {
     let boxSize: usize = (*stream).offset.wrapping_sub(marker);
-    if (boxSize < (size_of::<u32>()).wrapping_add(4)) {
+    if boxSize < (size_of::<u32>()).wrapping_add(4) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    if (boxSize > 4294967295) {
+    if boxSize > 4294967295 {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     let mut noSize: u32 = avifHTONL(boxSize as u32);

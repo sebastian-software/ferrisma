@@ -101,183 +101,178 @@ pub unsafe extern "C" fn avifImageScaleWithLimit(
     } else {
         current_block = 1;
     }
-    match current_block {
-        1 => {
-            if !(srcYUVPlanes[0]).is_null() {
-                let allocationResult: avifResult = avifImageAllocatePlanes(image, AVIF_PLANES_YUV);
-                if allocationResult != AVIF_RESULT_OK {
-                    avifDiagnosticsPrintf(
-                        diag,
-                        c"Allocation of YUV planes failed: %s".as_ptr(),
-                        avifResultToString(allocationResult),
-                    );
-                    result = AVIF_RESULT_OUT_OF_MEMORY;
-                    current_block = 0;
-                } else {
-                    let mut i_0: i32 = 0;
-                    loop {
-                        if (i_0 >= AVIF_PLANE_COUNT_YUV) {
-                            current_block = 2;
-                            break;
-                        }
-                        if !(srcYUVPlanes[i_0 as usize]).is_null() {
-                            let srcW: u32 = if i_0 == AVIF_CHAN_Y as i32 {
-                                srcWidth
-                            } else {
-                                srcUVWidth
-                            };
-                            let srcH: u32 = if i_0 == AVIF_CHAN_Y as i32 {
-                                srcHeight
-                            } else {
-                                srcUVHeight
-                            };
-                            let dstW: u32 = avifImagePlaneWidth(image, i_0);
-                            let dstH: u32 = avifImagePlaneHeight(image, i_0);
-                            if (*image).depth > 8 {
-                                let srcPlane: *mut u16 = srcYUVPlanes[i_0 as usize] as *mut u16;
-                                let srcStride: u32 = srcYUVRowBytes[i_0 as usize].wrapping_div(2);
-                                let dstPlane: *mut u16 =
-                                    (*image).yuvPlanes[i_0 as usize] as *mut u16;
-                                let dstStride: u32 =
-                                    (*image).yuvRowBytes[i_0 as usize].wrapping_div(2);
-                                let failure: i32 = ScalePlane_12(
-                                    srcPlane,
-                                    srcStride as i32,
-                                    srcW as i32,
-                                    srcH as i32,
-                                    dstPlane,
-                                    dstStride as i32,
-                                    dstW as i32,
-                                    dstH as i32,
-                                    kFilterBox,
-                                );
-                                if failure != 0 {
-                                    avifDiagnosticsPrintf(
-                                        diag,
-                                        c"ScalePlane_12() failed (%d)".as_ptr(),
-                                        failure,
-                                    );
-                                    result = (if failure == 1 {
-                                        AVIF_RESULT_OUT_OF_MEMORY as i32
-                                    } else {
-                                        AVIF_RESULT_UNKNOWN_ERROR as i32
-                                    }) as avifResult;
-                                    current_block = 0;
-                                    break;
-                                }
-                            } else {
-                                let srcPlane_0: *mut u8 = srcYUVPlanes[i_0 as usize];
-                                let srcStride_0: u32 = srcYUVRowBytes[i_0 as usize];
-                                let dstPlane_0: *mut u8 = (*image).yuvPlanes[i_0 as usize];
-                                let dstStride_0: u32 = (*image).yuvRowBytes[i_0 as usize];
-                                let failure_0: i32 = ScalePlane(
-                                    srcPlane_0,
-                                    srcStride_0 as i32,
-                                    srcW as i32,
-                                    srcH as i32,
-                                    dstPlane_0,
-                                    dstStride_0 as i32,
-                                    dstW as i32,
-                                    dstH as i32,
-                                    kFilterBox,
-                                );
-                                if failure_0 != 0 {
-                                    avifDiagnosticsPrintf(
-                                        diag,
-                                        c"ScalePlane() failed (%d)".as_ptr(),
-                                        failure_0,
-                                    );
-                                    result = (if failure_0 == 1 {
-                                        AVIF_RESULT_OUT_OF_MEMORY as i32
-                                    } else {
-                                        AVIF_RESULT_UNKNOWN_ERROR as i32
-                                    }) as avifResult;
-                                    current_block = 0;
-                                    break;
-                                }
-                            }
-                        }
-                        i_0 += 1;
-                    }
-                }
+    if current_block == 1 {
+        if !(srcYUVPlanes[0]).is_null() {
+            let allocationResult: avifResult = avifImageAllocatePlanes(image, AVIF_PLANES_YUV);
+            if allocationResult != AVIF_RESULT_OK {
+                avifDiagnosticsPrintf(
+                    diag,
+                    c"Allocation of YUV planes failed: %s".as_ptr(),
+                    avifResultToString(allocationResult),
+                );
+                result = AVIF_RESULT_OUT_OF_MEMORY;
+                current_block = 0;
             } else {
-                current_block = 2;
-            }
-            match current_block {
-                0 => {}
-                _ => {
-                    if !srcAlphaPlane.is_null() {
-                        let allocationResult_0: avifResult =
-                            avifImageAllocatePlanes(image, AVIF_PLANES_A);
-                        if allocationResult_0 != AVIF_RESULT_OK {
-                            avifDiagnosticsPrintf(
-                                diag,
-                                c"Allocation of alpha plane failed: %s".as_ptr(),
-                                avifResultToString(allocationResult_0),
-                            );
-                            result = AVIF_RESULT_OUT_OF_MEMORY;
-                        } else if (*image).depth > 8 {
-                            let srcPlane_1: *mut u16 = srcAlphaPlane as *mut u16;
-                            let srcStride_1: u32 = srcAlphaRowBytes.wrapping_div(2);
-                            let dstPlane_1: *mut u16 = (*image).alphaPlane as *mut u16;
-                            let dstStride_1: u32 = (*image).alphaRowBytes.wrapping_div(2);
-                            let failure_1: i32 = ScalePlane_12(
-                                srcPlane_1,
-                                srcStride_1 as i32,
-                                srcWidth as i32,
-                                srcHeight as i32,
-                                dstPlane_1,
-                                dstStride_1 as i32,
-                                dstWidth as i32,
-                                dstHeight as i32,
+                let mut i_0: i32 = 0;
+                loop {
+                    if i_0 >= AVIF_PLANE_COUNT_YUV {
+                        current_block = 2;
+                        break;
+                    }
+                    if !(srcYUVPlanes[i_0 as usize]).is_null() {
+                        let srcW: u32 = if i_0 == AVIF_CHAN_Y as i32 {
+                            srcWidth
+                        } else {
+                            srcUVWidth
+                        };
+                        let srcH: u32 = if i_0 == AVIF_CHAN_Y as i32 {
+                            srcHeight
+                        } else {
+                            srcUVHeight
+                        };
+                        let dstW: u32 = avifImagePlaneWidth(image, i_0);
+                        let dstH: u32 = avifImagePlaneHeight(image, i_0);
+                        if (*image).depth > 8 {
+                            let srcPlane: *mut u16 = srcYUVPlanes[i_0 as usize] as *mut u16;
+                            let srcStride: u32 = srcYUVRowBytes[i_0 as usize].wrapping_div(2);
+                            let dstPlane: *mut u16 = (*image).yuvPlanes[i_0 as usize] as *mut u16;
+                            let dstStride: u32 = (*image).yuvRowBytes[i_0 as usize].wrapping_div(2);
+                            let failure: i32 = ScalePlane_12(
+                                srcPlane,
+                                srcStride as i32,
+                                srcW as i32,
+                                srcH as i32,
+                                dstPlane,
+                                dstStride as i32,
+                                dstW as i32,
+                                dstH as i32,
                                 kFilterBox,
                             );
-                            if failure_1 != 0 {
+                            if failure != 0 {
                                 avifDiagnosticsPrintf(
                                     diag,
                                     c"ScalePlane_12() failed (%d)".as_ptr(),
-                                    failure_1,
+                                    failure,
                                 );
-                                result = (if failure_1 == 1 {
+                                result = (if failure == 1 {
                                     AVIF_RESULT_OUT_OF_MEMORY as i32
                                 } else {
                                     AVIF_RESULT_UNKNOWN_ERROR as i32
                                 }) as avifResult;
+                                current_block = 0;
+                                break;
                             }
                         } else {
-                            let srcPlane_2: *mut u8 = srcAlphaPlane;
-                            let srcStride_2: u32 = srcAlphaRowBytes;
-                            let dstPlane_2: *mut u8 = (*image).alphaPlane;
-                            let dstStride_2: u32 = (*image).alphaRowBytes;
-                            let failure_2: i32 = ScalePlane(
-                                srcPlane_2,
-                                srcStride_2 as i32,
-                                srcWidth as i32,
-                                srcHeight as i32,
-                                dstPlane_2,
-                                dstStride_2 as i32,
-                                dstWidth as i32,
-                                dstHeight as i32,
+                            let srcPlane_0: *mut u8 = srcYUVPlanes[i_0 as usize];
+                            let srcStride_0: u32 = srcYUVRowBytes[i_0 as usize];
+                            let dstPlane_0: *mut u8 = (*image).yuvPlanes[i_0 as usize];
+                            let dstStride_0: u32 = (*image).yuvRowBytes[i_0 as usize];
+                            let failure_0: i32 = ScalePlane(
+                                srcPlane_0,
+                                srcStride_0 as i32,
+                                srcW as i32,
+                                srcH as i32,
+                                dstPlane_0,
+                                dstStride_0 as i32,
+                                dstW as i32,
+                                dstH as i32,
                                 kFilterBox,
                             );
-                            if failure_2 != 0 {
+                            if failure_0 != 0 {
                                 avifDiagnosticsPrintf(
                                     diag,
                                     c"ScalePlane() failed (%d)".as_ptr(),
-                                    failure_2,
+                                    failure_0,
                                 );
-                                result = (if failure_2 == 1 {
+                                result = (if failure_0 == 1 {
                                     AVIF_RESULT_OUT_OF_MEMORY as i32
                                 } else {
                                     AVIF_RESULT_UNKNOWN_ERROR as i32
                                 }) as avifResult;
+                                current_block = 0;
+                                break;
                             }
+                        }
+                    }
+                    i_0 += 1;
+                }
+            }
+        } else {
+            current_block = 2;
+        }
+        match current_block {
+            0 => {}
+            _ => {
+                if !srcAlphaPlane.is_null() {
+                    let allocationResult_0: avifResult =
+                        avifImageAllocatePlanes(image, AVIF_PLANES_A);
+                    if allocationResult_0 != AVIF_RESULT_OK {
+                        avifDiagnosticsPrintf(
+                            diag,
+                            c"Allocation of alpha plane failed: %s".as_ptr(),
+                            avifResultToString(allocationResult_0),
+                        );
+                        result = AVIF_RESULT_OUT_OF_MEMORY;
+                    } else if (*image).depth > 8 {
+                        let srcPlane_1: *mut u16 = srcAlphaPlane as *mut u16;
+                        let srcStride_1: u32 = srcAlphaRowBytes.wrapping_div(2);
+                        let dstPlane_1: *mut u16 = (*image).alphaPlane as *mut u16;
+                        let dstStride_1: u32 = (*image).alphaRowBytes.wrapping_div(2);
+                        let failure_1: i32 = ScalePlane_12(
+                            srcPlane_1,
+                            srcStride_1 as i32,
+                            srcWidth as i32,
+                            srcHeight as i32,
+                            dstPlane_1,
+                            dstStride_1 as i32,
+                            dstWidth as i32,
+                            dstHeight as i32,
+                            kFilterBox,
+                        );
+                        if failure_1 != 0 {
+                            avifDiagnosticsPrintf(
+                                diag,
+                                c"ScalePlane_12() failed (%d)".as_ptr(),
+                                failure_1,
+                            );
+                            result = (if failure_1 == 1 {
+                                AVIF_RESULT_OUT_OF_MEMORY as i32
+                            } else {
+                                AVIF_RESULT_UNKNOWN_ERROR as i32
+                            }) as avifResult;
+                        }
+                    } else {
+                        let srcPlane_2: *mut u8 = srcAlphaPlane;
+                        let srcStride_2: u32 = srcAlphaRowBytes;
+                        let dstPlane_2: *mut u8 = (*image).alphaPlane;
+                        let dstStride_2: u32 = (*image).alphaRowBytes;
+                        let failure_2: i32 = ScalePlane(
+                            srcPlane_2,
+                            srcStride_2 as i32,
+                            srcWidth as i32,
+                            srcHeight as i32,
+                            dstPlane_2,
+                            dstStride_2 as i32,
+                            dstWidth as i32,
+                            dstHeight as i32,
+                            kFilterBox,
+                        );
+                        if failure_2 != 0 {
+                            avifDiagnosticsPrintf(
+                                diag,
+                                c"ScalePlane() failed (%d)".as_ptr(),
+                                failure_2,
+                            );
+                            result = (if failure_2 == 1 {
+                                AVIF_RESULT_OUT_OF_MEMORY as i32
+                            } else {
+                                AVIF_RESULT_UNKNOWN_ERROR as i32
+                            }) as avifResult;
                         }
                     }
                 }
             }
         }
-        _ => {}
     }
     if !(srcYUVPlanes[0]).is_null() && srcImageOwnsYUVPlanes != 0 {
         let mut i_1: i32 = 0;

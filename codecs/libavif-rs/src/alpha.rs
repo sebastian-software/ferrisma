@@ -213,7 +213,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                 let mut i: u32 = 0;
                 while i < (*rgb).width {
                     let a: u16 = *pixel.add(3);
-                    if ((a as u32) < max) {
+                    if (a as u32) < max {
                         if a as i32 == 0 {
                             *pixel = 0;
                             *pixel.add(1) = 0;
@@ -240,7 +240,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                 let mut i_0: u32 = 0;
                 while i_0 < (*rgb).width {
                     let a_0: u16 = *pixel_0;
-                    if ((a_0 as u32) < max) {
+                    if (a_0 as u32) < max {
                         if a_0 as i32 == 0 {
                             *pixel_0.add(1) = 0;
                             *pixel_0.add(2) = 0;
@@ -268,7 +268,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                 let mut i_1: u32 = 0;
                 while i_1 < (*rgb).width {
                     let a_1: u16 = *pixel_1.add(1);
-                    if ((a_1 as u32) < max) {
+                    if (a_1 as u32) < max {
                         if a_1 as i32 == 0 {
                             *pixel_1 = 0;
                         } else {
@@ -289,7 +289,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                 let mut i_2: u32 = 0;
                 while i_2 < (*rgb).width {
                     let a_2: u16 = *pixel_2;
-                    if ((a_2 as u32) < max) {
+                    if (a_2 as u32) < max {
                         if a_2 as i32 == 0 {
                             *pixel_2.add(1) = 0;
                         } else {
@@ -314,7 +314,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
             let mut i_3: u32 = 0;
             while i_3 < (*rgb).width {
                 let a_3: u8 = *pixel_3.add(3);
-                if (a_3 as u32 != max) {
+                if a_3 as u32 != max {
                     if a_3 as i32 == 0 {
                         *pixel_3 = 0;
                         *pixel_3.add(1) = 0;
@@ -341,7 +341,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
             let mut i_4: u32 = 0;
             while i_4 < (*rgb).width {
                 let a_4: u8 = *pixel_4;
-                if (a_4 as u32 != max) {
+                if a_4 as u32 != max {
                     if a_4 as i32 == 0 {
                         *pixel_4.add(1) = 0;
                         *pixel_4.add(2) = 0;
@@ -369,7 +369,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
             let mut i_5: u32 = 0;
             while i_5 < (*rgb).width {
                 let a_5: u8 = *pixel_5.add(1);
-                if (a_5 as u32 != max) {
+                if a_5 as u32 != max {
                     if a_5 as i32 == 0 {
                         *pixel_5 = 0;
                     } else {
@@ -390,7 +390,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
             let mut i_6: u32 = 0;
             while i_6 < (*rgb).width {
                 let a_6: u8 = *pixel_6;
-                if (a_6 as u32 != max) {
+                if a_6 as u32 != max {
                     if a_6 as i32 == 0 {
                         *pixel_6.add(1) = 0;
                     } else {
@@ -436,7 +436,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                 let mut i: u32 = 0;
                 while i < (*rgb).width {
                     let a: u16 = *pixel.add(3);
-                    if ((a as u32) < max) {
+                    if (a as u32) < max {
                         if a as i32 == 0 {
                             *pixel = 0;
                             *pixel.add(1) = 0;
@@ -464,7 +464,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                 let mut i_0: u32 = 0;
                 while i_0 < (*rgb).width {
                     let a_0: u16 = *pixel_0;
-                    if ((a_0 as u32) < max) {
+                    if (a_0 as u32) < max {
                         if a_0 as i32 == 0 {
                             *pixel_0.add(1) = 0;
                             *pixel_0.add(2) = 0;
@@ -492,7 +492,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                 let mut i_1: u32 = 0;
                 while i_1 < (*rgb).width {
                     let a_1: u16 = *pixel_1.add(1);
-                    if ((a_1 as u32) < max) {
+                    if (a_1 as u32) < max {
                         if a_1 as i32 == 0 {
                             *pixel_1 = 0;
                         } else {
@@ -514,7 +514,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                 let mut i_2: u32 = 0;
                 while i_2 < (*rgb).width {
                     let a_2: u16 = *pixel_2;
-                    if ((a_2 as u32) < max) {
+                    if (a_2 as u32) < max {
                         if a_2 as i32 == 0 {
                             *pixel_2.add(1) = 0;
                         } else {
@@ -539,7 +539,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
             let mut i_3: u32 = 0;
             while i_3 < (*rgb).width {
                 let a_3: u8 = *pixel_3.add(3);
-                if (a_3 as u32 != max) {
+                if a_3 as u32 != max {
                     if a_3 as i32 == 0 {
                         *pixel_3 = 0;
                         *pixel_3.add(1) = 0;
@@ -567,7 +567,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
             let mut i_4: u32 = 0;
             while i_4 < (*rgb).width {
                 let a_4: u8 = *pixel_4;
-                if (a_4 as u32 != max) {
+                if a_4 as u32 != max {
                     if a_4 as i32 == 0 {
                         *pixel_4.add(1) = 0;
                         *pixel_4.add(2) = 0;
@@ -595,7 +595,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
             let mut i_5: u32 = 0;
             while i_5 < (*rgb).width {
                 let a_5: u8 = *pixel_5.add(1);
-                if (a_5 as u32 != max) {
+                if a_5 as u32 != max {
                     if a_5 as i32 == 0 {
                         *pixel_5 = 0;
                     } else {
@@ -617,7 +617,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
             let mut i_6: u32 = 0;
             while i_6 < (*rgb).width {
                 let a_6: u8 = *pixel_6;
-                if (a_6 as u32 != max) {
+                if a_6 as u32 != max {
                     if a_6 as i32 == 0 {
                         *pixel_6.add(1) = 0;
                     } else {

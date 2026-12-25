@@ -78,7 +78,7 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
             if (*codec).imageSizeLimit < (8192 * 8192) {
                 (*codec).imageSizeLimit
             } else {
-                (8192 * 8192)
+                8192 * 8192
             }
         } else {
             (*codec).imageSizeLimit
@@ -149,7 +149,7 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
         } else {
             dav1d_picture_unref(&mut bufferedFrame);
         }
-        if (res != 0) {
+        if res != 0 {
             break;
         }
     }

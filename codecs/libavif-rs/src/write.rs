@@ -172,10 +172,6 @@ pub struct avifEncoderItemReferenceArray {
     pub capacity: u32,
 }
 pub type avifEncoderItemReference = *mut avifEncoderItem;
-static mut alphaURN: [core::ffi::c_char; 44] = AVIF_URN_ALPHA0;
-static mut alphaURNSize: usize = unsafe { size_of::<[core::ffi::c_char; 44]>() as usize };
-static mut xmpContentType: [core::ffi::c_char; 20] = AVIF_CONTENT_TYPE_XMP;
-static mut xmpContentTypeSize: usize = unsafe { size_of::<[core::ffi::c_char; 20]>() as usize };
 unsafe extern "C" fn floorLog2(mut n: u32) -> i32 {
     let mut count: i32 = 0;
     while n != 0 {
@@ -215,7 +211,7 @@ pub unsafe extern "C" fn avifSetTileConfiguration(
     *tileRowsLog2 = 0;
     *tileColsLog2 = 0;
     if threads > 1 {
-        let kMinTileArea: u32 = (512 * 512);
+        let kMinTileArea: u32 = 512 * 512;
         let kMaxTiles: u32 = 32;
         let imageArea: u64 = (width as u64).wrapping_mul(height as u64);
         let mut tiles: u32 = imageArea
@@ -321,24 +317,24 @@ unsafe extern "C" fn avifEncoderDataCreate() -> *mut avifEncoderData {
     if !(*data).imageMetadata.is_null() {
         (*data).altImageMetadata = avifImageCreateEmpty();
         if !(*data).altImageMetadata.is_null() {
-            if (avifArrayCreate(
+            if avifArrayCreate(
                 &mut (*data).items as *mut avifEncoderItemArray as *mut core::ffi::c_void,
                 size_of::<avifEncoderItem>() as u32,
                 8,
-            ) != 0)
+            ) != 0
             {
-                if (avifArrayCreate(
+                if avifArrayCreate(
                     &mut (*data).frames as *mut avifEncoderFrameArray as *mut core::ffi::c_void,
                     size_of::<avifEncoderFrame>() as u32,
                     1,
-                ) != 0)
+                ) != 0
                 {
-                    if (avifArrayCreate(
+                    if avifArrayCreate(
                         &mut (*data).alternativeItemIDs as *mut avifEncoderItemIdArray
                             as *mut core::ffi::c_void,
                         size_of::<u32>() as u32,
                         1,
-                    ) != 0)
+                    ) != 0
                     {
                         return data;
                     }
@@ -357,7 +353,7 @@ unsafe extern "C" fn avifEncoderDataCreateItem(
     cellIndex: u32,
     itemPtr: *mut *mut avifEncoderItem,
 ) -> avifResult {
-    if ((*data).lastItemID == 4294967295) {
+    if (*data).lastItemID == 4294967295 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     let item: *mut avifEncoderItem =
@@ -378,18 +374,18 @@ unsafe extern "C" fn avifEncoderDataCreateItem(
     (*item).encodeOutput = avifCodecEncodeOutputCreate();
     if !(*item).encodeOutput.is_null() {
         (*item).cellIndex = cellIndex;
-        if (avifArrayCreate(
+        if avifArrayCreate(
             &mut (*item).mdatFixups as *mut avifOffsetFixupArray as *mut core::ffi::c_void,
             size_of::<avifOffsetFixup>() as u32,
             4,
-        ) != 0)
+        ) != 0
         {
-            if (avifArrayCreate(
+            if avifArrayCreate(
                 &mut (*item).associations as *mut avifItemPropertyAssociationArray
                     as *mut core::ffi::c_void,
                 size_of::<avifItemPropertyAssociation>() as u32,
                 4,
-            ) != 0)
+            ) != 0
             {
                 *itemPtr = item;
                 return AVIF_RESULT_OK;
@@ -522,7 +518,7 @@ unsafe extern "C" fn avifItemPropertyDedupFinish(
             ) == 0
         {
             propertyIndex = (*property).index;
-            if (propertyIndex as i32 == 0) {
+            if propertyIndex as i32 == 0 {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             break;
@@ -537,7 +533,7 @@ unsafe extern "C" fn avifItemPropertyDedupFinish(
         if property_0.is_null() {
             return AVIF_RESULT_OUT_OF_MEMORY;
         }
-        if (((*dedup).nextIndex as i32) >= ((1) << 7) - 1) {
+        if ((*dedup).nextIndex as i32) >= ((1) << 7) - 1 {
             return AVIF_RESULT_INVALID_ARGUMENT;
         }
         (*dedup).nextIndex = (*dedup).nextIndex.wrapping_add(1);
@@ -563,7 +559,7 @@ unsafe extern "C" fn avifItemPropertyDedupFinish(
     (*association).essential = essential;
     AVIF_RESULT_OK
 }
-static mut noScaling: avifScalingMode = avifScalingMode {
+const noScaling: avifScalingMode = avifScalingMode {
     horizontal: avifFraction { n: 1, d: 1 },
     vertical: avifFraction { n: 1, d: 1 },
 };
@@ -1251,11 +1247,11 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
     while trakItemIndex < (*(*encoder).data).items.count {
         let item_0: *mut avifEncoderItem =
             (*(*encoder).data).items.item.offset(trakItemIndex as isize);
-        if (memcmp(
+        if memcmp(
             (*item_0).type_0.as_mut_ptr() as *const core::ffi::c_void,
             (*(*encoder).data).imageItemType as *const core::ffi::c_void,
             4,
-        ) != 0)
+        ) != 0
         {
             if largeItemIDs != 0 {
                 let result___8: avifResult = avifRWStreamWriteU32(s, (*item_0).id);
@@ -1335,11 +1331,11 @@ unsafe extern "C" fn avifEncoderWriteTrackMetaBox(
             .items
             .item
             .offset(trakItemIndex_0 as isize);
-        if (memcmp(
+        if memcmp(
             (*item_1).type_0.as_mut_ptr() as *const core::ffi::c_void,
             (*(*encoder).data).imageItemType as *const core::ffi::c_void,
             4,
-        ) != 0)
+        ) != 0
         {
             if (*item_1).hiddenImage != 0 {
                 return AVIF_RESULT_INTERNAL_ERROR;
@@ -1628,7 +1624,7 @@ unsafe extern "C" fn avifWriteGainmapMetadata(
             c += 1;
         }
     }
-    if (avifRWStreamOffset(s) != offset.wrapping_add(avifGainMapMetadataSize(gainMap) as usize)) {
+    if avifRWStreamOffset(s) != offset.wrapping_add(avifGainMapMetadataSize(gainMap) as usize) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     AVIF_RESULT_OK
@@ -1706,7 +1702,7 @@ unsafe extern "C" fn avifEncoderWriteSampleTransformTokens(
     s: *mut avifRWStream,
     expression: *const avifSampleTransformExpression,
 ) -> avifResult {
-    if ((*expression).count > 255) {
+    if (*expression).count > 255 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     let result__: avifResult = avifRWStreamWriteU8(s, (*expression).count as u8) as avifResult;
@@ -1848,8 +1844,8 @@ unsafe extern "C" fn avifEncoderDataCreateXMPItem(
     }
     (*xmpItem).irefToID = (*data).primaryItemID;
     (*xmpItem).irefType = c"cdsc".as_ptr();
-    (*xmpItem).infeContentType = core::ptr::addr_of!(xmpContentType).cast::<core::ffi::c_char>();
-    (*xmpItem).infeContentTypeSize = xmpContentTypeSize;
+    (*xmpItem).infeContentType = AVIF_CONTENT_TYPE_XMP.as_ptr();
+    (*xmpItem).infeContentTypeSize = AVIF_CONTENT_TYPE_XMP.count_bytes() + 1;
     let result___0: avifResult =
         avifRWDataSet(&mut (*xmpItem).metadataPayload, (*xmp).data, (*xmp).size);
     if result___0 != AVIF_RESULT_OK {
@@ -1869,10 +1865,10 @@ unsafe extern "C" fn avifImageCopyAndPad(
     if !((*dstImage).width == 0 && (*dstImage).height == 0) {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    if (dstWidth < (*srcImage).width) {
+    if dstWidth < (*srcImage).width {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    if (dstHeight < (*srcImage).height) {
+    if dstHeight < (*srcImage).height {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     let result__: avifResult = avifImageCopy(dstImage, srcImage, 0);
@@ -1971,20 +1967,16 @@ unsafe extern "C" fn avifGetQuality(mut quality: i32, minQuantizer: i32, maxQuan
     }
     quality
 }
-static mut infeNameColor: [core::ffi::c_char; 6] =
-    unsafe { ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"Color\0") };
-static mut infeNameAlpha: [core::ffi::c_char; 6] =
-    unsafe { ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"Alpha\0") };
-static mut infeNameGainMap: [core::ffi::c_char; 5] =
-    unsafe { ::core::mem::transmute::<[u8; 5], [core::ffi::c_char; 5]>(*b"GMap\0") };
-static mut infeNameSampleTransform: [core::ffi::c_char; 16] =
-    unsafe { ::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"SampleTransform\0") };
+const infeNameColor: &core::ffi::CStr = c"Color";
+const infeNameAlpha: &core::ffi::CStr = c"Alpha";
+const infeNameGainMap: &core::ffi::CStr = c"GMap";
+const infeNameSampleTransform: &core::ffi::CStr = c"SampleTransform";
 unsafe extern "C" fn getInfeName(itemCategory: avifItemCategory) -> *const core::ffi::c_char {
     if avifIsAlpha(itemCategory) != 0 {
-        return core::ptr::addr_of!(infeNameAlpha).cast::<core::ffi::c_char>();
+        return infeNameAlpha.as_ptr();
     }
     if itemCategory == AVIF_ITEM_GAIN_MAP {
-        return core::ptr::addr_of!(infeNameGainMap).cast::<core::ffi::c_char>();
+        return infeNameGainMap.as_ptr();
     }
     if itemCategory >= AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR
         && itemCategory
@@ -1993,9 +1985,9 @@ unsafe extern "C" fn getInfeName(itemCategory: avifItemCategory) -> *const core:
                     - AVIF_ITEM_SAMPLE_TRANSFORM_INPUT_0_COLOR as i32)
                 - 1) as u32
     {
-        return core::ptr::addr_of!(infeNameSampleTransform).cast::<core::ffi::c_char>();
+        return infeNameSampleTransform.as_ptr();
     }
-    core::ptr::addr_of!(infeNameColor).cast::<core::ffi::c_char>()
+    infeNameColor.as_ptr()
 }
 unsafe extern "C" fn avifEncoderAddImageItems(
     encoder: *mut avifEncoder,
@@ -2094,9 +2086,8 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
     let result__: avifResult = avifEncoderDataCreateItem(
         (*encoder).data as *mut avifEncoderData,
         c"sato".as_ptr(),
-        core::ptr::addr_of!(infeNameSampleTransform).cast::<core::ffi::c_char>(),
-        strlen(core::ptr::addr_of!(infeNameSampleTransform).cast::<core::ffi::c_char>())
-            .wrapping_add(1),
+        infeNameSampleTransform.as_ptr(),
+        strlen(infeNameSampleTransform.as_ptr()).wrapping_add(1),
         0,
         &mut sampleTransformItem,
     );
@@ -2112,7 +2103,7 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
     }
     (*sampleTransformItem).itemCategory = AVIF_ITEM_SAMPLE_TRANSFORM;
     let sampleTransformItemID: u32 = (*sampleTransformItem).id;
-    if ((*(*encoder).data).alternativeItemIDs.count != 0) {
+    if (*(*encoder).data).alternativeItemIDs.count != 0 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     let mut alternativeItemID: *mut u32 = avifArrayPush(
@@ -2149,7 +2140,7 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
         bitDepthExtensionColorItemId,
     );
     (*bitDepthExtensionColorItem).hiddenImage = AVIF_TRUE;
-    if (colorItemID >= bitDepthExtensionColorItemId) {
+    if colorItemID >= bitDepthExtensionColorItemId {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     let colorItem: *mut avifEncoderItem =
@@ -2157,7 +2148,7 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
     if colorItem.is_null() {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
-    if ((*colorItem).dimgFromID != 0) {
+    if (*colorItem).dimgFromID != 0 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     (*colorItem).dimgFromID = sampleTransformItemID;
@@ -2279,17 +2270,17 @@ unsafe extern "C" fn avifEncoderDecodeSatoBaseImage(
             if !(((*item).itemCategory != AVIF_ITEM_COLOR || planes != AVIF_PLANES_YUV)
                 && ((*item).itemCategory != AVIF_ITEM_ALPHA || planes != AVIF_PLANES_A))
             {
-                if ((*item).cellIndex == cellIndex) {
+                if (*item).cellIndex == cellIndex {
                     if (*item).encodeOutput.is_null() {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
-                    if ((*(*item).encodeOutput).samples.count != 1) {
+                    if (*(*item).encodeOutput).samples.count != 1 {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
-                    if ((*((*(*item).encodeOutput).samples.sample)).data.size == 0) {
+                    if (*((*(*item).encodeOutput).samples.sample)).data.size == 0 {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
-                    if (sample.data.size != 0) {
+                    if sample.data.size != 0 {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
                     sample.data.data = (*((*(*item).encodeOutput).samples.sample)).data.data;
@@ -2299,7 +2290,7 @@ unsafe extern "C" fn avifEncoderDecodeSatoBaseImage(
         }
         itemIndex = itemIndex.wrapping_add(1);
     }
-    if (sample.data.size == 0) {
+    if sample.data.size == 0 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     let result__: avifResult =
@@ -2445,8 +2436,8 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
             }
         }
     } else {
-        if ((*encoder).sampleTransformRecipe
-            != AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B)
+        if (*encoder).sampleTransformRecipe
+            != AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
         {
             return AVIF_RESULT_NOT_IMPLEMENTED;
         }
@@ -2554,7 +2545,7 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionImage(
     image: *const avifImage,
     sampleTransformedImage: *mut *mut avifImage,
 ) -> avifResult {
-    if ((*image).depth != 16) {
+    if (*image).depth != 16 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     *sampleTransformedImage = core::ptr::null_mut();
@@ -2746,11 +2737,11 @@ unsafe extern "C" fn avifGetErrorForItemCategory(itemCategory: avifItemCategory)
     {
         return AVIF_RESULT_ENCODE_SAMPLE_TRANSFORM_FAILED;
     }
-    ((if avifIsAlpha(itemCategory) != 0 {
+    (if avifIsAlpha(itemCategory) != 0 {
         AVIF_RESULT_ENCODE_ALPHA_FAILED as i32
     } else {
         AVIF_RESULT_ENCODE_COLOR_FAILED as i32
-    }) as avifResult)
+    }) as avifResult
 }
 unsafe extern "C" fn avifGridWidth(
     gridCols: u32,
@@ -2944,7 +2935,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
     {
         return AVIF_RESULT_UNSUPPORTED_DEPTH;
     }
-    if ((*firstCell).yuvFormat == AVIF_PIXEL_FORMAT_NONE) {
+    if (*firstCell).yuvFormat == AVIF_PIXEL_FORMAT_NONE {
         return AVIF_RESULT_NO_YUV_FORMAT_SELECTED;
     }
     if (*firstCell).width == 0
@@ -3003,7 +2994,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
         {
             return AVIF_RESULT_UNSUPPORTED_DEPTH;
         }
-        if ((*(*(*firstCell).gainMap).image).yuvFormat == AVIF_PIXEL_FORMAT_NONE) {
+        if (*(*(*firstCell).gainMap).image).yuvFormat == AVIF_PIXEL_FORMAT_NONE {
             return AVIF_RESULT_NO_YUV_FORMAT_SELECTED;
         }
         let result___1: avifResult =
@@ -3190,9 +3181,8 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             let result___6: avifResult = avifEncoderDataCreateItem(
                 (*encoder).data as *mut avifEncoderData,
                 c"tmap".as_ptr(),
-                core::ptr::addr_of!(infeNameGainMap).cast::<core::ffi::c_char>(),
-                strlen(core::ptr::addr_of!(infeNameGainMap).cast::<core::ffi::c_char>())
-                    .wrapping_add(1),
+                infeNameGainMap.as_ptr(),
+                strlen(infeNameGainMap.as_ptr()).wrapping_add(1),
                 0,
                 &mut toneMappedItem,
             );
@@ -3209,7 +3199,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             }
             (*toneMappedItem).itemCategory = AVIF_ITEM_COLOR;
             let toneMappedItemID: u32 = (*toneMappedItem).id;
-            if ((*(*encoder).data).alternativeItemIDs.count != 0) {
+            if (*(*encoder).data).alternativeItemIDs.count != 0 {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             let mut alternativeItemID: *mut u32 = avifArrayPush(
@@ -3261,7 +3251,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             (*gainMapItem).hiddenImage = AVIF_TRUE;
-            if (colorItemID >= gainMapItemID) {
+            if colorItemID >= gainMapItemID {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             let colorItem_0: *mut avifEncoderItem =
@@ -3269,7 +3259,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             if colorItem_0.is_null() {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
-            if ((*colorItem_0).dimgFromID != 0) {
+            if (*colorItem_0).dimgFromID != 0 {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             (*colorItem_0).dimgFromID = toneMappedItemID;
@@ -3280,7 +3270,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             || (*encoder).sampleTransformRecipe
                 == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
         {
-            if ((*firstCell).depth != 16) {
+            if (*firstCell).depth != 16 {
                 return AVIF_RESULT_NOT_IMPLEMENTED;
             }
             if !(*firstCell).gainMap.is_null() {
@@ -3297,7 +3287,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
             if result___9 != AVIF_RESULT_OK {
                 return result___9;
             }
-        } else if ((*encoder).sampleTransformRecipe != AVIF_SAMPLE_TRANSFORM_NONE) {
+        } else if (*encoder).sampleTransformRecipe != AVIF_SAMPLE_TRANSFORM_NONE {
             return AVIF_RESULT_NOT_IMPLEMENTED;
         }
         if (*firstCell).exif.size > 0 {
@@ -3342,7 +3332,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
         }
     }
     if (*(*encoder).data).frames.count == 1 {
-        if ((*(*encoder).data).items.count <= 0) {
+        if (*(*encoder).data).items.count <= 0 {
             return AVIF_RESULT_INTERNAL_ERROR;
         }
         let imageMetadata_0: *const avifImage = (*(*encoder).data).imageMetadata;
@@ -3420,7 +3410,8 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
                     quality = AVIF_QUALITY_LOSSLESS;
                     *encoderMinQuantizer = AVIF_QUANTIZER_LOSSLESS;
                     *encoderMaxQuantizer = AVIF_QUANTIZER_LOSSLESS;
-                    avifEncoderDetectChanges(encoder, &mut encoderChanges) == 0;
+                    // The original asserts that these settings may change.
+                    let _ = avifEncoderDetectChanges(encoder, &mut encoderChanges);
                 }
                 let itemWillBeEncodedLosslessly: avifBool =
                     (quality == AVIF_QUALITY_LOSSLESS) as i32;
@@ -3497,7 +3488,7 @@ unsafe extern "C" fn avifEncoderAddImageInternal(
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifEncoderAddImage")]
 pub unsafe extern "C" fn avifEncoderAddImage(
     encoder: *mut avifEncoder,
-    mut image: *const avifImage,
+    image: *const avifImage,
     durationInTimescales: u64,
     addImageFlags: avifAddImageFlags,
 ) -> avifResult {
@@ -3604,15 +3595,15 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                         c"tmap".as_ptr() as *const core::ffi::c_void,
                         4,
                     ) == 0) as i32;
-                if (metadataPass == isMetadata) {
+                if metadataPass == isMetadata {
                     let isAlpha: avifBool = avifIsAlpha((*item).itemCategory);
                     let isAlphaOrGainMap: avifBool =
                         (isAlpha != 0 || (*item).itemCategory == AVIF_ITEM_GAIN_MAP) as i32;
-                    if (alphaAndGainMapPass == isAlphaOrGainMap) {
+                    if alphaAndGainMapPass == isAlphaOrGainMap {
                         if (*encoder).extraLayerCount > 0
                             && (*(*item).encodeOutput).samples.count > 0
                         {
-                            if ((*(*item).encodeOutput).samples.count != (*item).mdatFixups.count) {
+                            if (*(*item).encodeOutput).samples.count != (*item).mdatFixups.count {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                             let ref_0: *mut avifEncoderItemReference = avifArrayPush(
@@ -3735,10 +3726,10 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                     } else {
                         layeredColorItems
                     };
-                    if (itemIndex_0 < (*currentItems).count) {
+                    if itemIndex_0 < (*currentItems).count {
                         let item_0: *mut avifEncoderItem =
                             *(*currentItems).ref_0.offset(itemIndex_0 as isize);
-                        if ((*(*item_0).encodeOutput).samples.count > layerIndex) {
+                        if (*(*item_0).encodeOutput).samples.count > layerIndex {
                             if (*(*item_0).encodeOutput).samples.count > layerIndex.wrapping_add(1)
                             {
                                 hasMoreSample = AVIF_TRUE;
@@ -3790,11 +3781,11 @@ unsafe extern "C" fn avifEncoderWriteMediaDataBox(
                 itemIndex_0 = itemIndex_0.wrapping_add(1);
             }
             layerIndex = layerIndex.wrapping_add(1);
-            if (hasMoreSample == 0) {
+            if hasMoreSample == 0 {
                 break;
             }
         }
-        if (layerIndex > 4) {
+        if layerIndex > 4 {
             return AVIF_RESULT_INTERNAL_ERROR;
         }
     }
@@ -3876,7 +3867,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
             hasIpmaToWrite = AVIF_TRUE;
         }
         (*item).associations.count = 0;
-        if (hasIpmaToWrite != 0) {
+        if hasIpmaToWrite != 0 {
             if (*item).dimgFromID != 0 && (*item).extraLayerCount == 0 {
                 let parentItem: *mut avifEncoderItem = avifEncoderDataFindItemByID(
                     (*encoder).data as *mut avifEncoderData,
@@ -3999,7 +3990,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B
                     {
                         if (*item).itemCategory == AVIF_ITEM_SAMPLE_TRANSFORM {
-                            if (depth as i32 != 16) {
+                            if depth as i32 != 16 {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                         } else if (*encoder).sampleTransformRecipe
@@ -4018,7 +4009,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                             }
                             depth = 8;
                         }
-                    } else if ((*encoder).sampleTransformRecipe != AVIF_SAMPLE_TRANSFORM_NONE) {
+                    } else if (*encoder).sampleTransformRecipe != AVIF_SAMPLE_TRANSFORM_NONE {
                         return AVIF_RESULT_NOT_IMPLEMENTED;
                     }
                     if hasPixi != 0 {
@@ -4099,8 +4090,8 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                         }
                         let result___12: avifResult = avifRWStreamWriteChars(
                             &mut (*dedup).s,
-                            core::ptr::addr_of!(alphaURN).cast::<core::ffi::c_char>(),
-                            alphaURNSize,
+                            AVIF_URN_ALPHA0.as_ptr(),
+                            AVIF_URN_ALPHA0.count_bytes() + 1,
                         );
                         if result___12 != AVIF_RESULT_OK {
                             return result___12;
@@ -4304,7 +4295,7 @@ unsafe extern "C" fn avifRWStreamWriteProperties(
                                 return AVIF_RESULT_NOT_IMPLEMENTED;
                             }
                         }
-                        if ((*itemMetadata).transformFlags != AVIF_TRANSFORM_NONE) {
+                        if (*itemMetadata).transformFlags != AVIF_TRANSFORM_NONE {
                             return AVIF_RESULT_ENCODE_GAIN_MAP_FAILED;
                         }
                         let result___33: avifResult = avifEncoderWriteTransformativeProperties(
@@ -4445,7 +4436,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         while itemIndex_1 < (*(*encoder).data).items.count {
             let item_1: *mut avifEncoderItem =
                 (*(*encoder).data).items.item.offset(itemIndex_1 as isize);
-            if ((*(*item_1).encodeOutput).samples.count != 0) {
+            if (*(*item_1).encodeOutput).samples.count != 0 {
                 let mut onlySyncSamples: avifBool = AVIF_TRUE;
                 let mut sampleIndex: u32 = 0;
                 while sampleIndex < (*(*item_1).encodeOutput).samples.count {
@@ -5014,7 +5005,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         let item_5: *mut avifEncoderItem =
             (*(*encoder).data).items.item.offset(itemIndex_6 as isize);
         if (*item_5).associations.count > 0 {
-            if (ipmaCount >= 4294967295) {
+            if ipmaCount >= 4294967295 {
                 return AVIF_RESULT_INVALID_ARGUMENT;
             }
             ipmaCount = ipmaCount.wrapping_add(1);
@@ -5029,7 +5020,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
     while itemIndex_7 < (*(*encoder).data).items.count {
         let item_6: *mut avifEncoderItem =
             (*(*encoder).data).items.item.offset(itemIndex_7 as isize);
-        if ((*item_6).associations.count != 0) {
+        if (*item_6).associations.count != 0 {
             if largeItemIDs != 0 {
                 let result___76: avifResult = avifRWStreamWriteU32(&mut s, (*item_6).id);
                 if result___76 != AVIF_RESULT_OK {
@@ -5042,7 +5033,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     return result___77;
                 }
             }
-            if ((*item_6).associations.count >= ((1) << 8) as u32) {
+            if (*item_6).associations.count >= ((1) << 8) as u32 {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             let result___78: avifResult =
@@ -5062,7 +5053,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 if result___79 != AVIF_RESULT_OK {
                     return result___79;
                 }
-                if ((*association).property_index as i32 > ((1) << 7) - 1) {
+                if (*association).property_index as i32 > ((1) << 7) - 1 {
                     return AVIF_RESULT_INTERNAL_ERROR;
                 }
                 let result___80: avifResult =
@@ -5085,7 +5076,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         return result___82;
     }
     if (*(*encoder).data).alternativeItemIDs.count != 0 {
-        if ((*(*encoder).data).lastItemID >= 4294967295) {
+        if (*(*encoder).data).lastItemID >= 4294967295 {
             return AVIF_RESULT_INTERNAL_ERROR;
         }
         (*(*encoder).data).lastItemID = (*(*encoder).data).lastItemID.wrapping_add(1);
@@ -5101,7 +5092,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         return result___84;
     }
     if isSequence != 0 {
-        static mut unityMatrix: [[u8; 4]; 9] = [
+        static unityMatrix: [[u8; 4]; 9] = [
             [0, 0x1, 0, 0],
             [0, 0, 0, 0],
             [0, 0, 0, 0],
@@ -5131,7 +5122,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
             durationInTimescales = AVIF_INDEFINITE_DURATION64;
         } else {
             let loopCount: u64 = ((*encoder).repetitionCount + 1) as u64;
-            if (framesDurationInTimescales == 0) {
+            if framesDurationInTimescales == 0 {
                 return AVIF_RESULT_INTERNAL_ERROR;
             }
             if loopCount > u64::MAX.wrapping_div(framesDurationInTimescales) {
@@ -5207,7 +5198,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
         while itemIndex_8 < (*(*encoder).data).items.count {
             let item_7: *mut avifEncoderItem =
                 (*(*encoder).data).items.item.offset(itemIndex_8 as isize);
-            if ((*(*item_7).encodeOutput).samples.count != 0) {
+            if (*(*item_7).encodeOutput).samples.count != 0 {
                 let mut syncSamplesCount: u32 = 0;
                 let mut sampleIndex_0: u32 = 0;
                 while sampleIndex_0 < (*(*item_7).encodeOutput).samples.count {
@@ -5560,7 +5551,7 @@ pub unsafe extern "C" fn avifEncoderFinish(
                 if result___166 != AVIF_RESULT_OK {
                     return result___166;
                 }
-                let result___167: avifResult = avifRWStreamWriteZeros(&mut s, (32 - 11));
+                let result___167: avifResult = avifRWStreamWriteZeros(&mut s, 32 - 11);
                 if result___167 != AVIF_RESULT_OK {
                     return result___167;
                 }
@@ -5643,8 +5634,8 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     }
                     let result___181: avifResult = avifRWStreamWriteChars(
                         &mut s,
-                        core::ptr::addr_of!(alphaURN).cast::<core::ffi::c_char>(),
-                        alphaURNSize,
+                        AVIF_URN_ALPHA0.as_ptr(),
+                        AVIF_URN_ALPHA0.count_bytes() + 1,
                     );
                     if result___181 != AVIF_RESULT_OK {
                         return result___181;
@@ -5696,25 +5687,19 @@ pub unsafe extern "C" fn avifEncoderFinish(
                     } else {
                         current_block_1341 = 3;
                     }
-                    match current_block_1341 {
-                        3 => {
-                            let result___187: avifResult =
-                                avifRWStreamWriteU32(&mut s, sampleCount);
-                            if result___187 != AVIF_RESULT_OK {
-                                return result___187;
-                            }
-                            let result___188: avifResult = avifRWStreamWriteU32(
-                                &mut s,
-                                (*frame_0).durationInTimescales as u32,
-                            )
-                                as avifResult;
-                            if result___188 != AVIF_RESULT_OK {
-                                return result___188;
-                            }
-                            sampleCount = 0;
-                            sttsEntryCount = sttsEntryCount.wrapping_add(1);
+                    if current_block_1341 == 3 {
+                        let result___187: avifResult = avifRWStreamWriteU32(&mut s, sampleCount);
+                        if result___187 != AVIF_RESULT_OK {
+                            return result___187;
                         }
-                        _ => {}
+                        let result___188: avifResult =
+                            avifRWStreamWriteU32(&mut s, (*frame_0).durationInTimescales as u32)
+                                as avifResult;
+                        if result___188 != AVIF_RESULT_OK {
+                            return result___188;
+                        }
+                        sampleCount = 0;
+                        sttsEntryCount = sttsEntryCount.wrapping_add(1);
                     }
                     frameIndex_0 = frameIndex_0.wrapping_add(1);
                 }
@@ -6012,7 +5997,7 @@ unsafe extern "C" fn writeCodecConfig(
     if result___12 != AVIF_RESULT_OK {
         return result___12;
     }
-    if ((*s).offset.wrapping_sub(av1COffset) != 4) {
+    if (*s).offset.wrapping_sub(av1COffset) != 4 {
         return AVIF_RESULT_INTERNAL_ERROR;
     }
     AVIF_RESULT_OK

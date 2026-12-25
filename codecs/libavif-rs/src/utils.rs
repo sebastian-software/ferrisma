@@ -366,7 +366,7 @@ pub unsafe extern "C" fn avifDoubleToSignedFraction(
     }
     (*fraction).n = positive_numerator as i32;
     if v < 0.0 {
-        (*fraction).n = ((*fraction).n * -(1));
+        (*fraction).n = -(*fraction).n;
     }
     AVIF_TRUE
 }

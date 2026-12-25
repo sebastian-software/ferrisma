@@ -652,8 +652,8 @@ pub unsafe extern "C" fn ScaleSlope(
     } else {
         *dx = FixedDiv_C(Abs(src_width), dst_width);
         *dy = FixedDiv_C(src_height, dst_height);
-        *x = if *dx < 0 { -(-*dx >> 1) } else { (*dx >> 1) };
-        *y = if *dy < 0 { -(-*dy >> 1) } else { (*dy >> 1) };
+        *x = if *dx < 0 { -(-*dx >> 1) } else { *dx >> 1 };
+        *y = if *dy < 0 { -(-*dy >> 1) } else { *dy >> 1 };
     }
     if src_width < 0 {
         *x += (dst_width - 1) * *dx;

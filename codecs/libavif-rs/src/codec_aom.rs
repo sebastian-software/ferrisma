@@ -39,17 +39,14 @@ pub struct avifCodecInternal {
     pub qualityFirstLayer: i32,
     pub previousFrameUsedTuneIq: avifBool,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aomScalingModeMapList {
-    pub avifMode: avifFraction,
-    pub aomMode: AOM_SCALING_MODE,
+struct aomScalingModeMapList {
+    avifMode: avifFraction,
+    aomMode: AOM_SCALING_MODE,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct aomOptionEnumList {
-    pub name: *const core::ffi::c_char,
-    pub val: i32,
+/// A name that an option accepts, and the value that it stands for.
+struct aomOptionEnumList {
+    name: &'static core::ffi::CStr,
+    val: i32,
 }
 pub const TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD: i32 = 10;
 /// Return this codec's private state, which `avifCodec` holds behind an opaque pointer.
@@ -184,7 +181,7 @@ unsafe extern "C" fn aomCodecGetNextImage(
             &mut (*codecInternal(codec)).iter,
         );
         if !nextFrame.is_null() {
-            if (spatialID as i32 == AVIF_SPATIAL_ID_UNSET) {
+            if spatialID as i32 == AVIF_SPATIAL_ID_UNSET {
                 break;
             }
             if spatialID as i32 == (*nextFrame).spatial_id {
@@ -306,55 +303,51 @@ unsafe extern "C" fn avifImageCalcAOMFmt(
     }
     fmt
 }
-unsafe extern "C" fn aomOptionParseEnum(
+/// Read an option value, which is either one of the names or the number of one of them.
+unsafe fn aomOptionParseEnum(
     str: *const core::ffi::c_char,
-    enums: *const aomOptionEnumList,
-    val: *mut i32,
+    enums: &[aomOptionEnumList],
+    val: &mut i32,
 ) -> avifBool {
-    let mut listptr: *const aomOptionEnumList = core::ptr::null();
-    let mut rawval: core::ffi::c_long = 0;
     let mut endptr: *mut core::ffi::c_char = core::ptr::null_mut();
-    rawval = strtol(str, &mut endptr, 10);
-    if *str as i32 != '\0' as i32 && *endptr as i32 == '\0' as i32 {
-        listptr = enums;
-        while !(*listptr).name.is_null() {
-            if (*listptr).val as core::ffi::c_long == rawval {
-                *val = rawval as i32;
-                return AVIF_TRUE;
-            }
-            listptr = listptr.add(1);
+    let rawval = strtol(str, &mut endptr, 10);
+    let isNumber = *str != 0 && *endptr == 0;
+    let found = isNumber
+        .then(|| {
+            enums
+                .iter()
+                .find(|entry| entry.val as core::ffi::c_long == rawval)
+        })
+        .flatten()
+        .or_else(|| {
+            enums
+                .iter()
+                .find(|entry| strcmp(str, entry.name.as_ptr()) == 0)
+        });
+    match found {
+        Some(entry) => {
+            *val = entry.val;
+            AVIF_TRUE
         }
+        None => AVIF_FALSE,
     }
-    listptr = enums;
-    while !(*listptr).name.is_null() {
-        if strcmp(str, (*listptr).name) == 0 {
-            *val = (*listptr).val;
-            return AVIF_TRUE;
-        }
-        listptr = listptr.add(1);
-    }
-    AVIF_FALSE
 }
-static mut endUsageEnum: [aomOptionEnumList; 5] = [
+static endUsageEnum: &[aomOptionEnumList] = &[
     aomOptionEnumList {
-        name: c"vbr".as_ptr(),
+        name: c"vbr",
         val: AOM_VBR as i32,
     },
     aomOptionEnumList {
-        name: c"cbr".as_ptr(),
+        name: c"cbr",
         val: AOM_CBR as i32,
     },
     aomOptionEnumList {
-        name: c"cq".as_ptr(),
+        name: c"cq",
         val: AOM_CQ as i32,
     },
     aomOptionEnumList {
-        name: c"q".as_ptr(),
+        name: c"q",
         val: AOM_Q as i32,
-    },
-    aomOptionEnumList {
-        name: core::ptr::null(),
-        val: 0,
     },
 ];
 unsafe extern "C" fn avifKeyEqualsName(
@@ -379,16 +372,10 @@ unsafe extern "C" fn avifKeyEqualsName(
         || strncmp(key, shortPrefix, shortPrefixLen) == 0
             && strcmp(key.add(shortPrefixLen), name) == 0) as i32
 }
-static mut tuneIqEnum: [aomOptionEnumList; 2] = [
-    aomOptionEnumList {
-        name: c"iq".as_ptr(),
-        val: AOM_TUNE_IQ as i32,
-    },
-    aomOptionEnumList {
-        name: core::ptr::null(),
-        val: 0,
-    },
-];
+static tuneIqEnum: &[aomOptionEnumList] = &[aomOptionEnumList {
+    name: c"iq",
+    val: AOM_TUNE_IQ as i32,
+}];
 unsafe extern "C" fn avifAOMOptionsContainExplicitTuning(
     codec: *const avifCodec,
     alpha: avifBool,
@@ -403,12 +390,7 @@ unsafe extern "C" fn avifAOMOptionsContainExplicitTuning(
         if avifKeyEqualsName((*entry).key, c"tune".as_ptr(), alpha) != 0 {
             isAnyTuneDefined = AVIF_TRUE;
             let mut val: i32 = 0;
-            if aomOptionParseEnum(
-                (*entry).value,
-                core::ptr::addr_of!(tuneIqEnum).cast::<aomOptionEnumList>(),
-                &mut val,
-            ) != 0
-            {
+            if aomOptionParseEnum((*entry).value, tuneIqEnum, &mut val) != 0 {
                 *useTuneIq = AVIF_TRUE;
             } else {
                 *useTuneIq = AVIF_FALSE;
@@ -429,12 +411,7 @@ unsafe extern "C" fn avifProcessAOMOptionsPreInit(
             (*(*codec).csOptions).entries.offset(i as isize);
         let mut val: i32 = 0;
         if avifKeyEqualsName((*entry).key, c"end-usage".as_ptr(), alpha) != 0 {
-            if aomOptionParseEnum(
-                (*entry).value,
-                core::ptr::addr_of!(endUsageEnum).cast::<aomOptionEnumList>(),
-                &mut val,
-            ) == 0
-            {
+            if aomOptionParseEnum((*entry).value, endUsageEnum, &mut val) == 0 {
                 avifDiagnosticsPrintf(
                     (*codec).diag,
                     c"Invalid value for end-usage: %s".as_ptr(),
@@ -471,7 +448,7 @@ unsafe extern "C" fn avifProcessAOMOptionsPostInit(
         if !(strncmp((*entry).key, otherPrefix, otherPrefixLen) == 0
             || strncmp((*entry).key, otherShortPrefix, otherShortPrefixLen) == 0)
         {
-            if (avifKeyEqualsName((*entry).key, c"end-usage".as_ptr(), alpha) == 0) {
+            if avifKeyEqualsName((*entry).key, c"end-usage".as_ptr(), alpha) == 0 {
                 let prefix: *const core::ffi::c_char = if alpha != 0 {
                     c"alpha:".as_ptr()
                 } else {
@@ -515,7 +492,7 @@ unsafe extern "C" fn avifProcessAOMOptionsPostInit(
     }
     AVIF_TRUE
 }
-static mut scalingModeMap: [aomScalingModeMapList; 7] = [
+static scalingModeMap: [aomScalingModeMapList; 7] = [
     aomScalingModeMapList {
         avifMode: avifFraction { n: 1, d: 1 },
         aomMode: AOME_NORMAL,
@@ -545,7 +522,6 @@ static mut scalingModeMap: [aomScalingModeMapList; 7] = [
         aomMode: AOME_FOURFIVE,
     },
 ];
-static mut scalingModeMapSize: i32 = 0;
 unsafe extern "C" fn avifFindAOMScalingMode(
     avifMode: *const avifFraction,
     aomMode: *mut AOM_SCALING_MODE,
@@ -553,7 +529,7 @@ unsafe extern "C" fn avifFindAOMScalingMode(
     let mut simplifiedFraction: avifFraction = *avifMode;
     avifFractionSimplify(&mut simplifiedFraction);
     let mut i: i32 = 0;
-    while i < scalingModeMapSize {
+    while i < scalingModeMap.len() as i32 {
         if scalingModeMap[i as usize].avifMode.n == simplifiedFraction.n
             && scalingModeMap[i as usize].avifMode.d == simplifiedFraction.d
         {
@@ -577,7 +553,7 @@ unsafe extern "C" fn doesLevelMatch(
         && width <= levelWidth * levelDimMult
         && height <= levelHeight * levelDimMult) as i32
 }
-static mut tuneIqQualityToQuantizer: [i32; 101] = [
+static tuneIqQualityToQuantizer: [i32; 101] = [
     63, 63, 63, 62, 62, 62, 61, 61, 60, 60, 59, 59, 58, 58, 57, 57, 56, 56, 55, 55, 54, 54, 53, 53,
     52, 52, 51, 51, 50, 50, 49, 49, 48, 48, 47, 46, 46, 45, 45, 44, 43, 43, 42, 42, 41, 40, 40, 39,
     39, 38, 37, 37, 36, 36, 35, 34, 33, 33, 32, 31, 30, 30, 29, 28, 27, 27, 26, 25, 24, 24, 23, 22,
@@ -610,7 +586,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
     if (*encoder).extraLayerCount > 0 && (*codecInternal(codec)).currentLayer == 0 {
         (*codecInternal(codec)).qualityFirstLayer = quality;
     }
-    static mut aomVersion_3_14_0: i32 = (3) << 16 | (14) << 8;
+    const aomVersion_3_14_0: i32 = (3) << 16 | (14) << 8;
     let aomVersion: i32 = aom_codec_version();
     let useAllIntraForLayered: avifBool = (aomVersion < aomVersion_3_14_0
         && (*encoder).extraLayerCount == 1
@@ -637,7 +613,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
             }
         }
     }
-    static mut aomVersion_2_0_0: i32 = (2) << 16;
+    const aomVersion_2_0_0: i32 = (2) << 16;
     if aomVersion <= aomVersion_2_0_0 {
         avifDiagnosticsPrintf(
             (*codec).diag,
@@ -648,7 +624,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
     let mut useLibavifDefaultTuneMetric: avifBool = AVIF_FALSE;
     let mut libavifDefaultTuneMetric: aom_tune_metric = AOM_TUNE_PSNR;
     let mut useTuneIq: avifBool = 0;
-    if (avifAOMOptionsContainExplicitTuning(codec, alpha, &mut useTuneIq) == 0) {
+    if avifAOMOptionsContainExplicitTuning(codec, alpha, &mut useTuneIq) == 0 {
         if (*codecInternal(codec)).encoderInitialized == 0 {
             if quality == AVIF_QUALITY_LOSSLESS {
                 useTuneIq = AVIF_FALSE;
@@ -658,7 +634,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
                     libavifDefaultTuneMetric = AOM_TUNE_PSNR;
                 } else {
                     libavifDefaultTuneMetric = AOM_TUNE_SSIM;
-                    static mut aomVersion_3_13_0: i32 = (3) << 16 | (13) << 8;
+                    const aomVersion_3_13_0: i32 = (3) << 16 | (13) << 8;
                     if (*image).matrixCoefficients as i32
                         != AVIF_MATRIX_COEFFICIENTS_IDENTITY as i32
                         && (aomUsage == AOM_USAGE_ALL_INTRA && aomVersion >= aomVersion_3_13_0
@@ -739,7 +715,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
         (*cfg).g_h = (*image).height;
         (*cfg).g_forced_max_frame_width = (*encoder).width;
         (*cfg).g_forced_max_frame_height = (*encoder).height;
-        static mut aomVersion_3_6_0: i32 = (3) << 16 | (6) << 8;
+        const aomVersion_3_6_0: i32 = (3) << 16 | (6) << 8;
         if aomVersion == aomVersion_3_6_0 {
             if doesLevelMatch((*image).width as i32, (*image).height as i32, 8192, 4352, 2) == 0
                 && (doesLevelMatch(
@@ -767,7 +743,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
         if addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE != 0 {
             (*cfg).g_limit = 1;
         }
-        if (useAllIntra == 0) {
+        if useAllIntra == 0 {
             if (*encoder).keyframeInterval > 0 {
                 (*cfg).kf_max_dist = (*encoder).keyframeInterval as u32;
             }
@@ -793,7 +769,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
             } else {
                 64
             }) as u32;
-            static mut aomVersion_3_15_2: i32 = (3) << 16 | (15) << 8 | 2;
+            const aomVersion_3_15_2: i32 = (3) << 16 | (15) << 8 | 2;
             if aom_codec_version() < aomVersion_3_15_2 {
                 if aomUsage == AOM_USAGE_GOOD_QUALITY
                     && ((*encoder).width != 0 || (*encoder).height != 0)
@@ -1003,7 +979,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
         if avifProcessAOMOptionsPostInit(codec, alpha) == 0 {
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
-        static mut aomVersion_3_15_2_0: i32 = (3) << 16 | (15) << 8 | 2;
+        const aomVersion_3_15_2_0: i32 = (3) << 16 | (15) << 8 | 2;
         if aomVersion < aomVersion_3_15_2_0 && (*image).depth == 12 {
             if aom_codec_control(
                 &mut (*codecInternal(codec)).encoder as *mut aom_codec_ctx_t,
@@ -1205,7 +1181,7 @@ unsafe extern "C" fn aomCodecEncodeImage(
             AOME_SET_SCALEMODE as i32,
             &mut aomScalingMode as *mut aom_scaling_mode_t,
         );
-        static mut aomVersion_3_13_3: i32 = (3) << 16 | (13) << 8 | 3;
+        const aomVersion_3_13_3: i32 = (3) << 16 | (13) << 8 | 3;
         if aomVersion < aomVersion_3_13_3
             && (*encoder).maxThreads > 1
             && (*encoder).extraLayerCount > 0
@@ -1370,12 +1346,12 @@ unsafe extern "C" fn aomCodecEncodeImage(
         encodeFlags |= AOM_EFLAG_FORCE_KF;
     }
     if (*codecInternal(codec)).currentLayer > 0 {
-        encodeFlags |= (AOM_EFLAG_NO_REF_GF
+        encodeFlags |= AOM_EFLAG_NO_REF_GF
             | AOM_EFLAG_NO_REF_ARF
             | AOM_EFLAG_NO_REF_BWD
             | AOM_EFLAG_NO_REF_ARF2
             | AOM_EFLAG_NO_UPD_GF
-            | AOM_EFLAG_NO_UPD_ARF);
+            | AOM_EFLAG_NO_UPD_ARF;
     }
     let encodeErr: aom_codec_err_t = aom_codec_encode(
         &mut (*codecInternal(codec)).encoder,
@@ -1544,13 +1520,3 @@ pub unsafe extern "C" fn avifCodecCreateAOM() -> *mut avifCodec {
     }
     codec
 }
-unsafe extern "C" fn run_static_initializers() {
-    scalingModeMapSize = (size_of::<[aomScalingModeMapList; 7]>())
-        .wrapping_div(size_of::<aomScalingModeMapList>()) as i32;
-}
-#[used]
-#[cfg_attr(target_os = "linux", link_section = ".init_array")]
-#[cfg_attr(target_os = "windows", link_section = ".CRT$XCU")]
-#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
-#[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
-static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [run_static_initializers];

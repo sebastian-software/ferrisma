@@ -16,20 +16,7 @@ use crate::utils::{
 };
 use libc::{memcpy, memmove, memset, strcmp, strlen};
 
-pub type versionFunc = Option<unsafe extern "C" fn() -> *const core::ffi::c_char>;
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct AvailableCodec {
-    pub choice: avifCodecChoice,
-    pub type_0: avifCodecType,
-    pub name: *const core::ffi::c_char,
-    pub version: versionFunc,
-    pub create: avifCodecCreateFunc,
-    pub flags: u32,
-}
-pub type avifCodecCreateFunc = Option<unsafe extern "C" fn() -> *mut avifCodec>;
-pub const AVIF_VERSION_STRING: [core::ffi::c_char; 6] =
-    unsafe { ::core::mem::transmute::<[u8; 6], [core::ffi::c_char; 6]>(*b"1.4.2\0") };
+pub const AVIF_VERSION_STRING: &core::ffi::CStr = c"1.4.2";
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifVersion")]
 pub unsafe extern "C" fn avifVersion() -> *const core::ffi::c_char {
@@ -192,7 +179,7 @@ pub unsafe extern "C" fn avifImageCreate(
     depth: u32,
     yuvFormat: avifPixelFormat,
 ) -> *mut avifImage {
-    if (depth > 16) {
+    if depth > 16 {
         return core::ptr::null_mut();
     }
     if !(yuvFormat as i32 >= AVIF_PIXEL_FORMAT_NONE as i32 && yuvFormat < AVIF_PIXEL_FORMAT_COUNT) {
@@ -244,7 +231,6 @@ pub unsafe extern "C" fn avifImageCopySamples(
     srcImage: *const avifImage,
     planes: avifPlanesFlags,
 ) {
-    planes & AVIF_PLANES_YUV != 0;
     let bytesPerPixel: usize = (if avifImageUsesU16(srcImage) != 0 {
         2
     } else {
@@ -566,8 +552,8 @@ pub unsafe extern "C" fn avifImagePushProperty(
     boxPayload: *const u8,
     boxPayloadSize: usize,
 ) -> avifResult {
-    if ((*image).numProperties
-        >= (18446744073709551615_usize).wrapping_div(size_of::<avifImageItemProperty>()))
+    if (*image).numProperties
+        >= (18446744073709551615_usize).wrapping_div(size_of::<avifImageItemProperty>())
     {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
@@ -959,11 +945,11 @@ pub unsafe extern "C" fn avifRGBFormatChannelCount(format: avifRGBFormat) -> u32
     if format == AVIF_RGB_FORMAT_GRAYA || format == AVIF_RGB_FORMAT_AGRAY {
         return 2;
     }
-    ((if avifRGBFormatHasAlpha(format) != 0 {
+    (if avifRGBFormatHasAlpha(format) != 0 {
         4
     } else {
         3
-    }) as u32)
+    }) as u32
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRGBImagePixelSize")]
@@ -1414,7 +1400,7 @@ pub unsafe extern "C" fn avifCodecSpecificOptionsCreate() -> *mut avifCodecSpeci
         ) == 0
     {
         avifFree(ava as *mut core::ffi::c_void);
-        return core::ptr::null_mut();
+        core::ptr::null_mut()
     } else {
         ava
     }
@@ -1505,66 +1491,50 @@ pub unsafe extern "C" fn avifCodecSpecificOptionsSet(
     }
     AVIF_RESULT_OK
 }
-// The table ends with an entry that is not counted, as in the original.
-const availableCodecsCount: i32 = 2;
-static mut availableCodecs: [AvailableCodec; availableCodecsCount as usize + 1] = unsafe {
-    [
-        AvailableCodec {
-            choice: AVIF_CODEC_CHOICE_DAV1D,
-            type_0: AVIF_CODEC_TYPE_AV1,
-            name: c"dav1d".as_ptr(),
-            version: Some(
-                avifCodecVersionDav1d as unsafe extern "C" fn() -> *const core::ffi::c_char,
-            ),
-            create: Some(avifCodecCreateDav1d as unsafe extern "C" fn() -> *mut avifCodec),
-            flags: AVIF_CODEC_FLAG_CAN_DECODE as i32 as u32,
-        },
-        AvailableCodec {
-            choice: AVIF_CODEC_CHOICE_AOM,
-            type_0: AVIF_CODEC_TYPE_AV1,
-            name: c"aom".as_ptr(),
-            version: Some(
-                avifCodecVersionAOM as unsafe extern "C" fn() -> *const core::ffi::c_char,
-            ),
-            create: Some(avifCodecCreateAOM as unsafe extern "C" fn() -> *mut avifCodec),
-            flags: ((if cfg!(feature = "codec-aom-decode") {
-                AVIF_CODEC_FLAG_CAN_DECODE as i32
-            } else {
-                0
-            }) | (if cfg!(feature = "codec-aom-encode") {
-                AVIF_CODEC_FLAG_CAN_ENCODE as i32
-            } else {
-                0
-            })) as u32,
-        },
-        AvailableCodec {
-            choice: AVIF_CODEC_CHOICE_AUTO,
-            type_0: AVIF_CODEC_TYPE_UNKNOWN,
-            name: core::ptr::null(),
-            version: None,
-            create: None,
-            flags: 0,
-        },
-    ]
-};
-unsafe extern "C" fn findAvailableCodec(
+/// A codec that this build has, in the order in which `AVIF_CODEC_CHOICE_AUTO` picks it.
+struct AvailableCodec {
+    choice: avifCodecChoice,
+    type_0: avifCodecType,
+    name: &'static core::ffi::CStr,
+    version: unsafe extern "C" fn() -> *const core::ffi::c_char,
+    create: unsafe extern "C" fn() -> *mut avifCodec,
+    flags: avifCodecFlags,
+}
+static availableCodecs: [AvailableCodec; 2] = [
+    AvailableCodec {
+        choice: AVIF_CODEC_CHOICE_DAV1D,
+        type_0: AVIF_CODEC_TYPE_AV1,
+        name: c"dav1d",
+        version: avifCodecVersionDav1d,
+        create: avifCodecCreateDav1d,
+        flags: AVIF_CODEC_FLAG_CAN_DECODE,
+    },
+    AvailableCodec {
+        choice: AVIF_CODEC_CHOICE_AOM,
+        type_0: AVIF_CODEC_TYPE_AV1,
+        name: c"aom",
+        version: avifCodecVersionAOM,
+        create: avifCodecCreateAOM,
+        flags: (if cfg!(feature = "codec-aom-decode") {
+            AVIF_CODEC_FLAG_CAN_DECODE
+        } else {
+            0
+        }) | (if cfg!(feature = "codec-aom-encode") {
+            AVIF_CODEC_FLAG_CAN_ENCODE
+        } else {
+            0
+        }),
+    },
+];
+/// Find the first codec that matches `choice` and has all of `requiredFlags`.
+fn findAvailableCodec(
     choice: avifCodecChoice,
     requiredFlags: avifCodecFlags,
-) -> *mut AvailableCodec {
-    let mut i: i32 = 0;
-    while i < availableCodecsCount {
-        if !(choice != AVIF_CODEC_CHOICE_AUTO && availableCodecs[i as usize].choice != choice) {
-            if !(requiredFlags != 0
-                && availableCodecs[i as usize].flags & requiredFlags != requiredFlags)
-            {
-                return &mut *core::ptr::addr_of_mut!(availableCodecs)
-                    .cast::<AvailableCodec>()
-                    .offset(i as isize) as *mut AvailableCodec;
-            }
-        }
-        i += 1;
-    }
-    core::ptr::null_mut()
+) -> Option<&'static AvailableCodec> {
+    availableCodecs.iter().find(|codec| {
+        (choice == AVIF_CODEC_CHOICE_AUTO || codec.choice == choice)
+            && codec.flags & requiredFlags == requiredFlags
+    })
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecName")]
@@ -1572,11 +1542,10 @@ pub unsafe extern "C" fn avifCodecName(
     choice: avifCodecChoice,
     requiredFlags: avifCodecFlags,
 ) -> *const core::ffi::c_char {
-    let availableCodec: *mut AvailableCodec = findAvailableCodec(choice, requiredFlags);
-    if !availableCodec.is_null() {
-        return (*availableCodec).name;
+    match findAvailableCodec(choice, requiredFlags) {
+        Some(codec) => codec.name.as_ptr(),
+        None => core::ptr::null(),
     }
-    core::ptr::null()
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -1587,11 +1556,7 @@ pub unsafe extern "C" fn avifCodecTypeFromChoice(
     choice: avifCodecChoice,
     requiredFlags: avifCodecFlags,
 ) -> avifCodecType {
-    let availableCodec: *mut AvailableCodec = findAvailableCodec(choice, requiredFlags);
-    if !availableCodec.is_null() {
-        return (*availableCodec).type_0;
-    }
-    AVIF_CODEC_TYPE_UNKNOWN
+    findAvailableCodec(choice, requiredFlags).map_or(AVIF_CODEC_TYPE_UNKNOWN, |codec| codec.type_0)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -1601,14 +1566,10 @@ pub unsafe extern "C" fn avifCodecTypeFromChoice(
 pub unsafe extern "C" fn avifCodecChoiceFromName(
     name: *const core::ffi::c_char,
 ) -> avifCodecChoice {
-    let mut i: i32 = 0;
-    while i < availableCodecsCount {
-        if strcmp(availableCodecs[i as usize].name, name) == 0 {
-            return availableCodecs[i as usize].choice;
-        }
-        i += 1;
-    }
-    AVIF_CODEC_CHOICE_AUTO
+    availableCodecs
+        .iter()
+        .find(|codec| strcmp(codec.name.as_ptr(), name) == 0)
+        .map_or(AVIF_CODEC_CHOICE_AUTO, |codec| codec.choice)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreate")]
@@ -1618,11 +1579,10 @@ pub unsafe extern "C" fn avifCodecCreate(
     codec: *mut *mut avifCodec,
 ) -> avifResult {
     *codec = core::ptr::null_mut();
-    let availableCodec: *mut AvailableCodec = findAvailableCodec(choice, requiredFlags);
-    if availableCodec.is_null() {
+    let Some(availableCodec) = findAvailableCodec(choice, requiredFlags) else {
         return AVIF_RESULT_NO_CODEC_AVAILABLE;
-    }
-    *codec = (*availableCodec).create.expect("non-null function pointer")();
+    };
+    *codec = (availableCodec.create)();
     if (*codec).is_null() {
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
@@ -1652,35 +1612,23 @@ pub unsafe extern "C" fn avifCodecVersions(outBuffer: *mut core::ffi::c_char) {
     let mut remainingLen: usize = 255;
     let mut writePos: *mut core::ffi::c_char = outBuffer as *mut core::ffi::c_char;
     *writePos = 0 as core::ffi::c_char;
-    let mut i: i32 = 0;
-    while i < availableCodecsCount {
+    for (i, codec) in availableCodecs.iter().enumerate() {
         if i > 0 {
             append(&mut writePos, &mut remainingLen, c", ".as_ptr());
         }
-        append(
-            &mut writePos,
-            &mut remainingLen,
-            availableCodecs[i as usize].name,
-        );
-        if availableCodecs[i as usize].flags
-            & (AVIF_CODEC_FLAG_CAN_ENCODE as i32 | AVIF_CODEC_FLAG_CAN_DECODE as i32) as u32
-            == (AVIF_CODEC_FLAG_CAN_ENCODE as i32 | AVIF_CODEC_FLAG_CAN_DECODE as i32) as u32
-        {
-            append(&mut writePos, &mut remainingLen, c" [enc/dec]".as_ptr());
-        } else if availableCodecs[i as usize].flags & AVIF_CODEC_FLAG_CAN_ENCODE != 0 {
-            append(&mut writePos, &mut remainingLen, c" [enc]".as_ptr());
-        } else if availableCodecs[i as usize].flags & AVIF_CODEC_FLAG_CAN_DECODE != 0 {
-            append(&mut writePos, &mut remainingLen, c" [dec]".as_ptr());
-        }
+        append(&mut writePos, &mut remainingLen, codec.name.as_ptr());
+        let suffix = match (
+            codec.flags & AVIF_CODEC_FLAG_CAN_ENCODE != 0,
+            codec.flags & AVIF_CODEC_FLAG_CAN_DECODE != 0,
+        ) {
+            (true, true) => c" [enc/dec]",
+            (true, false) => c" [enc]",
+            (false, true) => c" [dec]",
+            (false, false) => c"",
+        };
+        append(&mut writePos, &mut remainingLen, suffix.as_ptr());
         append(&mut writePos, &mut remainingLen, c":".as_ptr());
-        append(
-            &mut writePos,
-            &mut remainingLen,
-            availableCodecs[i as usize]
-                .version
-                .expect("non-null function pointer")(),
-        );
-        i += 1;
+        append(&mut writePos, &mut remainingLen, (codec.version)());
     }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

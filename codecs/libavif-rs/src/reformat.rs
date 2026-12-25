@@ -13,7 +13,7 @@ use crate::avif::{
 };
 use crate::colr::avifCalcYUVCoefficients;
 use crate::mem::{avifAlloc, avifFree};
-use crate::platform::{pthread_attr_t, pthread_create, pthread_join, pthread_t};
+use crate::platform::{pthread_create, pthread_join, pthread_t};
 use crate::reformat_libsharpyuv::avifImageRGBToYUVLibSharpYUV;
 use crate::reformat_libyuv::{
     avifImageRGBToYUVLibYUV, avifImageYUVToRGBLibYUV, avifRGBImageToF16LibYUV,
@@ -74,12 +74,12 @@ pub unsafe extern "C" fn avifGetRGBColorSpaceInfo(
         return AVIF_FALSE;
     }
     if (*rgb).isFloat != 0 {
-        if ((*rgb).depth != 16) {
+        if (*rgb).depth != 16 {
             return AVIF_FALSE;
         }
     }
     if (*rgb).format == AVIF_RGB_FORMAT_RGB_565 {
-        if ((*rgb).depth != 8) {
+        if (*rgb).depth != 8 {
             return AVIF_FALSE;
         }
     }
@@ -611,7 +611,7 @@ pub unsafe extern "C" fn avifImageRGBToYUV(
                     }
                     bJ = bJ.wrapping_add(1);
                 }
-                if ((*image).yuvFormat != AVIF_PIXEL_FORMAT_YUV400) {
+                if (*image).yuvFormat != AVIF_PIXEL_FORMAT_YUV400 {
                     if (*image).yuvFormat == AVIF_PIXEL_FORMAT_YUV420 {
                         let mut sumU: f32 = 0.0f32;
                         let mut sumV: f32 = 0.0f32;
@@ -1057,8 +1057,8 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
                         uAdjCol = yuvChannelBytes as isize;
                         vAdjCol = yuvChannelBytes as isize;
                     } else {
-                        uAdjCol = -1_isize * yuvChannelBytes as isize;
-                        vAdjCol = -1_isize * yuvChannelBytes as isize;
+                        uAdjCol = -(yuvChannelBytes as isize);
+                        vAdjCol = -(yuvChannelBytes as isize);
                     }
                     if j == 0
                         || j == (*image).height.wrapping_sub(1) && j.wrapping_rem(2) != 0
@@ -1070,8 +1070,8 @@ unsafe extern "C" fn avifImageYUVAnyToRGBAnySlow(
                         uAdjRow = uRowBytes as isize;
                         vAdjRow = vRowBytes as isize;
                     } else {
-                        uAdjRow = -1_isize * uRowBytes as isize;
-                        vAdjRow = -1_isize * vRowBytes as isize;
+                        uAdjRow = -(uRowBytes as isize);
+                        vAdjRow = -(vRowBytes as isize);
                     }
                     let pU: *const u8 = uPlane.add(
                         (uvJ as usize)

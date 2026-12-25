@@ -12,7 +12,7 @@ use crate::platform::fabsf;
 extern "C" {
     fn fabs(_: f64) -> f64;
 }
-static mut epsilon: f64 = 1e-12f64;
+const epsilon: f64 = 1e-12f64;
 unsafe extern "C" fn avifXyToXYZ(xy: *const f32, XYZ: *mut f64) -> avifBool {
     if (fabsf(*xy.add(1)) as f64) < epsilon {
         return AVIF_FALSE;
@@ -23,7 +23,7 @@ unsafe extern "C" fn avifXyToXYZ(xy: *const f32, XYZ: *mut f64) -> avifBool {
     *XYZ.add(2) = (1.0 - *xy - *xy.add(1)) as f64 * factor;
     AVIF_TRUE
 }
-unsafe extern "C" fn avifMatInv(M: *mut [f64; 3], I: *mut [f64; 3]) -> avifBool {
+unsafe extern "C" fn avifMatInv(M: *const [f64; 3], I: *mut [f64; 3]) -> avifBool {
     let mut det: f64 = (*M)[0]
         * ((*M.add(1))[1] * (*M.add(2))[2] - (*M.add(2))[1] * (*M.add(1))[2])
         - (*M)[1] * ((*M.add(1))[0] * (*M.add(2))[2] - (*M.add(1))[2] * (*M.add(2))[0])
@@ -43,7 +43,7 @@ unsafe extern "C" fn avifMatInv(M: *mut [f64; 3], I: *mut [f64; 3]) -> avifBool 
     (*I.add(2))[2] = ((*M)[0] * (*M.add(1))[1] - (*M.add(1))[0] * (*M)[1]) * det;
     AVIF_TRUE
 }
-unsafe extern "C" fn avifMatMul(A: *mut [f64; 3], B: *mut [f64; 3], C: *mut [f64; 3]) {
+unsafe extern "C" fn avifMatMul(A: *const [f64; 3], B: *const [f64; 3], C: *mut [f64; 3]) {
     (*C)[0] = (*A)[0] * (*B)[0] + (*A)[1] * (*B.add(1))[0] + (*A)[2] * (*B.add(2))[0];
     (*C)[1] = (*A)[0] * (*B)[1] + (*A)[1] * (*B.add(1))[1] + (*A)[2] * (*B.add(2))[1];
     (*C)[2] = (*A)[0] * (*B)[2] + (*A)[1] * (*B.add(1))[2] + (*A)[2] * (*B.add(2))[2];
@@ -77,17 +77,17 @@ unsafe extern "C" fn avifMatDiag(d: *const f64, M: *mut [f64; 3]) {
     (*M.add(2))[1] = 0.0;
     (*M.add(2))[2] = *d.add(2);
 }
-unsafe extern "C" fn avifVecMul(M: *mut [f64; 3], x: *const f64, y: *mut f64) {
+unsafe extern "C" fn avifVecMul(M: *const [f64; 3], x: *const f64, y: *mut f64) {
     *y = (*M)[0] * *x + (*M)[1] * *x.add(1) + (*M)[2] * *x.add(2);
     *y.add(1) = (*M.add(1))[0] * *x + (*M.add(1))[1] * *x.add(1) + (*M.add(1))[2] * *x.add(2);
     *y.add(2) = (*M.add(2))[0] * *x + (*M.add(2))[1] * *x.add(1) + (*M.add(2))[2] * *x.add(2);
 }
-static mut avifBradford: [[f64; 3]; 3] = [
+static avifBradford: [[f64; 3]; 3] = [
     [0.8951f64, 0.2664f64, -0.1614f64],
     [-0.7502f64, 1.7135f64, 0.0367f64],
     [0.0389f64, -0.0685f64, 1.0296f64],
 ];
-static mut avifLmsD50: [f64; 3] = [0.996284f64, 1.02043f64, 0.818644f64];
+static avifLmsD50: [f64; 3] = [0.996284f64, 1.02043f64, 0.818644f64];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     );
     let mut lms: [f64; 3] = [0.; 3];
     avifVecMul(
-        core::ptr::addr_of_mut!(avifBradford).cast::<[f64; 3]>(),
+        avifBradford.as_ptr(),
         whitePointXYZ.as_mut_ptr() as *const f64,
         lms.as_mut_ptr(),
     );
@@ -164,15 +164,11 @@ pub unsafe extern "C" fn avifColorPrimariesComputeRGBToXYZD50Matrix(
     let mut tmp: [[f64; 3]; 3] = [[0.; 3]; 3];
     avifMatMul(
         adaptation.as_mut_ptr(),
-        core::ptr::addr_of_mut!(avifBradford).cast::<[f64; 3]>(),
+        avifBradford.as_ptr(),
         tmp.as_mut_ptr(),
     );
     let mut bradfordInv: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifMatInv(
-        core::ptr::addr_of_mut!(avifBradford).cast::<[f64; 3]>(),
-        bradfordInv.as_mut_ptr(),
-    ) == 0
-    {
+    if avifMatInv(avifBradford.as_ptr(), bradfordInv.as_mut_ptr()) == 0 {
         return AVIF_FALSE;
     }
     avifMatMul(

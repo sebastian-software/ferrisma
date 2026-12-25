@@ -25,32 +25,32 @@ pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
     let mut t: u32 = 0;
     while t < (*tokens).count {
         let token: *const avifSampleTransformToken = (*tokens).tokens.offset(t as isize);
-        if ((*token).type_0 >= AVIF_SAMPLE_TRANSFORM_RESERVED) {
+        if (*token).type_0 >= AVIF_SAMPLE_TRANSFORM_RESERVED {
             return AVIF_FALSE;
         }
         if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX {
-            if ((*token).inputImageItemIndex as i32 == 0) {
+            if (*token).inputImageItemIndex as i32 == 0 {
                 return AVIF_FALSE;
             }
-            if ((*token).inputImageItemIndex as u32 > numInputImageItems) {
+            if (*token).inputImageItemIndex as u32 > numInputImageItems {
                 return AVIF_FALSE;
             }
         }
         if (*token).type_0 < AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR {
             stackSize = stackSize.wrapping_add(1);
         } else if (*token).type_0 < AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR {
-            if (stackSize < 1) {
+            if stackSize < 1 {
                 return AVIF_FALSE;
             }
         } else {
-            if (stackSize < 2) {
+            if stackSize < 2 {
                 return AVIF_FALSE;
             }
             stackSize = stackSize.wrapping_sub(1);
         }
         t = t.wrapping_add(1);
     }
-    if (stackSize != 1) {
+    if stackSize != 1 {
         return AVIF_FALSE;
     }
     AVIF_TRUE
@@ -408,7 +408,7 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                         let token: *const avifSampleTransformToken =
                             (*expression).tokens.offset(t as isize);
                         if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_CONSTANT {
-                            if (stackSize >= stackCapacity) {
+                            if stackSize >= stackCapacity {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                             let fresh0 = stackSize;
@@ -425,7 +425,7 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                                 (avifImagePlaneRowBytes(image, c) as usize)
                                     .wrapping_mul(y as usize),
                             );
-                            if (stackSize >= stackCapacity) {
+                            if stackSize >= stackCapacity {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                             let fresh1 = stackSize;
@@ -440,7 +440,7 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                             || (*token).type_0 == AVIF_SAMPLE_TRANSFORM_NOT
                             || (*token).type_0 == AVIF_SAMPLE_TRANSFORM_BSR
                         {
-                            if (stackSize < 1) {
+                            if stackSize < 1 {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                             *stack.offset(stackSize.wrapping_sub(1) as isize) =
@@ -449,7 +449,7 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                                     (*token).type_0 as u8,
                                 );
                         } else {
-                            if (stackSize < 2) {
+                            if stackSize < 2 {
                                 return AVIF_RESULT_INTERNAL_ERROR;
                             }
                             *stack.offset(stackSize.wrapping_sub(2) as isize) =
@@ -462,7 +462,7 @@ unsafe extern "C" fn avifImageApplyExpression32b(
                         }
                         t = t.wrapping_add(1);
                     }
-                    if (stackSize != 1) {
+                    if stackSize != 1 {
                         return AVIF_RESULT_INTERNAL_ERROR;
                     }
                     *stack = if *stack < minValue {
@@ -519,10 +519,10 @@ pub unsafe extern "C" fn avifImageApplyExpression(
             let planeHeight: u32 = avifImagePlaneHeight(dstImage, c);
             let mut i: u32 = 0;
             while i < numInputImageItems as u32 {
-                if (avifImagePlaneWidth(*inputImageItems.offset(i as isize), c) != planeWidth) {
+                if avifImagePlaneWidth(*inputImageItems.offset(i as isize), c) != planeWidth {
                     return AVIF_RESULT_BMFF_PARSE_FAILED;
                 }
-                if (avifImagePlaneHeight(*inputImageItems.offset(i as isize), c) != planeHeight) {
+                if avifImagePlaneHeight(*inputImageItems.offset(i as isize), c) != planeHeight {
                     return AVIF_RESULT_BMFF_PARSE_FAILED;
                 }
                 i = i.wrapping_add(1);

@@ -12,7 +12,7 @@ use libc::memcmp;
 pub struct avifKnownProperty {
     pub fourcc: [u8; 4],
 }
-static mut knownProperties: [avifKnownProperty; 45] = [
+static knownProperties: [avifKnownProperty; 45] = [
     avifKnownProperty {
         fourcc: [
             'f' as i32 as u8,
@@ -374,10 +374,9 @@ static mut knownProperties: [avifKnownProperty; 45] = [
         ],
     },
 ];
-static mut numKnownProperties: usize = 0;
-static mut FOURCC_BYTES: usize = 4;
-static mut UUID_BYTES: usize = 16;
-static mut ISO_UUID_SUFFIX: [u8; 12] = [0, 0x1, 0, 0x10, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
+const FOURCC_BYTES: usize = 4;
+const UUID_BYTES: usize = 16;
+static ISO_UUID_SUFFIX: [u8; 12] = [0, 0x1, 0, 0x10, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
@@ -385,7 +384,7 @@ static mut ISO_UUID_SUFFIX: [u8; 12] = [0, 0x1, 0, 0x10, 0x80, 0, 0, 0xaa, 0, 0x
 )]
 pub unsafe extern "C" fn avifIsKnownPropertyType(boxtype: *const u8) -> avifBool {
     let mut i: usize = 0;
-    while i < numKnownProperties {
+    while i < knownProperties.len() {
         if memcmp(
             knownProperties[i].fourcc.as_ptr() as *const core::ffi::c_void,
             boxtype as *const core::ffi::c_void,
@@ -402,7 +401,7 @@ pub unsafe extern "C" fn avifIsKnownPropertyType(boxtype: *const u8) -> avifBool
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifIsValidUUID")]
 pub unsafe extern "C" fn avifIsValidUUID(uuid: *const u8) -> avifBool {
     let mut i: usize = 0;
-    while i < numKnownProperties {
+    while i < knownProperties.len() {
         if memcmp(
             knownProperties[i].fourcc.as_ptr() as *const core::ffi::c_void,
             uuid as *const core::ffi::c_void,
@@ -428,13 +427,3 @@ pub unsafe extern "C" fn avifIsValidUUID(uuid: *const u8) -> avifBool {
     }
     AVIF_TRUE
 }
-unsafe extern "C" fn run_static_initializers() {
-    numKnownProperties =
-        (size_of::<[avifKnownProperty; 45]>()).wrapping_div(size_of::<avifKnownProperty>());
-}
-#[used]
-#[cfg_attr(target_os = "linux", link_section = ".init_array")]
-#[cfg_attr(target_os = "windows", link_section = ".CRT$XCU")]
-#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
-#[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
-static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [run_static_initializers];

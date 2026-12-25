@@ -16,109 +16,102 @@ extern "C" {
     fn powf(_: f32, _: f32) -> f32;
     fn sqrtf(_: f32) -> f32;
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifColorPrimariesTable {
-    pub colorPrimariesEnum: avifColorPrimaries,
-    pub name: *const core::ffi::c_char,
-    pub primaries: [f32; 8],
+struct avifColorPrimariesTable {
+    colorPrimariesEnum: avifColorPrimaries,
+    name: &'static core::ffi::CStr,
+    primaries: [f32; 8],
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifMatrixCoefficientsTable {
-    pub matrixCoefficientsEnum: avifMatrixCoefficients,
-    pub name: *const core::ffi::c_char,
-    pub kr: f32,
-    pub kb: f32,
+struct avifMatrixCoefficientsTable {
+    matrixCoefficientsEnum: avifMatrixCoefficients,
+    name: &'static core::ffi::CStr,
+    kr: f32,
+    kb: f32,
 }
-#[derive(Copy, Clone)]
-#[repr(C)]
-pub struct avifTransferCharacteristicsTable {
-    pub transferCharacteristicsEnum: avifTransferCharacteristics,
-    pub name: *const core::ffi::c_char,
-    pub toLinear: avifTransferFunction,
-    pub toGamma: avifTransferFunction,
+struct avifTransferCharacteristicsTable {
+    transferCharacteristicsEnum: avifTransferCharacteristics,
+    name: &'static core::ffi::CStr,
+    toLinear: avifTransferFunction,
+    toGamma: avifTransferFunction,
 }
-static mut avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
+static avifColorPrimariesTables: [avifColorPrimariesTable; 11] = [
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT709 as i32 as avifColorPrimaries,
-        name: c"BT.709".as_ptr(),
+        name: c"BT.709",
         primaries: [
             0.64f32, 0.33f32, 0.3f32, 0.6f32, 0.15f32, 0.06f32, 0.3127f32, 0.329f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470M as i32 as avifColorPrimaries,
-        name: c"BT.470-6 System M".as_ptr(),
+        name: c"BT.470-6 System M",
         primaries: [
             0.67f32, 0.33f32, 0.21f32, 0.71f32, 0.14f32, 0.08f32, 0.310f32, 0.316f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT470BG as i32 as avifColorPrimaries,
-        name: c"BT.470-6 System BG".as_ptr(),
+        name: c"BT.470-6 System BG",
         primaries: [
             0.64f32, 0.33f32, 0.29f32, 0.60f32, 0.15f32, 0.06f32, 0.3127f32, 0.3290f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT601 as i32 as avifColorPrimaries,
-        name: c"BT.601".as_ptr(),
+        name: c"BT.601",
         primaries: [
             0.630f32, 0.340f32, 0.310f32, 0.595f32, 0.155f32, 0.070f32, 0.3127f32, 0.3290f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE240 as i32 as avifColorPrimaries,
-        name: c"SMPTE 240M".as_ptr(),
+        name: c"SMPTE 240M",
         primaries: [
             0.630f32, 0.340f32, 0.310f32, 0.595f32, 0.155f32, 0.070f32, 0.3127f32, 0.3290f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_GENERIC_FILM as i32 as avifColorPrimaries,
-        name: c"Generic film".as_ptr(),
+        name: c"Generic film",
         primaries: [
             0.681f32, 0.319f32, 0.243f32, 0.692f32, 0.145f32, 0.049f32, 0.310f32, 0.316f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_BT2020 as i32 as avifColorPrimaries,
-        name: c"BT.2020".as_ptr(),
+        name: c"BT.2020",
         primaries: [
             0.708f32, 0.292f32, 0.170f32, 0.797f32, 0.131f32, 0.046f32, 0.3127f32, 0.3290f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_XYZ as i32 as avifColorPrimaries,
-        name: c"XYZ".as_ptr(),
+        name: c"XYZ",
         primaries: [
             1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.3333f32, 0.3333f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE431 as i32 as avifColorPrimaries,
-        name: c"SMPTE RP 431-2".as_ptr(),
+        name: c"SMPTE RP 431-2",
         primaries: [
             0.680f32, 0.320f32, 0.265f32, 0.690f32, 0.150f32, 0.060f32, 0.314f32, 0.351f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_SMPTE432 as i32 as avifColorPrimaries,
-        name: c"SMPTE EG 432-1 (DCI P3)".as_ptr(),
+        name: c"SMPTE EG 432-1 (DCI P3)",
         primaries: [
             0.680f32, 0.320f32, 0.265f32, 0.690f32, 0.150f32, 0.060f32, 0.3127f32, 0.3290f32,
         ],
     },
     avifColorPrimariesTable {
         colorPrimariesEnum: AVIF_COLOR_PRIMARIES_EBU3213 as i32 as avifColorPrimaries,
-        name: c"EBU Tech. 3213-E".as_ptr(),
+        name: c"EBU Tech. 3213-E",
         primaries: [
             0.630f32, 0.340f32, 0.295f32, 0.605f32, 0.155f32, 0.077f32, 0.3127f32, 0.3290f32,
         ],
     },
 ];
-static mut avifColorPrimariesTableSize: i32 = 0;
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
@@ -129,7 +122,7 @@ pub unsafe extern "C" fn avifColorPrimariesGetValues(
     outPrimaries: *mut f32,
 ) {
     let mut i: i32 = 0;
-    while i < avifColorPrimariesTableSize {
+    while i < avifColorPrimariesTables.len() as i32 {
         if avifColorPrimariesTables[i as usize].colorPrimariesEnum as i32 == acp as i32 {
             memcpy(
                 outPrimaries as *mut core::ffi::c_void,
@@ -172,14 +165,14 @@ pub unsafe extern "C" fn avifColorPrimariesFind(
         *outName = core::ptr::null();
     }
     let mut i: i32 = 0;
-    while i < avifColorPrimariesTableSize {
+    while i < avifColorPrimariesTables.len() as i32 {
         if primariesMatch(
             inPrimaries,
             avifColorPrimariesTables[i as usize].primaries.as_ptr(),
         ) != 0
         {
             if !outName.is_null() {
-                *outName = avifColorPrimariesTables[i as usize].name;
+                *outName = avifColorPrimariesTables[i as usize].name.as_ptr();
             }
             return avifColorPrimariesTables[i as usize].colorPrimariesEnum;
         }
@@ -202,15 +195,15 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGamma(
     match atc as i32 {
         4 => {
             *gamma = 2.2f32;
-            return AVIF_RESULT_OK;
+            AVIF_RESULT_OK
         }
         5 => {
             *gamma = 2.8f32;
-            return AVIF_RESULT_OK;
+            AVIF_RESULT_OK
         }
         8 => {
             *gamma = 1.0f32;
-            return AVIF_RESULT_OK;
+            AVIF_RESULT_OK
         }
         _ => AVIF_RESULT_NOT_IMPLEMENTED,
     }
@@ -232,53 +225,52 @@ pub unsafe extern "C" fn avifTransferCharacteristicsFindByGamma(
     }
     AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN
 }
-static mut matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
+static matrixCoefficientsTables: [avifMatrixCoefficientsTable; 6] = [
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT709 as i32 as avifMatrixCoefficients,
-        name: c"BT.709".as_ptr(),
+        name: c"BT.709",
         kr: 0.2126f32,
         kb: 0.0722f32,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_FCC as i32 as avifMatrixCoefficients,
-        name: c"FCC USFC 73.682".as_ptr(),
+        name: c"FCC USFC 73.682",
         kr: 0.30f32,
         kb: 0.11f32,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT470BG as i32 as avifMatrixCoefficients,
-        name: c"BT.470-6 System BG".as_ptr(),
+        name: c"BT.470-6 System BG",
         kr: 0.299f32,
         kb: 0.114f32,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT601 as i32 as avifMatrixCoefficients,
-        name: c"BT.601".as_ptr(),
+        name: c"BT.601",
         kr: 0.299f32,
         kb: 0.114f32,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_SMPTE240 as i32 as avifMatrixCoefficients,
-        name: c"SMPTE ST 240".as_ptr(),
+        name: c"SMPTE ST 240",
         kr: 0.212f32,
         kb: 0.087f32,
     },
     avifMatrixCoefficientsTable {
         matrixCoefficientsEnum: AVIF_MATRIX_COEFFICIENTS_BT2020_NCL as i32
             as avifMatrixCoefficients,
-        name: c"BT.2020 (non-constant luminance)".as_ptr(),
+        name: c"BT.2020 (non-constant luminance)",
         kr: 0.2627f32,
         kb: 0.0593f32,
     },
 ];
-static mut avifMatrixCoefficientsTableSize: i32 = 0;
 unsafe extern "C" fn calcYUVInfoFromCICP(image: *const avifImage, coeffs: *mut f32) -> avifBool {
     if (*image).matrixCoefficients as i32 == AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL as i32 {
         avifColorPrimariesComputeYCoeffs((*image).colorPrimaries, coeffs);
         return AVIF_TRUE;
     } else {
         let mut i: i32 = 0;
-        while i < avifMatrixCoefficientsTableSize {
+        while i < matrixCoefficientsTables.len() as i32 {
             let table: *const avifMatrixCoefficientsTable =
                 &*core::ptr::addr_of!(matrixCoefficientsTables)
                     .cast::<avifMatrixCoefficientsTable>()
@@ -320,25 +312,25 @@ pub unsafe extern "C" fn avifCalcYUVCoefficients(
 }
 unsafe extern "C" fn avifToLinear709(gamma: f32) -> f32 {
     if gamma < 0.0f32 {
-        return 0.0f32;
+        0.0f32
     } else if gamma < 4.5f32 * 0.018053968510807f32 {
-        return gamma / 4.5f32;
+        gamma / 4.5f32
     } else if gamma < 1.0f32 {
-        return powf(
+        powf(
             (gamma + 0.09929682680944f32) / 1.09929682680944f32,
             1.0f32 / 0.45f32,
-        );
+        )
     } else {
         1.0f32
     }
 }
 unsafe extern "C" fn avifToGamma709(linear: f32) -> f32 {
     if linear < 0.0f32 {
-        return 0.0f32;
+        0.0f32
     } else if linear < 0.018053968510807f32 {
-        return linear * 4.5f32;
+        linear * 4.5f32
     } else if linear < 1.0f32 {
-        return 1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32;
+        1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32
     } else {
         1.0f32
     }
@@ -393,25 +385,25 @@ unsafe extern "C" fn avifToGamma470BG(linear: f32) -> f32 {
 }
 unsafe extern "C" fn avifToLinearSMPTE240(gamma: f32) -> f32 {
     if gamma < 0.0f32 {
-        return 0.0f32;
+        0.0f32
     } else if gamma < 4.0f32 * 0.022821585529445f32 {
-        return gamma / 4.0f32;
+        gamma / 4.0f32
     } else if gamma < 1.0f32 {
-        return powf(
+        powf(
             (gamma + 0.111572195921731f32) / 1.111572195921731f32,
             1.0f32 / 0.45f32,
-        );
+        )
     } else {
         1.0f32
     }
 }
 unsafe extern "C" fn avifToGammaSMPTE240(linear: f32) -> f32 {
     if linear < 0.0f32 {
-        return 0.0f32;
+        0.0f32
     } else if linear < 0.022821585529445f32 {
-        return linear * 4.0f32;
+        linear * 4.0f32
     } else if linear < 1.0f32 {
-        return 1.111572195921731f32 * powf(linear, 0.45f32) - 0.111572195921731f32;
+        1.111572195921731f32 * powf(linear, 0.45f32) - 0.111572195921731f32
     } else {
         1.0f32
     }
@@ -463,12 +455,12 @@ unsafe extern "C" fn avifToGammaLog100Sqrt10(linear: f32) -> f32 {
 }
 unsafe extern "C" fn avifToLinearIEC61966(gamma: f32) -> f32 {
     if gamma < -4.5f32 * 0.018053968510807f32 {
-        return -powf(
+        -powf(
             (gamma - 0.09929682680944f32) / -1.09929682680944f32,
             1.0f32 / 0.45f32,
-        );
+        )
     } else if gamma < 4.5f32 * 0.018053968510807f32 {
-        return gamma / 4.5f32;
+        gamma / 4.5f32
     } else {
         powf(
             (gamma + 0.09929682680944f32) / 1.09929682680944f32,
@@ -478,66 +470,66 @@ unsafe extern "C" fn avifToLinearIEC61966(gamma: f32) -> f32 {
 }
 unsafe extern "C" fn avifToGammaIEC61966(linear: f32) -> f32 {
     if linear < -0.018053968510807f32 {
-        return -1.09929682680944f32 * powf(-linear, 0.45f32) + 0.09929682680944f32;
+        -1.09929682680944f32 * powf(-linear, 0.45f32) + 0.09929682680944f32
     } else if linear < 0.018053968510807f32 {
-        return linear * 4.5f32;
+        linear * 4.5f32
     } else {
         1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32
     }
 }
 unsafe extern "C" fn avifToLinearBT1361(gamma: f32) -> f32 {
     if gamma < -0.25f32 {
-        return -0.25f32;
+        -0.25f32
     } else if gamma < 0.0f32 {
-        return powf(
+        powf(
             (gamma - 0.02482420670236f32) / -0.27482420670236f32,
             1.0f32 / 0.45f32,
-        ) / -4.0f32;
+        ) / -4.0f32
     } else if gamma < 4.5f32 * 0.018053968510807f32 {
-        return gamma / 4.5f32;
+        gamma / 4.5f32
     } else if gamma < 1.0f32 {
-        return powf(
+        powf(
             (gamma + 0.09929682680944f32) / 1.09929682680944f32,
             1.0f32 / 0.45f32,
-        );
+        )
     } else {
         1.0f32
     }
 }
 unsafe extern "C" fn avifToGammaBT1361(linear: f32) -> f32 {
     if linear < -0.25f32 {
-        return -0.25f32;
+        -0.25f32
     } else if linear < 0.0f32 {
-        return -0.27482420670236f32 * powf(-4.0f32 * linear, 0.45f32) + 0.02482420670236f32;
+        -0.27482420670236f32 * powf(-4.0f32 * linear, 0.45f32) + 0.02482420670236f32
     } else if linear < 0.018053968510807f32 {
-        return linear * 4.5f32;
+        linear * 4.5f32
     } else if linear < 1.0f32 {
-        return 1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32;
+        1.09929682680944f32 * powf(linear, 0.45f32) - 0.09929682680944f32
     } else {
         1.0f32
     }
 }
 unsafe extern "C" fn avifToLinearSRGB(gamma: f32) -> f32 {
     if gamma < 0.0f32 {
-        return 0.0f32;
+        0.0f32
     } else if gamma < 12.92f32 * 0.0030412825601275209f32 {
-        return gamma / 12.92f32;
+        gamma / 12.92f32
     } else if gamma < 1.0f32 {
-        return powf(
+        powf(
             (gamma + 0.0550107189475866f32) / 1.0550107189475866f32,
             2.4f32,
-        );
+        )
     } else {
         1.0f32
     }
 }
 unsafe extern "C" fn avifToGammaSRGB(linear: f32) -> f32 {
     if linear < 0.0f32 {
-        return 0.0f32;
+        0.0f32
     } else if linear < 0.0030412825601275209f32 {
-        return linear * 12.92f32;
+        linear * 12.92f32
     } else if linear < 1.0f32 {
-        return 1.0550107189475866f32 * powf(linear, 1.0f32 / 2.4f32) - 0.0550107189475866f32;
+        1.0550107189475866f32 * powf(linear, 1.0f32 / 2.4f32) - 0.0550107189475866f32
     } else {
         1.0f32
     }
@@ -559,7 +551,7 @@ unsafe extern "C" fn avifToLinearPQ(gamma: f32) -> f32 {
             1.17549435e-38f32
         };
         let linear: f32 = powf(num / den, 1.0f32 / 0.1593017578125f32);
-        return linear * PQ_MAX_NITS / SDR_WHITE_NITS;
+        linear * PQ_MAX_NITS / SDR_WHITE_NITS
     } else {
         0.0f32
     }
@@ -576,7 +568,7 @@ unsafe extern "C" fn avifToGammaPQ(mut linear: f32) -> f32 {
         let powLinear: f32 = powf(linear, 0.1593017578125f32);
         let num: f32 = 0.1640625f32 * powLinear - 0.1640625f32;
         let den: f32 = 1.0f32 + 18.6875f32 * powLinear;
-        return powf(1.0f32 + num / den, 78.84375f32);
+        powf(1.0f32 + num / den, 78.84375f32)
     } else {
         0.0f32
     }
@@ -615,130 +607,127 @@ unsafe extern "C" fn avifToGammaHLG(mut linear: f32) -> f32 {
     };
     linear = powf(linear, 1.0f32 / 1.2f32);
     if linear < 0.0f32 {
-        return 0.0f32;
+        0.0f32
     } else if linear <= 1.0f32 / 12.0f32 {
-        return sqrtf(3.0f32 * linear);
+        sqrtf(3.0f32 * linear)
     } else {
         0.17883277f32 * logf(12.0f32 * linear - 0.28466892f32) + 0.55991073f32
     }
 }
-static mut transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16] = unsafe {
-    [
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT709 as i32
-                as avifTransferCharacteristics,
-            name: c"BT.709".as_ptr(),
-            toLinear: Some(avifToLinear709 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGamma709 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT470M as i32
-                as avifTransferCharacteristics,
-            name: c"BT.470-6 System M".as_ptr(),
-            toLinear: Some(avifToLinear470M as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGamma470M as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT470BG as i32
-                as avifTransferCharacteristics,
-            name: c"BT.470-6 System BG".as_ptr(),
-            toLinear: Some(avifToLinear470BG as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGamma470BG as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT601 as i32
-                as avifTransferCharacteristics,
-            name: c"BT.601".as_ptr(),
-            toLinear: Some(avifToLinear709 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGamma709 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE240 as i32
-                as avifTransferCharacteristics,
-            name: c"SMPTE 240M".as_ptr(),
-            toLinear: Some(avifToLinearSMPTE240 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaSMPTE240 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LINEAR as i32
-                as avifTransferCharacteristics,
-            name: c"Linear".as_ptr(),
-            toLinear: Some(avifToGammaLinear as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaLinear as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LOG100 as i32
-                as avifTransferCharacteristics,
-            name: c"100:1 Log".as_ptr(),
-            toLinear: Some(avifToLinearLog100 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaLog100 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10 as i32
-                as avifTransferCharacteristics,
-            name: c"100sqrt(10):1 Log".as_ptr(),
-            toLinear: Some(avifToLinearLog100Sqrt10 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaLog100Sqrt10 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_IEC61966 as i32
-                as avifTransferCharacteristics,
-            name: c"IEC 61966-2-4".as_ptr(),
-            toLinear: Some(avifToLinearIEC61966 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaIEC61966 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT1361 as i32
-                as avifTransferCharacteristics,
-            name: c"BT.1361".as_ptr(),
-            toLinear: Some(avifToLinearBT1361 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaBT1361 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SRGB as i32
-                as avifTransferCharacteristics,
-            name: c"sRGB".as_ptr(),
-            toLinear: Some(avifToLinearSRGB as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaSRGB as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT as i32
-                as avifTransferCharacteristics,
-            name: c"10bit BT.2020".as_ptr(),
-            toLinear: Some(avifToLinear709 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGamma709 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT as i32
-                as avifTransferCharacteristics,
-            name: c"12bit BT.2020".as_ptr(),
-            toLinear: Some(avifToLinear709 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGamma709 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084 as i32
-                as avifTransferCharacteristics,
-            name: c"SMPTE ST 2084 (PQ)".as_ptr(),
-            toLinear: Some(avifToLinearPQ as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaPQ as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE428 as i32
-                as avifTransferCharacteristics,
-            name: c"SMPTE ST 428-1".as_ptr(),
-            toLinear: Some(avifToLinearSMPTE428 as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaSMPTE428 as unsafe extern "C" fn(f32) -> f32),
-        },
-        avifTransferCharacteristicsTable {
-            transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_HLG as i32
-                as avifTransferCharacteristics,
-            name: c"ARIB STD-B67 (HLG)".as_ptr(),
-            toLinear: Some(avifToLinearHLG as unsafe extern "C" fn(f32) -> f32),
-            toGamma: Some(avifToGammaHLG as unsafe extern "C" fn(f32) -> f32),
-        },
-    ]
-};
-static mut avifTransferCharacteristicsTableSize: i32 = 0;
+static transferCharacteristicsTables: [avifTransferCharacteristicsTable; 16] = [
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT709 as i32
+            as avifTransferCharacteristics,
+        name: c"BT.709",
+        toLinear: Some(avifToLinear709),
+        toGamma: Some(avifToGamma709),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT470M as i32
+            as avifTransferCharacteristics,
+        name: c"BT.470-6 System M",
+        toLinear: Some(avifToLinear470M),
+        toGamma: Some(avifToGamma470M),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT470BG as i32
+            as avifTransferCharacteristics,
+        name: c"BT.470-6 System BG",
+        toLinear: Some(avifToLinear470BG),
+        toGamma: Some(avifToGamma470BG),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT601 as i32
+            as avifTransferCharacteristics,
+        name: c"BT.601",
+        toLinear: Some(avifToLinear709),
+        toGamma: Some(avifToGamma709),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE240 as i32
+            as avifTransferCharacteristics,
+        name: c"SMPTE 240M",
+        toLinear: Some(avifToLinearSMPTE240),
+        toGamma: Some(avifToGammaSMPTE240),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LINEAR as i32
+            as avifTransferCharacteristics,
+        name: c"Linear",
+        toLinear: Some(avifToGammaLinear),
+        toGamma: Some(avifToGammaLinear),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LOG100 as i32
+            as avifTransferCharacteristics,
+        name: c"100:1 Log",
+        toLinear: Some(avifToLinearLog100),
+        toGamma: Some(avifToGammaLog100),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_LOG100_SQRT10 as i32
+            as avifTransferCharacteristics,
+        name: c"100sqrt(10):1 Log",
+        toLinear: Some(avifToLinearLog100Sqrt10),
+        toGamma: Some(avifToGammaLog100Sqrt10),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_IEC61966 as i32
+            as avifTransferCharacteristics,
+        name: c"IEC 61966-2-4",
+        toLinear: Some(avifToLinearIEC61966),
+        toGamma: Some(avifToGammaIEC61966),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT1361 as i32
+            as avifTransferCharacteristics,
+        name: c"BT.1361",
+        toLinear: Some(avifToLinearBT1361),
+        toGamma: Some(avifToGammaBT1361),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SRGB as i32
+            as avifTransferCharacteristics,
+        name: c"sRGB",
+        toLinear: Some(avifToLinearSRGB),
+        toGamma: Some(avifToGammaSRGB),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT as i32
+            as avifTransferCharacteristics,
+        name: c"10bit BT.2020",
+        toLinear: Some(avifToLinear709),
+        toGamma: Some(avifToGamma709),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT as i32
+            as avifTransferCharacteristics,
+        name: c"12bit BT.2020",
+        toLinear: Some(avifToLinear709),
+        toGamma: Some(avifToGamma709),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084 as i32
+            as avifTransferCharacteristics,
+        name: c"SMPTE ST 2084 (PQ)",
+        toLinear: Some(avifToLinearPQ),
+        toGamma: Some(avifToGammaPQ),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_SMPTE428 as i32
+            as avifTransferCharacteristics,
+        name: c"SMPTE ST 428-1",
+        toLinear: Some(avifToLinearSMPTE428),
+        toGamma: Some(avifToGammaSMPTE428),
+    },
+    avifTransferCharacteristicsTable {
+        transferCharacteristicsEnum: AVIF_TRANSFER_CHARACTERISTICS_HLG as i32
+            as avifTransferCharacteristics,
+        name: c"ARIB STD-B67 (HLG)",
+        toLinear: Some(avifToLinearHLG),
+        toGamma: Some(avifToGammaHLG),
+    },
+];
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),
@@ -748,7 +737,7 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGammaToLinearFunction(
     atc: avifTransferCharacteristics,
 ) -> avifTransferFunction {
     let mut i: i32 = 0;
-    while i < avifTransferCharacteristicsTableSize {
+    while i < transferCharacteristicsTables.len() as i32 {
         let table: *const avifTransferCharacteristicsTable =
             &*core::ptr::addr_of!(transferCharacteristicsTables)
                 .cast::<avifTransferCharacteristicsTable>()
@@ -758,7 +747,7 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetGammaToLinearFunction(
         }
         i += 1;
     }
-    Some(avifToLinear709 as unsafe extern "C" fn(f32) -> f32)
+    Some(avifToLinear709)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -769,7 +758,7 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetLinearToGammaFunction(
     atc: avifTransferCharacteristics,
 ) -> avifTransferFunction {
     let mut i: i32 = 0;
-    while i < avifTransferCharacteristicsTableSize {
+    while i < transferCharacteristicsTables.len() as i32 {
         let table: *const avifTransferCharacteristicsTable =
             &*core::ptr::addr_of!(transferCharacteristicsTables)
                 .cast::<avifTransferCharacteristicsTable>()
@@ -779,7 +768,7 @@ pub unsafe extern "C" fn avifTransferCharacteristicsGetLinearToGammaFunction(
         }
         i += 1;
     }
-    Some(avifToGamma709 as unsafe extern "C" fn(f32) -> f32)
+    Some(avifToGamma709)
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -814,20 +803,3 @@ pub unsafe extern "C" fn avifColorPrimariesComputeYCoeffs(
     *coeffs.add(2) = kb;
     *coeffs.add(1) = 1.0f32 - *coeffs - *coeffs.add(2);
 }
-unsafe extern "C" fn run_static_initializers() {
-    avifColorPrimariesTableSize = (size_of::<[avifColorPrimariesTable; 11]>())
-        .wrapping_div(size_of::<avifColorPrimariesTable>())
-        as i32;
-    avifMatrixCoefficientsTableSize = (size_of::<[avifMatrixCoefficientsTable; 6]>())
-        .wrapping_div(size_of::<avifMatrixCoefficientsTable>())
-        as i32;
-    avifTransferCharacteristicsTableSize = (size_of::<[avifTransferCharacteristicsTable; 16]>())
-        .wrapping_div(size_of::<avifTransferCharacteristicsTable>())
-        as i32;
-}
-#[used]
-#[cfg_attr(target_os = "linux", link_section = ".init_array")]
-#[cfg_attr(target_os = "windows", link_section = ".CRT$XCU")]
-#[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")]
-#[cfg_attr(libavif_rs_asan, sanitize(address = "off"))]
-static INIT_ARRAY: [unsafe extern "C" fn(); 1] = [run_static_initializers];

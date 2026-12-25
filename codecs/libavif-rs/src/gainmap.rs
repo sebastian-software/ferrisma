@@ -399,9 +399,9 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                             };
                             avifRGBImageSetDefaults(&mut rgbGainMap, gainMapImage);
                             res = avifRGBImageAllocatePixels(&mut rgbGainMap);
-                            if (res == AVIF_RESULT_OK) {
+                            if res == AVIF_RESULT_OK {
                                 res = avifImageYUVToRGB(gainMapImage, &mut rgbGainMap);
-                                if (res == AVIF_RESULT_OK) {
+                                if res == AVIF_RESULT_OK {
                                     gainMapRGBInfo = avifRGBColorSpaceInfo {
                                         channelBytes: 0,
                                         pixelBytes: 0,
@@ -466,7 +466,7 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                                         ];
                                         let mut j_0: u32 = 0;
                                         's_398: loop {
-                                            if (j_0 >= height) {
+                                            if j_0 >= height {
                                                 current_block = 2;
                                                 break;
                                             }
@@ -683,7 +683,7 @@ pub unsafe extern "C" fn avifImageApplyGainMap(
         return result__;
     }
     let mut res: avifResult = avifImageYUVToRGB(baseImage, &mut baseImageRgb);
-    if (res == AVIF_RESULT_OK) {
+    if res == AVIF_RESULT_OK {
         res = avifRGBImageApplyGainMap(
             &baseImageRgb,
             (*baseImage).colorPrimaries,
@@ -932,7 +932,7 @@ pub unsafe extern "C" fn avifSameGainMapAltMetadata(
     }
     AVIF_TRUE
 }
-static mut kEpsilon: f32 = 1e-10f32;
+const kEpsilon: f32 = 1e-10f32;
 unsafe extern "C" fn avifChooseColorSpaceForGainMapMath(
     basePrimaries: avifColorPrimaries,
     altPrimaries: avifColorPrimaries,
@@ -1149,7 +1149,7 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
         numGainMapChannels = if singleChannel != 0 { 1 } else { 3 };
         let mut c: i32 = 0;
         loop {
-            if (c >= numGainMapChannels) {
+            if c >= numGainMapChannels {
                 current_block = 3;
                 break;
             }
@@ -1429,7 +1429,7 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                             gainMapMaxLog2 = [0.0f32, 0.0f32, 0.0f32];
                             let mut c_6: i32 = 0;
                             loop {
-                                if (c_6 >= numGainMapChannels) {
+                                if c_6 >= numGainMapChannels {
                                     current_block = 6;
                                     break;
                                 }
@@ -1450,7 +1450,7 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                 _ => {
                                     let mut c_7: i32 = 0;
                                     loop {
-                                        if (c_7 >= 3) {
+                                        if c_7 >= 3 {
                                             current_block = 7;
                                             break;
                                         }
@@ -1578,7 +1578,7 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                             avifImageFreePlanes(gainMapImage, AVIF_PLANES_ALL);
                                             avifRGBImageSetDefaults(&mut gainMapRGB, gainMapImage);
                                             res = avifRGBImageAllocatePixels(&mut gainMapRGB);
-                                            if (res == AVIF_RESULT_OK) {
+                                            if res == AVIF_RESULT_OK {
                                                 gainMapRGBInfo = avifRGBColorSpaceInfo {
                                                     channelBytes: 0,
                                                     pixelBytes: 0,
@@ -1636,7 +1636,7 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                                         gainMapImage,
                                                         &gainMapRGB,
                                                     );
-                                                    if (res == AVIF_RESULT_OK) {
+                                                    if res == AVIF_RESULT_OK {
                                                         if requestedWidth != (*gainMapImage).width
                                                             || requestedHeight
                                                                 != (*gainMapImage).height
@@ -1647,7 +1647,6 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                                                 requestedHeight,
                                                                 diag,
                                                             );
-                                                            res != AVIF_RESULT_OK;
                                                         }
                                                     }
                                                 }
@@ -1744,11 +1743,11 @@ pub unsafe extern "C" fn avifImageComputeGainMap(
         return result__;
     }
     res = avifImageYUVToRGB(baseImage, &mut baseImageRgb);
-    if (res == AVIF_RESULT_OK) {
+    if res == AVIF_RESULT_OK {
         res = avifRGBImageAllocatePixels(&mut altImageRgb);
-        if (res == AVIF_RESULT_OK) {
+        if res == AVIF_RESULT_OK {
             res = avifImageYUVToRGB(altImage, &mut altImageRgb);
-            if (res == AVIF_RESULT_OK) {
+            if res == AVIF_RESULT_OK {
                 res = avifRGBImageComputeGainMap(
                     &baseImageRgb,
                     (*baseImage).colorPrimaries,
@@ -1759,7 +1758,7 @@ pub unsafe extern "C" fn avifImageComputeGainMap(
                     gainMap,
                     diag,
                 );
-                if (res == AVIF_RESULT_OK) {
+                if res == AVIF_RESULT_OK {
                     let result___0: avifResult = avifRWDataSet(
                         &mut (*gainMap).altICC,
                         (*altImage).icc.data,

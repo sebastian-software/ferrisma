@@ -79,7 +79,7 @@ unsafe extern "C" fn avifBitsRefill(bits: *mut avifBits, n: u32) {
             (*bits).error = (*bits).eof;
             (*bits).eof = 1_i32;
         }
-        if (n <= (*bits).bitsLeft) {
+        if n <= (*bits).bitsLeft {
             break;
         }
     }
@@ -459,7 +459,7 @@ pub unsafe extern "C" fn avifSequenceHeaderParse(
     codecType: avifCodecType,
 ) -> avifBool {
     match codecType {
-        1 => return av1SequenceHeaderParse(header, sample),
+        1 => av1SequenceHeaderParse(header, sample),
         _ => AVIF_FALSE,
     }
 }

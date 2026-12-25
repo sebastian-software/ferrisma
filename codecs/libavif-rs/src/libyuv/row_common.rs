@@ -32,7 +32,7 @@ unsafe extern "C" fn HalfRow_C(
     x = 0;
     while x < width {
         *dst_uv.offset(x as isize) = (*src_uv.offset(x as isize) as i32
-            + *src_uv.offset((src_uv_stride + x as isize)) as i32
+            + *src_uv.offset(src_uv_stride + x as isize) as i32
             + 1
             >> 1) as u8;
         x += 1;
@@ -48,7 +48,7 @@ unsafe extern "C" fn HalfRow_16_C(
     x = 0;
     while x < width {
         *dst_uv.offset(x as isize) = (*src_uv.offset(x as isize) as i32
-            + *src_uv.offset((src_uv_stride + x as isize)) as i32
+            + *src_uv.offset(src_uv_stride + x as isize) as i32
             + 1
             >> 1) as u16;
         x += 1;
