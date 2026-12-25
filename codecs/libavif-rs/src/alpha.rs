@@ -9,7 +9,7 @@ use crate::reformat_libyuv::{
     avifRGBImagePremultiplyAlphaLibYUV, avifRGBImageUnpremultiplyAlphaLibYUV,
 };
 use crate::types::*;
-use crate::utils::avifRoundf;
+use crate::utils::round_half_up;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifFillAlpha")]
@@ -219,11 +219,11 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                             *pixel.add(1) = 0;
                             *pixel.add(2) = 0;
                         } else {
-                            *pixel = avifRoundf(*pixel as f32 * a as f32 / maxF) as u16;
+                            *pixel = round_half_up(*pixel as f32 * a as f32 / maxF) as u16;
                             *pixel.add(1) =
-                                avifRoundf(*pixel.add(1) as f32 * a as f32 / maxF) as u16;
+                                round_half_up(*pixel.add(1) as f32 * a as f32 / maxF) as u16;
                             *pixel.add(2) =
-                                avifRoundf(*pixel.add(2) as f32 * a as f32 / maxF) as u16;
+                                round_half_up(*pixel.add(2) as f32 * a as f32 / maxF) as u16;
                         }
                     }
                     pixel = pixel.add(4);
@@ -247,11 +247,11 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                             *pixel_0.add(3) = 0;
                         } else {
                             *pixel_0.add(1) =
-                                avifRoundf(*pixel_0.add(1) as f32 * a_0 as f32 / maxF) as u16;
+                                round_half_up(*pixel_0.add(1) as f32 * a_0 as f32 / maxF) as u16;
                             *pixel_0.add(2) =
-                                avifRoundf(*pixel_0.add(2) as f32 * a_0 as f32 / maxF) as u16;
+                                round_half_up(*pixel_0.add(2) as f32 * a_0 as f32 / maxF) as u16;
                             *pixel_0.add(3) =
-                                avifRoundf(*pixel_0.add(3) as f32 * a_0 as f32 / maxF) as u16;
+                                round_half_up(*pixel_0.add(3) as f32 * a_0 as f32 / maxF) as u16;
                         }
                     }
                     pixel_0 = pixel_0.add(4);
@@ -272,7 +272,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                         if a_1 as i32 == 0 {
                             *pixel_1 = 0;
                         } else {
-                            *pixel_1 = avifRoundf(*pixel_1 as f32 * a_1 as f32 / maxF) as u16;
+                            *pixel_1 = round_half_up(*pixel_1 as f32 * a_1 as f32 / maxF) as u16;
                         }
                     }
                     pixel_1 = pixel_1.add(2);
@@ -294,7 +294,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                             *pixel_2.add(1) = 0;
                         } else {
                             *pixel_2.add(1) =
-                                avifRoundf(*pixel_2.add(1) as f32 * a_2 as f32 / maxF) as u16;
+                                round_half_up(*pixel_2.add(1) as f32 * a_2 as f32 / maxF) as u16;
                         }
                     }
                     pixel_2 = pixel_2.add(2);
@@ -320,11 +320,11 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                         *pixel_3.add(1) = 0;
                         *pixel_3.add(2) = 0;
                     } else {
-                        *pixel_3 = avifRoundf(*pixel_3 as f32 * a_3 as f32 / maxF) as u8;
+                        *pixel_3 = round_half_up(*pixel_3 as f32 * a_3 as f32 / maxF) as u8;
                         *pixel_3.add(1) =
-                            avifRoundf(*pixel_3.add(1) as f32 * a_3 as f32 / maxF) as u8;
+                            round_half_up(*pixel_3.add(1) as f32 * a_3 as f32 / maxF) as u8;
                         *pixel_3.add(2) =
-                            avifRoundf(*pixel_3.add(2) as f32 * a_3 as f32 / maxF) as u8;
+                            round_half_up(*pixel_3.add(2) as f32 * a_3 as f32 / maxF) as u8;
                     }
                 }
                 pixel_3 = pixel_3.add(4);
@@ -348,11 +348,11 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                         *pixel_4.add(3) = 0;
                     } else {
                         *pixel_4.add(1) =
-                            avifRoundf(*pixel_4.add(1) as f32 * a_4 as f32 / maxF) as u8;
+                            round_half_up(*pixel_4.add(1) as f32 * a_4 as f32 / maxF) as u8;
                         *pixel_4.add(2) =
-                            avifRoundf(*pixel_4.add(2) as f32 * a_4 as f32 / maxF) as u8;
+                            round_half_up(*pixel_4.add(2) as f32 * a_4 as f32 / maxF) as u8;
                         *pixel_4.add(3) =
-                            avifRoundf(*pixel_4.add(3) as f32 * a_4 as f32 / maxF) as u8;
+                            round_half_up(*pixel_4.add(3) as f32 * a_4 as f32 / maxF) as u8;
                     }
                 }
                 pixel_4 = pixel_4.add(4);
@@ -373,7 +373,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                     if a_5 as i32 == 0 {
                         *pixel_5 = 0;
                     } else {
-                        *pixel_5 = avifRoundf(*pixel_5 as f32 * a_5 as f32 / maxF) as u8;
+                        *pixel_5 = round_half_up(*pixel_5 as f32 * a_5 as f32 / maxF) as u8;
                     }
                 }
                 pixel_5 = pixel_5.add(2);
@@ -395,7 +395,7 @@ pub unsafe extern "C" fn avifRGBImagePremultiplyAlpha(rgb: *mut avifRGBImage) ->
                         *pixel_6.add(1) = 0;
                     } else {
                         *pixel_6.add(1) =
-                            avifRoundf(*pixel_6.add(1) as f32 * a_6 as f32 / maxF) as u8;
+                            round_half_up(*pixel_6.add(1) as f32 * a_6 as f32 / maxF) as u8;
                     }
                 }
                 pixel_6 = pixel_6.add(2);
@@ -442,9 +442,9 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                             *pixel.add(1) = 0;
                             *pixel.add(2) = 0;
                         } else {
-                            let c1: f32 = avifRoundf(*pixel as f32 * maxF / a as f32);
-                            let c2: f32 = avifRoundf(*pixel.add(1) as f32 * maxF / a as f32);
-                            let c3: f32 = avifRoundf(*pixel.add(2) as f32 * maxF / a as f32);
+                            let c1: f32 = round_half_up(*pixel as f32 * maxF / a as f32);
+                            let c2: f32 = round_half_up(*pixel.add(1) as f32 * maxF / a as f32);
+                            let c3: f32 = round_half_up(*pixel.add(2) as f32 * maxF / a as f32);
                             *pixel = (if c1 < maxF { c1 } else { maxF }) as u16;
                             *pixel.add(1) = (if c2 < maxF { c2 } else { maxF }) as u16;
                             *pixel.add(2) = (if c3 < maxF { c3 } else { maxF }) as u16;
@@ -470,9 +470,12 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                             *pixel_0.add(2) = 0;
                             *pixel_0.add(3) = 0;
                         } else {
-                            let c1_0: f32 = avifRoundf(*pixel_0.add(1) as f32 * maxF / a_0 as f32);
-                            let c2_0: f32 = avifRoundf(*pixel_0.add(2) as f32 * maxF / a_0 as f32);
-                            let c3_0: f32 = avifRoundf(*pixel_0.add(3) as f32 * maxF / a_0 as f32);
+                            let c1_0: f32 =
+                                round_half_up(*pixel_0.add(1) as f32 * maxF / a_0 as f32);
+                            let c2_0: f32 =
+                                round_half_up(*pixel_0.add(2) as f32 * maxF / a_0 as f32);
+                            let c3_0: f32 =
+                                round_half_up(*pixel_0.add(3) as f32 * maxF / a_0 as f32);
                             *pixel_0.add(1) = (if c1_0 < maxF { c1_0 } else { maxF }) as u16;
                             *pixel_0.add(2) = (if c2_0 < maxF { c2_0 } else { maxF }) as u16;
                             *pixel_0.add(3) = (if c3_0 < maxF { c3_0 } else { maxF }) as u16;
@@ -496,7 +499,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                         if a_1 as i32 == 0 {
                             *pixel_1 = 0;
                         } else {
-                            let c1_1: f32 = avifRoundf(*pixel_1 as f32 * maxF / a_1 as f32);
+                            let c1_1: f32 = round_half_up(*pixel_1 as f32 * maxF / a_1 as f32);
                             *pixel_1 = (if c1_1 < maxF { c1_1 } else { maxF }) as u16;
                         }
                     }
@@ -518,7 +521,8 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                         if a_2 as i32 == 0 {
                             *pixel_2.add(1) = 0;
                         } else {
-                            let c1_2: f32 = avifRoundf(*pixel_2.add(1) as f32 * maxF / a_2 as f32);
+                            let c1_2: f32 =
+                                round_half_up(*pixel_2.add(1) as f32 * maxF / a_2 as f32);
                             *pixel_2.add(1) = (if c1_2 < maxF { c1_2 } else { maxF }) as u16;
                         }
                     }
@@ -545,9 +549,9 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                         *pixel_3.add(1) = 0;
                         *pixel_3.add(2) = 0;
                     } else {
-                        let c1_3: f32 = avifRoundf(*pixel_3 as f32 * maxF / a_3 as f32);
-                        let c2_1: f32 = avifRoundf(*pixel_3.add(1) as f32 * maxF / a_3 as f32);
-                        let c3_1: f32 = avifRoundf(*pixel_3.add(2) as f32 * maxF / a_3 as f32);
+                        let c1_3: f32 = round_half_up(*pixel_3 as f32 * maxF / a_3 as f32);
+                        let c2_1: f32 = round_half_up(*pixel_3.add(1) as f32 * maxF / a_3 as f32);
+                        let c3_1: f32 = round_half_up(*pixel_3.add(2) as f32 * maxF / a_3 as f32);
                         *pixel_3 = (if c1_3 < maxF { c1_3 } else { maxF }) as u8;
                         *pixel_3.add(1) = (if c2_1 < maxF { c2_1 } else { maxF }) as u8;
                         *pixel_3.add(2) = (if c3_1 < maxF { c3_1 } else { maxF }) as u8;
@@ -573,9 +577,9 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                         *pixel_4.add(2) = 0;
                         *pixel_4.add(3) = 0;
                     } else {
-                        let c1_4: f32 = avifRoundf(*pixel_4.add(1) as f32 * maxF / a_4 as f32);
-                        let c2_2: f32 = avifRoundf(*pixel_4.add(2) as f32 * maxF / a_4 as f32);
-                        let c3_2: f32 = avifRoundf(*pixel_4.add(3) as f32 * maxF / a_4 as f32);
+                        let c1_4: f32 = round_half_up(*pixel_4.add(1) as f32 * maxF / a_4 as f32);
+                        let c2_2: f32 = round_half_up(*pixel_4.add(2) as f32 * maxF / a_4 as f32);
+                        let c3_2: f32 = round_half_up(*pixel_4.add(3) as f32 * maxF / a_4 as f32);
                         *pixel_4.add(1) = (if c1_4 < maxF { c1_4 } else { maxF }) as u8;
                         *pixel_4.add(2) = (if c2_2 < maxF { c2_2 } else { maxF }) as u8;
                         *pixel_4.add(3) = (if c3_2 < maxF { c3_2 } else { maxF }) as u8;
@@ -599,7 +603,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                     if a_5 as i32 == 0 {
                         *pixel_5 = 0;
                     } else {
-                        let c1_5: f32 = avifRoundf(*pixel_5 as f32 * maxF / a_5 as f32);
+                        let c1_5: f32 = round_half_up(*pixel_5 as f32 * maxF / a_5 as f32);
                         *pixel_5 = (if c1_5 < maxF { c1_5 } else { maxF }) as u8;
                     }
                 }
@@ -621,7 +625,7 @@ pub unsafe extern "C" fn avifRGBImageUnpremultiplyAlpha(rgb: *mut avifRGBImage) 
                     if a_6 as i32 == 0 {
                         *pixel_6.add(1) = 0;
                     } else {
-                        let c1_6: f32 = avifRoundf(*pixel_6.add(1) as f32 * maxF / a_6 as f32);
+                        let c1_6: f32 = round_half_up(*pixel_6.add(1) as f32 * maxF / a_6 as f32);
                         *pixel_6.add(1) = (if c1_6 < maxF { c1_6 } else { maxF }) as u8;
                     }
                 }

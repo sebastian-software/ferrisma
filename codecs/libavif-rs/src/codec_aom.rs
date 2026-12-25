@@ -13,7 +13,6 @@ use crate::avif::{
 use crate::diag::avifDiagnosticsPrintf;
 use crate::mem::{avifCalloc, avifFree};
 use crate::types::*;
-use crate::utils::avifFractionSimplify;
 #[cfg(feature = "codec-aom-encode")]
 use crate::write::avifCodecEncodeOutputAddSample;
 use aom::raw::*;
@@ -526,8 +525,7 @@ unsafe extern "C" fn avifFindAOMScalingMode(
     avifMode: *const avifFraction,
     aomMode: *mut AOM_SCALING_MODE,
 ) -> avifBool {
-    let mut simplifiedFraction: avifFraction = *avifMode;
-    avifFractionSimplify(&mut simplifiedFraction);
+    let simplifiedFraction = (*avifMode).simplified();
     let mut i: i32 = 0;
     while i < scalingModeMap.len() as i32 {
         if scalingModeMap[i as usize].avifMode.n == simplifiedFraction.n

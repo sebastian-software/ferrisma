@@ -13,12 +13,12 @@ use crate::avif::{
     avifImageSetMetadataXMP, avifImageSetViewRect, avifImageStealPlanes, avifIsAlpha,
 };
 use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
-use crate::exif::avifGetExifTiffHeaderOffset;
+use crate::exif::tiff_header_offset;
 use crate::gainmap::avifGainMapValidateMetadata;
 use crate::io::{avifIOCreateFileReader, avifIOCreateMemoryReader, avifIODestroy};
 use crate::mem::{avifAlloc, avifFree};
-use crate::obu::avifSequenceHeaderParse;
-use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet};
+use crate::obu::parse_sequence_header;
+use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet, slice_from_raw};
 use crate::reformat::avifLimitedToFullY;
 use crate::sampletransform::{avifImageApplyExpression, avifSampleTransformExpressionIsValid};
 use crate::scale::avifImageScaleWithLimit;
@@ -2397,16 +2397,11 @@ unsafe extern "C" fn avifDecoderFindMetadata(
                         if avifROStreamReadU32(&mut exifBoxStream, &mut exifTiffHeaderOffset) == 0 {
                             return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
                         }
-                        let mut expectedExifTiffHeaderOffset: usize = 0;
-                        let result__: avifResult = avifGetExifTiffHeaderOffset(
+                        let exifPayload = slice_from_raw(
                             avifROStreamCurrent(&mut exifBoxStream),
                             avifROStreamRemainingBytes(&exifBoxStream),
-                            &mut expectedExifTiffHeaderOffset,
                         );
-                        if result__ != AVIF_RESULT_OK {
-                            return result__;
-                        }
-                        if exifTiffHeaderOffset as usize != expectedExifTiffHeaderOffset {
+                        if tiff_header_offset(exifPayload) != Ok(exifTiffHeaderOffset as usize) {
                             return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
                         }
                         let result___0: avifResult = avifRWDataSet(
@@ -9204,34 +9199,8 @@ pub unsafe extern "C" fn avifDecoderReset(decoder: *mut avifDecoder) -> avifResu
                 if prepareResult != AVIF_RESULT_OK {
                     return prepareResult;
                 }
-                let mut sequenceHeader: avifSequenceHeader = avifSequenceHeader {
-                    reduced_still_picture_header: 0,
-                    maxWidth: 0,
-                    maxHeight: 0,
-                    bitDepth: 0,
-                    yuvFormat: AVIF_PIXEL_FORMAT_NONE,
-                    chromaSamplePosition: AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN,
-                    colorPrimaries: 0,
-                    transferCharacteristics: 0,
-                    matrixCoefficients: 0,
-                    range: AVIF_RANGE_LIMITED,
-                    av1C: avifCodecConfigurationBox {
-                        seqProfile: 0,
-                        seqLevelIdx0: 0,
-                        seqTier0: 0,
-                        highBitdepth: 0,
-                        twelveBit: 0,
-                        monochrome: 0,
-                        chromaSubsamplingX: 0,
-                        chromaSubsamplingY: 0,
-                        chromaSamplePosition: 0,
-                    },
-                };
-                if avifSequenceHeaderParse(
-                    &mut sequenceHeader,
-                    &(*sample_0).data,
-                    (*firstTile).codecType,
-                ) != 0
+                if let Some(sequenceHeader) =
+                    parse_sequence_header((*sample_0).data.as_slice(), (*firstTile).codecType)
                 {
                     (*data).cicpSet = AVIF_TRUE;
                     (*(*decoder).image).colorPrimaries = sequenceHeader.colorPrimaries;

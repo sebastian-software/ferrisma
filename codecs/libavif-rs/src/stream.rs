@@ -7,9 +7,6 @@
 use crate::diag::avifDiagnosticsPrintf;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc};
 use crate::types::*;
-use crate::utils::{
-    avifCTOHL, avifCTOHS, avifHTON64, avifHTONL, avifHTONS, avifNTOH64, avifNTOHL, avifNTOHS,
-};
 use libc::{memcmp, memcpy, memset, strlen};
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -152,7 +149,7 @@ pub unsafe extern "C" fn avifROStreamReadU16(stream: *mut avifROStream, v: *mut 
     if avifROStreamRead(stream, v as *mut u8, size_of::<u16>()) == 0 {
         return AVIF_FALSE;
     }
-    *v = avifNTOHS(*v);
+    *v = u16::from_be(*v);
     AVIF_TRUE
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -169,9 +166,9 @@ pub unsafe extern "C" fn avifROStreamReadU16Endianness(
         return AVIF_FALSE;
     }
     *v = (if littleEndian != 0 {
-        avifCTOHS(*v) as i32
+        u16::from_le(*v) as i32
     } else {
-        avifNTOHS(*v) as i32
+        u16::from_be(*v) as i32
     }) as u16;
     AVIF_TRUE
 }
@@ -181,7 +178,7 @@ pub unsafe extern "C" fn avifROStreamReadU32(stream: *mut avifROStream, v: *mut 
     if avifROStreamRead(stream, v as *mut u8, size_of::<u32>()) == 0 {
         return AVIF_FALSE;
     }
-    *v = avifNTOHL(*v);
+    *v = u32::from_be(*v);
     AVIF_TRUE
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -198,9 +195,9 @@ pub unsafe extern "C" fn avifROStreamReadU32Endianness(
         return AVIF_FALSE;
     }
     *v = if littleEndian != 0 {
-        avifCTOHL(*v)
+        u32::from_le(*v)
     } else {
-        avifNTOHL(*v)
+        u32::from_be(*v)
     };
     AVIF_TRUE
 }
@@ -210,7 +207,7 @@ pub unsafe extern "C" fn avifROStreamReadU64(stream: *mut avifROStream, v: *mut 
     if avifROStreamRead(stream, v as *mut u8, size_of::<u64>()) == 0 {
         return AVIF_FALSE;
     }
-    *v = avifNTOH64(*v);
+    *v = u64::from_be(*v);
     AVIF_TRUE
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -626,7 +623,7 @@ pub unsafe extern "C" fn avifRWStreamWriteFullBox(
         0,
         headerSize,
     );
-    let mut noSize: u32 = avifHTONL(headerSize.wrapping_add(contentSize) as u32);
+    let mut noSize: u32 = (headerSize.wrapping_add(contentSize) as u32).to_be();
     memcpy(
         (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
         &mut noSize as *mut u32 as *const core::ffi::c_void,
@@ -669,7 +666,7 @@ pub unsafe extern "C" fn avifRWStreamFinishBox(
     if boxSize > 4294967295 {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    let mut noSize: u32 = avifHTONL(boxSize as u32);
+    let mut noSize: u32 = (boxSize as u32).to_be();
     memcpy(
         (*(*stream).raw).data.add(marker) as *mut core::ffi::c_void,
         &mut noSize as *mut u32 as *const core::ffi::c_void,
@@ -696,7 +693,7 @@ pub unsafe extern "C" fn avifRWStreamWriteU16(stream: *mut avifRWStream, mut v: 
     if result__ != AVIF_RESULT_OK {
         return result__;
     }
-    v = avifHTONS(v);
+    v = v.to_be();
     memcpy(
         (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
         &mut v as *mut u16 as *const core::ffi::c_void,
@@ -713,7 +710,7 @@ pub unsafe extern "C" fn avifRWStreamWriteU32(stream: *mut avifRWStream, mut v: 
     if result__ != AVIF_RESULT_OK {
         return result__;
     }
-    v = avifHTONL(v);
+    v = v.to_be();
     memcpy(
         (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
         &mut v as *mut u32 as *const core::ffi::c_void,
@@ -730,7 +727,7 @@ pub unsafe extern "C" fn avifRWStreamWriteU64(stream: *mut avifRWStream, mut v: 
     if result__ != AVIF_RESULT_OK {
         return result__;
     }
-    v = avifHTON64(v);
+    v = v.to_be();
     memcpy(
         (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
         &mut v as *mut u64 as *const core::ffi::c_void,

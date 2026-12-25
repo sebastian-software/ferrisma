@@ -7,11 +7,43 @@ use core::ffi::{c_int, c_void};
 #[link(name = "legacy_stdio_definitions")]
 extern "C" {}
 
-/// Portable C99 `fabsf` replacement. MSVC x64 UCRT defines `fabsf` only as an
-/// inline `<math.h>` wrapper and does not export a `fabsf` symbol from `ucrtbase`.
+// The math functions whose results may differ between C libraries. They are the
+// functions that the C build of libavif calls on the same target.
+mod libm {
+    extern "C" {
+        pub(super) fn expf(x: f32) -> f32;
+        pub(super) fn logf(x: f32) -> f32;
+        pub(super) fn log10f(x: f32) -> f32;
+        pub(super) fn powf(x: f32, y: f32) -> f32;
+    }
+}
+
+/// `expf` of the C library.
 #[inline]
-pub(crate) fn fabsf(x: core::ffi::c_float) -> core::ffi::c_float {
-    x.abs()
+pub(crate) fn expf(x: f32) -> f32 {
+    // SAFETY: the function takes its arguments by value and accepts all of them.
+    unsafe { libm::expf(x) }
+}
+
+/// `logf` of the C library.
+#[inline]
+pub(crate) fn logf(x: f32) -> f32 {
+    // SAFETY: as for `expf`.
+    unsafe { libm::logf(x) }
+}
+
+/// `log10f` of the C library.
+#[inline]
+pub(crate) fn log10f(x: f32) -> f32 {
+    // SAFETY: as for `expf`.
+    unsafe { libm::log10f(x) }
+}
+
+/// `powf` of the C library.
+#[inline]
+pub(crate) fn powf(x: f32, y: f32) -> f32 {
+    // SAFETY: as for `expf`.
+    unsafe { libm::powf(x, y) }
 }
 
 /// Portable 64-bit `fseeko` (`fseeko` on Unix, `_fseeki64` on Windows).

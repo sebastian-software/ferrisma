@@ -8,11 +8,8 @@ use crate::avif::{
     avifImageCreateEmpty, avifImageDestroy, avifImageFreePlanes, avifImageSetViewRect,
     avifRGBImageAllocatePixels, avifRGBImageFreePixels, avifRGBImageSetDefaults,
 };
-use crate::colr::{
-    avifColorPrimariesComputeYCoeffs, avifTransferCharacteristicsGetGammaToLinearFunction,
-    avifTransferCharacteristicsGetLinearToGammaFunction,
-};
-use crate::colrconvert::{avifColorPrimariesComputeRGBToRGBMatrix, avifLinearRGBConvertColorSpace};
+use crate::colr::{gamma_to_linear, linear_to_gamma, y_coefficients};
+use crate::colrconvert::{convert_linear_rgb, rgb_to_rgb_matrix, Mat3};
 use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::mem::{avifAlloc, avifCalloc, avifFree};
 use crate::rawdata::avifRWDataSet;
@@ -22,7 +19,7 @@ use crate::reformat::{
 };
 use crate::scale::avifImageScale;
 use crate::types::*;
-use crate::utils::{avifDoubleToSignedFraction, avifDoubleToUnsignedFraction, avifRoundf};
+use crate::utils::round_half_up;
 use libc::{memcmp, memcpy, memset};
 
 extern "C" {
@@ -44,6 +41,14 @@ unsafe extern "C" fn __inline_isnand(mut __x: f64) -> i32 {
 #[inline(always)]
 unsafe extern "C" fn __inline_isnanl(mut __x: f64) -> i32 {
     (__x != __x) as i32
+}
+/// Stores a value if there is one, and returns whether there was.
+fn assign<T>(out: &mut T, value: Option<T>) -> bool {
+    let is_some = value.is_some();
+    if let Some(value) = value {
+        *out = value;
+    }
+    is_some
 }
 unsafe extern "C" fn avifNanSafeClamp(val: f32) -> f32 {
     fminf(1.0, fmaxf(0.0, val))
@@ -137,10 +142,8 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
         maxChannel: 0,
         maxChannelF: 0.,
     };
-    let mut gammaToLinear: avifTransferFunction = None;
-    let mut linearToGamma: avifTransferFunction = None;
-    let mut inputConversionCoeffs: [[f64; 3]; 3] = [[0.; 3]; 3];
-    let mut outputConversionCoeffs: [[f64; 3]; 3] = [[0.; 3]; 3];
+    let mut inputConversionCoeffs: Mat3 = [[0.; 3]; 3];
+    let mut outputConversionCoeffs: Mat3 = [[0.; 3]; 3];
     let mut gainMapImage: *const avifImage = core::ptr::null();
     let mut gainMapRGBInfo: avifRGBColorSpaceInfo = avifRGBColorSpaceInfo {
         channelBytes: 0,
@@ -269,19 +272,16 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
             avifDiagnosticsPrintf(diag, c"Unsupported RGB color space".as_ptr());
             res = AVIF_RESULT_NOT_IMPLEMENTED;
         } else {
-            gammaToLinear =
-                avifTransferCharacteristicsGetGammaToLinearFunction(baseTransferCharacteristics);
-            linearToGamma =
-                avifTransferCharacteristicsGetLinearToGammaFunction(outputTransferCharacteristics);
+            let gammaToLinear = gamma_to_linear(baseTransferCharacteristics);
+            let linearToGamma = linear_to_gamma(outputTransferCharacteristics);
             if weight == 0.0 {
                 let primariesDiffer: avifBool = (baseColorPrimaries != outputColorPrimaries) as i32;
-                let mut conversionCoeffs: [[f64; 3]; 3] = [[0.; 3]; 3];
+                let mut conversionCoeffs: Mat3 = [[0.; 3]; 3];
                 if primariesDiffer != 0
-                    && avifColorPrimariesComputeRGBToRGBMatrix(
-                        baseColorPrimaries,
-                        outputColorPrimaries,
-                        conversionCoeffs.as_mut_ptr(),
-                    ) == 0
+                    && !assign(
+                        &mut conversionCoeffs,
+                        rgb_to_rgb_matrix(baseColorPrimaries, outputColorPrimaries),
+                    )
                 {
                     avifDiagnosticsPrintf(diag, c"Unsupported RGB color space conversion".as_ptr());
                     res = AVIF_RESULT_NOT_IMPLEMENTED;
@@ -303,22 +303,16 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                             {
                                 let mut c: i32 = 0;
                                 while c < 3 {
-                                    basePixelRGBA[c as usize] = gammaToLinear
-                                        .expect("non-null function pointer")(
-                                        basePixelRGBA[c as usize],
-                                    );
+                                    basePixelRGBA[c as usize] =
+                                        gammaToLinear(basePixelRGBA[c as usize]);
                                     c += 1;
                                 }
                                 if primariesDiffer != 0 {
-                                    avifLinearRGBConvertColorSpace(
-                                        basePixelRGBA.as_mut_ptr(),
-                                        conversionCoeffs.as_mut_ptr(),
-                                    );
+                                    convert_linear_rgb(&mut basePixelRGBA, &conversionCoeffs);
                                 }
                                 let mut c_0: i32 = 0;
                                 while c_0 < 3 {
-                                    basePixelRGBA[c_0 as usize] = avifNanSafeClamp(linearToGamma
-                                        .expect("non-null function pointer")(
+                                    basePixelRGBA[c_0 as usize] = avifNanSafeClamp(linearToGamma(
                                         basePixelRGBA[c_0 as usize],
                                     ));
                                     c_0 += 1;
@@ -340,20 +334,18 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                 inputConversionCoeffs = [[0.; 3]; 3];
                 outputConversionCoeffs = [[0.; 3]; 3];
                 if needsInputColorConversion != 0
-                    && avifColorPrimariesComputeRGBToRGBMatrix(
-                        baseColorPrimaries,
-                        gainMapMathPrimaries,
-                        inputConversionCoeffs.as_mut_ptr(),
-                    ) == 0
+                    && !assign(
+                        &mut inputConversionCoeffs,
+                        rgb_to_rgb_matrix(baseColorPrimaries, gainMapMathPrimaries),
+                    )
                 {
                     avifDiagnosticsPrintf(diag, c"Unsupported RGB color space conversion".as_ptr());
                     res = AVIF_RESULT_NOT_IMPLEMENTED;
                 } else if needsOutputColorConversion != 0
-                    && avifColorPrimariesComputeRGBToRGBMatrix(
-                        gainMapMathPrimaries,
-                        outputColorPrimaries,
-                        outputConversionCoeffs.as_mut_ptr(),
-                    ) == 0
+                    && !assign(
+                        &mut outputConversionCoeffs,
+                        rgb_to_rgb_matrix(gainMapMathPrimaries, outputColorPrimaries),
+                    )
                 {
                     avifDiagnosticsPrintf(diag, c"Unsupported RGB color space conversion".as_ptr());
                     res = AVIF_RESULT_NOT_IMPLEMENTED;
@@ -485,16 +477,15 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                                                 let mut pixelRgbMaxLinear: f32 = 0.0;
                                                 let mut c_1: i32 = 0;
                                                 while c_1 < 3 {
-                                                    basePixelRGBA_0[c_1 as usize] = gammaToLinear
-                                                        .expect("non-null function pointer")(
+                                                    basePixelRGBA_0[c_1 as usize] = gammaToLinear(
                                                         basePixelRGBA_0[c_1 as usize],
                                                     );
                                                     c_1 += 1;
                                                 }
                                                 if needsInputColorConversion != 0 {
-                                                    avifLinearRGBConvertColorSpace(
-                                                        basePixelRGBA_0.as_mut_ptr(),
-                                                        inputConversionCoeffs.as_mut_ptr(),
+                                                    convert_linear_rgb(
+                                                        &mut basePixelRGBA_0,
+                                                        &inputConversionCoeffs,
                                                     );
                                                 }
                                                 let mut c_2: i32 = 0;
@@ -523,9 +514,9 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                                                     c_2 += 1;
                                                 }
                                                 if needsOutputColorConversion != 0 {
-                                                    avifLinearRGBConvertColorSpace(
-                                                        toneMappedPixelRGBA.as_mut_ptr(),
-                                                        outputConversionCoeffs.as_mut_ptr(),
+                                                    convert_linear_rgb(
+                                                        &mut toneMappedPixelRGBA,
+                                                        &outputConversionCoeffs,
                                                     );
                                                 }
                                                 let mut c_3: i32 = 0;
@@ -557,9 +548,7 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                                                         break 's_398;
                                                     } else {
                                                         toneMappedPixelRGBA[c_3 as usize] =
-                                                            avifNanSafeClamp(linearToGamma.expect(
-                                                                "non-null function pointer",
-                                                            )(
+                                                            avifNanSafeClamp(linearToGamma(
                                                                 toneMappedPixelRGBA[c_3 as usize],
                                                             ));
                                                         c_3 += 1;
@@ -582,34 +571,36 @@ pub unsafe extern "C" fn avifRGBImageApplyGainMap(
                                             0 => {}
                                             _ => {
                                                 if !clli.is_null() {
-                                                    (*clli).maxCLL = (if avifRoundf(
-                                                        rgbMaxLinear * 203.0,
-                                                    ) < 0.0
-                                                    {
-                                                        0.0
-                                                    } else if (65535.0)
-                                                        < avifRoundf(rgbMaxLinear * 203.0)
-                                                    {
-                                                        65535.0
-                                                    } else {
-                                                        avifRoundf(rgbMaxLinear * 203.0)
-                                                    })
-                                                        as u16;
+                                                    (*clli).maxCLL =
+                                                        (if round_half_up(rgbMaxLinear * 203.0)
+                                                            < 0.0
+                                                        {
+                                                            0.0
+                                                        } else if (65535.0)
+                                                            < round_half_up(rgbMaxLinear * 203.0)
+                                                        {
+                                                            65535.0
+                                                        } else {
+                                                            round_half_up(rgbMaxLinear * 203.0)
+                                                        })
+                                                            as u16;
                                                     let rgbAverageLinear: f32 = rgbSumLinear
                                                         / (width as usize)
                                                             .wrapping_mul(height as usize)
                                                             as f32;
                                                     (*clli).maxPALL =
-                                                        (if avifRoundf(rgbAverageLinear * 203.0)
+                                                        (if round_half_up(rgbAverageLinear * 203.0)
                                                             < 0.0
                                                         {
                                                             0.0
                                                         } else if (65535.0)
-                                                            < avifRoundf(rgbAverageLinear * 203.0)
+                                                            < round_half_up(
+                                                                rgbAverageLinear * 203.0,
+                                                            )
                                                         {
                                                             65535.0
                                                         } else {
-                                                            avifRoundf(rgbAverageLinear * 203.0)
+                                                            round_half_up(rgbAverageLinear * 203.0)
                                                         })
                                                             as u16;
                                                 }
@@ -704,10 +695,10 @@ unsafe extern "C" fn avifValueToBucketIdx(
     } else {
         v
     };
-    if (avifRoundf((v - bucketMin) / (bucketMax - bucketMin) * numBuckets as f32) as i32)
+    if (round_half_up((v - bucketMin) / (bucketMax - bucketMin) * numBuckets as f32) as i32)
         < numBuckets - 1
     {
-        avifRoundf((v - bucketMin) / (bucketMax - bucketMin) * numBuckets as f32) as i32
+        round_half_up((v - bucketMin) / (bucketMax - bucketMin) * numBuckets as f32) as i32
     } else {
         numBuckets - 1
     }
@@ -733,7 +724,8 @@ pub unsafe extern "C" fn avifFindMinMaxWithoutOutliers(
 ) -> avifResult {
     let bucketSize: f32 = 0.01;
     let maxOutliersRatio: f32 = 0.001;
-    let maxOutliersOnEachSide: i32 = avifRoundf(numPixels as f32 * maxOutliersRatio / 2.0) as i32;
+    let maxOutliersOnEachSide: i32 =
+        round_half_up(numPixels as f32 * maxOutliersRatio / 2.0) as i32;
     let mut min: f32 = *gainMapF;
     let mut max: f32 = *gainMapF;
     let mut i: usize = 1;
@@ -933,19 +925,15 @@ unsafe extern "C" fn avifChooseColorSpaceForGainMapMath(
         return AVIF_RESULT_OK;
     }
     let mut rgba: [f32; 4] = [0.0, 0., 0., 0.];
-    let mut baseToAltCoeffs: [[f64; 3]; 3] = [[0.; 3]; 3];
-    let mut altToBaseCoeffs: [[f64; 3]; 3] = [[0.; 3]; 3];
-    if avifColorPrimariesComputeRGBToRGBMatrix(
-        basePrimaries,
-        altPrimaries,
-        baseToAltCoeffs.as_mut_ptr(),
-    ) == 0
-        || avifColorPrimariesComputeRGBToRGBMatrix(
-            altPrimaries,
-            basePrimaries,
-            altToBaseCoeffs.as_mut_ptr(),
-        ) == 0
-    {
+    let mut baseToAltCoeffs: Mat3 = [[0.; 3]; 3];
+    let mut altToBaseCoeffs: Mat3 = [[0.; 3]; 3];
+    if !assign(
+        &mut baseToAltCoeffs,
+        rgb_to_rgb_matrix(basePrimaries, altPrimaries),
+    ) || !assign(
+        &mut altToBaseCoeffs,
+        rgb_to_rgb_matrix(altPrimaries, basePrimaries),
+    ) {
         return AVIF_RESULT_NOT_IMPLEMENTED;
     }
     let mut baseColorspaceChannelMin: f32 = 0.0;
@@ -956,7 +944,7 @@ unsafe extern "C" fn avifChooseColorSpaceForGainMapMath(
         rgba[1] = rgba[2];
         rgba[0] = rgba[1];
         rgba[c as usize] = 1.0;
-        avifLinearRGBConvertColorSpace(rgba.as_mut_ptr(), altToBaseCoeffs.as_mut_ptr());
+        convert_linear_rgb(&mut rgba, &altToBaseCoeffs);
         let mut i: i32 = 0;
         while i < 3 {
             baseColorspaceChannelMin = if baseColorspaceChannelMin < rgba[i as usize] {
@@ -970,7 +958,7 @@ unsafe extern "C" fn avifChooseColorSpaceForGainMapMath(
         rgba[1] = rgba[2];
         rgba[0] = rgba[1];
         rgba[c as usize] = 1.0;
-        avifLinearRGBConvertColorSpace(rgba.as_mut_ptr(), baseToAltCoeffs.as_mut_ptr());
+        convert_linear_rgb(&mut rgba, &baseToAltCoeffs);
         let mut i_0: i32 = 0;
         while i_0 < 3 {
             altColorspaceChannelMin = if altColorspaceChannelMin < rgba[i_0 as usize] {
@@ -1007,10 +995,7 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
     let mut gainMapChannelSize: usize = 0;
     let mut singleChannel: avifBool = 0;
     let mut numGainMapChannels: i32 = 0;
-    let mut baseGammaToLinear: Option<unsafe extern "C" fn(f32) -> f32> = None;
-    let mut altGammaToLinear: Option<unsafe extern "C" fn(f32) -> f32> = None;
-    let mut yCoeffs: [f32; 3] = [0.; 3];
-    let mut rgbConversionCoeffs: [[f64; 3]; 3] = [[0.; 3]; 3];
+    let mut rgbConversionCoeffs: Mat3 = [[0.; 3]; 3];
     let mut baseOffset: [f32; 3] = [0.; 3];
     let mut alternateOffset: [f32; 3] = [0.; 3];
     let mut baseMax: f32 = 0.;
@@ -1157,23 +1142,16 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                 avifGainMapSetEncodingDefaults(gainMap);
                 (*gainMap).useBaseColorSpace =
                     (gainMapMathPrimaries == baseColorPrimaries) as i32 as avifBool;
-                baseGammaToLinear = avifTransferCharacteristicsGetGammaToLinearFunction(
-                    baseTransferCharacteristics,
-                ) as Option<unsafe extern "C" fn(f32) -> f32>;
-                altGammaToLinear =
-                    avifTransferCharacteristicsGetGammaToLinearFunction(altTransferCharacteristics)
-                        as Option<unsafe extern "C" fn(f32) -> f32>;
-                yCoeffs = [0.; 3];
-                avifColorPrimariesComputeYCoeffs(gainMapMathPrimaries, yCoeffs.as_mut_ptr());
+                let baseGammaToLinear = gamma_to_linear(baseTransferCharacteristics);
+                let altGammaToLinear = gamma_to_linear(altTransferCharacteristics);
+                let yCoeffs = y_coefficients(gainMapMathPrimaries);
                 rgbConversionCoeffs = [[0.; 3]; 3];
                 if colorSpacesDiffer != 0 {
                     if (*gainMap).useBaseColorSpace != 0 {
-                        if avifColorPrimariesComputeRGBToRGBMatrix(
-                            altColorPrimaries,
-                            baseColorPrimaries,
-                            rgbConversionCoeffs.as_mut_ptr(),
-                        ) == 0
-                        {
+                        if !assign(
+                            &mut rgbConversionCoeffs,
+                            rgb_to_rgb_matrix(altColorPrimaries, baseColorPrimaries),
+                        ) {
                             avifDiagnosticsPrintf(
                                 diag,
                                 c"Unsupported RGB color space conversion".as_ptr(),
@@ -1183,12 +1161,10 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                         } else {
                             current_block = 5;
                         }
-                    } else if avifColorPrimariesComputeRGBToRGBMatrix(
-                        baseColorPrimaries,
-                        altColorPrimaries,
-                        rgbConversionCoeffs.as_mut_ptr(),
-                    ) == 0
-                    {
+                    } else if !assign(
+                        &mut rgbConversionCoeffs,
+                        rgb_to_rgb_matrix(baseColorPrimaries, altColorPrimaries),
+                    ) {
                         avifDiagnosticsPrintf(
                             diag,
                             c"Unsupported RGB color space conversion".as_ptr(),
@@ -1239,22 +1215,15 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                     let mut c_0: i32 = 0;
                                     while c_0 < 3 {
                                         if (*gainMap).useBaseColorSpace != 0 {
-                                            rgba[c_0 as usize] = altGammaToLinear
-                                                .expect("non-null function pointer")(
-                                                rgba[c_0 as usize],
-                                            );
+                                            rgba[c_0 as usize] =
+                                                altGammaToLinear(rgba[c_0 as usize]);
                                         } else {
-                                            rgba[c_0 as usize] = baseGammaToLinear
-                                                .expect("non-null function pointer")(
-                                                rgba[c_0 as usize],
-                                            );
+                                            rgba[c_0 as usize] =
+                                                baseGammaToLinear(rgba[c_0 as usize]);
                                         }
                                         c_0 += 1;
                                     }
-                                    avifLinearRGBConvertColorSpace(
-                                        rgba.as_mut_ptr(),
-                                        rgbConversionCoeffs.as_mut_ptr(),
-                                    );
+                                    convert_linear_rgb(&mut rgba, &rgbConversionCoeffs);
                                     let mut c_1: i32 = 0;
                                     while c_1 < 3 {
                                         channelMin[c_1 as usize] =
@@ -1321,27 +1290,16 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                 );
                                 let mut c_3: i32 = 0;
                                 while c_3 < 3 {
-                                    baseRGBA[c_3 as usize] = baseGammaToLinear
-                                        .expect("non-null function pointer")(
-                                        baseRGBA[c_3 as usize],
-                                    );
-                                    altRGBA[c_3 as usize] = altGammaToLinear
-                                        .expect("non-null function pointer")(
-                                        altRGBA[c_3 as usize]
-                                    );
+                                    baseRGBA[c_3 as usize] =
+                                        baseGammaToLinear(baseRGBA[c_3 as usize]);
+                                    altRGBA[c_3 as usize] = altGammaToLinear(altRGBA[c_3 as usize]);
                                     c_3 += 1;
                                 }
                                 if colorSpacesDiffer != 0 {
                                     if (*gainMap).useBaseColorSpace != 0 {
-                                        avifLinearRGBConvertColorSpace(
-                                            altRGBA.as_mut_ptr(),
-                                            rgbConversionCoeffs.as_mut_ptr(),
-                                        );
+                                        convert_linear_rgb(&mut altRGBA, &rgbConversionCoeffs);
                                     } else {
-                                        avifLinearRGBConvertColorSpace(
-                                            baseRGBA.as_mut_ptr(),
-                                            rgbConversionCoeffs.as_mut_ptr(),
-                                        );
+                                        convert_linear_rgb(&mut baseRGBA, &rgbConversionCoeffs);
                                     }
                                 }
                                 let mut c_4: i32 = 0;
@@ -1384,15 +1342,13 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                         }) as f64;
                         alternateHeadroom =
                             log2f(if altMax > kEpsilon { altMax } else { kEpsilon }) as f64;
-                        if avifDoubleToUnsignedFraction(
-                            baseHeadroom,
+                        if !assign(
                             &mut (*gainMap).baseHdrHeadroom,
-                        ) == 0
-                            || avifDoubleToUnsignedFraction(
-                                alternateHeadroom,
-                                &mut (*gainMap).alternateHdrHeadroom,
-                            ) == 0
-                        {
+                            avifUnsignedFraction::from_f64(baseHeadroom),
+                        ) || !assign(
+                            &mut (*gainMap).alternateHdrHeadroom,
+                            avifUnsignedFraction::from_f64(alternateHeadroom),
+                        ) {
                             res = AVIF_RESULT_INVALID_ARGUMENT;
                         } else {
                             if alternateHeadroom < baseHeadroom {
@@ -1443,17 +1399,20 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                             current_block = 7;
                                             break;
                                         }
-                                        if avifDoubleToSignedFraction(
-                                            gainMapMinLog2[(if singleChannel != 0 {
-                                                0
-                                            } else {
-                                                c_7
-                                            })
-                                                as usize]
-                                                as f64,
-                                            (*gainMap).gainMapMin.as_mut_ptr().offset(c_7 as isize),
-                                        ) == 0
-                                            || avifDoubleToSignedFraction(
+                                        if !assign(
+                                            &mut (*gainMap).gainMapMin[c_7 as usize],
+                                            avifSignedFraction::from_f64(
+                                                gainMapMinLog2[(if singleChannel != 0 {
+                                                    0
+                                                } else {
+                                                    c_7
+                                                })
+                                                    as usize]
+                                                    as f64,
+                                            ),
+                                        ) || !assign(
+                                            &mut (*gainMap).gainMapMax[c_7 as usize],
+                                            avifSignedFraction::from_f64(
                                                 gainMapMaxLog2[(if singleChannel != 0 {
                                                     0
                                                 } else {
@@ -1461,26 +1420,18 @@ pub unsafe extern "C" fn avifRGBImageComputeGainMap(
                                                 })
                                                     as usize]
                                                     as f64,
-                                                (*gainMap)
-                                                    .gainMapMax
-                                                    .as_mut_ptr()
-                                                    .offset(c_7 as isize),
-                                            ) == 0
-                                            || avifDoubleToSignedFraction(
+                                            ),
+                                        ) || !assign(
+                                            &mut (*gainMap).alternateOffset[c_7 as usize],
+                                            avifSignedFraction::from_f64(
                                                 alternateOffset[c_7 as usize] as f64,
-                                                (*gainMap)
-                                                    .alternateOffset
-                                                    .as_mut_ptr()
-                                                    .offset(c_7 as isize),
-                                            ) == 0
-                                            || avifDoubleToSignedFraction(
+                                            ),
+                                        ) || !assign(
+                                            &mut (*gainMap).baseOffset[c_7 as usize],
+                                            avifSignedFraction::from_f64(
                                                 baseOffset[c_7 as usize] as f64,
-                                                (*gainMap)
-                                                    .baseOffset
-                                                    .as_mut_ptr()
-                                                    .offset(c_7 as isize),
-                                            ) == 0
-                                        {
+                                            ),
+                                        ) {
                                             res = AVIF_RESULT_INVALID_ARGUMENT;
                                             current_block = 4;
                                             break;

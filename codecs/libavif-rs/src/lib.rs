@@ -14,8 +14,8 @@
 #![cfg_attr(libavif_rs_asan, feature(sanitize))]
 // The names match the C source.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
-// `clippy::all` stays off until the modules are rewritten; the other lints name
-// what the translated code still does.
+// These lints name what the translated code still does. The modules that are
+// rewritten in safe Rust turn them on again.
 #![allow(dead_code, unused_assignments, unused_variables, clippy::all)]
 
 #[cfg(not(any(feature = "codec-aom-encode", feature = "codec-aom-decode")))]
@@ -69,15 +69,17 @@ extern crate sharpyuv as _;
 
 pub mod alpha;
 pub mod avif;
-pub mod colr;
-pub mod colrconvert;
+pub mod c_api;
+mod colr;
+mod colrconvert;
 pub mod diag;
-pub mod exif;
+mod exif;
+mod fraction;
 pub mod gainmap;
 pub mod io;
 pub mod mem;
-pub mod obu;
-pub mod properties;
+mod obu;
+mod properties;
 pub mod rawdata;
 pub mod read;
 pub mod read_sample_access;
