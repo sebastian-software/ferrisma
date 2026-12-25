@@ -2,46 +2,54 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/diag.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// The C entry points are in `c_api.rs`.
 
-use crate::types::*;
+//! The message that describes the first error of an encoder or a decoder.
 
-extern "C" {
-    fn vsnprintf(
-        __str: *mut core::ffi::c_char,
-        __size: usize,
-        __format: *const core::ffi::c_char,
-        _: core::ffi::VaList,
-    ) -> i32;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifDiagnosticsClearError"
-)]
-pub unsafe extern "C" fn avifDiagnosticsClearError(diag: *mut avifDiagnostics) {
-    *(*diag).error.as_mut_ptr() = '\0' as i32 as core::ffi::c_char;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsPrintf")]
-pub unsafe extern "C" fn avifDiagnosticsPrintf(
-    diag: *mut avifDiagnostics,
-    format: *const core::ffi::c_char,
-    args: ...
-) {
-    if diag.is_null() {
-        return;
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, clippy::all)]
+
+use core::ffi::c_char;
+use core::fmt::{self, Write};
+use core::mem::MaybeUninit;
+
+/// The elements of `avifDiagnostics::error`. C callers give a new one without
+/// values, except for the first element.
+pub(crate) type ErrorBuffer = [MaybeUninit<c_char>; 256];
+
+/// Stores `context: message` with a terminator. A text that is too long is cut.
+pub(crate) fn store_message(buffer: &mut ErrorBuffer, context: &[u8], message: impl fmt::Display) {
+    // Like the C code, the last element always becomes a terminator.
+    let (last, text) = buffer.split_last_mut().expect("the buffer has elements");
+    last.write(0);
+    let mut text = Text { free: text };
+    text.push(context);
+    // `Text` does not fail.
+    let _ = write!(text, ": {message}");
+    if let Some(terminator) = text.free.first_mut() {
+        terminator.write(0);
     }
-    if *(*diag).error.as_mut_ptr() != 0 {
-        return;
+}
+
+/// The part of a buffer that has no text yet.
+struct Text<'a> {
+    free: &'a mut [MaybeUninit<c_char>],
+}
+
+impl Text<'_> {
+    fn push(&mut self, bytes: &[u8]) {
+        let length = bytes.len().min(self.free.len());
+        let (used, free) = core::mem::take(&mut self.free).split_at_mut(length);
+        for (slot, byte) in used.iter_mut().zip(bytes) {
+            slot.write(*byte as c_char);
+        }
+        self.free = free;
     }
-    let args_0 = args.clone();
-    vsnprintf(
-        (*diag).error.as_mut_ptr(),
-        AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE as usize,
-        format,
-        args_0,
-    );
-    (*diag).error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1) as usize] =
-        '\0' as i32 as core::ffi::c_char;
+}
+
+impl Write for Text<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push(text.as_bytes());
+        Ok(())
+    }
 }

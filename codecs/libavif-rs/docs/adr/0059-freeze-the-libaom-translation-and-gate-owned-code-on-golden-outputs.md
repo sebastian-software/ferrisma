@@ -1126,6 +1126,23 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — Three more libavif modules are safe Rust: `sampletransform.rs`,
+  `stream.rs` and `diag.rs`. An expression is parsed into an enum once and then
+  evaluated per sample. `plane.rs` gives safe code the planes of an image
+  through pointers with checked positions, because an operation may write to one of
+  its inputs, an input may be read-only, and new outputs and padding have no value. The reader works on a slice
+  and returns typed errors with the C messages. The writer grows its buffer
+  through a small type in `rawdata.rs`, which fills the new bytes with zeros. The
+  parsers in `read.rs` and `write.rs` still use the C entry points of the
+  streams. A program compared the entry points with the C source built by Clang on
+  macOS ARM64 on random input: 2.4 million checks of the transforms and 36
+  million of the streams, all equal. Miri runs the unit tests of these modules
+  and of `c_api.rs` without an error. Three things differ on purpose, and the
+  program leaves them out: a token type that the C enum does not name makes an
+  expression invalid, where C accepts some of them; a failed read leaves its
+  output unchanged, where C may store a part of a bit field or of a box header, or
+  the flags of a box with another version;
+  and skipping almost `SIZE_MAX` bits fails, where the sum in C wraps around.
 - 2026-12-25 — Deviation from the C original where it has undefined behavior:
   the quantization matrix level stops at 15. With `enable-chroma-deltaq=1`,
   `av1_set_quantizer` adds 2 to the chroma qindex without limiting it to 255, so

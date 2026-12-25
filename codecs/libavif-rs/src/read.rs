@@ -12,17 +12,8 @@ use crate::avif::{
     avifImageDestroy, avifImageFreePlanes, avifImagePushProperty, avifImageSetDefaults,
     avifImageSetMetadataXMP, avifImageSetViewRect, avifImageStealPlanes, avifIsAlpha,
 };
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
-use crate::exif::tiff_header_offset;
-use crate::gainmap::avifGainMapValidateMetadata;
-use crate::io::{avifIOCreateFileReader, avifIOCreateMemoryReader, avifIODestroy};
-use crate::mem::{avifAlloc, avifFree};
-use crate::obu::parse_sequence_header;
-use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet, slice_from_raw};
-use crate::reformat::avifLimitedToFullY;
-use crate::sampletransform::{avifImageApplyExpression, avifSampleTransformExpressionIsValid};
-use crate::scale::avifImageScaleWithLimit;
-use crate::stream::{
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{
     avifROStreamCurrent, avifROStreamHasBytesLeft, avifROStreamOffset, avifROStreamRead,
     avifROStreamReadAndEnforceVersion, avifROStreamReadBitsU16, avifROStreamReadBitsU32,
     avifROStreamReadBitsU8, avifROStreamReadBoxHeader, avifROStreamReadBoxHeaderPartial,
@@ -30,6 +21,15 @@ use crate::stream::{
     avifROStreamReadUX8, avifROStreamReadVersionAndFlags, avifROStreamRemainingBytes,
     avifROStreamSkip, avifROStreamStart,
 };
+use crate::exif::tiff_header_offset;
+use crate::gainmap::avifGainMapValidateMetadata;
+use crate::io::{avifIOCreateFileReader, avifIOCreateMemoryReader, avifIODestroy};
+use crate::mem::{avifAlloc, avifFree};
+use crate::obu::parse_sequence_header;
+use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet, slice_from_raw};
+use crate::reformat::avifLimitedToFullY;
+use crate::sampletransform;
+use crate::scale::avifImageScaleWithLimit;
 use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
 use libc::{isprint, memcmp, memcpy, memset, snprintf, strcmp};
@@ -3091,7 +3091,8 @@ unsafe extern "C" fn avifParseSampleTransformImageBox(
         avifArrayDestroy(expression as *mut core::ffi::c_void);
         return result;
     }
-    if avifSampleTransformExpressionIsValid(expression, numInputImageItems) == 0 {
+    let tokens = slice_from_raw((*expression).tokens, (*expression).count as usize);
+    if !sampletransform::is_valid(tokens, numInputImageItems as usize) {
         avifArrayDestroy(expression as *mut core::ffi::c_void);
         return AVIF_RESULT_BMFF_PARSE_FAILED;
     }
@@ -9633,18 +9634,22 @@ unsafe extern "C" fn avifDecoderApplySampleTransformForPlanesImpl(
         }
         i = i.wrapping_add(1);
     }
-    let result___1: avifResult = avifImageApplyExpression(
-        dstImage,
-        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32,
-        &(*(*(*decoder).data).meta).sampleTransformExpression,
-        (*(*decoder).data).sampleTransformNumInputImageItems,
-        inputImages.as_mut_ptr(),
-        planes,
-    );
-    if result___1 != AVIF_RESULT_OK {
-        return result___1;
+    let expression = &(*(*(*decoder).data).meta).sampleTransformExpression;
+    let tokens = slice_from_raw(expression.tokens, expression.count as usize);
+    let numInputs = (*(*decoder).data).sampleTransformNumInputImageItems as usize;
+    let mut inputs = [[None; 4]; 3];
+    for (input, &image) in inputs[..numInputs].iter_mut().zip(&inputImages) {
+        *input = (*image).input_planes(planes);
     }
-    AVIF_RESULT_OK
+    match sampletransform::apply(
+        &(*dstImage).output_planes(planes),
+        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32,
+        tokens,
+        &inputs[..numInputs],
+    ) {
+        Ok(()) => AVIF_RESULT_OK,
+        Err(error) => error,
+    }
 }
 unsafe extern "C" fn avifDecoderApplySampleTransformForPlanes(
     decoder: *const avifDecoder,

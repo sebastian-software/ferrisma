@@ -21,6 +21,14 @@ pub struct avifArrayInternal {
 pub(crate) fn round_half_up(value: f32) -> f32 {
     (value + 0.5).floor()
 }
+/// An empty vector for `capacity` elements. As in C, an allocation that fails is an
+/// error of the caller and does not end the process.
+pub(crate) fn vec_with_capacity<T>(capacity: usize) -> Result<Vec<T>, avifResult> {
+    let mut vec = Vec::new();
+    vec.try_reserve_exact(capacity)
+        .map_err(|_| AVIF_RESULT_OUT_OF_MEMORY)?;
+    Ok(vec)
+}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifArrayCreate")]
 pub unsafe extern "C" fn avifArrayCreate(

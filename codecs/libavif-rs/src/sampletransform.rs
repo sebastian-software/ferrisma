@@ -2,603 +2,425 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/sampletransform.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// The C entry points are in `c_api.rs`.
 
-use crate::avif::{
-    avifImagePlane, avifImagePlaneHeight, avifImagePlaneRowBytes, avifImagePlaneWidth,
-    avifImageUsesU16,
-};
-use crate::mem::{avifAlloc, avifFree};
+//! Sample transform expressions: arithmetic in postfix notation that computes
+//! each sample of an image from the samples at the same position of other images.
+
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, clippy::all)]
+
+use crate::plane::{InputPlane, InputRow, OutputPlane, Planes};
 use crate::types::*;
-use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPush};
+use crate::utils::vec_with_capacity;
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifSampleTransformExpressionIsValid"
-)]
-pub unsafe extern "C" fn avifSampleTransformExpressionIsValid(
-    tokens: *const avifSampleTransformExpression,
-    numInputImageItems: u32,
-) -> avifBool {
-    let mut stackSize: u32 = 0;
-    let mut t: u32 = 0;
-    while t < (*tokens).count {
-        let token: *const avifSampleTransformToken = (*tokens).tokens.offset(t as isize);
-        if (*token).type_0 >= AVIF_SAMPLE_TRANSFORM_RESERVED {
-            return AVIF_FALSE;
-        }
-        if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX {
-            if (*token).inputImageItemIndex as i32 == 0 {
-                return AVIF_FALSE;
-            }
-            if (*token).inputImageItemIndex as u32 > numInputImageItems {
-                return AVIF_FALSE;
-            }
-        }
-        if (*token).type_0 < AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR {
-            stackSize = stackSize.wrapping_add(1);
-        } else if (*token).type_0 < AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR {
-            if stackSize < 1 {
-                return AVIF_FALSE;
-            }
-        } else {
-            if stackSize < 2 {
-                return AVIF_FALSE;
-            }
-            stackSize = stackSize.wrapping_sub(1);
-        }
-        t = t.wrapping_add(1);
+const RECIPES: [avifSampleTransformRecipe; 3] = [
+    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B,
+    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B,
+    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B,
+];
+
+pub(crate) const fn constant(constant: i32) -> avifSampleTransformToken {
+    avifSampleTransformToken {
+        type_0: AVIF_SAMPLE_TRANSFORM_CONSTANT,
+        constant,
+        inputImageItemIndex: 0,
     }
-    if stackSize != 1 {
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifSampleTransformExpressionIsEquivalentTo"
-)]
-pub unsafe extern "C" fn avifSampleTransformExpressionIsEquivalentTo(
-    a: *const avifSampleTransformExpression,
-    b: *const avifSampleTransformExpression,
-) -> avifBool {
-    if (*a).count != (*b).count {
-        return AVIF_FALSE;
+
+/// The sample of an input image. The first image has the index one.
+pub(crate) const fn input(index: u8) -> avifSampleTransformToken {
+    avifSampleTransformToken {
+        type_0: AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX,
+        constant: 0,
+        inputImageItemIndex: index,
     }
-    let mut t: u32 = 0;
-    while t < (*a).count {
-        let aToken: *const avifSampleTransformToken = (*a).tokens.offset(t as isize);
-        let bToken: *const avifSampleTransformToken = (*b).tokens.offset(t as isize);
-        if (*aToken).type_0 != (*bToken).type_0
-            || (*aToken).type_0 == AVIF_SAMPLE_TRANSFORM_CONSTANT
-                && (*aToken).constant != (*bToken).constant
-        {
-            return AVIF_FALSE;
-        }
-        t = t.wrapping_add(1);
-    }
-    AVIF_TRUE
 }
-unsafe extern "C" fn avifPushConstant(
-    expression: *mut avifSampleTransformExpression,
-    constant: i32,
-) -> avifBool {
-    let token: *mut avifSampleTransformToken =
-        avifArrayPush(expression as *mut core::ffi::c_void) as *mut avifSampleTransformToken;
-    if token.is_null() {
-        return AVIF_FALSE;
+
+pub(crate) const fn operator(operator: avifSampleTransformTokenType) -> avifSampleTransformToken {
+    avifSampleTransformToken {
+        type_0: operator,
+        constant: 0,
+        inputImageItemIndex: 0,
     }
-    (*token).type_0 = AVIF_SAMPLE_TRANSFORM_CONSTANT;
-    (*token).constant = constant;
-    AVIF_TRUE
 }
-unsafe extern "C" fn avifPushInputImageItem(
-    expression: *mut avifSampleTransformExpression,
-    inputImageItemIndex: u8,
-) -> avifBool {
-    let token: *mut avifSampleTransformToken =
-        avifArrayPush(expression as *mut core::ffi::c_void) as *mut avifSampleTransformToken;
-    if token.is_null() {
-        return AVIF_FALSE;
-    }
-    (*token).type_0 = AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX;
-    (*token).inputImageItemIndex = inputImageItemIndex;
-    AVIF_TRUE
-}
-unsafe extern "C" fn avifPushOperator(
-    expression: *mut avifSampleTransformExpression,
-    operator: avifSampleTransformTokenType,
-) -> avifBool {
-    let token: *mut avifSampleTransformToken =
-        avifArrayPush(expression as *mut core::ffi::c_void) as *mut avifSampleTransformToken;
-    if token.is_null() {
-        return AVIF_FALSE;
-    }
-    (*token).type_0 = operator as u8 as avifSampleTransformTokenType;
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifSampleTransformRecipeToExpression"
-)]
-pub unsafe extern "C" fn avifSampleTransformRecipeToExpression(
+
+/// The expression of a recipe, or `None` for a recipe without one.
+pub(crate) fn recipe_tokens(
     recipe: avifSampleTransformRecipe,
-    expression: *mut avifSampleTransformExpression,
-) -> avifResult {
-    if recipe == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B {
-        if avifArrayCreate(
-            expression as *mut core::ffi::c_void,
-            size_of::<avifSampleTransformToken>() as u32,
-            5,
-        ) == 0
-        {
-            return AVIF_RESULT_OUT_OF_MEMORY;
+) -> Option<&'static [avifSampleTransformToken]> {
+    const PRODUCT: avifSampleTransformToken = operator(AVIF_SAMPLE_TRANSFORM_PRODUCT);
+    const QUOTIENT: avifSampleTransformToken = operator(AVIF_SAMPLE_TRANSFORM_QUOTIENT);
+    const SUM: avifSampleTransformToken = operator(AVIF_SAMPLE_TRANSFORM_SUM);
+    const DIFFERENCE: avifSampleTransformToken = operator(AVIF_SAMPLE_TRANSFORM_DIFFERENCE);
+    const OR: avifSampleTransformToken = operator(AVIF_SAMPLE_TRANSFORM_OR);
+
+    match recipe {
+        // (input 1 << 8) | input 2
+        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B => {
+            Some(const { &[constant(256), input(1), PRODUCT, input(2), OR] })
         }
-        if avifPushConstant(expression, 256) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushInputImageItem(expression, 1) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_PRODUCT) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushInputImageItem(expression, 2) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_OR) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        return AVIF_RESULT_OK;
-    }
-    if recipe == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B {
-        if avifArrayCreate(
-            expression as *mut core::ffi::c_void,
-            size_of::<avifSampleTransformToken>() as u32,
-            7,
-        ) == 0
-        {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        if avifPushConstant(expression, 16) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushInputImageItem(expression, 1) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_PRODUCT) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushInputImageItem(expression, 2) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushConstant(expression, 16) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_QUOTIENT) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_SUM) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        return AVIF_RESULT_OK;
-    }
-    if recipe == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B {
-        if avifArrayCreate(
-            expression as *mut core::ffi::c_void,
-            size_of::<avifSampleTransformToken>() as u32,
-            7,
-        ) == 0
-        {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        if avifPushConstant(expression, 16) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushInputImageItem(expression, 1) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_PRODUCT) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushInputImageItem(expression, 2) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_SUM) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushConstant(expression, 128) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        if avifPushOperator(expression, AVIF_SAMPLE_TRANSFORM_DIFFERENCE) == 0 {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        return AVIF_RESULT_OK;
-    }
-    AVIF_RESULT_INVALID_ARGUMENT
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifSampleTransformExpressionToRecipe"
-)]
-pub unsafe extern "C" fn avifSampleTransformExpressionToRecipe(
-    expression: *const avifSampleTransformExpression,
-    recipe: *mut avifSampleTransformRecipe,
-) -> avifResult {
-    *recipe = AVIF_SAMPLE_TRANSFORM_NONE;
-    let kAllRecipes: [avifSampleTransformRecipe; 3] = [
-        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B,
-        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B,
-        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B,
-    ];
-    let mut i: usize = 0;
-    while i
-        < (size_of::<[avifSampleTransformRecipe; 3]>())
-            .wrapping_div(size_of::<avifSampleTransformRecipe>())
-    {
-        let candidateRecipe: avifSampleTransformRecipe = kAllRecipes[i];
-        let mut candidateExpression: avifSampleTransformExpression =
-            avifSampleTransformExpression {
-                tokens: core::ptr::null_mut(),
-                elementSize: 0,
-                count: 0,
-                capacity: 0,
-            };
-        let result__: avifResult =
-            avifSampleTransformRecipeToExpression(candidateRecipe, &mut candidateExpression);
-        if result__ != AVIF_RESULT_OK {
-            return result__;
-        }
-        let equivalence: avifBool =
-            avifSampleTransformExpressionIsEquivalentTo(expression, &candidateExpression);
-        avifArrayDestroy(
-            &mut candidateExpression as *mut avifSampleTransformExpression
-                as *mut core::ffi::c_void,
-        );
-        if equivalence != 0 {
-            *recipe = candidateRecipe;
-            return AVIF_RESULT_OK;
-        }
-        i = i.wrapping_add(1);
-    }
-    AVIF_RESULT_OK
-}
-unsafe extern "C" fn avifSampleTransformClamp32b(value: i64) -> i32 {
-    if value <= i32::MIN as i64 {
-        i32::MIN
-    } else if value >= i32::MAX as i64 {
-        i32::MAX
-    } else {
-        value as i32
+        // (input 1 << 4) + (input 2 >> 4)
+        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_4B => Some(
+            const {
+                &[
+                    constant(16),
+                    input(1),
+                    PRODUCT,
+                    input(2),
+                    constant(16),
+                    QUOTIENT,
+                    SUM,
+                ]
+            },
+        ),
+        // (input 1 << 4) + input 2 - 128
+        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_12B_8B_OVERLAP_4B => Some(
+            const {
+                &[
+                    constant(16),
+                    input(1),
+                    PRODUCT,
+                    input(2),
+                    SUM,
+                    constant(128),
+                    DIFFERENCE,
+                ]
+            },
+        ),
+        _ => None,
     }
 }
-unsafe extern "C" fn avifSampleTransformOperation32bOneOperand(
-    mut operand: i32,
-    operator: u8,
-) -> i32 {
-    match operator as i32 {
-        64 => return avifSampleTransformClamp32b(-(operand as i64)),
-        65 => {
-            return if operand >= 0 {
-                operand
-            } else {
-                avifSampleTransformClamp32b(-(operand as i64))
-            };
-        }
-        66 => return !operand,
-        67 => {
-            if operand <= 0 {
-                return 0;
-            }
-            let mut log2: i32 = 0;
-            operand >>= 1;
-            while operand != 0 {
-                operand >>= 1;
-                log2 += 1;
-            }
-            return log2;
-        }
-        _ => {}
-    }
-    0
+
+/// The recipe that has an equivalent expression, or `AVIF_SAMPLE_TRANSFORM_NONE`.
+pub(crate) fn find_recipe(tokens: &[avifSampleTransformToken]) -> avifSampleTransformRecipe {
+    RECIPES
+        .into_iter()
+        .find(|&recipe| {
+            recipe_tokens(recipe).is_some_and(|candidate| is_equivalent(tokens, candidate))
+        })
+        .unwrap_or(AVIF_SAMPLE_TRANSFORM_NONE)
 }
-unsafe extern "C" fn avifSampleTransformOperation32bTwoOperands(
-    leftOperand: i32,
-    rightOperand: i32,
-    operator: u8,
-) -> i32 {
-    match operator as i32 {
-        128 => {
-            return avifSampleTransformClamp32b(leftOperand as i64 + rightOperand as i64);
-        }
-        129 => {
-            return avifSampleTransformClamp32b(leftOperand as i64 - rightOperand as i64);
-        }
-        130 => {
-            return avifSampleTransformClamp32b(leftOperand as i64 * rightOperand as i64);
-        }
-        131 => {
-            return if rightOperand == 0 {
-                leftOperand
-            } else {
-                avifSampleTransformClamp32b(leftOperand as i64 / rightOperand as i64)
-            };
-        }
-        132 => return leftOperand & rightOperand,
-        133 => return leftOperand | rightOperand,
-        134 => return leftOperand ^ rightOperand,
-        135 => {
-            if leftOperand == 0 || leftOperand == 1 {
-                return leftOperand;
-            }
-            if leftOperand == -(1) {
-                return if rightOperand % 2 == 0 { 1 } else { -(1) };
-            }
-            if rightOperand == 0 {
-                return 1;
-            }
-            if rightOperand == 1 {
-                return leftOperand;
-            }
-            if rightOperand < 0 {
-                return 0;
-            }
-            let mut result: i64 = leftOperand as i64;
-            let mut i: i32 = 1;
-            while i < rightOperand {
-                result *= leftOperand as i64;
-                if result < i32::MIN as i64 || result > i32::MAX as i64 {
-                    return if leftOperand > 0 || rightOperand % 2 == 0 {
-                        i32::MAX
-                    } else {
-                        i32::MIN
-                    };
-                }
-                i += 1;
-            }
-            return result as i32;
-        }
-        136 => {
-            return if leftOperand <= rightOperand {
-                leftOperand
-            } else {
-                rightOperand
-            };
-        }
-        137 => {
-            return if leftOperand <= rightOperand {
-                rightOperand
-            } else {
-                leftOperand
-            };
-        }
-        _ => {}
-    }
-    0
+
+/// Whether two expressions have the same tokens. As in C, the indices of the input
+/// images are not compared.
+pub(crate) fn is_equivalent(
+    a: &[avifSampleTransformToken],
+    b: &[avifSampleTransformToken],
+) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.type_0 == b.type_0
+                && (a.type_0 != AVIF_SAMPLE_TRANSFORM_CONSTANT || a.constant == b.constant)
+        })
 }
-unsafe extern "C" fn avifImageApplyExpression32b(
-    dstImage: *mut avifImage,
-    expression: *const avifSampleTransformExpression,
-    inputImageItems: *mut *const avifImage,
-    planes: avifPlanesFlags,
-    stack: *mut i32,
-    stackCapacity: u32,
-) -> avifResult {
-    let minValue: i32 = 0;
-    let maxValue: i32 = ((1) << (*dstImage).depth) - 1;
-    let skipColor: avifBool = (planes & AVIF_PLANES_YUV == 0) as i32;
-    let skipAlpha: avifBool = (planes & AVIF_PLANES_A == 0) as i32;
-    let mut c: i32 = AVIF_CHAN_Y as i32;
-    while c <= AVIF_CHAN_A as i32 {
-        let alpha: avifBool = (c == AVIF_CHAN_A as i32) as i32;
-        if !(skipColor != 0 && alpha == 0 || skipAlpha != 0 && alpha != 0) {
-            let planeWidth: u32 = avifImagePlaneWidth(dstImage, c);
-            let planeHeight: u32 = avifImagePlaneHeight(dstImage, c);
-            let mut y: u32 = 0;
-            while y < planeHeight {
-                let mut x: u32 = 0;
-                while x < planeWidth {
-                    let mut stackSize: u32 = 0;
-                    let mut t: u32 = 0;
-                    while t < (*expression).count {
-                        let token: *const avifSampleTransformToken =
-                            (*expression).tokens.offset(t as isize);
-                        if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_CONSTANT {
-                            if stackSize >= stackCapacity {
-                                return AVIF_RESULT_INTERNAL_ERROR;
-                            }
-                            let fresh0 = stackSize;
-                            stackSize = stackSize.wrapping_add(1);
-                            *stack.offset(fresh0 as isize) = (*token).constant;
-                        } else if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX {
-                            let image: *const avifImage = *inputImageItems
-                                .offset(((*token).inputImageItemIndex as i32 - 1) as isize);
-                            let mut row: *const u8 = avifImagePlane(image, c);
-                            if row.is_null() {
-                                return AVIF_RESULT_INTERNAL_ERROR;
-                            }
-                            row = row.add(
-                                (avifImagePlaneRowBytes(image, c) as usize)
-                                    .wrapping_mul(y as usize),
-                            );
-                            if stackSize >= stackCapacity {
-                                return AVIF_RESULT_INTERNAL_ERROR;
-                            }
-                            let fresh1 = stackSize;
-                            stackSize = stackSize.wrapping_add(1);
-                            *stack.offset(fresh1 as isize) = (if avifImageUsesU16(image) != 0 {
-                                *(row as *const u16).offset(x as isize) as i32
-                            } else {
-                                *row.offset(x as isize) as i32
-                            }) as i32;
-                        } else if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_NEGATION
-                            || (*token).type_0 == AVIF_SAMPLE_TRANSFORM_ABSOLUTE
-                            || (*token).type_0 == AVIF_SAMPLE_TRANSFORM_NOT
-                            || (*token).type_0 == AVIF_SAMPLE_TRANSFORM_BSR
-                        {
-                            if stackSize < 1 {
-                                return AVIF_RESULT_INTERNAL_ERROR;
-                            }
-                            *stack.offset(stackSize.wrapping_sub(1) as isize) =
-                                avifSampleTransformOperation32bOneOperand(
-                                    *stack.offset(stackSize.wrapping_sub(1) as isize),
-                                    (*token).type_0 as u8,
-                                );
-                        } else {
-                            if stackSize < 2 {
-                                return AVIF_RESULT_INTERNAL_ERROR;
-                            }
-                            *stack.offset(stackSize.wrapping_sub(2) as isize) =
-                                avifSampleTransformOperation32bTwoOperands(
-                                    *stack.offset(stackSize.wrapping_sub(2) as isize),
-                                    *stack.offset(stackSize.wrapping_sub(1) as isize),
-                                    (*token).type_0 as u8,
-                                );
-                            stackSize = stackSize.wrapping_sub(1);
-                        }
-                        t = t.wrapping_add(1);
-                    }
-                    if stackSize != 1 {
-                        return AVIF_RESULT_INTERNAL_ERROR;
-                    }
-                    *stack = if *stack < minValue {
-                        minValue
-                    } else if maxValue < *stack {
-                        maxValue
-                    } else {
-                        *stack
-                    };
-                    let mut row_0: *mut u8 = avifImagePlane(dstImage, c);
-                    if row_0.is_null() {
-                        return AVIF_RESULT_INTERNAL_ERROR;
-                    }
-                    row_0 = row_0.add(
-                        (avifImagePlaneRowBytes(dstImage, c) as usize).wrapping_mul(y as usize),
-                    );
-                    if avifImageUsesU16(dstImage) != 0 {
-                        *(row_0 as *mut u16).offset(x as isize) = *stack as u16;
-                    } else {
-                        *row_0.offset(x as isize) = *stack as u8;
-                    }
-                    x = x.wrapping_add(1);
-                }
-                y = y.wrapping_add(1);
-            }
+
+/// Whether the expression has one result and uses only the given number of input
+/// images.
+pub(crate) fn is_valid(tokens: &[avifSampleTransformToken], input_count: usize) -> bool {
+    let stack_size = tokens.iter().try_fold(0_usize, |stack_size, token| {
+        match Token::new(token, input_count)? {
+            Token::Constant(_) | Token::Input(_) => Some(stack_size + 1),
+            Token::Unary(_) => (stack_size >= 1).then_some(stack_size),
+            Token::Binary(_) => (stack_size >= 2).then(|| stack_size - 1),
         }
-        c += 1;
-    }
-    AVIF_RESULT_OK
+    });
+    stack_size == Some(1)
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifImageApplyExpression"
-)]
-pub unsafe extern "C" fn avifImageApplyExpression(
-    dstImage: *mut avifImage,
-    bitDepth: avifSampleTransformBitDepth,
-    expression: *const avifSampleTransformExpression,
-    numInputImageItems: u8,
-    inputImageItems: *mut *const avifImage,
-    planes: avifPlanesFlags,
-) -> avifResult {
-    if avifSampleTransformExpressionIsValid(expression, numInputImageItems as u32) == 0 {
-        return AVIF_RESULT_INTERNAL_ERROR;
+
+/// Computes each sample of `output` from the samples of `inputs`. All images have
+/// the same selection of planes. Reads only the images that the expression uses.
+pub(crate) fn apply(
+    output: &Planes<OutputPlane>,
+    bit_depth: avifSampleTransformBitDepth,
+    tokens: &[avifSampleTransformToken],
+    inputs: &[Planes<InputPlane>],
+) -> Result<(), avifResult> {
+    if !is_valid(tokens, inputs.len()) {
+        return Err(AVIF_RESULT_INTERNAL_ERROR);
     }
-    let skipColor: avifBool = (planes & AVIF_PLANES_YUV == 0) as i32;
-    let skipAlpha: avifBool = (planes & AVIF_PLANES_A == 0) as i32;
-    let mut c: i32 = AVIF_CHAN_Y as i32;
-    while c <= AVIF_CHAN_A as i32 {
-        let alpha: avifBool = (c == AVIF_CHAN_A as i32) as i32;
-        if !(skipColor != 0 && alpha == 0 || skipAlpha != 0 && alpha != 0) {
-            let planeWidth: u32 = avifImagePlaneWidth(dstImage, c);
-            let planeHeight: u32 = avifImagePlaneHeight(dstImage, c);
-            let mut i: u32 = 0;
-            while i < numInputImageItems as u32 {
-                if avifImagePlaneWidth(*inputImageItems.offset(i as isize), c) != planeWidth {
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                if avifImagePlaneHeight(*inputImageItems.offset(i as isize), c) != planeHeight {
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                i = i.wrapping_add(1);
-            }
-        }
-        c += 1;
+    let same_dimensions = inputs
+        .iter()
+        .flat_map(|input| input.iter().zip(output))
+        .all(|(input, output)| {
+            let input = input.map(|plane| plane.layout().dimensions());
+            input == output.map(|plane| plane.layout().dimensions())
+        });
+    if !same_dimensions {
+        return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
     }
-    if bitDepth == AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 {
-        let stackCapacity: u32 = (*expression).count.wrapping_div(2).wrapping_add(1);
-        let stack: *mut i32 =
-            avifAlloc((stackCapacity as usize).wrapping_mul(size_of::<i32>())) as *mut i32;
-        if stack.is_null() {
-            return AVIF_RESULT_OUT_OF_MEMORY;
-        }
-        let result: avifResult = avifImageApplyExpression32b(
-            dstImage,
-            expression,
-            inputImageItems,
-            planes,
-            stack,
-            stackCapacity,
-        );
-        avifFree(stack as *mut core::ffi::c_void);
-        return result;
+    if bit_depth != AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 {
+        return Err(AVIF_RESULT_NOT_IMPLEMENTED);
     }
-    AVIF_RESULT_NOT_IMPLEMENTED
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifImageApplyOperations"
-)]
-pub unsafe extern "C" fn avifImageApplyOperations(
-    dstImage: *mut avifImage,
-    bitDepth: avifSampleTransformBitDepth,
-    numTokens: u32,
-    tokens: *const avifSampleTransformToken,
-    numInputImageItems: u8,
-    inputImageItems: *mut *const avifImage,
-    planes: avifPlanesFlags,
-) -> avifResult {
-    let mut expression: avifSampleTransformExpression = avifSampleTransformExpression {
-        tokens: core::ptr::null_mut(),
-        elementSize: 0,
-        count: 0,
-        capacity: 0,
-    };
-    if avifArrayCreate(
-        &mut expression as *mut avifSampleTransformExpression as *mut core::ffi::c_void,
-        size_of::<avifSampleTransformToken>() as u32,
-        numTokens,
-    ) == 0
-    {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    let mut t: u32 = 0;
-    while t < numTokens {
-        let token: *mut avifSampleTransformToken = avifArrayPush(
-            &mut expression as *mut avifSampleTransformExpression as *mut core::ffi::c_void,
-        ) as *mut avifSampleTransformToken;
-        if token.is_null() {
-            return AVIF_RESULT_INTERNAL_ERROR;
-        }
-        *token = *tokens.offset(t as isize);
-        t = t.wrapping_add(1);
-    }
-    let result: avifResult = avifImageApplyExpression(
-        dstImage,
-        bitDepth,
-        &expression,
-        numInputImageItems,
-        inputImageItems,
-        planes,
+
+    let mut expression = vec_with_capacity(tokens.len())?;
+    expression.extend(
+        tokens
+            .iter()
+            .filter_map(|token| Token::new(token, inputs.len())),
     );
-    avifArrayDestroy(
-        &mut expression as *mut avifSampleTransformExpression as *mut core::ffi::c_void,
-    );
-    result
+    let mut stack = vec_with_capacity(expression.len() / 2 + 1)?;
+    let mut input_rows: Vec<Option<InputRow>> = vec_with_capacity(inputs.len())?;
+
+    for (channel, plane) in output.iter().enumerate() {
+        let Some(plane) = plane else { continue };
+        let (width, height) = plane.layout().dimensions();
+        if width == 0 {
+            continue;
+        }
+        let max_value = (1 << plane.layout().depth) - 1;
+        for y in 0..height {
+            let output_row = plane.row(y).ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
+            input_rows.clear();
+            input_rows.extend(inputs.iter().map(|input| input[channel]?.row(y)));
+            for x in 0..width {
+                let sample = |index: usize| Some(input_rows[index]?.get(x).into());
+                let value =
+                    evaluate(&expression, &mut stack, sample).ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
+                output_row.set(x, value.clamp(0, max_value) as u16);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A token of a valid expression.
+#[derive(Clone, Copy)]
+enum Token {
+    Constant(i32),
+    /// The position of an image in the list of inputs.
+    Input(usize),
+    Unary(UnaryOperator),
+    Binary(BinaryOperator),
+}
+
+#[derive(Clone, Copy)]
+enum UnaryOperator {
+    Negation,
+    Absolute,
+    Not,
+    /// The position of the highest bit that is set.
+    Bsr,
+}
+
+#[derive(Clone, Copy)]
+enum BinaryOperator {
+    Sum,
+    Difference,
+    Product,
+    Quotient,
+    And,
+    Or,
+    Xor,
+    Pow,
+    Min,
+    Max,
+}
+
+impl Token {
+    /// Returns `None` for an unknown token and for an input image that does not
+    /// exist.
+    fn new(token: &avifSampleTransformToken, input_count: usize) -> Option<Self> {
+        use BinaryOperator::*;
+        use UnaryOperator::*;
+        Some(match token.type_0 {
+            AVIF_SAMPLE_TRANSFORM_CONSTANT => Self::Constant(token.constant),
+            AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX => {
+                let index = usize::from(token.inputImageItemIndex).checked_sub(1)?;
+                if index >= input_count {
+                    return None;
+                }
+                Self::Input(index)
+            }
+            AVIF_SAMPLE_TRANSFORM_NEGATION => Self::Unary(Negation),
+            AVIF_SAMPLE_TRANSFORM_ABSOLUTE => Self::Unary(Absolute),
+            AVIF_SAMPLE_TRANSFORM_NOT => Self::Unary(Not),
+            AVIF_SAMPLE_TRANSFORM_BSR => Self::Unary(Bsr),
+            AVIF_SAMPLE_TRANSFORM_SUM => Self::Binary(Sum),
+            AVIF_SAMPLE_TRANSFORM_DIFFERENCE => Self::Binary(Difference),
+            AVIF_SAMPLE_TRANSFORM_PRODUCT => Self::Binary(Product),
+            AVIF_SAMPLE_TRANSFORM_QUOTIENT => Self::Binary(Quotient),
+            AVIF_SAMPLE_TRANSFORM_AND => Self::Binary(And),
+            AVIF_SAMPLE_TRANSFORM_OR => Self::Binary(Or),
+            AVIF_SAMPLE_TRANSFORM_XOR => Self::Binary(Xor),
+            AVIF_SAMPLE_TRANSFORM_POW => Self::Binary(Pow),
+            AVIF_SAMPLE_TRANSFORM_MIN => Self::Binary(Min),
+            AVIF_SAMPLE_TRANSFORM_MAX => Self::Binary(Max),
+            _ => return None,
+        })
+    }
+}
+
+impl UnaryOperator {
+    fn apply(self, operand: i32) -> i32 {
+        match self {
+            Self::Negation => operand.saturating_neg(),
+            Self::Absolute => operand.saturating_abs(),
+            Self::Not => !operand,
+            Self::Bsr if operand <= 0 => 0,
+            Self::Bsr => operand.ilog2() as i32,
+        }
+    }
+}
+
+impl BinaryOperator {
+    fn apply(self, left: i32, right: i32) -> i32 {
+        match self {
+            Self::Sum => left.saturating_add(right),
+            Self::Difference => left.saturating_sub(right),
+            Self::Product => left.saturating_mul(right),
+            Self::Quotient if right == 0 => left,
+            Self::Quotient => left.saturating_div(right),
+            Self::And => left & right,
+            Self::Or => left | right,
+            Self::Xor => left ^ right,
+            Self::Pow => match (left, right) {
+                // Zero to the power of zero is zero here.
+                (0 | 1, _) => left,
+                (-1, _) => {
+                    if right % 2 == 0 {
+                        1
+                    } else {
+                        -1
+                    }
+                }
+                (_, ..0) => 0,
+                (_, 0..) => left.saturating_pow(right as u32),
+            },
+            Self::Min => left.min(right),
+            Self::Max => left.max(right),
+        }
+    }
+}
+
+/// The value of the expression, or `None` if a sample is missing. The stack is an
+/// argument only to reuse its allocation.
+fn evaluate(
+    expression: &[Token],
+    stack: &mut Vec<i32>,
+    sample: impl Fn(usize) -> Option<i32>,
+) -> Option<i32> {
+    stack.clear();
+    for token in expression {
+        let value = match *token {
+            Token::Constant(constant) => constant,
+            Token::Input(index) => sample(index)?,
+            Token::Unary(operator) => operator.apply(stack.pop()?),
+            Token::Binary(operator) => {
+                let right = stack.pop()?;
+                operator.apply(stack.pop()?, right)
+            }
+        };
+        stack.push(value);
+    }
+    stack.pop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plane::test;
+    use core::cell::Cell;
+
+    fn only<P>(plane: P) -> Planes<P> {
+        [Some(plane), None, None, None]
+    }
+
+    fn apply_32b(
+        output: &Planes<OutputPlane>,
+        tokens: &[avifSampleTransformToken],
+        inputs: &[Planes<InputPlane>],
+    ) -> Result<(), avifResult> {
+        apply(output, AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32, tokens, inputs)
+    }
+
+    #[test]
+    fn recipes_are_found_and_need_two_inputs() {
+        for recipe in RECIPES {
+            let tokens = recipe_tokens(recipe).unwrap();
+            assert_eq!(find_recipe(tokens), recipe);
+            assert!(!is_valid(tokens, 1));
+            assert!(is_valid(tokens, 2));
+        }
+        assert!(recipe_tokens(AVIF_SAMPLE_TRANSFORM_NONE).is_none());
+        assert_eq!(find_recipe(&[]), AVIF_SAMPLE_TRANSFORM_NONE);
+    }
+
+    #[test]
+    fn expressions_without_exactly_one_result_are_not_valid() {
+        let sum = operator(AVIF_SAMPLE_TRANSFORM_SUM);
+        assert!(!is_valid(&[], 0));
+        assert!(!is_valid(&[constant(1), constant(2)], 0));
+        assert!(!is_valid(&[constant(1), sum], 0));
+        assert!(!is_valid(&[operator(AVIF_SAMPLE_TRANSFORM_NOT)], 0));
+        assert!(!is_valid(&[operator(AVIF_SAMPLE_TRANSFORM_RESERVED)], 0));
+        assert!(!is_valid(&[input(0)], 1));
+        assert!(is_valid(&[constant(1), constant(2), sum], 0));
+    }
+
+    #[test]
+    fn operators_saturate() {
+        use BinaryOperator::*;
+        const MIN: i32 = i32::MIN;
+        const MAX: i32 = i32::MAX;
+        assert_eq!(UnaryOperator::Negation.apply(MIN), MAX);
+        assert_eq!(UnaryOperator::Absolute.apply(MIN), MAX);
+        assert_eq!(UnaryOperator::Bsr.apply(MIN), 0);
+        assert_eq!(UnaryOperator::Bsr.apply(MAX), 30);
+        for (operator, left, right, expected) in [
+            (Product, MIN, 2, MIN),
+            (Quotient, MIN, -1, MAX),
+            (Quotient, -7, 2, -3),
+            (Quotient, 5, 0, 5),
+            (Pow, 0, 0, 0),
+            (Pow, -1, MIN, 1),
+            (Pow, -1, -3, -1),
+            (Pow, 2, -1, 0),
+            (Pow, 7, 0, 1),
+            (Pow, -2, 31, MIN),
+            (Pow, -2, 32, MAX),
+            (Pow, -2, 33, MIN),
+            (Pow, 2, 31, MAX),
+        ] {
+            assert_eq!(operator.apply(left, right), expected);
+        }
+    }
+
+    #[test]
+    fn output_can_be_an_input_and_is_clamped() {
+        let bytes = [0, 100, 200].map(Cell::new);
+        let tokens = [
+            input(1),
+            constant(2),
+            operator(AVIF_SAMPLE_TRANSFORM_PRODUCT),
+            constant(1),
+            operator(AVIF_SAMPLE_TRANSFORM_DIFFERENCE),
+        ];
+        let output = only(test::output(&bytes));
+        let result = apply_32b(&output, &tokens, &[only(test::input(&bytes))]);
+        assert_eq!(result, Ok(()));
+        assert_eq!(bytes.map(Cell::into_inner), [0, 199, 255]);
+    }
+
+    #[test]
+    fn errors_have_the_order_of_the_c_code() {
+        let bytes = [9, 9].map(Cell::new);
+        let output = only(test::output(&bytes[..1]));
+        let depth_16 = AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_16;
+
+        let wider = [only(test::input(&bytes))];
+        let result = apply(&output, depth_16, &[], &wider);
+        assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
+        let result = apply(&output, depth_16, &[constant(1)], &wider);
+        assert_eq!(result, Err(AVIF_RESULT_BMFF_PARSE_FAILED));
+        let result = apply(&output, depth_16, &[constant(1)], &[]);
+        assert_eq!(result, Err(AVIF_RESULT_NOT_IMPLEMENTED));
+
+        // A plane without a buffer is an error only if the expression reads it.
+        let missing = [only(test::input_without_buffer(1))];
+        assert_eq!(apply_32b(&output, &[constant(1)], &missing), Ok(()));
+        let result = apply_32b(&output, &[input(1)], &missing);
+        assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
+        assert_eq!(bytes[0].get(), 1);
+    }
 }

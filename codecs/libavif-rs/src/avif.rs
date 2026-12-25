@@ -4,10 +4,11 @@
 // Ported from upstream/libavif/src/avif.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::codec_aom::{avifCodecCreateAOM, avifCodecVersionAOM};
 use crate::codec_dav1d::{avifCodecCreateDav1d, avifCodecVersionDav1d};
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
 use crate::mem::{avifAlloc, avifCalloc, avifFree};
+use crate::plane::{InputPlane, OutputPlane, PlaneLayout, Planes};
 use crate::properties::{is_known_property_type, is_valid_uuid};
 use crate::rawdata::{avifRWDataFree, avifRWDataSet};
 use crate::types::*;
@@ -883,6 +884,62 @@ pub unsafe extern "C" fn avifImagePlaneHeight(image: *const avifImage, channel: 
         return (*image).height;
     }
     0
+}
+impl avifImage {
+    /// The layout and the address of each plane that `selection` names.
+    fn plane_addresses(&self, selection: avifPlanesFlags) -> Planes<(PlaneLayout, *mut u8)> {
+        [AVIF_CHAN_Y, AVIF_CHAN_U, AVIF_CHAN_V, AVIF_CHAN_A].map(|channel| {
+            let flag = if channel == AVIF_CHAN_A {
+                AVIF_PLANES_A
+            } else {
+                AVIF_PLANES_YUV
+            };
+            if selection & flag == 0 {
+                return None;
+            }
+            let channel = channel as i32;
+            // SAFETY: the functions only read the fields of `self`.
+            unsafe {
+                let layout = PlaneLayout {
+                    width: avifImagePlaneWidth(self, channel) as usize,
+                    height: avifImagePlaneHeight(self, channel) as usize,
+                    row_bytes: avifImagePlaneRowBytes(self, channel) as usize,
+                    depth: self.depth,
+                };
+                Some((layout, avifImagePlane(self, channel)))
+            }
+        })
+    }
+
+    /// The planes that `selection` names, for a safe module that writes them.
+    ///
+    /// # Safety
+    ///
+    /// As for [`OutputPlane::new`], for each selected plane.
+    pub(crate) unsafe fn output_planes<'a>(
+        &self,
+        selection: avifPlanesFlags,
+    ) -> Planes<OutputPlane<'a>> {
+        self.plane_addresses(selection).map(|plane| {
+            // SAFETY: the caller guarantees it.
+            plane.map(|(layout, data)| unsafe { OutputPlane::new(layout, data) })
+        })
+    }
+
+    /// The planes that `selection` names, for a safe module that reads them.
+    ///
+    /// # Safety
+    ///
+    /// As for [`InputPlane::new`], for each selected plane.
+    pub(crate) unsafe fn input_planes<'a>(
+        &self,
+        selection: avifPlanesFlags,
+    ) -> Planes<InputPlane<'a>> {
+        self.plane_addresses(selection).map(|plane| {
+            // SAFETY: the caller guarantees it.
+            plane.map(|(layout, data)| unsafe { InputPlane::new(layout, data) })
+        })
+    }
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(

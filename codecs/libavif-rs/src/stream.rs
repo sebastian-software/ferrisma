@@ -2,800 +2,399 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 // Ported from upstream/libavif/src/stream.c.
-// C ABI, ownership, pointer validity, and bounds follow the original headers.
+// The C entry points are in `c_api.rs`.
 
-use crate::diag::avifDiagnosticsPrintf;
-use crate::rawdata::{avifRWDataFree, avifRWDataRealloc};
+//! Big-endian readers and writers for ISO base media files.
+
+#![forbid(unsafe_code)]
+#![warn(nonstandard_style, unused, clippy::all)]
+
+use core::fmt;
+
+use crate::rawdata::GrowableBuffer;
 use crate::types::*;
-use libc::{memcmp, memcpy, memset, strlen};
 
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamCurrent")]
-pub unsafe extern "C" fn avifROStreamCurrent(stream: *mut avifROStream) -> *const u8 {
-    (*(*stream).raw).data.add((*stream).offset)
+/// Reads bytes and bits from a slice.
+///
+/// Bits come from the most significant to the least significant one of a byte. The
+/// methods that read bytes need a position between two bytes.
+pub(crate) struct Reader<'a> {
+    pub data: &'a [u8],
+    /// The number of bytes that were read, including a byte that was read in part.
+    pub offset: usize,
+    /// How many bits of the byte before `offset` were read, or zero for all.
+    pub used_bits: usize,
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamStart")]
-pub unsafe extern "C" fn avifROStreamStart(
-    stream: *mut avifROStream,
-    raw: *mut avifROData,
-    diag: *mut avifDiagnostics,
-    diagContext: *const core::ffi::c_char,
-) {
-    (*stream).raw = raw;
-    (*stream).offset = 0;
-    (*stream).numUsedBitsInPartialByte = 0;
-    (*stream).diag = diag;
-    (*stream).diagContext = diagContext;
+
+/// Why a [`Reader`] stopped. The messages are those of the C code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadError {
+    Skip { size: usize },
+    Read { size: usize },
+    UnsupportedFactor(u64),
+    NoTerminator,
+    EmptyChildBox,
+    BoxSizeOverflow,
+    ChildBoxTooLarge,
+    Version { expected: u8, actual: u8 },
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamHasBytesLeft"
-)]
-pub unsafe extern "C" fn avifROStreamHasBytesLeft(
-    stream: *const avifROStream,
-    byteCount: usize,
-) -> avifBool {
-    (byteCount <= (*(*stream).raw).size.wrapping_sub((*stream).offset)) as i32
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamRemainingBytes"
-)]
-pub unsafe extern "C" fn avifROStreamRemainingBytes(stream: *const avifROStream) -> usize {
-    (*(*stream).raw).size.wrapping_sub((*stream).offset)
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamOffset")]
-pub unsafe extern "C" fn avifROStreamOffset(stream: *const avifROStream) -> usize {
-    (*stream).offset
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSetOffset")]
-pub unsafe extern "C" fn avifROStreamSetOffset(stream: *mut avifROStream, offset: usize) {
-    (*stream).offset = offset;
-    if (*stream).offset > (*(*stream).raw).size {
-        (*stream).offset = (*(*stream).raw).size;
-    }
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSkip")]
-pub unsafe extern "C" fn avifROStreamSkip(stream: *mut avifROStream, byteCount: usize) -> avifBool {
-    if avifROStreamHasBytesLeft(stream, byteCount) == 0 {
-        avifDiagnosticsPrintf(
-            (*stream).diag,
-            c"%s: Failed to skip %zu bytes, truncated data?".as_ptr(),
-            (*stream).diagContext,
-            byteCount,
-        );
-        return AVIF_FALSE;
-    }
-    (*stream).offset = (*stream).offset.wrapping_add(byteCount);
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamRead")]
-pub unsafe extern "C" fn avifROStreamRead(
-    stream: *mut avifROStream,
-    data: *mut u8,
-    size: usize,
-) -> avifBool {
-    if avifROStreamHasBytesLeft(stream, size) == 0 {
-        avifDiagnosticsPrintf(
-            (*stream).diag,
-            c"%s: Failed to read %zu bytes, truncated data?".as_ptr(),
-            (*stream).diagContext,
-            size,
-        );
-        return AVIF_FALSE;
-    }
-    memcpy(
-        data as *mut core::ffi::c_void,
-        (*(*stream).raw).data.add((*stream).offset) as *const core::ffi::c_void,
-        size,
-    );
-    (*stream).offset = (*stream).offset.wrapping_add(size);
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadUX8")]
-pub unsafe extern "C" fn avifROStreamReadUX8(
-    stream: *mut avifROStream,
-    v: *mut u64,
-    factor: u64,
-) -> avifBool {
-    if factor == 0 {
-        *v = 0;
-    } else if factor == 1 {
-        let mut tmp: u8 = 0;
-        if avifROStreamRead(stream, &mut tmp, 1) == 0 {
-            return AVIF_FALSE;
-        }
-        *v = tmp as u64;
-    } else if factor == 2 {
-        let mut tmp_0: u16 = 0;
-        if avifROStreamReadU16(stream, &mut tmp_0) == 0 {
-            return AVIF_FALSE;
-        }
-        *v = tmp_0 as u64;
-    } else if factor == 4 {
-        let mut tmp_1: u32 = 0;
-        if avifROStreamReadU32(stream, &mut tmp_1) == 0 {
-            return AVIF_FALSE;
-        }
-        *v = tmp_1 as u64;
-    } else if factor == 8 {
-        let mut tmp_2: u64 = 0;
-        if avifROStreamReadU64(stream, &mut tmp_2) == 0 {
-            return AVIF_FALSE;
-        }
-        *v = tmp_2;
-    } else {
-        avifDiagnosticsPrintf(
-            (*stream).diag,
-            c"%s: Failed to read UX8 value; Unsupported UX8 factor [%llu]".as_ptr(),
-            (*stream).diagContext,
-            factor,
-        );
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU16")]
-pub unsafe extern "C" fn avifROStreamReadU16(stream: *mut avifROStream, v: *mut u16) -> avifBool {
-    if avifROStreamRead(stream, v as *mut u8, size_of::<u16>()) == 0 {
-        return AVIF_FALSE;
-    }
-    *v = u16::from_be(*v);
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadU16Endianness"
-)]
-pub unsafe extern "C" fn avifROStreamReadU16Endianness(
-    stream: *mut avifROStream,
-    v: *mut u16,
-    littleEndian: avifBool,
-) -> avifBool {
-    if avifROStreamRead(stream, v as *mut u8, size_of::<u16>()) == 0 {
-        return AVIF_FALSE;
-    }
-    *v = (if littleEndian != 0 {
-        u16::from_le(*v) as i32
-    } else {
-        u16::from_be(*v) as i32
-    }) as u16;
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU32")]
-pub unsafe extern "C" fn avifROStreamReadU32(stream: *mut avifROStream, v: *mut u32) -> avifBool {
-    if avifROStreamRead(stream, v as *mut u8, size_of::<u32>()) == 0 {
-        return AVIF_FALSE;
-    }
-    *v = u32::from_be(*v);
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadU32Endianness"
-)]
-pub unsafe extern "C" fn avifROStreamReadU32Endianness(
-    stream: *mut avifROStream,
-    v: *mut u32,
-    littleEndian: avifBool,
-) -> avifBool {
-    if avifROStreamRead(stream, v as *mut u8, size_of::<u32>()) == 0 {
-        return AVIF_FALSE;
-    }
-    *v = if littleEndian != 0 {
-        u32::from_le(*v)
-    } else {
-        u32::from_be(*v)
-    };
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamReadU64")]
-pub unsafe extern "C" fn avifROStreamReadU64(stream: *mut avifROStream, v: *mut u64) -> avifBool {
-    if avifROStreamRead(stream, v as *mut u8, size_of::<u64>()) == 0 {
-        return AVIF_FALSE;
-    }
-    *v = u64::from_be(*v);
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifROStreamSkipBits")]
-pub unsafe extern "C" fn avifROStreamSkipBits(
-    stream: *mut avifROStream,
-    mut bitCount: usize,
-) -> avifBool {
-    if (*stream).numUsedBitsInPartialByte != 0_usize {
-        let padding: usize =
-            if (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte) < bitCount {
-                (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-            } else {
-                bitCount
-            };
-        (*stream).numUsedBitsInPartialByte = (*stream)
-            .numUsedBitsInPartialByte
-            .wrapping_add(padding)
-            .wrapping_rem(8_usize);
-        bitCount = bitCount.wrapping_sub(padding);
-        if bitCount == 0 {
-            return AVIF_TRUE;
-        }
-    }
-    let num_bytes: usize = bitCount.wrapping_add(7).wrapping_div(8);
-    if avifROStreamSkip(stream, num_bytes) == 0 {
-        return AVIF_FALSE;
-    }
-    (*stream).numUsedBitsInPartialByte = bitCount.wrapping_rem(8);
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadBitsU8"
-)]
-pub unsafe extern "C" fn avifROStreamReadBitsU8(
-    stream: *mut avifROStream,
-    v: *mut u8,
-    bitCount: usize,
-) -> avifBool {
-    if bitCount > (size_of::<u8>()).wrapping_mul(8) {
-        return AVIF_FALSE;
-    }
-    let mut vU32: u32 = 0;
-    if avifROStreamReadBitsU32(stream, &mut vU32, bitCount) == 0 {
-        return AVIF_FALSE;
-    }
-    *v = vU32 as u8;
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadBitsU16"
-)]
-pub unsafe extern "C" fn avifROStreamReadBitsU16(
-    stream: *mut avifROStream,
-    v: *mut u16,
-    bitCount: usize,
-) -> avifBool {
-    if bitCount > (size_of::<u16>()).wrapping_mul(8) {
-        return AVIF_FALSE;
-    }
-    let mut vU32: u32 = 0;
-    if avifROStreamReadBitsU32(stream, &mut vU32, bitCount) == 0 {
-        return AVIF_FALSE;
-    }
-    *v = vU32 as u16;
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadBitsU32"
-)]
-pub unsafe extern "C" fn avifROStreamReadBitsU32(
-    stream: *mut avifROStream,
-    v: *mut u32,
-    mut bitCount: usize,
-) -> avifBool {
-    if bitCount > (size_of::<u32>()).wrapping_mul(8) {
-        return AVIF_FALSE;
-    }
-    *v = 0;
-    while bitCount != 0 {
-        if (*stream).numUsedBitsInPartialByte == 0 {
-            if avifROStreamSkip(stream, size_of::<u8>()) == 0 {
-                return AVIF_FALSE;
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Skip { size } => write!(f, "Failed to skip {size} bytes, truncated data?"),
+            Self::Read { size } => write!(f, "Failed to read {size} bytes, truncated data?"),
+            Self::UnsupportedFactor(factor) => write!(
+                f,
+                "Failed to read UX8 value; Unsupported UX8 factor [{factor}]"
+            ),
+            Self::NoTerminator => {
+                f.write_str("Failed to find a NULL terminator when reading a string")
+            }
+            Self::EmptyChildBox => f.write_str("Non-top-level box with size 0"),
+            Self::BoxSizeOverflow => f.write_str("Header size overflow check failure"),
+            Self::ChildBoxTooLarge => f.write_str("Child box too large, possibly truncated data"),
+            Self::Version { expected, actual } => {
+                write!(f, "Expecting box version {expected}, got version {actual}")
             }
         }
-        let packedBits: *const u8 = (*(*stream).raw)
-            .data
-            .add((*stream).offset)
-            .offset(-(1_isize));
-        let numBits: usize =
-            if bitCount < (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte) {
-                bitCount
-            } else {
-                (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-            };
-        (*stream).numUsedBitsInPartialByte =
-            (*stream).numUsedBitsInPartialByte.wrapping_add(numBits);
-        bitCount = bitCount.wrapping_sub(numBits);
-        let bits: u32 = (*packedBits as i32
-            >> (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-            & ((1_i32) << numBits) - 1_i32) as u32;
-        *v |= bits << bitCount;
-        if (*stream).numUsedBitsInPartialByte == 8 {
-            (*stream).numUsedBitsInPartialByte = 0;
+    }
+}
+
+impl<'a> Reader<'a> {
+    /// The bytes that were not read yet.
+    pub fn remaining(&self) -> &'a [u8] {
+        &self.data[self.offset..]
+    }
+
+    /// Moves to an offset, but not beyond the end. After a part of a byte, the rest
+    /// of the bits come from the byte before the new offset, which must exist.
+    pub fn set_offset(&mut self, offset: usize) {
+        self.offset = offset.min(self.data.len());
+    }
+
+    pub fn skip(&mut self, size: usize) -> Result<(), ReadError> {
+        self.take(size).ok_or(ReadError::Skip { size })?;
+        Ok(())
+    }
+
+    pub fn read(&mut self, size: usize) -> Result<&'a [u8], ReadError> {
+        self.take(size).ok_or(ReadError::Read { size })
+    }
+
+    pub fn read_array<const N: usize>(&mut self) -> Result<[u8; N], ReadError> {
+        let (&bytes, _) = self
+            .remaining()
+            .split_first_chunk()
+            .ok_or(ReadError::Read { size: N })?;
+        self.offset += N;
+        Ok(bytes)
+    }
+
+    pub fn read_u16(&mut self) -> Result<u16, ReadError> {
+        self.read_array().map(u16::from_be_bytes)
+    }
+
+    pub fn read_u32(&mut self) -> Result<u32, ReadError> {
+        self.read_array().map(u32::from_be_bytes)
+    }
+
+    pub fn read_u64(&mut self) -> Result<u64, ReadError> {
+        self.read_array().map(u64::from_be_bytes)
+    }
+
+    /// Reads an integer of `size` bytes: 0, 1, 2, 4 or 8. Without bytes it is zero.
+    pub fn read_uint(&mut self, size: u64) -> Result<u64, ReadError> {
+        match size {
+            0 => Ok(0),
+            1 => self.read_array().map(|[byte]| byte.into()),
+            2 => self.read_u16().map(u64::from),
+            4 => self.read_u32().map(u64::from),
+            8 => self.read_u64(),
+            _ => Err(ReadError::UnsupportedFactor(size)),
         }
     }
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadString"
-)]
-pub unsafe extern "C" fn avifROStreamReadString(
-    stream: *mut avifROStream,
-    output: *mut core::ffi::c_char,
-    outputSize: usize,
-) -> avifBool {
-    let remainingBytes: usize = avifROStreamRemainingBytes(stream);
-    let p: *const u8 = avifROStreamCurrent(stream);
-    let mut foundNullTerminator: avifBool = AVIF_FALSE;
-    let mut i: usize = 0;
-    while i < remainingBytes {
-        if *p.add(i) as i32 == 0 {
-            foundNullTerminator = AVIF_TRUE;
-            break;
+
+    pub fn skip_bits(&mut self, mut count: usize) -> Result<(), ReadError> {
+        if self.used_bits != 0 {
+            let padding = count.min(8 - self.used_bits);
+            self.used_bits = (self.used_bits + padding) % 8;
+            count -= padding;
+            if count == 0 {
+                return Ok(());
+            }
+        }
+        self.skip(count.div_ceil(8))?;
+        self.used_bits = count % 8;
+        Ok(())
+    }
+
+    /// Reads an integer of at most 32 bits.
+    pub fn read_bits(&mut self, mut count: usize) -> Result<u32, ReadError> {
+        let mut value = 0;
+        while count != 0 {
+            if self.used_bits == 0 {
+                self.skip(1)?;
+            }
+            let taken = count.min(8 - self.used_bits);
+            self.used_bits += taken;
+            count -= taken;
+            let byte = u32::from(self.data[self.offset - 1]);
+            let bits = byte >> (8 - self.used_bits) & ((1 << taken) - 1);
+            value |= bits << count;
+            self.used_bits %= 8;
+        }
+        Ok(value)
+    }
+
+    /// Reads a string and its terminator. The result does not have the terminator.
+    pub fn read_string(&mut self) -> Result<&'a [u8], ReadError> {
+        let remaining = self.remaining();
+        let length = remaining
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or(ReadError::NoTerminator)?;
+        self.offset += length + 1;
+        Ok(&remaining[..length])
+    }
+
+    /// Reads the header of a box that may have more content than the remaining bytes.
+    /// Only a box at the top level can extend to the end of the file.
+    pub fn read_box_header_partial(&mut self, top_level: bool) -> Result<avifBoxHeader, ReadError> {
+        let start = self.offset;
+        let small_size = self.read_u32()?;
+        let box_type = self.read_array()?;
+        let size = match small_size {
+            1 => self.read_u64()?,
+            size => size.into(),
+        };
+        let usertype = match &box_type {
+            b"uuid" => self.read_array()?,
+            _ => [0; 16],
+        };
+        let content_size = if size != 0 {
+            size.checked_sub((self.offset - start) as u64)
+                .and_then(|size| usize::try_from(size).ok())
+                .ok_or(ReadError::BoxSizeOverflow)?
+        } else if top_level {
+            0
         } else {
-            i = i.wrapping_add(1);
+            return Err(ReadError::EmptyChildBox);
+        };
+        Ok(avifBoxHeader {
+            isSizeZeroBox: (size == 0).into(),
+            size: content_size,
+            type_0: box_type,
+            usertype,
+        })
+    }
+
+    /// Reads the header of a box that is in another box.
+    pub fn read_box_header(&mut self) -> Result<avifBoxHeader, ReadError> {
+        let header = self.read_box_header_partial(false)?;
+        if header.size > self.remaining().len() {
+            return Err(ReadError::ChildBoxTooLarge);
         }
+        Ok(header)
     }
-    if foundNullTerminator == 0 {
-        avifDiagnosticsPrintf(
-            (*stream).diag,
-            c"%s: Failed to find a NULL terminator when reading a string".as_ptr(),
-            (*stream).diagContext,
-        );
-        return AVIF_FALSE;
+
+    pub fn read_version_and_flags(&mut self) -> Result<(u8, u32), ReadError> {
+        let [version, flags @ ..] = self.read_array::<4>()?;
+        let [high, middle, low] = flags;
+        Ok((version, u32::from_be_bytes([0, high, middle, low])))
     }
-    let streamString: *const core::ffi::c_char = p as *const core::ffi::c_char;
-    let mut stringLen: usize = strlen(streamString);
-    (*stream).offset = (*stream).offset.wrapping_add(stringLen.wrapping_add(1));
-    if !output.is_null() && outputSize != 0 {
-        if stringLen >= outputSize {
-            stringLen = outputSize.wrapping_sub(1);
+
+    /// Reads the version and the flags of a box, and returns the flags.
+    pub fn read_flags_of_version(&mut self, expected: u8) -> Result<u32, ReadError> {
+        let (actual, flags) = self.read_version_and_flags()?;
+        if actual != expected {
+            return Err(ReadError::Version { expected, actual });
         }
-        memcpy(
-            output as *mut core::ffi::c_void,
-            streamString as *const core::ffi::c_void,
-            stringLen,
-        );
-        *output.add(stringLen) = 0 as core::ffi::c_char;
+        Ok(flags)
     }
-    AVIF_TRUE
+
+    fn take(&mut self, size: usize) -> Option<&'a [u8]> {
+        let bytes = self.remaining().get(..size)?;
+        self.offset += size;
+        Some(bytes)
+    }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadBoxHeaderPartial"
-)]
-pub unsafe extern "C" fn avifROStreamReadBoxHeaderPartial(
-    stream: *mut avifROStream,
-    header: *mut avifBoxHeader,
-    topLevel: avifBool,
-) -> avifBool {
-    let startOffset: usize = (*stream).offset;
-    let mut smallSize: u32 = 0;
-    if avifROStreamReadU32(stream, &mut smallSize) == 0 {
-        return AVIF_FALSE;
+
+/// The buffer of a [`Writer`] grows in steps of this size.
+const BUFFER_INCREMENT: usize = 1024 * 1024;
+
+/// Writes bytes and bits to a buffer that grows. The errors are `avifResult` codes.
+///
+/// The order of the bits is that of [`Reader`].
+pub(crate) struct Writer<'a> {
+    /// Contains unused bytes at its end until [`finish`](Self::finish).
+    pub buffer: GrowableBuffer<'a>,
+    /// The number of bytes that were written, including a byte that was written in
+    /// part.
+    pub offset: usize,
+    /// How many bits of the byte before `offset` were written, or zero for all.
+    pub used_bits: usize,
+}
+
+impl Writer<'_> {
+    /// Moves to an offset, but not beyond the end of the buffer. After a part of a
+    /// byte, the rest of the bits go to the byte before the new offset, which must
+    /// exist.
+    pub fn set_offset(&mut self, offset: usize) {
+        self.offset = offset.min(self.buffer.len());
     }
-    if avifROStreamRead(stream, (*header).type_0.as_mut_ptr(), 4) == 0 {
-        return AVIF_FALSE;
+
+    /// Removes the bytes after the offset from the buffer.
+    pub fn finish(&mut self) {
+        self.buffer.truncate(self.offset);
     }
-    let mut size: u64 = smallSize as u64;
-    if size == 1 {
-        if avifROStreamReadU64(stream, &mut size) == 0 {
-            return AVIF_FALSE;
+
+    pub fn write(&mut self, bytes: &[u8]) -> Result<(), avifResult> {
+        self.reserve(bytes.len())?;
+        self.buffer.write(self.offset, bytes);
+        self.offset += bytes.len();
+        Ok(())
+    }
+
+    pub fn write_zeros(&mut self, count: usize) -> Result<(), avifResult> {
+        self.reserve(count)?;
+        self.buffer.write_zeros(self.offset, count);
+        self.offset += count;
+        Ok(())
+    }
+
+    /// Writes an integer of `count` bits.
+    pub fn write_bits(&mut self, value: u32, mut count: usize) -> Result<(), avifResult> {
+        if count < 32 && value >> count != 0 {
+            return Err(AVIF_RESULT_INVALID_ARGUMENT);
         }
-    }
-    if memcmp(
-        (*header).type_0.as_mut_ptr() as *const core::ffi::c_void,
-        c"uuid".as_ptr() as *const core::ffi::c_void,
-        4,
-    ) == 0
-    {
-        if avifROStreamRead(stream, (*header).usertype.as_mut_ptr(), 16) == 0 {
-            return AVIF_FALSE;
+        while count != 0 {
+            if self.used_bits == 0 {
+                self.write(&[0])?;
+            }
+            let taken = count.min(8 - self.used_bits);
+            self.used_bits += taken;
+            count -= taken;
+            // The value has only zeros above its 32 bits.
+            let bits = (u64::from(value) >> count.min(63)) as u8 & (0xff >> (8 - taken));
+            *self.buffer.byte_mut(self.offset - 1) |= bits << (8 - self.used_bits);
+            self.used_bits %= 8;
         }
-    } else {
-        memset(
-            (*header).usertype.as_mut_ptr() as *mut core::ffi::c_void,
-            0,
-            size_of::<[u8; 16]>(),
-        );
+        Ok(())
     }
-    let bytesRead: usize = (*stream).offset.wrapping_sub(startOffset);
-    if size == 0 {
-        if topLevel == 0 {
-            avifDiagnosticsPrintf(
-                (*stream).diag,
-                c"%s: Non-top-level box with size 0".as_ptr(),
-                (*stream).diagContext,
-            );
-            return AVIF_FALSE;
+
+    /// Writes the header of a box. The offset before is the marker for
+    /// [`finish_box`](Self::finish_box). A full box has a version and flags.
+    pub fn start_box(
+        &mut self,
+        box_type: [u8; 4],
+        content_size: usize,
+        version_and_flags: Option<(u8, u32)>,
+    ) -> Result<(), avifResult> {
+        let mut header = [0; 12];
+        let mut header_size = 8_usize;
+        if let Some((version, flags)) = version_and_flags {
+            header_size = 12;
+            header[8..].copy_from_slice(&(flags & 0xff_ffff).to_be_bytes());
+            header[8] = version;
         }
-        (*header).isSizeZeroBox = AVIF_TRUE;
-        (*header).size = 0;
-        return AVIF_TRUE;
+        let size = header_size.wrapping_add(content_size) as u32;
+        header[..4].copy_from_slice(&size.to_be_bytes());
+        header[4..8].copy_from_slice(&box_type);
+        self.write(&header[..header_size])
     }
-    if size < bytesRead as u64 || size.wrapping_sub(bytesRead as u64) > usize::MAX as u64 {
-        avifDiagnosticsPrintf(
-            (*stream).diag,
-            c"%s: Header size overflow check failure".as_ptr(),
-            (*stream).diagContext,
-        );
-        return AVIF_FALSE;
-    }
-    (*header).isSizeZeroBox = AVIF_FALSE;
-    (*header).size = size.wrapping_sub(bytesRead as u64) as usize;
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadBoxHeader"
-)]
-pub unsafe extern "C" fn avifROStreamReadBoxHeader(
-    stream: *mut avifROStream,
-    header: *mut avifBoxHeader,
-) -> avifBool {
-    if avifROStreamReadBoxHeaderPartial(stream, header, 0) == 0 {
-        return AVIF_FALSE;
-    }
-    if avifROStreamHasBytesLeft(stream, (*header).size) == 0 {
-        avifDiagnosticsPrintf(
-            (*stream).diag,
-            c"%s: Child box too large, possibly truncated data".as_ptr(),
-            (*stream).diagContext,
-        );
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadVersionAndFlags"
-)]
-pub unsafe extern "C" fn avifROStreamReadVersionAndFlags(
-    stream: *mut avifROStream,
-    version: *mut u8,
-    flags: *mut u32,
-) -> avifBool {
-    let mut versionAndFlags: [u8; 4] = [0; 4];
-    if avifROStreamRead(stream, versionAndFlags.as_mut_ptr(), 4) == 0 {
-        return AVIF_FALSE;
-    }
-    if !version.is_null() {
-        *version = versionAndFlags[0];
-    }
-    if !flags.is_null() {
-        *flags = (((versionAndFlags[1] as i32) << 16)
-            + ((versionAndFlags[2] as i32) << 8)
-            + (versionAndFlags[3] as i32)) as u32;
-    }
-    AVIF_TRUE
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifROStreamReadAndEnforceVersion"
-)]
-pub unsafe extern "C" fn avifROStreamReadAndEnforceVersion(
-    stream: *mut avifROStream,
-    enforcedVersion: u8,
-    flags: *mut u32,
-) -> avifBool {
-    let mut version: u8 = 0;
-    if avifROStreamReadVersionAndFlags(stream, &mut version, flags) == 0 {
-        return AVIF_FALSE;
-    }
-    if version != enforcedVersion {
-        avifDiagnosticsPrintf(
-            (*stream).diag,
-            c"%s: Expecting box version %u, got version %u".as_ptr(),
-            (*stream).diagContext,
-            enforcedVersion as i32,
-            version as i32,
-        );
-        return AVIF_FALSE;
-    }
-    AVIF_TRUE
-}
-pub const AVIF_STREAM_BUFFER_INCREMENT: i32 = 1024 * 1024;
-unsafe extern "C" fn makeRoom(stream: *mut avifRWStream, size: usize) -> avifResult {
-    if size > (18446744073709551615_usize).wrapping_sub((*stream).offset) {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    let mut newSize: usize = (*stream).offset.wrapping_add(size);
-    if newSize <= (*(*stream).raw).size {
-        return AVIF_RESULT_OK;
-    }
-    let rem: usize = newSize.wrapping_rem(AVIF_STREAM_BUFFER_INCREMENT as usize);
-    let padding: usize = if rem == 0_usize {
-        0_usize
-    } else {
-        (AVIF_STREAM_BUFFER_INCREMENT as usize).wrapping_sub(rem)
-    };
-    if newSize > (18446744073709551615_usize).wrapping_sub(padding) {
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
-    newSize = newSize.wrapping_add(padding);
-    avifRWDataRealloc((*stream).raw, newSize)
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamStart")]
-pub unsafe extern "C" fn avifRWStreamStart(stream: *mut avifRWStream, raw: *mut avifRWData) {
-    (*stream).raw = raw;
-    (*stream).offset = 0;
-    (*stream).numUsedBitsInPartialByte = 0;
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamOffset")]
-pub unsafe extern "C" fn avifRWStreamOffset(stream: *const avifRWStream) -> usize {
-    (*stream).offset
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamSetOffset")]
-pub unsafe extern "C" fn avifRWStreamSetOffset(stream: *mut avifRWStream, offset: usize) {
-    (*stream).offset = offset;
-    if (*stream).offset > (*(*stream).raw).size {
-        (*stream).offset = (*(*stream).raw).size;
-    }
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRWStreamFinishWrite"
-)]
-pub unsafe extern "C" fn avifRWStreamFinishWrite(stream: *mut avifRWStream) {
-    if (*(*stream).raw).size != (*stream).offset {
-        if (*stream).offset != 0 {
-            (*(*stream).raw).size = (*stream).offset;
-        } else {
-            avifRWDataFree((*stream).raw);
+
+    /// Stores the size of a box that ends at the offset.
+    pub fn finish_box(&mut self, marker: avifBoxMarker) -> Result<(), avifResult> {
+        let size = self.offset.wrapping_sub(marker);
+        if size < 8 {
+            return Err(AVIF_RESULT_INTERNAL_ERROR);
         }
+        let size = u32::try_from(size).map_err(|_| AVIF_RESULT_INVALID_ARGUMENT)?;
+        self.buffer.write(marker, &size.to_be_bytes());
+        Ok(())
+    }
+
+    /// Makes the buffer large enough for `size` more bytes.
+    pub fn reserve(&mut self, size: usize) -> Result<(), avifResult> {
+        let needed = self
+            .offset
+            .checked_add(size)
+            .ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
+        if needed <= self.buffer.len() {
+            return Ok(());
+        }
+        let new_size = needed
+            .checked_next_multiple_of(BUFFER_INCREMENT)
+            .ok_or(AVIF_RESULT_OUT_OF_MEMORY)?;
+        self.buffer.grow(new_size)
     }
 }
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWrite")]
-pub unsafe extern "C" fn avifRWStreamWrite(
-    stream: *mut avifRWStream,
-    data: *const core::ffi::c_void,
-    size: usize,
-) -> avifResult {
-    if size != 0 {
-        let result__: avifResult = makeRoom(stream, size);
-        if result__ != AVIF_RESULT_OK {
-            return result__;
-        }
-        memcpy(
-            (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reader(data: &[u8]) -> Reader<'_> {
+        Reader {
             data,
-            size,
+            offset: 0,
+            used_bits: 0,
+        }
+    }
+
+    #[test]
+    fn bits_can_cross_bytes() {
+        let mut reader = reader(&[0b1010_0101, 0xff, 0x0f, 0x80]);
+        assert_eq!(reader.read_bits(3), Ok(0b101));
+        assert_eq!(reader.read_bits(9), Ok(0b0_0101_1111));
+        assert_eq!(reader.skip_bits(8), Ok(()));
+        assert_eq!(reader.read_bits(5), Ok(0b11111));
+        assert_eq!((reader.offset, reader.used_bits), (4, 1));
+        assert_eq!(reader.read_bits(8), Err(ReadError::Skip { size: 1 }));
+    }
+
+    #[test]
+    fn box_headers_have_three_sizes() {
+        let mut child = reader(b"\0\0\0\x09abcd!");
+        let header = child.read_box_header().unwrap();
+        assert_eq!((header.size, header.type_0), (1, *b"abcd"));
+
+        let mut large = reader(b"\0\0\0\x01uuid\0\0\0\0\0\0\0\x210123456789abcdef!");
+        let header = large.read_box_header().unwrap();
+        assert_eq!((header.size, header.usertype), (1, *b"0123456789abcdef"));
+
+        let to_the_end = b"\0\0\0\0mdat";
+        let header = reader(to_the_end).read_box_header_partial(true).unwrap();
+        assert_eq!((header.size, header.isSizeZeroBox), (0, AVIF_TRUE));
+        assert_eq!(
+            reader(to_the_end).read_box_header().err(),
+            Some(ReadError::EmptyChildBox)
         );
-        (*stream).offset = (*stream).offset.wrapping_add(size);
     }
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRWStreamWriteChars"
-)]
-pub unsafe extern "C" fn avifRWStreamWriteChars(
-    stream: *mut avifRWStream,
-    chars: *const core::ffi::c_char,
-    size: usize,
-) -> avifResult {
-    avifRWStreamWrite(stream, chars as *const core::ffi::c_void, size)
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRWStreamWriteFullBox"
-)]
-pub unsafe extern "C" fn avifRWStreamWriteFullBox(
-    stream: *mut avifRWStream,
-    type_0: *const core::ffi::c_char,
-    contentSize: usize,
-    version: i32,
-    flags: u32,
-    marker: *mut avifBoxMarker,
-) -> avifResult {
-    if !marker.is_null() {
-        *marker = (*stream).offset;
+
+    #[test]
+    fn box_headers_with_a_wrong_size_are_errors() {
+        let error = |data| reader(data).read_box_header().err();
+        assert_eq!(error(b"\0\0\0\x07abcd"), Some(ReadError::BoxSizeOverflow));
+        assert_eq!(error(b"\0\0\0\x09abcd"), Some(ReadError::ChildBoxTooLarge));
+        assert_eq!(error(b"\0\0\0\x09ab"), Some(ReadError::Read { size: 4 }));
     }
-    let mut headerSize: usize = (size_of::<u32>()).wrapping_add(4);
-    if version != -(1) {
-        headerSize = headerSize.wrapping_add(4);
+
+    #[test]
+    fn strings_need_a_terminator() {
+        let mut reader = reader(b"abc\0def");
+        assert_eq!(reader.read_string(), Ok(&b"abc"[..]));
+        assert_eq!(reader.offset, 4);
+        assert_eq!(reader.read_string(), Err(ReadError::NoTerminator));
+        assert_eq!(reader.offset, 4);
     }
-    let result__: avifResult = makeRoom(stream, headerSize);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
+
+    #[test]
+    fn other_versions_are_errors() {
+        let mut reader = reader(&[1, 2, 3, 4, 1, 0, 0, 0]);
+        assert_eq!(reader.read_flags_of_version(1), Ok(0x020304));
+        let error = reader.read_flags_of_version(0).unwrap_err();
+        assert_eq!(error.to_string(), "Expecting box version 0, got version 1");
     }
-    memset(
-        (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
-        0,
-        headerSize,
-    );
-    let mut noSize: u32 = (headerSize.wrapping_add(contentSize) as u32).to_be();
-    memcpy(
-        (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
-        &mut noSize as *mut u32 as *const core::ffi::c_void,
-        size_of::<u32>(),
-    );
-    memcpy(
-        (*(*stream).raw).data.add((*stream).offset).add(4) as *mut core::ffi::c_void,
-        type_0 as *const core::ffi::c_void,
-        4,
-    );
-    if version != -(1) {
-        *(*(*stream).raw).data.add((*stream).offset.wrapping_add(8)) = version as u8;
-        *(*(*stream).raw).data.add((*stream).offset.wrapping_add(9)) = (flags >> 16 & 0xff) as u8;
-        *(*(*stream).raw).data.add((*stream).offset.wrapping_add(10)) = (flags >> 8 & 0xff) as u8;
-        *(*(*stream).raw).data.add((*stream).offset.wrapping_add(11)) = (flags & 0xff) as u8;
-    }
-    (*stream).offset = (*stream).offset.wrapping_add(headerSize);
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteBox")]
-pub unsafe extern "C" fn avifRWStreamWriteBox(
-    stream: *mut avifRWStream,
-    type_0: *const core::ffi::c_char,
-    contentSize: usize,
-    marker: *mut avifBoxMarker,
-) -> avifResult {
-    avifRWStreamWriteFullBox(stream, type_0, contentSize, -(1), 0, marker)
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamFinishBox")]
-pub unsafe extern "C" fn avifRWStreamFinishBox(
-    stream: *mut avifRWStream,
-    marker: avifBoxMarker,
-) -> avifResult {
-    let boxSize: usize = (*stream).offset.wrapping_sub(marker);
-    if boxSize < (size_of::<u32>()).wrapping_add(4) {
-        return AVIF_RESULT_INTERNAL_ERROR;
-    }
-    if boxSize > 4294967295 {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    let mut noSize: u32 = (boxSize as u32).to_be();
-    memcpy(
-        (*(*stream).raw).data.add(marker) as *mut core::ffi::c_void,
-        &mut noSize as *mut u32 as *const core::ffi::c_void,
-        size_of::<u32>(),
-    );
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU8")]
-pub unsafe extern "C" fn avifRWStreamWriteU8(stream: *mut avifRWStream, v: u8) -> avifResult {
-    let result__: avifResult = makeRoom(stream, 1);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    *(*(*stream).raw).data.add((*stream).offset) = v;
-    (*stream).offset = (*stream).offset.wrapping_add(1);
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU16")]
-pub unsafe extern "C" fn avifRWStreamWriteU16(stream: *mut avifRWStream, mut v: u16) -> avifResult {
-    let size: usize = size_of::<u16>();
-    let result__: avifResult = makeRoom(stream, size);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    v = v.to_be();
-    memcpy(
-        (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
-        &mut v as *mut u16 as *const core::ffi::c_void,
-        size,
-    );
-    (*stream).offset = (*stream).offset.wrapping_add(size);
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU32")]
-pub unsafe extern "C" fn avifRWStreamWriteU32(stream: *mut avifRWStream, mut v: u32) -> avifResult {
-    let size: usize = size_of::<u32>();
-    let result__: avifResult = makeRoom(stream, size);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    v = v.to_be();
-    memcpy(
-        (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
-        &mut v as *mut u32 as *const core::ffi::c_void,
-        size,
-    );
-    (*stream).offset = (*stream).offset.wrapping_add(size);
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteU64")]
-pub unsafe extern "C" fn avifRWStreamWriteU64(stream: *mut avifRWStream, mut v: u64) -> avifResult {
-    let size: usize = size_of::<u64>();
-    let result__: avifResult = makeRoom(stream, size);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    v = v.to_be();
-    memcpy(
-        (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
-        &mut v as *mut u64 as *const core::ffi::c_void,
-        size,
-    );
-    (*stream).offset = (*stream).offset.wrapping_add(size);
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(
-    not(feature = "c-abi"),
-    export_name = "ferrisma_avifRWStreamWriteZeros"
-)]
-pub unsafe extern "C" fn avifRWStreamWriteZeros(
-    stream: *mut avifRWStream,
-    byteCount: usize,
-) -> avifResult {
-    let result__: avifResult = makeRoom(stream, byteCount);
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    memset(
-        (*(*stream).raw).data.add((*stream).offset) as *mut core::ffi::c_void,
-        0,
-        byteCount,
-    );
-    (*stream).offset = (*stream).offset.wrapping_add(byteCount);
-    AVIF_RESULT_OK
-}
-#[cfg_attr(feature = "c-abi", no_mangle)]
-#[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifRWStreamWriteBits")]
-pub unsafe extern "C" fn avifRWStreamWriteBits(
-    stream: *mut avifRWStream,
-    v: u32,
-    mut bitCount: usize,
-) -> avifResult {
-    if !(bitCount >= 32 || v >> bitCount == 0) {
-        return AVIF_RESULT_INVALID_ARGUMENT;
-    }
-    while bitCount != 0 {
-        if (*stream).numUsedBitsInPartialByte == 0 {
-            let result__: avifResult = makeRoom(stream, 1);
-            if result__ != AVIF_RESULT_OK {
-                return result__;
-            }
-            *(*(*stream).raw).data.add((*stream).offset) = 0;
-            (*stream).offset = (*stream).offset.wrapping_add(1);
-        }
-        let packedBits: *mut u8 = (*(*stream).raw)
-            .data
-            .add((*stream).offset)
-            .offset(-(1_isize));
-        let numBits: usize =
-            if bitCount < (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte) {
-                bitCount
-            } else {
-                (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte)
-            };
-        (*stream).numUsedBitsInPartialByte =
-            (*stream).numUsedBitsInPartialByte.wrapping_add(numBits);
-        bitCount = bitCount.wrapping_sub(numBits);
-        let bits: u32 = v >> bitCount & (((1_i32) << numBits) - 1_i32) as u32;
-        *packedBits = (*packedBits as u32
-            | bits << (8_usize).wrapping_sub((*stream).numUsedBitsInPartialByte))
-            as u8;
-        if (*stream).numUsedBitsInPartialByte == 8 {
-            (*stream).numUsedBitsInPartialByte = 0;
-        }
-    }
-    AVIF_RESULT_OK
 }

@@ -12,7 +12,13 @@ use crate::avif::{
     avifImageDestroy, avifImageIsOpaque, avifImagePlane, avifImagePlaneHeight,
     avifImagePlaneRowBytes, avifImagePlaneWidth, avifImageUsesU16, avifIsAlpha,
 };
-use crate::diag::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{avifDiagnosticsClearError, avifDiagnosticsPrintf};
+use crate::c_api::{
+    avifRWStreamFinishBox, avifRWStreamFinishWrite, avifRWStreamOffset, avifRWStreamSetOffset,
+    avifRWStreamStart, avifRWStreamWrite, avifRWStreamWriteBits, avifRWStreamWriteBox,
+    avifRWStreamWriteChars, avifRWStreamWriteFullBox, avifRWStreamWriteU16, avifRWStreamWriteU32,
+    avifRWStreamWriteU64, avifRWStreamWriteU8, avifRWStreamWriteZeros,
+};
 use crate::exif::tiff_header_offset;
 use crate::gainmap::{
     avifGainMapValidateMetadata, avifSameGainMapAltMetadata, avifSameGainMapMetadata,
@@ -20,13 +26,7 @@ use crate::gainmap::{
 use crate::mem::{avifAlloc, avifFree};
 use crate::obu::parse_sequence_header;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet};
-use crate::sampletransform::{avifImageApplyOperations, avifSampleTransformRecipeToExpression};
-use crate::stream::{
-    avifRWStreamFinishBox, avifRWStreamFinishWrite, avifRWStreamOffset, avifRWStreamSetOffset,
-    avifRWStreamStart, avifRWStreamWrite, avifRWStreamWriteBits, avifRWStreamWriteBox,
-    avifRWStreamWriteChars, avifRWStreamWriteFullBox, avifRWStreamWriteU16, avifRWStreamWriteU32,
-    avifRWStreamWriteU64, avifRWStreamWriteU8, avifRWStreamWriteZeros,
-};
+use crate::sampletransform::{self, constant, input, operator, recipe_tokens};
 use crate::types::*;
 use crate::utils::{avifArrayCreate, avifArrayDestroy, avifArrayPop, avifArrayPush};
 use libc::{memcmp, memcpy, memset, strlen};
@@ -487,6 +487,8 @@ unsafe extern "C" fn avifItemPropertyDedupCreate() -> *mut avifItemPropertyDedup
         avifFree(dedup as *mut core::ffi::c_void);
         return core::ptr::null_mut();
     }
+    // C leaves the buffer without values, but a stream needs them.
+    (*dedup).buffer.data.write_bytes(0, (*dedup).buffer.size);
     dedup
 }
 unsafe extern "C" fn avifItemPropertyDedupDestroy(dedup: *mut avifItemPropertyDedup) {
@@ -1694,46 +1696,28 @@ unsafe extern "C" fn avifImageCopyAltImageMetadata(
     (*altImageMetadata).clli = (*(*imageWithGainMap).gainMap).altCLLI;
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifEncoderWriteSampleTransformTokens(
+unsafe fn avifEncoderWriteSampleTransformTokens(
     s: *mut avifRWStream,
-    expression: *const avifSampleTransformExpression,
+    tokens: &[avifSampleTransformToken],
 ) -> avifResult {
-    if (*expression).count > 255 {
+    let Ok(tokenCount) = u8::try_from(tokens.len()) else {
         return AVIF_RESULT_INTERNAL_ERROR;
-    }
-    let result__: avifResult = avifRWStreamWriteU8(s, (*expression).count as u8) as avifResult;
-    if result__ != AVIF_RESULT_OK {
-        return result__;
-    }
-    let mut t: u32 = 0;
-    while t < (*expression).count {
-        let token: *const avifSampleTransformToken = (*expression).tokens.offset(t as isize);
-        if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_CONSTANT {
-            let result___0: avifResult =
-                avifRWStreamWriteU8(s, (*token).type_0 as u8) as avifResult;
-            if result___0 != AVIF_RESULT_OK {
-                return result___0;
-            }
-            let constant: u32 = (*token).constant as u32;
-            let result___1: avifResult = avifRWStreamWriteU32(s, constant);
-            if result___1 != AVIF_RESULT_OK {
-                return result___1;
-            }
-        } else if (*token).type_0 == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX {
-            let result___2: avifResult = avifRWStreamWriteU8(s, (*token).inputImageItemIndex);
-            if result___2 != AVIF_RESULT_OK {
-                return result___2;
-            }
-        } else {
-            let result___3: avifResult =
-                avifRWStreamWriteU8(s, (*token).type_0 as u8) as avifResult;
-            if result___3 != AVIF_RESULT_OK {
-                return result___3;
-            }
+    };
+    let mut result = avifRWStreamWriteU8(s, tokenCount);
+    for token in tokens {
+        if result != AVIF_RESULT_OK {
+            break;
         }
-        t = t.wrapping_add(1);
+        result = if token.type_0 == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX {
+            avifRWStreamWriteU8(s, token.inputImageItemIndex)
+        } else {
+            avifRWStreamWriteU8(s, token.type_0 as u8)
+        };
+        if result == AVIF_RESULT_OK && token.type_0 == AVIF_SAMPLE_TRANSFORM_CONSTANT {
+            result = avifRWStreamWriteU32(s, token.constant as u32);
+        }
     }
-    AVIF_RESULT_OK
+    result
 }
 unsafe extern "C" fn avifEncoderWriteSampleTransformPayload(
     encoder: *mut avifEncoder,
@@ -1758,21 +1742,10 @@ unsafe extern "C" fn avifEncoderWriteSampleTransformPayload(
     if result___1 != AVIF_RESULT_OK {
         return result___1;
     }
-    let mut expression: avifSampleTransformExpression = avifSampleTransformExpression {
-        tokens: core::ptr::null_mut(),
-        elementSize: 0,
-        count: 0,
-        capacity: 0,
+    let Some(tokens) = recipe_tokens((*encoder).sampleTransformRecipe) else {
+        return AVIF_RESULT_INVALID_ARGUMENT;
     };
-    let result___2: avifResult =
-        avifSampleTransformRecipeToExpression((*encoder).sampleTransformRecipe, &mut expression);
-    if result___2 != AVIF_RESULT_OK {
-        return result___2;
-    }
-    let result: avifResult = avifEncoderWriteSampleTransformTokens(&mut s, &expression);
-    avifArrayDestroy(
-        &mut expression as *mut avifSampleTransformExpression as *mut core::ffi::c_void,
-    );
+    let result: avifResult = avifEncoderWriteSampleTransformTokens(&mut s, tokens);
     if result != AVIF_RESULT_OK {
         avifDiagnosticsPrintf(
             &mut (*encoder).diag as *mut avifDiagnostics,
@@ -2177,39 +2150,29 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
     }
     AVIF_RESULT_OK
 }
-unsafe extern "C" fn avifImageApplyImgOpConst(
+/// Computes `result` from the samples of `inputImageItems`. `result` can be one of them.
+unsafe fn applySampleTransform<const N: usize>(
     result: *mut avifImage,
-    mut inputImageItem: *const avifImage,
-    op: avifSampleTransformTokenType,
-    constant: i32,
+    tokens: &[avifSampleTransformToken],
+    inputImageItems: [*const avifImage; N],
     planes: avifPlanesFlags,
 ) -> avifResult {
-    let tokens: [avifSampleTransformToken; 3] = [
-        avifSampleTransformToken {
-            type_0: AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX,
-            constant: 0,
-            inputImageItemIndex: 1,
-        },
-        avifSampleTransformToken {
-            type_0: AVIF_SAMPLE_TRANSFORM_CONSTANT,
-            constant,
-            inputImageItemIndex: 0,
-        },
-        avifSampleTransformToken {
-            type_0: op as u8 as avifSampleTransformTokenType,
-            constant: 0,
-            inputImageItemIndex: 0,
-        },
-    ];
-    avifImageApplyOperations(
-        result,
-        AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32,
-        3,
-        tokens.as_ptr(),
-        1,
-        &mut inputImageItem,
-        planes,
-    )
+    let inputs = inputImageItems.map(|image| (*image).input_planes(planes));
+    let output = (*result).output_planes(planes);
+    match sampletransform::apply(&output, AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32, tokens, &inputs) {
+        Ok(()) => AVIF_RESULT_OK,
+        Err(error) => error,
+    }
+}
+unsafe fn avifImageApplyImgOpConst(
+    result: *mut avifImage,
+    inputImageItem: *const avifImage,
+    op: avifSampleTransformTokenType,
+    value: i32,
+    planes: avifPlanesFlags,
+) -> avifResult {
+    let tokens = [input(1), constant(value), operator(op)];
+    applySampleTransform(result, &tokens, [inputImageItem], planes)
 }
 unsafe extern "C" fn avifImageCreateAllocate(
     sampleTransformedImage: *mut *mut avifImage,
@@ -2468,52 +2431,19 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 &mut decodedBaseImage,
             );
             if result == AVIF_RESULT_OK {
-                let tokens: [avifSampleTransformToken; 7] = [
-                    avifSampleTransformToken {
-                        type_0: AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX,
-                        constant: 0,
-                        inputImageItemIndex: 1,
-                    },
-                    avifSampleTransformToken {
-                        type_0: AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX,
-                        constant: 0,
-                        inputImageItemIndex: 2,
-                    },
-                    avifSampleTransformToken {
-                        type_0: AVIF_SAMPLE_TRANSFORM_CONSTANT,
-                        constant: 16,
-                        inputImageItemIndex: 0,
-                    },
-                    avifSampleTransformToken {
-                        type_0: AVIF_SAMPLE_TRANSFORM_PRODUCT,
-                        constant: 0,
-                        inputImageItemIndex: 0,
-                    },
-                    avifSampleTransformToken {
-                        type_0: AVIF_SAMPLE_TRANSFORM_DIFFERENCE,
-                        constant: 0,
-                        inputImageItemIndex: 0,
-                    },
-                    avifSampleTransformToken {
-                        type_0: AVIF_SAMPLE_TRANSFORM_CONSTANT,
-                        constant: 128,
-                        inputImageItemIndex: 0,
-                    },
-                    avifSampleTransformToken {
-                        type_0: AVIF_SAMPLE_TRANSFORM_SUM,
-                        constant: 0,
-                        inputImageItemIndex: 0,
-                    },
+                let tokens = [
+                    input(1),
+                    input(2),
+                    constant(16),
+                    operator(AVIF_SAMPLE_TRANSFORM_PRODUCT),
+                    operator(AVIF_SAMPLE_TRANSFORM_DIFFERENCE),
+                    constant(128),
+                    operator(AVIF_SAMPLE_TRANSFORM_SUM),
                 ];
-                let mut inputImageItems: [*const avifImage; 2] =
-                    [image, decodedBaseImage as *const avifImage];
-                result = avifImageApplyOperations(
+                result = applySampleTransform(
                     *sampleTransformedImage,
-                    AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32,
-                    7,
-                    tokens.as_ptr(),
-                    2,
-                    inputImageItems.as_mut_ptr(),
+                    &tokens,
+                    [image, decodedBaseImage],
                     planes,
                 );
             }
