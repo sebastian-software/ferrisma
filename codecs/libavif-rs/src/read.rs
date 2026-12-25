@@ -26,7 +26,6 @@ use crate::gainmap::avifGainMapValidateMetadata;
 use crate::io::{avifIOCreateFileReader, avifIOCreateMemoryReader, avifIODestroy};
 use crate::mem::{avifAlloc, avifFree};
 use crate::obu::parse_sequence_header;
-use crate::plane::Planes;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet, slice_from_raw};
 use crate::reformat::avifLimitedToFullY;
 use crate::sampletransform;
@@ -9637,16 +9636,16 @@ unsafe extern "C" fn avifDecoderApplySampleTransformForPlanesImpl(
     }
     let expression = &(*(*(*decoder).data).meta).sampleTransformExpression;
     let tokens = slice_from_raw(expression.tokens, expression.count as usize);
-    let inputs: Vec<Planes> = inputImages
-        [..(*(*decoder).data).sampleTransformNumInputImageItems as usize]
-        .iter()
-        .map(|&image| (*image).planes(planes))
-        .collect();
+    let numInputs = (*(*decoder).data).sampleTransformNumInputImageItems as usize;
+    let mut inputs = [[None; 4]; 3];
+    for (input, &image) in inputs[..numInputs].iter_mut().zip(&inputImages) {
+        *input = (*image).input_planes(planes);
+    }
     match sampletransform::apply(
-        &(*dstImage).planes(planes),
+        &(*dstImage).output_planes(planes),
         AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32,
         tokens,
-        &inputs,
+        &inputs[..numInputs],
     ) {
         Ok(()) => AVIF_RESULT_OK,
         Err(error) => error,

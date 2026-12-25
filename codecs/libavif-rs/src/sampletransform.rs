@@ -10,8 +10,9 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use crate::plane::{Plane, Planes, Row};
+use crate::plane::{InputPlane, InputRow, OutputPlane, Planes};
 use crate::types::*;
+use crate::utils::vec_with_capacity;
 
 const RECIPES: [avifSampleTransformRecipe; 3] = [
     AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B,
@@ -117,43 +118,62 @@ pub(crate) fn is_equivalent(
 /// Whether the expression has one result and uses only the given number of input
 /// images.
 pub(crate) fn is_valid(tokens: &[avifSampleTransformToken], input_count: usize) -> bool {
-    parse(tokens, input_count).is_some()
+    let stack_size = tokens.iter().try_fold(0_usize, |stack_size, token| {
+        match Token::new(token, input_count)? {
+            Token::Constant(_) | Token::Input(_) => Some(stack_size + 1),
+            Token::Unary(_) => (stack_size >= 1).then_some(stack_size),
+            Token::Binary(_) => (stack_size >= 2).then(|| stack_size - 1),
+        }
+    });
+    stack_size == Some(1)
 }
 
 /// Computes each sample of `output` from the samples of `inputs`. All images have
 /// the same selection of planes.
 pub(crate) fn apply(
-    output: &Planes,
+    output: &Planes<OutputPlane>,
     bit_depth: avifSampleTransformBitDepth,
     tokens: &[avifSampleTransformToken],
-    inputs: &[Planes],
+    inputs: &[Planes<InputPlane>],
 ) -> Result<(), avifResult> {
-    let expression = parse(tokens, inputs.len()).ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
-    let size = |plane: &Plane| (plane.width, plane.height);
-    let sizes = output.planes.iter().map(size);
-    if !inputs
+    if !is_valid(tokens, inputs.len()) {
+        return Err(AVIF_RESULT_INTERNAL_ERROR);
+    }
+    let same_dimensions = inputs
         .iter()
-        .all(|input| input.planes.iter().map(size).eq(sizes.clone()))
-    {
+        .flat_map(|input| input.iter().zip(output))
+        .all(|(input, output)| {
+            let input = input.map(|plane| plane.layout().dimensions());
+            input == output.map(|plane| plane.layout.dimensions())
+        });
+    if !same_dimensions {
         return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     if bit_depth != AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32 {
         return Err(AVIF_RESULT_NOT_IMPLEMENTED);
     }
 
-    let max_value = (1 << output.depth) - 1;
-    let mut stack = Vec::with_capacity(expression.len() / 2 + 1);
-    for (channel, plane) in output.planes.iter().enumerate() {
-        if plane.is_empty() {
+    let mut expression = vec_with_capacity(tokens.len())?;
+    expression.extend(
+        tokens
+            .iter()
+            .filter_map(|token| Token::new(token, inputs.len())),
+    );
+    let mut stack = vec_with_capacity(expression.len() / 2 + 1)?;
+    let mut input_rows: Vec<Option<InputRow>> = vec_with_capacity(inputs.len())?;
+
+    for (channel, plane) in output.iter().enumerate() {
+        let Some(plane) = plane else { continue };
+        let (width, height) = plane.layout.dimensions();
+        if width == 0 {
             continue;
         }
-        for y in 0..plane.height {
+        let max_value = (1 << plane.layout.depth) - 1;
+        for y in 0..height {
             let output_row = plane.row(y).ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
-            let input_rows: Vec<Option<Row>> = inputs
-                .iter()
-                .map(|input| input.planes[channel].row(y))
-                .collect();
-            for x in 0..plane.width {
+            input_rows.clear();
+            input_rows.extend(inputs.iter().map(|input| input[channel]?.row(y)));
+            for x in 0..width {
                 let sample = |index: usize| Some(input_rows[index]?.get(x).into());
                 let value =
                     evaluate(&expression, &mut stack, sample).ok_or(AVIF_RESULT_INTERNAL_ERROR)?;
@@ -273,25 +293,6 @@ impl BinaryOperator {
     }
 }
 
-/// Returns `None` if the expression is not valid.
-fn parse(tokens: &[avifSampleTransformToken], input_count: usize) -> Option<Vec<Token>> {
-    let mut stack_size = 0;
-    let tokens = tokens
-        .iter()
-        .map(|token| {
-            let token = Token::new(token, input_count)?;
-            match token {
-                Token::Constant(_) | Token::Input(_) => stack_size += 1,
-                Token::Unary(_) if stack_size >= 1 => {}
-                Token::Binary(_) if stack_size >= 2 => stack_size -= 1,
-                Token::Unary(_) | Token::Binary(_) => return None,
-            }
-            Some(token)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    (stack_size == 1).then_some(tokens)
-}
-
 /// The value of the expression, or `None` if a sample is missing. The stack is an
 /// argument only to reuse its allocation.
 fn evaluate(
@@ -318,25 +319,37 @@ fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plane::{PlaneByte, PlaneLayout};
     use core::cell::Cell;
+    use core::mem::MaybeUninit;
 
-    fn image(depth: u32, width: usize, bytes: &[Cell<u8>]) -> Planes<'_> {
-        Planes {
-            depth,
-            planes: vec![Plane {
-                width,
-                height: 1,
-                row_bytes: bytes.len(),
-                is_u16: depth > 8,
-                bytes: Some(bytes),
-            }],
-        }
+    fn cells<const N: usize>(bytes: [u8; N]) -> [PlaneByte; N] {
+        bytes.map(|byte| Cell::new(MaybeUninit::new(byte)))
+    }
+
+    fn output(width: usize, bytes: Option<&[PlaneByte]>) -> Planes<OutputPlane<'_>> {
+        let layout = PlaneLayout {
+            width,
+            height: 1,
+            row_bytes: width,
+            depth: 8,
+        };
+        [Some(OutputPlane::new(layout, bytes)), None, None, None]
+    }
+
+    fn input_image(width: usize, bytes: Option<&[PlaneByte]>) -> Planes<InputPlane<'_>> {
+        output(width, bytes).map(|plane| plane.map(InputPlane::of_values))
+    }
+
+    fn value(byte: &PlaneByte) -> u16 {
+        let row = input_image(1, Some(core::slice::from_ref(byte)))[0];
+        row.unwrap().row(0).unwrap().get(0)
     }
 
     fn apply_32b(
-        output: &Planes,
+        output: &Planes<OutputPlane>,
         tokens: &[avifSampleTransformToken],
-        inputs: &[Planes],
+        inputs: &[Planes<InputPlane>],
     ) -> Result<(), avifResult> {
         apply(output, AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32, tokens, inputs)
     }
@@ -395,8 +408,7 @@ mod tests {
 
     #[test]
     fn output_can_be_an_input_and_is_clamped() {
-        let bytes = [0, 100, 200].map(Cell::new);
-        let image = [image(8, 3, &bytes)];
+        let bytes = cells([0, 100, 200]);
         let tokens = [
             input(1),
             constant(2),
@@ -404,17 +416,22 @@ mod tests {
             constant(1),
             operator(AVIF_SAMPLE_TRANSFORM_DIFFERENCE),
         ];
-        assert_eq!(apply_32b(&image[0], &tokens, &image), Ok(()));
-        assert_eq!(bytes.map(|byte| byte.get()), [0, 199, 255]);
+        let result = apply_32b(
+            &output(3, Some(&bytes)),
+            &tokens,
+            &[input_image(3, Some(&bytes))],
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(bytes.each_ref().map(value), [0, 199, 255]);
     }
 
     #[test]
     fn errors_have_the_order_of_the_c_code() {
-        let bytes = [Cell::new(9)];
-        let output = image(8, 1, &bytes);
+        let bytes = cells([9, 9]);
+        let output = output(1, Some(&bytes));
         let depth_16 = AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_16;
 
-        let wider = [image(8, 2, &bytes)];
+        let wider = [input_image(2, Some(&bytes))];
         let result = apply(&output, depth_16, &[], &wider);
         assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
         let result = apply(&output, depth_16, &[constant(1)], &wider);
@@ -423,11 +440,10 @@ mod tests {
         assert_eq!(result, Err(AVIF_RESULT_NOT_IMPLEMENTED));
 
         // A plane without a buffer is an error only if the expression reads it.
-        let mut missing = [image(8, 1, &bytes)];
-        missing[0].planes[0].bytes = None;
+        let missing = [input_image(1, None)];
         assert_eq!(apply_32b(&output, &[constant(1)], &missing), Ok(()));
         let result = apply_32b(&output, &[input(1)], &missing);
         assert_eq!(result, Err(AVIF_RESULT_INTERNAL_ERROR));
-        assert_eq!(bytes[0].get(), 1);
+        assert_eq!(value(&bytes[0]), 1);
     }
 }

@@ -52,9 +52,8 @@ pub(crate) struct GrowableBuffer<'a>(&'a mut avifRWData);
 impl<'a> GrowableBuffer<'a> {
     /// # Safety
     ///
-    /// `raw` must be empty or own an allocation of `avifAlloc` with `raw.size` bytes.
-    /// The caller of [`byte_mut`](Self::byte_mut) may only name a byte that has a
-    /// value.
+    /// `raw` must be empty or own an allocation of `avifAlloc` with `raw.size` bytes
+    /// that have values.
     pub unsafe fn new(raw: &'a mut avifRWData) -> Self {
         Self(raw)
     }
@@ -63,12 +62,16 @@ impl<'a> GrowableBuffer<'a> {
         self.0.size
     }
 
-    /// Changes the size to a larger one. The new bytes have no value yet.
+    /// Changes the size to a larger one. The new bytes are zero.
     pub fn grow(&mut self, size: usize) -> Result<(), avifResult> {
-        debug_assert!(size >= self.len());
+        let old_size = self.len();
+        debug_assert!(size >= old_size);
         // SAFETY: `new` guarantees that the allocation belongs to `raw`.
         match unsafe { avifRWDataRealloc(self.0, size) } {
-            AVIF_RESULT_OK => Ok(()),
+            AVIF_RESULT_OK => {
+                self.write_zeros(old_size, size - old_size);
+                Ok(())
+            }
             error => Err(error),
         }
     }
@@ -99,9 +102,9 @@ impl<'a> GrowableBuffer<'a> {
         unsafe { target.write_bytes(0, count) };
     }
 
-    /// A byte that has a value.
     pub fn byte_mut(&mut self, offset: usize) -> &mut u8 {
-        // SAFETY: `range` checked the byte, and `new` guarantees that it has a value.
+        // SAFETY: `range` checked the byte. `new` and `grow` guarantee that it has a
+        // value.
         unsafe { &mut *self.range(offset, 1) }
     }
 

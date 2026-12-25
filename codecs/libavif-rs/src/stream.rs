@@ -67,7 +67,8 @@ impl<'a> Reader<'a> {
         &self.data[self.offset..]
     }
 
-    /// Moves to an offset, but not beyond the end.
+    /// Moves to an offset, but not beyond the end. After a part of a byte, the rest
+    /// of the bits come from the byte before the new offset, which must exist.
     pub fn set_offset(&mut self, offset: usize) {
         self.offset = offset.min(self.data.len());
     }
@@ -236,7 +237,9 @@ pub(crate) struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// Moves to an offset, but not beyond the end of the buffer.
+    /// Moves to an offset, but not beyond the end of the buffer. After a part of a
+    /// byte, the rest of the bits go to the byte before the new offset, which must
+    /// exist.
     pub fn set_offset(&mut self, offset: usize) {
         self.offset = offset.min(self.buffer.len());
     }
@@ -247,14 +250,14 @@ impl Writer<'_> {
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), avifResult> {
-        self.make_room(bytes.len())?;
+        self.reserve(bytes.len())?;
         self.buffer.write(self.offset, bytes);
         self.offset += bytes.len();
         Ok(())
     }
 
     pub fn write_zeros(&mut self, count: usize) -> Result<(), avifResult> {
-        self.make_room(count)?;
+        self.reserve(count)?;
         self.buffer.write_zeros(self.offset, count);
         self.offset += count;
         Ok(())
@@ -280,15 +283,14 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Writes the header of a box, and returns the marker for
+    /// Writes the header of a box. The offset before is the marker for
     /// [`finish_box`](Self::finish_box). A full box has a version and flags.
     pub fn start_box(
         &mut self,
         box_type: [u8; 4],
         content_size: usize,
         version_and_flags: Option<(u8, u32)>,
-    ) -> Result<avifBoxMarker, avifResult> {
-        let marker = self.offset;
+    ) -> Result<(), avifResult> {
         let mut header = [0; 12];
         let mut header_size = 8_usize;
         if let Some((version, flags)) = version_and_flags {
@@ -299,8 +301,7 @@ impl Writer<'_> {
         let size = header_size.wrapping_add(content_size) as u32;
         header[..4].copy_from_slice(&size.to_be_bytes());
         header[4..8].copy_from_slice(&box_type);
-        self.write(&header[..header_size])?;
-        Ok(marker)
+        self.write(&header[..header_size])
     }
 
     /// Stores the size of a box that ends at the offset.
@@ -315,7 +316,7 @@ impl Writer<'_> {
     }
 
     /// Makes the buffer large enough for `size` more bytes.
-    fn make_room(&mut self, size: usize) -> Result<(), avifResult> {
+    pub fn reserve(&mut self, size: usize) -> Result<(), avifResult> {
         let needed = self
             .offset
             .checked_add(size)

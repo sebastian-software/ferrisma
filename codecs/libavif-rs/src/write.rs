@@ -25,7 +25,6 @@ use crate::gainmap::{
 };
 use crate::mem::{avifAlloc, avifFree};
 use crate::obu::parse_sequence_header;
-use crate::plane::Planes;
 use crate::rawdata::{avifRWDataFree, avifRWDataRealloc, avifRWDataSet};
 use crate::sampletransform::{self, constant, input, operator, recipe_tokens};
 use crate::types::*;
@@ -2150,17 +2149,14 @@ unsafe extern "C" fn avifEncoderCreateBitDepthExtensionItems(
     AVIF_RESULT_OK
 }
 /// Computes `result` from the samples of `inputImageItems`. `result` can be one of them.
-unsafe fn applySampleTransform(
+unsafe fn applySampleTransform<const N: usize>(
     result: *mut avifImage,
     tokens: &[avifSampleTransformToken],
-    inputImageItems: &[*const avifImage],
+    inputImageItems: [*const avifImage; N],
     planes: avifPlanesFlags,
 ) -> avifResult {
-    let inputs: Vec<Planes> = inputImageItems
-        .iter()
-        .map(|&image| (*image).planes(planes))
-        .collect();
-    let output = (*result).planes(planes);
+    let inputs = inputImageItems.map(|image| (*image).input_planes(planes));
+    let output = (*result).output_planes(planes);
     match sampletransform::apply(&output, AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32, tokens, &inputs) {
         Ok(()) => AVIF_RESULT_OK,
         Err(error) => error,
@@ -2174,7 +2170,7 @@ unsafe fn avifImageApplyImgOpConst(
     planes: avifPlanesFlags,
 ) -> avifResult {
     let tokens = [input(1), constant(value), operator(op)];
-    applySampleTransform(result, &tokens, &[inputImageItem], planes)
+    applySampleTransform(result, &tokens, [inputImageItem], planes)
 }
 unsafe extern "C" fn avifImageCreateAllocate(
     sampleTransformedImage: *mut *mut avifImage,
@@ -2445,7 +2441,7 @@ unsafe extern "C" fn avifEncoderCreateSatoImage(
                 result = applySampleTransform(
                     *sampleTransformedImage,
                     &tokens,
-                    &[image, decodedBaseImage],
+                    [image, decodedBaseImage],
                     planes,
                 );
             }

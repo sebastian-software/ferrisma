@@ -10,52 +10,46 @@
 #![warn(nonstandard_style, unused, clippy::all)]
 
 use core::ffi::c_char;
-use core::fmt;
+use core::fmt::{self, Write};
+use core::mem::MaybeUninit;
 
-use crate::types::avifDiagnostics;
+/// The elements of `avifDiagnostics::error`. C callers give a new one without
+/// values, except for the first element.
+pub(crate) type ErrorBuffer = [MaybeUninit<c_char>; 256];
 
-impl avifDiagnostics {
-    pub(crate) fn clear(&mut self) {
-        self.error[0] = 0;
-    }
-
-    pub(crate) fn has_message(&self) -> bool {
-        self.error[0] != 0
-    }
-
-    /// Stores a message unless there is one. A message that is too long is cut.
-    pub(crate) fn set(&mut self, message: fmt::Arguments) {
-        if self.has_message() {
-            return;
-        }
-        let bytes = message.to_string();
-        // The last element is for the terminator.
-        let capacity = self.error.len() - 1;
-        let length = bytes.len().min(capacity);
-        for (slot, byte) in self.error.iter_mut().zip(&bytes.as_bytes()[..length]) {
-            *slot = *byte as c_char;
-        }
-        self.error[length] = 0;
+/// Stores `context: message` with a terminator. A text that is too long is cut.
+pub(crate) fn store_message(buffer: &mut ErrorBuffer, context: &[u8], message: impl fmt::Display) {
+    // Like the C code, the last element always becomes a terminator.
+    let (last, text) = buffer.split_last_mut().expect("the buffer has elements");
+    last.write(0);
+    let mut text = Text { free: text };
+    text.push(context);
+    // `Text` does not fail.
+    let _ = write!(text, ": {message}");
+    if let Some(terminator) = text.free.first_mut() {
+        terminator.write(0);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The part of a buffer that has no text yet.
+struct Text<'a> {
+    free: &'a mut [MaybeUninit<c_char>],
+}
 
-    fn text(diagnostics: &avifDiagnostics) -> String {
-        let bytes = diagnostics.error.iter().map(|&c| c as u8);
-        String::from_utf8(bytes.take_while(|&byte| byte != 0).collect()).unwrap()
+impl Text<'_> {
+    fn push(&mut self, bytes: &[u8]) {
+        let length = bytes.len().min(self.free.len());
+        let (used, free) = core::mem::take(&mut self.free).split_at_mut(length);
+        for (slot, byte) in used.iter_mut().zip(bytes) {
+            slot.write(*byte as c_char);
+        }
+        self.free = free;
     }
+}
 
-    #[test]
-    fn first_message_stays_until_it_is_cleared() {
-        let mut diagnostics = avifDiagnostics { error: [0; 256] };
-        diagnostics.set(format_args!("first {}", 1));
-        diagnostics.set(format_args!("second"));
-        assert_eq!(text(&diagnostics), "first 1");
-        diagnostics.clear();
-        diagnostics.set(format_args!("{}", "x".repeat(300)));
-        assert_eq!(text(&diagnostics), "x".repeat(255));
+impl Write for Text<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push(text.as_bytes());
+        Ok(())
     }
 }

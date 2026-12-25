@@ -17,12 +17,12 @@ use core::ffi::{c_char, c_void, CStr, VaList};
 
 use crate::colr::{self, Primaries};
 use crate::colrconvert::{self, Mat3};
+use crate::diag::{store_message, ErrorBuffer};
 use crate::exif::{self, InvalidExif};
-use crate::plane::Planes;
 use crate::rawdata::{avifRWDataSet, slice_from_raw, GrowableBuffer};
 use crate::stream::{ReadError, Reader, Writer};
 use crate::types::*;
-use crate::utils::{self, avifArrayCreate, avifArrayPush};
+use crate::utils::{self, avifArrayCreate, avifArrayPush, vec_with_capacity};
 use crate::{obu, properties, sampletransform};
 
 /// Stores a value if there is one, and returns whether there was.
@@ -505,8 +505,25 @@ extern "C" {
     export_name = "ferrisma_avifDiagnosticsClearError"
 )]
 pub unsafe extern "C" fn avifDiagnosticsClearError(diag: *mut avifDiagnostics) {
-    // SAFETY: see the module documentation.
-    unsafe { (*diag).clear() };
+    // SAFETY: see the module documentation. The rest of the structure may have no
+    // values, so there is no reference to it.
+    unsafe { diag.cast::<c_char>().write(0) };
+}
+
+/// The buffer for a message, or `None` without diagnostics or if there is a message.
+///
+/// # Safety
+///
+/// Unless `diag` is null, it must be valid during `'a`, and the first element of the
+/// buffer must have a value.
+unsafe fn error_buffer<'a>(diag: *mut avifDiagnostics) -> Option<&'a mut ErrorBuffer> {
+    // SAFETY: the caller guarantees it. The elements of the buffer need no value.
+    unsafe {
+        if diag.is_null() || diag.cast::<c_char>().read() != 0 {
+            return None;
+        }
+        Some(&mut *diag.cast::<ErrorBuffer>())
+    }
 }
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -517,16 +534,12 @@ pub unsafe extern "C" fn avifDiagnosticsPrintf(
     args: ...
 ) {
     // SAFETY: see the module documentation.
-    let Some(diag) = (unsafe { diag.as_mut() }) else {
+    let Some(buffer) = (unsafe { error_buffer(diag) }) else {
         return;
     };
-    if diag.has_message() {
-        return;
-    }
-    let size = diag.error.len();
-    // SAFETY: see the module documentation. The buffer has `size` elements.
-    unsafe { vsnprintf(diag.error.as_mut_ptr(), size, format, args) };
-    diag.error[size - 1] = 0;
+    // SAFETY: see the module documentation. The function gets the size of the buffer.
+    unsafe { vsnprintf(buffer.as_mut_ptr().cast(), buffer.len(), format, args) };
+    buffer[buffer.len() - 1].write(0);
 }
 
 // stream.c
@@ -542,12 +555,9 @@ unsafe fn with_reader<'a, T>(
     read: impl FnOnce(&mut Reader<'a>) -> Result<T, ReadError>,
 ) -> Option<T> {
     // SAFETY: the caller guarantees it.
-    let (stream, data) = unsafe {
-        (
-            &mut *stream,
-            slice_from_raw((*(*stream).raw).data, (*(*stream).raw).size),
-        )
-    };
+    let stream = unsafe { &mut *stream };
+    // SAFETY: the caller guarantees it.
+    let data = unsafe { slice_from_raw((*stream.raw).data, (*stream.raw).size) };
     let mut reader = Reader {
         data,
         offset: stream.offset,
@@ -560,10 +570,10 @@ unsafe fn with_reader<'a, T>(
         Ok(value) => Some(value),
         Err(error) => {
             // SAFETY: the caller guarantees it.
-            if let Some(diag) = unsafe { stream.diag.as_mut() } {
+            if let Some(buffer) = unsafe { error_buffer(stream.diag) } {
                 // SAFETY: the caller guarantees it.
                 let context = unsafe { CStr::from_ptr(stream.diagContext) };
-                diag.set(format_args!("{}: {error}", context.to_string_lossy()));
+                store_message(buffer, context.to_bytes(), error);
             }
             None
         }
@@ -577,12 +587,10 @@ unsafe fn with_reader<'a, T>(
 ///
 /// As for the functions of this module.
 unsafe fn with_writer<T>(stream: *mut avifRWStream, write: impl FnOnce(&mut Writer) -> T) -> T {
-    // SAFETY: the caller guarantees it. Only `write_bits` calls `byte_mut`, and it
-    // names the byte that it wrote last.
-    let (stream, buffer) = unsafe {
-        let buffer = GrowableBuffer::new(&mut *(*stream).raw);
-        (&mut *stream, buffer)
-    };
+    // SAFETY: the caller guarantees it.
+    let stream = unsafe { &mut *stream };
+    // SAFETY: the caller guarantees it.
+    let buffer = unsafe { GrowableBuffer::new(&mut *stream.raw) };
     let mut writer = Writer {
         buffer,
         offset: stream.offset,
@@ -1005,8 +1013,12 @@ pub unsafe extern "C" fn avifRWStreamWrite(
 ) -> avifResult {
     // SAFETY: see the module documentation.
     status(unsafe {
-        let data = slice_from_raw(data.cast(), size);
-        with_writer(stream, |writer| writer.write(data))
+        with_writer(stream, |writer| {
+            // C callers rely on the error for a size that is too large, so `data`
+            // must not become a slice before.
+            writer.reserve(size)?;
+            writer.write(slice_from_raw(data.cast(), size))
+        })
     })
 }
 
@@ -1051,22 +1063,15 @@ pub unsafe extern "C" fn avifRWStreamWriteFullBox(
 ) -> avifResult {
     let versionAndFlags = (version != -1).then_some((version as u8, flags));
     // SAFETY: see the module documentation. The type has four characters.
-    let started = unsafe {
+    status(unsafe {
+        if !marker.is_null() {
+            marker.write((*stream).offset);
+        }
         let boxType = type_0.cast::<[u8; 4]>().read();
         with_writer(stream, |writer| {
             writer.start_box(boxType, contentSize, versionAndFlags)
         })
-    };
-    match started {
-        Ok(start) => {
-            if !marker.is_null() {
-                // SAFETY: see the module documentation.
-                unsafe { marker.write(start) };
-            }
-            AVIF_RESULT_OK
-        }
-        Err(error) => error,
-    }
+    })
 }
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1230,15 +1235,8 @@ pub unsafe extern "C" fn avifImageApplyExpression(
 ) -> avifResult {
     // SAFETY: see the module documentation.
     unsafe {
-        avifImageApplyOperations(
-            dstImage,
-            bitDepth,
-            (*expression).count,
-            (*expression).tokens,
-            numInputImageItems,
-            inputImageItems,
-            planes,
-        )
+        let inputs = slice_from_raw(inputImageItems, numInputImageItems.into());
+        applySampleTransform(dstImage, bitDepth, tokens(expression), inputs, planes)
     }
 }
 
@@ -1256,13 +1254,40 @@ pub unsafe extern "C" fn avifImageApplyOperations(
     inputImageItems: *mut *const avifImage,
     planes: avifPlanesFlags,
 ) -> avifResult {
-    // SAFETY: see the module documentation. The planes may overlap because the safe
-    // code accesses them as cells.
-    let (tokens, output, inputs) = unsafe {
-        let inputs = slice_from_raw(inputImageItems, numInputImageItems.into());
-        let inputs: Vec<Planes> = inputs.iter().map(|&i| (*i).planes(planes)).collect();
+    if numTokens == 0 {
+        // The C code makes an array of the tokens, which fails without elements.
+        return AVIF_RESULT_OUT_OF_MEMORY;
+    }
+    // SAFETY: see the module documentation.
+    unsafe {
         let tokens = slice_from_raw(tokens, numTokens as usize);
-        (tokens, (*dstImage).planes(planes), inputs)
+        let inputs = slice_from_raw(inputImageItems, numInputImageItems.into());
+        applySampleTransform(dstImage, bitDepth, tokens, inputs, planes)
+    }
+}
+
+/// # Safety
+///
+/// As for the functions of this module. `output` can be one of the inputs.
+unsafe fn applySampleTransform(
+    output: *mut avifImage,
+    bitDepth: avifSampleTransformBitDepth,
+    tokens: &[avifSampleTransformToken],
+    inputImageItems: &[*const avifImage],
+    planes: avifPlanesFlags,
+) -> avifResult {
+    let mut inputs = match vec_with_capacity(inputImageItems.len()) {
+        Ok(inputs) => inputs,
+        Err(error) => return error,
+    };
+    // SAFETY: the caller guarantees it. Planes can overlap.
+    let output = unsafe {
+        inputs.extend(
+            inputImageItems
+                .iter()
+                .map(|&image| (*image).input_planes(planes)),
+        );
+        (*output).output_planes(planes)
     };
     status(sampletransform::apply(&output, bitDepth, tokens, &inputs))
 }
@@ -1270,7 +1295,11 @@ pub unsafe extern "C" fn avifImageApplyOperations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::avif::{avifImageAllocatePlanes, avifImageCreate, avifImageDestroy};
+    use crate::rawdata::avifRWDataFree;
+    use core::mem::MaybeUninit;
     use core::ptr::{null, null_mut};
+    use std::ffi::CString;
 
     #[test]
     fn sequence_header_parse_ignores_the_pointers_of_other_codecs() {
@@ -1288,5 +1317,130 @@ mod tests {
         let result =
             unsafe { avifGetExifOrientationOffset(exif.as_ptr(), exif.len(), &mut offset) };
         assert_eq!((result, offset), (AVIF_RESULT_INVALID_EXIF_PAYLOAD, 2));
+    }
+
+    /// Diagnostics as in C, where only the first element has a value.
+    fn new_diagnostics() -> MaybeUninit<avifDiagnostics> {
+        let mut diag = MaybeUninit::uninit();
+        // SAFETY: the pointer is valid.
+        unsafe { avifDiagnosticsClearError(diag.as_mut_ptr()) };
+        diag
+    }
+
+    fn message(diag: &MaybeUninit<avifDiagnostics>) -> &[u8] {
+        // SAFETY: the functions of this module store a terminator.
+        unsafe { CStr::from_ptr(diag.as_ptr().cast()) }.to_bytes()
+    }
+
+    #[test]
+    fn failed_reads_store_the_first_message() {
+        let bytes = [1, 2];
+        let mut raw = avifROData {
+            data: bytes.as_ptr(),
+            size: bytes.len(),
+        };
+        for (context, expected) in [
+            (
+                c"a\xff".to_owned(),
+                &b"a\xff: Failed to read 4 bytes, truncated data?"[..],
+            ),
+            (CString::new([b'x'; 300]).unwrap(), &[b'x'; 255]),
+        ] {
+            let mut diag = new_diagnostics();
+            let mut stream = MaybeUninit::uninit();
+            let mut value = 7;
+            // SAFETY: the pointers are valid.
+            unsafe {
+                let stream = stream.as_mut_ptr();
+                avifROStreamStart(stream, &mut raw, diag.as_mut_ptr(), context.as_ptr());
+                assert_eq!(avifROStreamReadU32(stream, &mut value), AVIF_FALSE);
+                assert_eq!(avifROStreamSkip(stream, 3), AVIF_FALSE);
+                assert_eq!(avifROStreamSkip(stream, 2), AVIF_TRUE);
+                assert_eq!(avifROStreamOffset(stream), 2);
+            }
+            assert_eq!(value, 7);
+            assert_eq!(message(&diag), expected);
+        }
+    }
+
+    #[test]
+    fn writes_check_the_size_before_they_use_the_data() {
+        let mut raw = avifRWData {
+            data: null_mut(),
+            size: 0,
+        };
+        let mut stream = MaybeUninit::uninit();
+        let bytes = [5; 10];
+        let mut marker = 0;
+        // SAFETY: the pointers are valid. The sizes that are too large are errors.
+        unsafe {
+            let stream = stream.as_mut_ptr();
+            avifRWStreamStart(stream, &mut raw);
+            assert_eq!(
+                avifRWStreamWrite(stream, bytes.as_ptr().cast(), 10),
+                AVIF_RESULT_OK
+            );
+            for size in [usize::MAX - 9, usize::MAX - 10] {
+                let result = avifRWStreamWrite(stream, bytes.as_ptr().cast(), size);
+                assert_eq!(result, AVIF_RESULT_OUT_OF_MEMORY);
+            }
+            let result = avifRWStreamWriteBox(stream, c"free".as_ptr(), 0, &mut marker);
+            assert_eq!((result, marker), (AVIF_RESULT_OK, 10));
+            assert_eq!(avifRWStreamFinishBox(stream, marker), AVIF_RESULT_OK);
+
+            // A seek between the bits of a byte goes to a byte with a value.
+            assert_eq!(avifRWStreamWriteBits(stream, 1, 1), AVIF_RESULT_OK);
+            avifRWStreamSetOffset(stream, 30);
+            assert_eq!(avifRWStreamWriteBits(stream, 1, 1), AVIF_RESULT_OK);
+            avifRWStreamFinishWrite(stream);
+            let written = slice_from_raw(raw.data, raw.size);
+            assert_eq!(written[..10], bytes);
+            assert_eq!(written[10..19], *b"\0\0\0\x08free\x80");
+            assert_eq!(written[19..], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40]);
+            avifRWDataFree(&mut raw);
+        }
+    }
+
+    #[test]
+    fn sample_transform_reads_only_samples_with_values() {
+        // SAFETY: the pointers are valid. The planes of the new images have no values.
+        unsafe {
+            let images: [*mut avifImage; 2] = core::array::from_fn(|_| {
+                let image = avifImageCreate(3, 2, 10, AVIF_PIXEL_FORMAT_YUV420);
+                assert_eq!(
+                    avifImageAllocatePlanes(image, AVIF_PLANES_YUV),
+                    AVIF_RESULT_OK
+                );
+                image
+            });
+            let mut inputs = images.map(<*mut _>::cast_const);
+            let mut apply = |output, tokens: &[avifSampleTransformToken], count| {
+                let (depth, length) = (AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_32, tokens.len() as u32);
+                let (tokens, inputs) = (tokens.as_ptr(), inputs.as_mut_ptr());
+                avifImageApplyOperations(
+                    output,
+                    depth,
+                    length,
+                    tokens,
+                    count,
+                    inputs,
+                    AVIF_PLANES_YUV,
+                )
+            };
+            let constant = sampletransform::constant(700);
+            let sum = [
+                sampletransform::input(1),
+                constant,
+                sampletransform::operator(AVIF_SAMPLE_TRANSFORM_SUM),
+            ];
+            assert_eq!(apply(images[0], &[constant], 0), AVIF_RESULT_OK);
+            assert_eq!(apply(images[1], &sum, 1), AVIF_RESULT_OK);
+            assert_eq!(apply(images[0], &sum, 1), AVIF_RESULT_OK);
+            assert_eq!(apply(images[0], &[], 0), AVIF_RESULT_OUT_OF_MEMORY);
+            for image in images {
+                assert_eq!((*image).yuvPlanes[2].cast::<u16>().read(), 1023);
+                avifImageDestroy(image);
+            }
+        }
     }
 }
