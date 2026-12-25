@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_dsp::aom_dsp_rtcd::{aom_highbd_sse, aom_sse, aom_var_2d_u16, aom_var_2d_u8};
+use crate::platform::c_assert;
 use crate::platform::libm::log10;
 use crate::types::*;
 
@@ -293,32 +294,22 @@ pub unsafe extern "C-unwind" fn aom_get_y_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_width == b->y_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            193 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_get_y_sse\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_height == b->y_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            194 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_get_y_sse\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        c"a->y_crop_width == b->y_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        193,
+        c"aom_get_y_sse"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+        c"a->y_crop_height == b->y_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        194,
+        c"aom_get_y_sse"
+    );
     return get_sse(
         (*a).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
         (*a).c2rust_unnamed_3.c2rust_unnamed.y_stride,
@@ -357,32 +348,22 @@ pub unsafe extern "C-unwind" fn aom_get_u_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_width == b->uv_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            210 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_get_u_sse\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_height == b->uv_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            211 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_get_u_sse\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+        c"a->uv_crop_width == b->uv_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        210,
+        c"aom_get_u_sse"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+        c"a->uv_crop_height == b->uv_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        211,
+        c"aom_get_u_sse"
+    );
     return get_sse(
         (*a).c2rust_unnamed_4.c2rust_unnamed.u_buffer,
         (*a).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
@@ -421,32 +402,22 @@ pub unsafe extern "C-unwind" fn aom_get_v_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_width == b->uv_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            227 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_get_v_sse\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_height == b->uv_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            228 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_get_v_sse\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+        c"a->uv_crop_width == b->uv_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        227,
+        c"aom_get_v_sse"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+        c"a->uv_crop_height == b->uv_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        228,
+        c"aom_get_v_sse"
+    );
     return get_sse(
         (*a).c2rust_unnamed_4.c2rust_unnamed.v_buffer,
         (*a).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
@@ -545,60 +516,36 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_y_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_width == b->y_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            266 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_y_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_height == b->y_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            267 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_y_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*a).flags & 8 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(a->flags & YV12_FLAG_HIGHBITDEPTH) != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            268 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_y_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*b).flags & 8 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(b->flags & YV12_FLAG_HIGHBITDEPTH) != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            269 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_y_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        c"a->y_crop_width == b->y_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        266,
+        c"aom_highbd_get_y_sse"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+        c"a->y_crop_height == b->y_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        267,
+        c"aom_highbd_get_y_sse"
+    );
+    c_assert!(
+        (*a).flags & 8 != 0,
+        c"(a->flags & YV12_FLAG_HIGHBITDEPTH) != 0",
+        c"upstream/aom/aom_dsp/psnr.c",
+        268,
+        c"aom_highbd_get_y_sse"
+    );
+    c_assert!(
+        (*b).flags & 8 != 0,
+        c"(b->flags & YV12_FLAG_HIGHBITDEPTH) != 0",
+        c"upstream/aom/aom_dsp/psnr.c",
+        269,
+        c"aom_highbd_get_y_sse"
+    );
     return highbd_get_sse(
         (*a).c2rust_unnamed_4.c2rust_unnamed.y_buffer,
         (*a).c2rust_unnamed_3.c2rust_unnamed.y_stride,
@@ -640,60 +587,36 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_u_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_width == b->uv_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            286 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_u_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_height == b->uv_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            287 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_u_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*a).flags & 8 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(a->flags & YV12_FLAG_HIGHBITDEPTH) != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            288 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_u_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*b).flags & 8 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(b->flags & YV12_FLAG_HIGHBITDEPTH) != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            289 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_u_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+        c"a->uv_crop_width == b->uv_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        286,
+        c"aom_highbd_get_u_sse"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+        c"a->uv_crop_height == b->uv_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        287,
+        c"aom_highbd_get_u_sse"
+    );
+    c_assert!(
+        (*a).flags & 8 != 0,
+        c"(a->flags & YV12_FLAG_HIGHBITDEPTH) != 0",
+        c"upstream/aom/aom_dsp/psnr.c",
+        288,
+        c"aom_highbd_get_u_sse"
+    );
+    c_assert!(
+        (*b).flags & 8 != 0,
+        c"(b->flags & YV12_FLAG_HIGHBITDEPTH) != 0",
+        c"upstream/aom/aom_dsp/psnr.c",
+        289,
+        c"aom_highbd_get_u_sse"
+    );
     return highbd_get_sse(
         (*a).c2rust_unnamed_4.c2rust_unnamed.u_buffer,
         (*a).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
@@ -735,60 +658,36 @@ pub unsafe extern "C-unwind" fn aom_highbd_get_v_sse(
     a: *const YV12_BUFFER_CONFIG,
     b: *const YV12_BUFFER_CONFIG,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_width == b->uv_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            306 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_v_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_height == b->uv_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            307 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_v_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*a).flags & 8 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(a->flags & YV12_FLAG_HIGHBITDEPTH) != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            308 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_v_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*b).flags & 8 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(b->flags & YV12_FLAG_HIGHBITDEPTH) != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            309 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_highbd_get_v_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+        c"a->uv_crop_width == b->uv_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        306,
+        c"aom_highbd_get_v_sse"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+        c"a->uv_crop_height == b->uv_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        307,
+        c"aom_highbd_get_v_sse"
+    );
+    c_assert!(
+        (*a).flags & 8 != 0,
+        c"(a->flags & YV12_FLAG_HIGHBITDEPTH) != 0",
+        c"upstream/aom/aom_dsp/psnr.c",
+        308,
+        c"aom_highbd_get_v_sse"
+    );
+    c_assert!(
+        (*b).flags & 8 != 0,
+        c"(b->flags & YV12_FLAG_HIGHBITDEPTH) != 0",
+        c"upstream/aom/aom_dsp/psnr.c",
+        309,
+        c"aom_highbd_get_v_sse"
+    );
     return highbd_get_sse(
         (*a).c2rust_unnamed_4.c2rust_unnamed.v_buffer,
         (*a).c2rust_unnamed_3.c2rust_unnamed.uv_stride,
@@ -812,18 +711,13 @@ pub unsafe extern "C-unwind" fn aom_get_sse_plane(
             1 => return aom_highbd_get_u_sse(a, b),
             2 => return aom_highbd_get_v_sse(a, b),
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(plane >= 0 && plane <= 2) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"plane >= 0 && plane <= 2\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-                        324 as u32,
-                        (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                            *b"aom_get_sse_plane\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    plane >= 0 && plane <= 2,
+                    c"plane >= 0 && plane <= 2",
+                    c"upstream/aom/aom_dsp/psnr.c",
+                    324,
+                    c"aom_get_sse_plane"
+                );
                 return 0 as i64;
             }
         }
@@ -833,18 +727,13 @@ pub unsafe extern "C-unwind" fn aom_get_sse_plane(
             1 => return aom_get_u_sse(a, b),
             2 => return aom_get_v_sse(a, b),
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(plane >= 0 && plane <= 2) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"plane >= 0 && plane <= 2\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-                        331 as u32,
-                        (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                            *b"aom_get_sse_plane\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    plane >= 0 && plane <= 2,
+                    c"plane >= 0 && plane <= 2",
+                    c"upstream/aom/aom_dsp/psnr.c",
+                    331,
+                    c"aom_get_sse_plane"
+                );
                 return 0 as i64;
             }
         }
@@ -859,66 +748,38 @@ pub unsafe extern "C-unwind" fn aom_calc_highbd_psnr(
     bit_depth: u32,
     in_bit_depth: u32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_width == b->y_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            349 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_calc_highbd_psnr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_height == b->y_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            350 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_calc_highbd_psnr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_width == b->uv_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            351 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_calc_highbd_psnr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_height == b->uv_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            352 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_calc_highbd_psnr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        c"a->y_crop_width == b->y_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        349,
+        c"aom_calc_highbd_psnr"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+        c"a->y_crop_height == b->y_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        350,
+        c"aom_calc_highbd_psnr"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+        c"a->uv_crop_width == b->uv_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        351,
+        c"aom_calc_highbd_psnr"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+        c"a->uv_crop_height == b->uv_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        352,
+        c"aom_calc_highbd_psnr"
+    );
     let widths: [i32; 3] = [
         (*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
         (*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
@@ -1029,58 +890,38 @@ pub unsafe extern "C-unwind" fn aom_calc_psnr(
     b: *const YV12_BUFFER_CONFIG,
     psnr: *mut PSNR_STATS,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_width == b->y_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            431 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_calc_psnr\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->y_crop_height == b->y_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            432 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_calc_psnr\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
-            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_width == b->uv_crop_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            433 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_calc_psnr\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
-            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"a->uv_crop_height == b->uv_crop_height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/psnr.c\0" as *const u8 as *const core::ffi::c_char,
-            434 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_calc_psnr\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,
+        c"a->y_crop_width == b->y_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        431,
+        c"aom_calc_psnr"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.y_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.y_crop_height,
+        c"a->y_crop_height == b->y_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        432,
+        c"aom_calc_psnr"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
+            == (*b).c2rust_unnamed_1.c2rust_unnamed.uv_crop_width,
+        c"a->uv_crop_width == b->uv_crop_width",
+        c"upstream/aom/aom_dsp/psnr.c",
+        433,
+        c"aom_calc_psnr"
+    );
+    c_assert!(
+        (*a).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height
+            == (*b).c2rust_unnamed_2.c2rust_unnamed.uv_crop_height,
+        c"a->uv_crop_height == b->uv_crop_height",
+        c"upstream/aom/aom_dsp/psnr.c",
+        434,
+        c"aom_calc_psnr"
+    );
     static peak: f64 = 255.0f64;
     let widths: [i32; 3] = [
         (*a).c2rust_unnamed_1.c2rust_unnamed.y_crop_width,

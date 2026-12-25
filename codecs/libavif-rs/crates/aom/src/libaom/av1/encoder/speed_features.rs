@@ -23,6 +23,7 @@ use crate::av1::encoder::mcomp::{
     av1_return_min_sub_pixel_mv,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memcpy;
 
@@ -443,18 +444,13 @@ unsafe extern "C-unwind" fn frame_is_boosted(cpi: *const AV1_COMP) -> i32 {
 }
 #[inline]
 unsafe extern "C-unwind" fn set_txfm_rd_gate_level(txfm_rd_gate_level: *mut i32, level: i32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(level <= 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"level <= MAX_TX_RD_GATE_LEVEL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8 as *const core::ffi::c_char,
-            161 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"set_txfm_rd_gate_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        level <= 5,
+        c"level <= MAX_TX_RD_GATE_LEVEL",
+        c"upstream/aom/av1/encoder/speed_features.c",
+        161,
+        c"set_txfm_rd_gate_level"
+    );
     let mut idx: i32 = 0;
     while idx < TX_SEARCH_CASES as i32 {
         *txfm_rd_gate_level.offset(idx as isize) = level;
@@ -2773,18 +2769,13 @@ unsafe extern "C-unwind" fn init_rd_sf(
     } else if disable_trellis_quant == 1 {
         (*rd_sf).optimize_coefficients = NO_TRELLIS_OPT as i32 as TRELLIS_OPT_TYPE;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Invalid disable_trellis_quant value\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2513 as u32,
-                (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"init_rd_sf\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Invalid disable_trellis_quant value\"",
+            c"upstream/aom/av1/encoder/speed_features.c",
+            2513,
+            c"init_rd_sf"
+        );
     }
     (*rd_sf).use_mb_rd_hash = 0;
     (*rd_sf).simple_model_rd_from_var = 0;
@@ -2926,21 +2917,13 @@ unsafe extern "C-unwind" fn set_subpel_search_method(
     motion_vector_unit_test: u32,
     subpel_search_method: SUBPEL_SEARCH_METHOD,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(subpel_search_method as i32 <= SUBPEL_TREE_PRUNED_MORE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"subpel_search_method <= SUBPEL_TREE_PRUNED_MORE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8 as *const core::ffi::c_char,
-            2660 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"set_subpel_search_method\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        subpel_search_method as i32 <= SUBPEL_TREE_PRUNED_MORE as i32,
+        c"subpel_search_method <= SUBPEL_TREE_PRUNED_MORE",
+        c"upstream/aom/av1/encoder/speed_features.c",
+        2660,
+        c"set_subpel_search_method"
+    );
     (*mv_search_params).find_fractional_mv_step =
         fractional_mv_search[subpel_search_method as usize];
     if motion_vector_unit_test == 1 as u32 {
@@ -3085,47 +3068,15 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_independent(
         (*cpi).oxcf.unit_test_cfg.motion_vector_unit_test,
         (*sf).mv_sf.subpel_search_method,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).sf.rd_sf.tx_domain_dist_thres_level >= 0
-            && (*cpi).sf.rd_sf.tx_domain_dist_thres_level < 4)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->sf.rd_sf.tx_domain_dist_thres_level >= 0 && cpi->sf.rd_sf.tx_domain_dist_thres_level < 4\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2812 as u32,
-            (::core::mem::transmute::<
-                [u8; 45],
-                [core::ffi::c_char; 45],
-            >(*b"av1_set_speed_features_framesize_independent\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*cpi).sf.rd_sf.tx_domain_dist_thres_level >= 0
+            && (*cpi).sf.rd_sf.tx_domain_dist_thres_level < 4, c"cpi->sf.rd_sf.tx_domain_dist_thres_level >= 0 && cpi->sf.rd_sf.tx_domain_dist_thres_level < 4", c"upstream/aom/av1/encoder/speed_features.c", 2812, c"av1_set_speed_features_framesize_independent");
     memcpy(
         ((*winner_mode_params).tx_domain_dist_threshold).as_mut_ptr() as *mut core::ffi::c_void,
         (tx_domain_dist_thresholds[(*cpi).sf.rd_sf.tx_domain_dist_thres_level as usize]).as_ptr()
             as *const core::ffi::c_void,
         ::core::mem::size_of::<[u32; 3]>() as usize,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).sf.rd_sf.tx_domain_dist_level >= 0 && (*cpi).sf.rd_sf.tx_domain_dist_level < 4)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->sf.rd_sf.tx_domain_dist_level >= 0 && cpi->sf.rd_sf.tx_domain_dist_level < TX_DOMAIN_DIST_LEVELS\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2818 as u32,
-            (::core::mem::transmute::<
-                [u8; 45],
-                [core::ffi::c_char; 45],
-            >(*b"av1_set_speed_features_framesize_independent\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*cpi).sf.rd_sf.tx_domain_dist_level >= 0 && (*cpi).sf.rd_sf.tx_domain_dist_level < 4, c"cpi->sf.rd_sf.tx_domain_dist_level >= 0 && cpi->sf.rd_sf.tx_domain_dist_level < TX_DOMAIN_DIST_LEVELS", c"upstream/aom/av1/encoder/speed_features.c", 2818, c"av1_set_speed_features_framesize_independent");
     memcpy(
         ((*winner_mode_params).use_transform_domain_distortion).as_mut_ptr()
             as *mut core::ffi::c_void,
@@ -3133,21 +3084,13 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_independent(
             as *const core::ffi::c_void,
         ::core::mem::size_of::<[u32; 3]>() as usize,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).sf.rd_sf.perform_coeff_opt >= 0 && (*cpi).sf.rd_sf.perform_coeff_opt < 9)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->sf.rd_sf.perform_coeff_opt >= 0 && cpi->sf.rd_sf.perform_coeff_opt < 9\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8 as *const core::ffi::c_char,
-            2825 as u32,
-            (::core::mem::transmute::<[u8; 45], [core::ffi::c_char; 45]>(
-                *b"av1_set_speed_features_framesize_independent\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cpi).sf.rd_sf.perform_coeff_opt >= 0 && (*cpi).sf.rd_sf.perform_coeff_opt < 9,
+        c"cpi->sf.rd_sf.perform_coeff_opt >= 0 && cpi->sf.rd_sf.perform_coeff_opt < 9",
+        c"upstream/aom/av1/encoder/speed_features.c",
+        2825,
+        c"av1_set_speed_features_framesize_independent"
+    );
     memcpy(
         ((*winner_mode_params).coeff_opt_thresholds).as_mut_ptr() as *mut core::ffi::c_void,
         &*core::ptr::addr_of!(coeff_opt_thresholds)
@@ -3156,48 +3099,16 @@ pub unsafe extern "C-unwind" fn av1_set_speed_features_framesize_independent(
             as *const core::ffi::c_void,
         ::core::mem::size_of::<[[u32; 2]; 3]>() as usize,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).sf.tx_sf.tx_type_search.use_skip_flag_prediction >= 0
-            && (*cpi).sf.tx_sf.tx_type_search.use_skip_flag_prediction < 3)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->sf.tx_sf.tx_type_search.use_skip_flag_prediction >= 0 && cpi->sf.tx_sf.tx_type_search.use_skip_flag_prediction < 3\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2832 as u32,
-            (::core::mem::transmute::<
-                [u8; 45],
-                [core::ffi::c_char; 45],
-            >(*b"av1_set_speed_features_framesize_independent\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*cpi).sf.tx_sf.tx_type_search.use_skip_flag_prediction >= 0
+            && (*cpi).sf.tx_sf.tx_type_search.use_skip_flag_prediction < 3, c"cpi->sf.tx_sf.tx_type_search.use_skip_flag_prediction >= 0 && cpi->sf.tx_sf.tx_type_search.use_skip_flag_prediction < 3", c"upstream/aom/av1/encoder/speed_features.c", 2832, c"av1_set_speed_features_framesize_independent");
     memcpy(
         ((*winner_mode_params).skip_txfm_level).as_mut_ptr() as *mut core::ffi::c_void,
         (predict_skip_levels[(*cpi).sf.tx_sf.tx_type_search.use_skip_flag_prediction as usize])
             .as_ptr() as *const core::ffi::c_void,
         ::core::mem::size_of::<[u32; 3]>() as usize,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).sf.winner_mode_sf.tx_size_search_level >= 0
-            && (*cpi).sf.winner_mode_sf.tx_size_search_level <= 3)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->sf.winner_mode_sf.tx_size_search_level >= 0 && cpi->sf.winner_mode_sf.tx_size_search_level <= 3\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/speed_features.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2840 as u32,
-            (::core::mem::transmute::<
-                [u8; 45],
-                [core::ffi::c_char; 45],
-            >(*b"av1_set_speed_features_framesize_independent\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*cpi).sf.winner_mode_sf.tx_size_search_level >= 0
+            && (*cpi).sf.winner_mode_sf.tx_size_search_level <= 3, c"cpi->sf.winner_mode_sf.tx_size_search_level >= 0 && cpi->sf.winner_mode_sf.tx_size_search_level <= 3", c"upstream/aom/av1/encoder/speed_features.c", 2840, c"av1_set_speed_features_framesize_independent");
     memcpy(
         ((*winner_mode_params).tx_size_search_methods).as_mut_ptr() as *mut core::ffi::c_void,
         (tx_size_search_methods[(*cpi).sf.winner_mode_sf.tx_size_search_level as usize]).as_ptr()

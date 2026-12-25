@@ -12,6 +12,7 @@
 // Ported from upstream/aom/common/args_helper.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{snprintf, strcmp, strlen, strncmp, strtoll, strtoull};
 
@@ -48,19 +49,13 @@ pub unsafe extern "C-unwind" fn arg_match_helper(
     if !err_msg.is_null() {
         *err_msg.offset(0) = '\0' as i32 as core::ffi::c_char;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*def).has_val == 0 || (*def).has_val == 1 || (*def).has_val == -1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"def->has_val == 0 || def->has_val == 1 || def->has_val == -1\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/common/args_helper.c\0" as *const u8 as *const core::ffi::c_char,
-            39 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"arg_match_helper\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*def).has_val == 0 || (*def).has_val == 1 || (*def).has_val == -1,
+        c"def->has_val == 0 || def->has_val == 1 || def->has_val == -1",
+        c"upstream/aom/common/args_helper.c",
+        39,
+        c"arg_match_helper"
+    );
     if (*argv.offset(0)).is_null() || *(*argv.offset(0)).offset(0) as i32 != '-' as i32 {
         return 0;
     }

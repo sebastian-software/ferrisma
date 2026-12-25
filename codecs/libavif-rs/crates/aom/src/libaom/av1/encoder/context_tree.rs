@@ -19,6 +19,7 @@ use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels
 use crate::av1::encoder::encoder::is_stat_generation_stage;
 use crate::av1::encoder::rd::av1_invalid_rd_stats;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -86,19 +87,13 @@ pub unsafe extern "C-unwind" fn av1_setup_shared_coeff_buffer(
         } else {
             max_sb_square_uv
         };
-        if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                46 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"av1_setup_shared_coeff_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*error).setjmp != 0,
+            c"(error)->setjmp",
+            c"upstream/aom/av1/encoder/context_tree.c",
+            46,
+            c"av1_setup_shared_coeff_buffer"
+        );
         (*shared_bufs).coeff_buf[i as usize] = aom_memalign(
             32 as usize,
             (max_num_pix as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
@@ -123,19 +118,13 @@ pub unsafe extern "C-unwind" fn av1_setup_shared_coeff_buffer(
                 );
             }
         }
-        if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                48 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"av1_setup_shared_coeff_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*error).setjmp != 0,
+            c"(error)->setjmp",
+            c"upstream/aom/av1/encoder/context_tree.c",
+            48,
+            c"av1_setup_shared_coeff_buffer"
+        );
         (*shared_bufs).qcoeff_buf[i as usize] = aom_memalign(
             32 as usize,
             (max_num_pix as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
@@ -160,19 +149,13 @@ pub unsafe extern "C-unwind" fn av1_setup_shared_coeff_buffer(
                 );
             }
         }
-        if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                50 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"av1_setup_shared_coeff_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*error).setjmp != 0,
+            c"(error)->setjmp",
+            c"upstream/aom/av1/encoder/context_tree.c",
+            50,
+            c"av1_setup_shared_coeff_buffer"
+        );
         (*shared_bufs).dqcoeff_buf[i as usize] = aom_memalign(
             32 as usize,
             (max_num_pix as usize).wrapping_mul(::core::mem::size_of::<tran_low_t>() as usize),
@@ -238,19 +221,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_pmc(
     loop {
         match crate::jump::scope(((error.jmp).as_mut_ptr()).cast(), || {
             error.setjmp = 1;
-            if cfg!(debug_assertions) as i32 != 0 && error.setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"(&error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    78 as u32,
-                    (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                        *b"av1_alloc_pmc\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                error.setjmp != 0,
+                c"(&error)->setjmp",
+                c"upstream/aom/av1/encoder/context_tree.c",
+                78,
+                c"av1_alloc_pmc"
+            );
             ::core::ptr::write_volatile(
                 &raw mut ctx as *mut *mut PICK_MODE_CONTEXT,
                 aom_calloc(
@@ -282,19 +259,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_pmc(
             let num_pix: i32 =
                 block_size_wide[bsize as usize] as i32 * block_size_high[bsize as usize] as i32;
             let num_blk: i32 = num_pix / 16;
-            if cfg!(debug_assertions) as i32 != 0 && error.setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"(&error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    86 as u32,
-                    (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                        *b"av1_alloc_pmc\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                error.setjmp != 0,
+                c"(&error)->setjmp",
+                c"upstream/aom/av1/encoder/context_tree.c",
+                86,
+                c"av1_alloc_pmc"
+            );
             (*ctx).tx_type_map =
                 aom_calloc(num_blk as usize, ::core::mem::size_of::<u8>() as usize) as *mut u8;
             if ((*ctx).tx_type_map).is_null() {
@@ -323,19 +294,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_pmc(
                 (*ctx).coeff[i as usize] = (*shared_bufs).coeff_buf[i as usize];
                 (*ctx).qcoeff[i as usize] = (*shared_bufs).qcoeff_buf[i as usize];
                 (*ctx).dqcoeff[i as usize] = (*shared_bufs).dqcoeff_buf[i as usize];
-                if cfg!(debug_assertions) as i32 != 0 && error.setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"(&error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        94 as u32,
-                        (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                            *b"av1_alloc_pmc\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    error.setjmp != 0,
+                    c"(&error)->setjmp",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    94,
+                    c"av1_alloc_pmc"
+                );
                 (*ctx).eobs[i as usize] = aom_memalign(
                     32 as usize,
                     (num_blk as usize).wrapping_mul(::core::mem::size_of::<u16>() as usize),
@@ -360,19 +325,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_pmc(
                         );
                     }
                 }
-                if cfg!(debug_assertions) as i32 != 0 && error.setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"(&error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        97 as u32,
-                        (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                            *b"av1_alloc_pmc\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    error.setjmp != 0,
+                    c"(&error)->setjmp",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    97,
+                    c"av1_alloc_pmc"
+                );
                 (*ctx).txb_entropy_ctx[i as usize] = aom_memalign(
                     32 as usize,
                     (num_blk as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
@@ -403,19 +362,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_pmc(
                 let mut i_0: i32 = 0;
                 while i_0 < 2 {
                     if (*cm).features.allow_screen_content_tools {
-                        if cfg!(debug_assertions) as i32 != 0 && error.setjmp == 0 {
-                            crate::platform::ferrisma_assert_fail(
-                                b"(&error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                105 as u32,
-                                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                                    *b"av1_alloc_pmc\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            error.setjmp != 0,
+                            c"(&error)->setjmp",
+                            c"upstream/aom/av1/encoder/context_tree.c",
+                            105,
+                            c"av1_alloc_pmc"
+                        );
                         (*ctx).color_index_map[i_0 as usize] = aom_memalign(
                             32 as usize,
                             (num_pix as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
@@ -544,103 +497,52 @@ pub unsafe extern "C-unwind" fn av1_free_pc_tree_recursive(
         {
             let mut i_0: i32 = 0;
             while i_0 < 3 {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pc_tree).horizontala[i_0 as usize]).is_null()
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pc_tree->horizontala[i] == NULL\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        180 as u32,
-                        (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                            *b"av1_free_pc_tree_recursive\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pc_tree).horizontalb[i_0 as usize]).is_null()
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pc_tree->horizontalb[i] == NULL\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        181 as u32,
-                        (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                            *b"av1_free_pc_tree_recursive\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pc_tree).verticala[i_0 as usize]).is_null()
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pc_tree->verticala[i] == NULL\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        182 as u32,
-                        (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                            *b"av1_free_pc_tree_recursive\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pc_tree).verticalb[i_0 as usize]).is_null()
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pc_tree->verticalb[i] == NULL\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        183 as u32,
-                        (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                            *b"av1_free_pc_tree_recursive\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    ((*pc_tree).horizontala[i_0 as usize]).is_null(),
+                    c"pc_tree->horizontala[i] == NULL",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    180,
+                    c"av1_free_pc_tree_recursive"
+                );
+                c_assert!(
+                    ((*pc_tree).horizontalb[i_0 as usize]).is_null(),
+                    c"pc_tree->horizontalb[i] == NULL",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    181,
+                    c"av1_free_pc_tree_recursive"
+                );
+                c_assert!(
+                    ((*pc_tree).verticala[i_0 as usize]).is_null(),
+                    c"pc_tree->verticala[i] == NULL",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    182,
+                    c"av1_free_pc_tree_recursive"
+                );
+                c_assert!(
+                    ((*pc_tree).verticalb[i_0 as usize]).is_null(),
+                    c"pc_tree->verticalb[i] == NULL",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    183,
+                    c"av1_free_pc_tree_recursive"
+                );
                 i_0 += 1;
             }
             let mut i_1: i32 = 0;
             while i_1 < 4 {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pc_tree).horizontal4[i_1 as usize]).is_null()
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pc_tree->horizontal4[i] == NULL\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        186 as u32,
-                        (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                            *b"av1_free_pc_tree_recursive\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pc_tree).vertical4[i_1 as usize]).is_null()
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pc_tree->vertical4[i] == NULL\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/context_tree.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        187 as u32,
-                        (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                            *b"av1_free_pc_tree_recursive\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    ((*pc_tree).horizontal4[i_1 as usize]).is_null(),
+                    c"pc_tree->horizontal4[i] == NULL",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    186,
+                    c"av1_free_pc_tree_recursive"
+                );
+                c_assert!(
+                    ((*pc_tree).vertical4[i_1 as usize]).is_null(),
+                    c"pc_tree->vertical4[i] == NULL",
+                    c"upstream/aom/av1/encoder/context_tree.c",
+                    187,
+                    c"av1_free_pc_tree_recursive"
+                );
                 i_1 += 1;
             }
         }

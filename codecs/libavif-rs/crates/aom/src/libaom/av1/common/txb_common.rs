@@ -18,6 +18,7 @@ use crate::av1::common::common_data::{
     tx_size_wide_unit, txsize_to_bsize,
 };
 use crate::av1::common::entropy::get_entropy_context;
+use crate::platform::c_assert;
 use crate::types::*;
 
 static av1_nz_map_ctx_offset_4x4: [i8; 16] = [0, 1, 6, 6, 1, 6, 6, 21, 6, 6, 21, 21, 6, 21, 21, 21];
@@ -594,18 +595,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_16x16(
     let mut k: i32 = 0;
     loop {
         let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                433 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"get_txb_ctx_16x16\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            433,
+            c"get_txb_ctx_16x16"
+        );
         dc_sign += kTxbCtxSigns[sign as usize] as i32;
         k += 1;
         if !(k < txb_w_unit) {
@@ -615,18 +611,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_16x16(
     k = 0;
     loop {
         let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                433 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"get_txb_ctx_16x16\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign_0 <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            433,
+            c"get_txb_ctx_16x16"
+        );
         dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
         k += 1;
         if !(k < txb_h_unit) {
@@ -690,18 +681,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_32x32(
     let mut k: i32 = 0;
     loop {
         let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                434 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"get_txb_ctx_32x32\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            434,
+            c"get_txb_ctx_32x32"
+        );
         dc_sign += kTxbCtxSigns[sign as usize] as i32;
         k += 1;
         if !(k < txb_w_unit) {
@@ -711,18 +697,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_32x32(
     k = 0;
     loop {
         let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                434 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"get_txb_ctx_32x32\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign_0 <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            434,
+            c"get_txb_ctx_32x32"
+        );
         dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
         k += 1;
         if !(k < txb_h_unit) {
@@ -786,18 +767,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_4x4(
     let mut k: i32 = 0;
     loop {
         let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                431 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"get_txb_ctx_4x4\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            431,
+            c"get_txb_ctx_4x4"
+        );
         dc_sign += kTxbCtxSigns[sign as usize] as i32;
         k += 1;
         if !(k < txb_w_unit) {
@@ -807,18 +783,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_4x4(
     k = 0;
     loop {
         let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                431 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"get_txb_ctx_4x4\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign_0 <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            431,
+            c"get_txb_ctx_4x4"
+        );
         dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
         k += 1;
         if !(k < txb_h_unit) {
@@ -882,18 +853,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_8x8(
     let mut k: i32 = 0;
     loop {
         let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                432 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"get_txb_ctx_8x8\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            432,
+            c"get_txb_ctx_8x8"
+        );
         dc_sign += kTxbCtxSigns[sign as usize] as i32;
         k += 1;
         if !(k < txb_w_unit) {
@@ -903,18 +869,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_8x8(
     k = 0;
     loop {
         let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                432 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"get_txb_ctx_8x8\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign_0 <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            432,
+            c"get_txb_ctx_8x8"
+        );
         dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
         k += 1;
         if !(k < txb_h_unit) {
@@ -978,18 +939,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_general(
     let mut k: i32 = 0;
     loop {
         let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                320 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"get_txb_ctx_general\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            320,
+            c"get_txb_ctx_general"
+        );
         dc_sign += kTxbCtxSigns[sign as usize] as i32;
         k += 1;
         if !(k < txb_w_unit) {
@@ -999,18 +955,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_general(
     k = 0;
     loop {
         let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
-        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-                327 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"get_txb_ctx_general\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            sign_0 <= 2 as u32,
+            c"sign <= 2",
+            c"upstream/aom/av1/common/txb_common.h",
+            327,
+            c"get_txb_ctx_general"
+        );
         dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
         k += 1;
         if !(k < txb_h_unit) {

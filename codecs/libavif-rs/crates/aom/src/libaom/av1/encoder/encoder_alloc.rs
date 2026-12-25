@@ -28,6 +28,7 @@ use crate::av1::encoder::global_motion_facade::gm_dealloc_data;
 use crate::av1::encoder::temporal_filter::tf_dealloc_data;
 use crate::av1::encoder::tpl_model::tpl_dealloc_temp_buffers;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -36,18 +37,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_compound_type_rd_buffers(
     error: *mut aom_internal_error_info,
     bufs: *mut CompoundTypeRdBuffers,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            168 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"alloc_compound_type_rd_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        168,
+        c"alloc_compound_type_rd_buffers"
+    );
     (*bufs).pred0 = aom_memalign(
         16 as usize,
         ((2 * ((1 << 7) * (1 << 7))) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
@@ -71,18 +67,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_compound_type_rd_buffers(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            171 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"alloc_compound_type_rd_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        171,
+        c"alloc_compound_type_rd_buffers"
+    );
     (*bufs).pred1 = aom_memalign(
         16 as usize,
         ((2 * ((1 << 7) * (1 << 7))) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
@@ -106,18 +97,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_compound_type_rd_buffers(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            174 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"alloc_compound_type_rd_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        174,
+        c"alloc_compound_type_rd_buffers"
+    );
     (*bufs).residual1 = aom_memalign(
         32 as usize,
         (((1 << 7) * (1 << 7)) as usize).wrapping_mul(::core::mem::size_of::<i16>() as usize),
@@ -141,18 +127,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_compound_type_rd_buffers(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            177 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"alloc_compound_type_rd_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        177,
+        c"alloc_compound_type_rd_buffers"
+    );
     (*bufs).diff10 = aom_memalign(
         32 as usize,
         (((1 << 7) * (1 << 7)) as usize).wrapping_mul(::core::mem::size_of::<i16>() as usize),
@@ -176,18 +157,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_compound_type_rd_buffers(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            180 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"alloc_compound_type_rd_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        180,
+        c"alloc_compound_type_rd_buffers"
+    );
     (*bufs).tmp_best_mask_buf = aom_malloc(
         ((2 * ((1 << 7) * (1 << 7))) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
     ) as *mut u8;
@@ -225,19 +201,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_context_buffers_ext(
     let new_ext_mi_size: i32 = mi_alloc_rows * mi_alloc_cols;
     if new_ext_mi_size > (*mbmi_ext_info).alloc_size {
         dealloc_context_buffers_ext(mbmi_ext_info);
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                51 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"alloc_context_buffers_ext\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/encoder/encoder_alloc.h",
+            51,
+            c"alloc_context_buffers_ext"
+        );
         (*mbmi_ext_info).frame_base = aom_malloc(
             (new_ext_mi_size as usize)
                 .wrapping_mul(::core::mem::size_of::<MB_MODE_INFO_EXT_FRAME>() as usize),
@@ -293,16 +263,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_obmc_buffers(
     obmc_buffer: *mut OBMCBuffer,
     error: *mut aom_internal_error_info,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            138 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"alloc_obmc_buffers\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        138,
+        c"alloc_obmc_buffers"
+    );
     (*obmc_buffer).wsrc = aom_memalign(
         16 as usize,
         (((1 << 7) * (1 << 7)) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
@@ -326,16 +293,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_obmc_buffers(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            141 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"alloc_obmc_buffers\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        141,
+        c"alloc_obmc_buffers"
+    );
     (*obmc_buffer).mask = aom_memalign(
         16 as usize,
         (((1 << 7) * (1 << 7)) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize),
@@ -359,16 +323,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_obmc_buffers(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            145 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"alloc_obmc_buffers\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        145,
+        c"alloc_obmc_buffers"
+    );
     (*obmc_buffer).above_pred = aom_memalign(
         16 as usize,
         ((3 * ((1 << 7) * (1 << 7))) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
@@ -393,16 +354,13 @@ pub(crate) unsafe extern "C-unwind" fn alloc_obmc_buffers(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            149 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"alloc_obmc_buffers\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error).setjmp != 0,
+        c"(error)->setjmp",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        149,
+        c"alloc_obmc_buffers"
+    );
     (*obmc_buffer).left_pred = aom_memalign(
         16 as usize,
         ((3 * ((1 << 7) * (1 << 7))) as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
@@ -567,46 +525,30 @@ pub(crate) unsafe extern "C-unwind" fn realloc_and_scale_source(
             b"Failed to reallocate scaled source buffer\0" as *const u8 as *const core::ffi::c_char,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi)
+    c_assert!(
+        (*cpi)
             .scaled_source
             .c2rust_unnamed_1
             .c2rust_unnamed
             .y_crop_width
-            == scaled_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->scaled_source.y_crop_width == scaled_width\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            460 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"realloc_and_scale_source\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi)
+            == scaled_width,
+        c"cpi->scaled_source.y_crop_width == scaled_width",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        460,
+        c"realloc_and_scale_source"
+    );
+    c_assert!(
+        (*cpi)
             .scaled_source
             .c2rust_unnamed_2
             .c2rust_unnamed
             .y_crop_height
-            == scaled_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->scaled_source.y_crop_height == scaled_height\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8 as *const core::ffi::c_char,
-            461 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"realloc_and_scale_source\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            == scaled_height,
+        c"cpi->scaled_source.y_crop_height == scaled_height",
+        c"upstream/aom/av1/encoder/encoder_alloc.h",
+        461,
+        c"realloc_and_scale_source"
+    );
     if !av1_resize_and_extend_frame_nonnormative(
         (*cpi).unscaled_source,
         &raw mut (*cpi).scaled_source,

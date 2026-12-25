@@ -31,6 +31,7 @@ use crate::av1::encoder::encodemb::av1_cost_skip_txb;
 use crate::av1::encoder::encodetxb::{av1_get_txb_entropy_context, eob_pos_token};
 use crate::av1::encoder::txb_rdopt_utils::get_dqv;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::abs;
 
@@ -240,19 +241,13 @@ unsafe extern "C-unwind" fn get_two_coeff_cost_simple(
     levels: *const u8,
     cost_low: *mut i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(ci > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"ci > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            126 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"get_two_coeff_cost_simple\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ci > 0,
+        c"ci > 0",
+        c"upstream/aom/av1/encoder/txb_rdopt_utils.h",
+        126,
+        c"get_two_coeff_cost_simple"
+    );
     let mut cost: i32 = (*txb_costs).base_cost[coeff_ctx as usize][(if abs_qc < 3 as tran_low_t {
         abs_qc
     } else {
@@ -356,46 +351,32 @@ unsafe extern "C-unwind" fn get_coeff_cost_general(
     return cost;
 }
 #[inline]
-unsafe extern "C-unwind" fn get_qc_dqc_low(
+fn get_qc_dqc_low(
     abs_qc: tran_low_t,
     sign: i32,
     dqv: i32,
     shift: i32,
-    qc_low: *mut tran_low_t,
-    dqc_low: *mut tran_low_t,
+    qc_low: &mut tran_low_t,
+    dqc_low: &mut tran_low_t,
 ) {
     let abs_qc_low: tran_low_t = abs_qc - 1 as tran_low_t;
     *qc_low = (-(sign as tran_low_t) ^ abs_qc_low) + sign as tran_low_t;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((if sign != 0 { -abs_qc_low } else { abs_qc_low }) == *qc_low)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(sign ? -abs_qc_low : abs_qc_low) == *qc_low\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            201 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"get_qc_dqc_low\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (if sign != 0 { -abs_qc_low } else { abs_qc_low }) == *qc_low,
+        c"(sign ? -abs_qc_low : abs_qc_low) == *qc_low",
+        c"upstream/aom/av1/encoder/txb_rdopt_utils.h",
+        201,
+        c"get_qc_dqc_low"
+    );
     let abs_dqc_low: tran_low_t = abs_qc_low * dqv as tran_low_t >> shift;
     *dqc_low = (-(sign as tran_low_t) ^ abs_dqc_low) + sign as tran_low_t;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((if sign != 0 { -abs_dqc_low } else { abs_dqc_low }) == *dqc_low)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(sign ? -abs_dqc_low : abs_dqc_low) == *dqc_low\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            204 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"get_qc_dqc_low\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (if sign != 0 { -abs_dqc_low } else { abs_dqc_low }) == *dqc_low,
+        c"(sign ? -abs_dqc_low : abs_dqc_low) == *dqc_low",
+        c"upstream/aom/av1/encoder/txb_rdopt_utils.h",
+        204,
+        c"get_qc_dqc_low"
+    );
 }
 #[inline]
 unsafe extern "C-unwind" fn update_coeff_eob_fast(
@@ -484,7 +465,7 @@ unsafe extern "C-unwind" fn update_coeff_general(
             rate_low = (*txb_costs).base_cost[coeff_ctx as usize][0];
         } else {
             let dqv: i32 = get_dqv(dequant, *scan.offset(si as isize) as i32, iqmatrix) as i32;
-            get_qc_dqc_low(abs_qc, sign, dqv, shift, &raw mut qc_low, &raw mut dqc_low);
+            get_qc_dqc_low(abs_qc, sign, dqv, shift, &mut qc_low, &mut dqc_low);
             abs_qc_low = abs_qc - 1 as tran_low_t;
             rate_low = get_coeff_cost_general(
                 is_last,
@@ -559,30 +540,20 @@ unsafe extern "C-unwind" fn update_coeff_simple(
     iqmatrix: *const qm_val_t,
     qmatrix: *const qm_val_t,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(si != eob - 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"si != eob - 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8 as *const core::ffi::c_char,
-            98 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"update_coeff_simple\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(si > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"si > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8 as *const core::ffi::c_char,
-            99 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"update_coeff_simple\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        si != eob - 1,
+        c"si != eob - 1",
+        c"upstream/aom/av1/encoder/txb_rdopt.c",
+        98,
+        c"update_coeff_simple"
+    );
+    c_assert!(
+        si > 0,
+        c"si > 0",
+        c"upstream/aom/av1/encoder/txb_rdopt.c",
+        99,
+        c"update_coeff_simple"
+    );
     let ci: i32 = *scan.offset(si as isize) as i32;
     let qc: tran_low_t = *qcoeff.offset(ci as isize);
     let coeff_ctx: i32 = get_lower_levels_ctx(levels, ci, bhl, tx_size, tx_class) as i32;
@@ -717,16 +688,13 @@ unsafe extern "C-unwind" fn update_coeff_eob(
     iqmatrix: *const qm_val_t,
     qmatrix: *const qm_val_t,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(si != *eob - 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"si != *eob - 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8 as *const core::ffi::c_char,
-            194 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"update_coeff_eob\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        si != *eob - 1,
+        c"si != *eob - 1",
+        c"upstream/aom/av1/encoder/txb_rdopt.c",
+        194,
+        c"update_coeff_eob"
+    );
     let ci: i32 = *scan.offset(si as isize) as i32;
     let qc: tran_low_t = *qcoeff.offset(ci as isize);
     let coeff_ctx: i32 = get_lower_levels_ctx(levels, ci, bhl, tx_size, tx_class) as i32;
@@ -745,7 +713,7 @@ unsafe extern "C-unwind" fn update_coeff_eob(
         let mut rate_low: i32 = 0;
         let mut rate: i32 = 0;
         if abs_qc != 1 as tran_low_t {
-            get_qc_dqc_low(abs_qc, sign, dqv, shift, &raw mut qc_low, &raw mut dqc_low);
+            get_qc_dqc_low(abs_qc, sign, dqv, shift, &mut qc_low, &mut dqc_low);
             abs_qc_low = abs_qc - 1 as tran_low_t;
         }
         if ci != 0 {
@@ -1154,16 +1122,13 @@ unsafe fn optimize_txb_below(
     let dqcoeff: *mut tran_low_t = ((*p).dqcoeff).offset(block_offset as isize);
     let tcoeff: *const tran_low_t = ((*p).coeff).offset(block_offset as isize);
     let coeff_costs: *const CoeffCosts = &raw mut (*x).coeff_costs;
-    if cfg!(debug_assertions) as i32 != 0 && !(eob > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"eob > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8 as *const core::ffi::c_char,
-            425 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_optimize_txb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        eob > 0,
+        c"eob > 0",
+        c"upstream/aom/av1/encoder/txb_rdopt.c",
+        425,
+        c"av1_optimize_txb"
+    );
     let cm: *const AV1_COMMON = &(*cpi).common;
     let plane_type: PLANE_TYPE = get_plane_type(plane) as PLANE_TYPE;
     let txs_ctx: TX_SIZE = get_txsize_entropy_ctx(tx_size) as TX_SIZE;
@@ -1172,16 +1137,13 @@ unsafe fn optimize_txb_below(
     let bhl: i32 = get_txb_bhl(tx_size) as i32;
     let width: i32 = get_txb_wide(tx_size) as i32;
     let height: i32 = get_txb_high(tx_size) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(height == 1 << bhl) {
-        crate::platform::ferrisma_assert_fail(
-            b"height == (1 << bhl)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8 as *const core::ffi::c_char,
-            435 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_optimize_txb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        height == 1 << bhl,
+        c"height == (1 << bhl)",
+        c"upstream/aom/av1/encoder/txb_rdopt.c",
+        435,
+        c"av1_optimize_txb"
+    );
     let is_inter: i32 = is_inter_block(mbmi) as i32;
     let txb_costs: *const LV_MAP_COEFF_COST = &*(*((*coeff_costs).coeff_costs)
         .as_ptr()
@@ -1257,18 +1219,13 @@ unsafe fn optimize_txb_below(
         );
         si -= 1;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(abs_qc == 1 as tran_low_t) {
-            crate::platform::ferrisma_assert_fail(
-                b"abs_qc == 1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8 as *const core::ffi::c_char,
-                489 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"av1_optimize_txb\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            abs_qc == 1 as tran_low_t,
+            c"abs_qc == 1",
+            c"upstream/aom/av1/encoder/txb_rdopt.c",
+            489,
+            c"av1_optimize_txb"
+        );
         let coeff_ctx: i32 = get_lower_levels_ctx_eob(bhl, width, si) as i32;
         accu_rate += get_coeff_cost_eob(
             ci,
@@ -1376,19 +1333,13 @@ unsafe fn optimize_txb_below(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"false\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    515 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"av1_optimize_txb\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"false",
+                c"upstream/aom/av1/encoder/txb_rdopt.c",
+                515,
+                c"av1_optimize_txb"
+            );
         }
     }
     if si == -1 && nz_num <= max_nz_num && sharpness == 0 {
@@ -1487,19 +1438,13 @@ unsafe fn optimize_txb_below(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"false\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    535 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"av1_optimize_txb\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"false",
+                c"upstream/aom/av1/encoder/txb_rdopt.c",
+                535,
+                c"av1_optimize_txb"
+            );
         }
     }
     if si > 0 {
@@ -1673,18 +1618,13 @@ unsafe extern "C-unwind" fn av1_cost_coeffs_txb_estimate(
     tx_size: TX_SIZE,
     tx_type: TX_TYPE,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(plane == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8 as *const core::ffi::c_char,
-            694 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_cost_coeffs_txb_estimate\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        plane == 0,
+        c"plane == 0",
+        c"upstream/aom/av1/encoder/txb_rdopt.c",
+        694,
+        c"av1_cost_coeffs_txb_estimate"
+    );
     let mut cost: i32 = 0;
     let p: *const macroblock_plane =
         &*((*x).plane).as_ptr().offset(plane as isize) as *const macroblock_plane;
@@ -1820,19 +1760,13 @@ pub unsafe extern "C-unwind" fn av1_cost_coeffs_txb(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid TX_CLASS\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/txb_rdopt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    781 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"av1_cost_coeffs_txb\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid TX_CLASS\"",
+                c"upstream/aom/av1/encoder/txb_rdopt.c",
+                781,
+                c"av1_cost_coeffs_txb"
+            );
             return 0;
         }
     };

@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/common/seg_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -96,49 +97,28 @@ pub unsafe extern "C-unwind" fn av1_set_segdata(
     seg_data: i32,
 ) {
     if seg_data < 0 {
-        if cfg!(debug_assertions) as i32 != 0 && seg_feature_data_signed[feature_id as usize] == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"seg_feature_data_signed[feature_id]\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/seg_common.c\0" as *const u8 as *const core::ffi::c_char,
-                82 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"av1_set_segdata\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(-seg_data <= seg_feature_data_max[feature_id as usize])
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"-seg_data <= seg_feature_data_max[feature_id]\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/seg_common.c\0" as *const u8 as *const core::ffi::c_char,
-                83 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"av1_set_segdata\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            seg_feature_data_signed[feature_id as usize] != 0,
+            c"seg_feature_data_signed[feature_id]",
+            c"upstream/aom/av1/common/seg_common.c",
+            82,
+            c"av1_set_segdata"
+        );
+        c_assert!(
+            -seg_data <= seg_feature_data_max[feature_id as usize],
+            c"-seg_data <= seg_feature_data_max[feature_id]",
+            c"upstream/aom/av1/common/seg_common.c",
+            83,
+            c"av1_set_segdata"
+        );
     } else {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(seg_data <= seg_feature_data_max[feature_id as usize])
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"seg_data <= seg_feature_data_max[feature_id]\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/seg_common.c\0" as *const u8 as *const core::ffi::c_char,
-                85 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"av1_set_segdata\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            seg_data <= seg_feature_data_max[feature_id as usize],
+            c"seg_data <= seg_feature_data_max[feature_id]",
+            c"upstream/aom/av1/common/seg_common.c",
+            85,
+            c"av1_set_segdata"
+        );
     }
     (*seg).feature_data[segment_id as usize][feature_id as usize] = seg_data as i16;
 }

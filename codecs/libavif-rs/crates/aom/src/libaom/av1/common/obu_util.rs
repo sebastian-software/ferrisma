@@ -14,6 +14,7 @@
 
 use crate::aom::aom_integer::aom_uleb_decode;
 use crate::aom_dsp::bitreader_buffer::{aom_rb_read_bit, aom_rb_read_literal};
+use crate::platform::c_assert;
 use crate::types::*;
 
 unsafe extern "C-unwind" fn read_obu_size(
@@ -147,18 +148,13 @@ pub unsafe extern "C-unwind" fn aom_read_obu_header_and_size(
         return status;
     }
     if (*obu_header).has_size_field == 0 {
-        if cfg!(debug_assertions) as i32 != 0 && is_annexb == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"is_annexb\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/obu_util.c\0" as *const u8 as *const core::ffi::c_char,
-                116 as u32,
-                (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                    *b"aom_read_obu_header_and_size\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            is_annexb != 0,
+            c"is_annexb",
+            c"upstream/aom/av1/common/obu_util.c",
+            116,
+            c"aom_read_obu_header_and_size"
+        );
         if obu_size < (*obu_header).size {
             return AOM_CODEC_CORRUPT_FRAME;
         }

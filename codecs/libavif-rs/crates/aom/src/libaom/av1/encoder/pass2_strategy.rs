@@ -53,6 +53,7 @@ use crate::av1::encoder::tpl_model::{
     av1_tpl_preload_rc_estimate, av1_tpl_setup_stats, av1_use_tpl_for_extrc,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{fabs, log1p, pow, rint, sqrt};
 use crate::types::*;
 use libc::{memmove, memset};
@@ -214,18 +215,13 @@ unsafe extern "C-unwind" fn calc_correction_factor(
     let power_term: f64 = q_pow_term[index as usize]
         + (q_pow_term[(index + 1) as usize] - q_pow_term[index as usize]) * (q % 32) as f64
             / 32.0f64;
-    if cfg!(debug_assertions) as i32 != 0 && !(error_term >= 0.0f64) {
-        crate::platform::ferrisma_assert_fail(
-            b"error_term >= 0.0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8 as *const core::ffi::c_char,
-            183 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"calc_correction_factor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        error_term >= 0.0f64,
+        c"error_term >= 0.0",
+        c"upstream/aom/av1/encoder/pass2_strategy.c",
+        183,
+        c"calc_correction_factor"
+    );
     return fclamp(pow(error_term, power_term), 0.05f64, 5.0f64);
 }
 unsafe extern "C-unwind" fn twopass_update_bpm_factor(cpi: *mut AV1_COMP, rate_err_tol: i32) {
@@ -377,18 +373,13 @@ unsafe extern "C-unwind" fn find_qindex_by_rate_with_correction(
     use_smaller_enumerator: bool,
     inactive_zone: f64,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(best_qindex <= worst_qindex) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_qindex <= worst_qindex\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8 as *const core::ffi::c_char,
-            330 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"find_qindex_by_rate_with_correction\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_qindex <= worst_qindex,
+        c"best_qindex <= worst_qindex",
+        c"upstream/aom/av1/encoder/pass2_strategy.c",
+        330,
+        c"find_qindex_by_rate_with_correction"
+    );
     let mut low: i32 = best_qindex;
     let mut high: i32 = worst_qindex;
     while low < high {
@@ -911,32 +902,20 @@ pub unsafe extern "C-unwind" fn av1_calc_arf_boost(
     }
     arf_boost += boost_score as i32;
     if project_gfu_boost != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && num_fpstats_required.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"num_fpstats_required != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                816 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"av1_calc_arf_boost\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && num_fpstats_used.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"num_fpstats_used != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                817 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"av1_calc_arf_boost\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !num_fpstats_required.is_null(),
+            c"num_fpstats_required != NULL",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            816,
+            c"av1_calc_arf_boost"
+        );
+        c_assert!(
+            !num_fpstats_used.is_null(),
+            c"num_fpstats_used != NULL",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            817,
+            c"av1_calc_arf_boost"
+        );
         *num_fpstats_required = f_frames + b_frames;
         arf_boost =
             get_projected_gfu_boost(p_rc, arf_boost, *num_fpstats_required, *num_fpstats_used);
@@ -1054,20 +1033,13 @@ unsafe extern "C-unwind" fn adjust_boost_bits_for_target_level(
             let target_level: AV1_LEVEL =
                 (*(*cpi).ppi).level_params.target_seq_level_idx[index as usize];
             if !(target_level as i32 >= SEQ_LEVELS as i32) {
-                if cfg!(debug_assertions) as i32 != 0 && is_valid_seq_level_idx(target_level) == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"is_valid_seq_level_idx(target_level)\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        944 as u32,
-                        (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                            *b"adjust_boost_bits_for_target_level\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    is_valid_seq_level_idx(target_level) != 0,
+                    c"is_valid_seq_level_idx(target_level)",
+                    c"upstream/aom/av1/encoder/pass2_strategy.c",
+                    944,
+                    c"adjust_boost_bits_for_target_level"
+                );
                 let level_bitrate_limit: f64 = av1_get_max_bitrate_for_level(
                     target_level,
                     (*seq_params).tier[0] as i32,
@@ -1097,19 +1069,13 @@ unsafe extern "C-unwind" fn adjust_boost_bits_for_target_level(
                         );
                     }
                 } else {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            971 as u32,
-                            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                                *b"adjust_boost_bits_for_target_level\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/encoder/pass2_strategy.c",
+                        971,
+                        c"adjust_boost_bits_for_target_level"
+                    );
                 }
             }
         }
@@ -1154,18 +1120,13 @@ unsafe extern "C-unwind" fn allocate_gf_group_bits(
     }
     let mut i: i32 = 0;
     let mut layer_extra_bits: [i32; 7] = [0; 7];
-    if cfg!(debug_assertions) as i32 != 0 && !(max_arf_layer <= 6) {
-        crate::platform::ferrisma_assert_fail(
-            b"max_arf_layer <= MAX_ARF_LAYERS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8 as *const core::ffi::c_char,
-            1017 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"allocate_gf_group_bits\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        max_arf_layer <= 6,
+        c"max_arf_layer <= MAX_ARF_LAYERS",
+        c"upstream/aom/av1/encoder/pass2_strategy.c",
+        1017,
+        c"allocate_gf_group_bits"
+    );
     i = 1;
     while i <= max_arf_layer {
         let fraction: f64 = if i == max_arf_layer {
@@ -1535,16 +1496,13 @@ unsafe extern "C-unwind" fn remove_region(
     next_region: *mut i32,
 ) {
     let mut k: i32 = *next_region;
-    if cfg!(debug_assertions) as i32 != 0 && !(k < *num_regions) {
-        crate::platform::ferrisma_assert_fail(
-            b"k < *num_regions\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8 as *const core::ffi::c_char,
-            1312 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"remove_region\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        k < *num_regions,
+        c"k < *num_regions",
+        c"upstream/aom/av1/encoder/pass2_strategy.c",
+        1312,
+        c"remove_region"
+    );
     if *num_regions == 1 {
         *num_regions = 0;
         return;
@@ -1569,19 +1527,13 @@ unsafe extern "C-unwind" fn remove_region(
             *next_region = k;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1336 as u32,
-                    (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                        *b"remove_region\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                1336,
+                c"remove_region"
+            );
         }
     }
     *num_regions -= num_merge;
@@ -2828,25 +2780,9 @@ unsafe extern "C-unwind" fn calculate_gf_length(
 unsafe extern "C-unwind" fn correct_frames_to_key(cpi: *mut AV1_COMP) {
     let lookahead_size: i32 = av1_lookahead_depth((*(*cpi).ppi).lookahead, (*cpi).compressor_stage);
     if lookahead_size < av1_lookahead_pop_sz((*(*cpi).ppi).lookahead, (*cpi).compressor_stage) {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(!((*cpi).oxcf.pass as u32 != AOM_RC_ONE_PASS as i32 as u32
+        c_assert!(!((*cpi).oxcf.pass as u32 != AOM_RC_ONE_PASS as i32 as u32
                 && (*(*cpi).ppi).frames_left > 0)
-                || lookahead_size == (*(*cpi).ppi).frames_left)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(cpi->oxcf.pass != AOM_RC_ONE_PASS && cpi->ppi->frames_left > 0, lookahead_size == cpi->ppi->frames_left)\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2242 as u32,
-                (::core::mem::transmute::<
-                    [u8; 22],
-                    [core::ffi::c_char; 22],
-                >(*b"correct_frames_to_key\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                || lookahead_size == (*(*cpi).ppi).frames_left, c"IMPLIES(cpi->oxcf.pass != AOM_RC_ONE_PASS && cpi->ppi->frames_left > 0, lookahead_size == cpi->ppi->frames_left)", c"upstream/aom/av1/encoder/pass2_strategy.c", 2242, c"correct_frames_to_key");
         (*cpi).rc.frames_to_key = if (*cpi).rc.frames_to_key < lookahead_size {
             (*cpi).rc.frames_to_key
         } else {
@@ -3117,19 +3053,13 @@ unsafe extern "C-unwind" fn set_gop_bits_boost(
                 accumulate_i += new_i;
                 k += 1;
             }
-            if cfg!(debug_assertions) as i32 != 0 && !(gfu_count > 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"gfu_count > 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2534 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"set_gop_bits_boost\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                gfu_count > 0,
+                c"gfu_count > 0",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                2534,
+                c"set_gop_bits_boost"
+            );
             (*p_rc).gfu_boost_average = gfu_boost_sum / gfu_count;
         }
         (*cpi).twopass_frame = stats_in_backup;
@@ -4615,19 +4545,13 @@ unsafe extern "C-unwind" fn get_one_pass_rt_lag_params(
     }
     if (*rc).frames_to_key <= 0 {
         let kf_cfg: *const KeyFrameCfg = &(*oxcf).kf_cfg;
-        if cfg!(debug_assertions) as i32 != 0 && !((*rc).frames_to_key == 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"rc->frames_to_key == 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                3926 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"get_one_pass_rt_lag_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*rc).frames_to_key == 0,
+            c"rc->frames_to_key == 0",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            3926,
+            c"get_one_pass_rt_lag_params"
+        );
         (*frame_params).frame_type = KEY_FRAME as i32 as FRAME_TYPE;
         (*rc).frames_since_key = 0;
         (*p_rc).use_arf_in_this_kf_group =
@@ -4802,38 +4726,25 @@ pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
     } else if frames_to_next_forced_key > 0 && frames_to_next_forced_key < (*rc).frames_to_key {
         (*rc).frames_to_key = frames_to_next_forced_key;
     }
-    if cfg!(debug_assertions) as i32 != 0 && ((*cpi).twopass_frame.stats_in).is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->twopass_frame.stats_in != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8 as *const core::ffi::c_char,
-            4063 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_get_second_pass_params\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*cpi).twopass_frame.stats_in).is_null(),
+        c"cpi->twopass_frame.stats_in != NULL",
+        c"upstream/aom/av1/encoder/pass2_strategy.c",
+        4063,
+        c"av1_get_second_pass_params"
+    );
     let update_type: i32 = (*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32;
     (*frame_params).frame_type = (*gf_group).frame_type[(*cpi).gf_frame_index as usize];
     if ((*cpi).gf_frame_index as i32) < (*gf_group).size
         && frame_flags & FRAMEFLAGS_KEY as i32 as u32 == 0
     {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(((*cpi).gf_frame_index as i32) < (*gf_group).size)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->gf_frame_index < gf_group->size\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                4068 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"av1_get_second_pass_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            ((*cpi).gf_frame_index as i32) < (*gf_group).size,
+            c"cpi->gf_frame_index < gf_group->size",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            4068,
+            c"av1_get_second_pass_params"
+        );
         av1_setup_target_rate(cpi);
         if update_type == ARF_UPDATE as i32 || update_type == INTNL_ARF_UPDATE as i32 {
             let this_frame_ptr: *const FIRSTPASS_STATS = read_frame_stats(
@@ -4945,19 +4856,13 @@ pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
     };
     this_frame_copy = this_frame;
     if (*rc).frames_to_key <= 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !((*rc).frames_to_key == 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"rc->frames_to_key == 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                4113 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"av1_get_second_pass_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*rc).frames_to_key == 0,
+            c"rc->frames_to_key == 0",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            4113,
+            c"av1_get_second_pass_params"
+        );
         (*frame_params).frame_type = KEY_FRAME as i32 as FRAME_TYPE;
         find_next_key_frame(cpi, &raw mut this_frame);
         this_frame = this_frame_copy;
@@ -5135,32 +5040,21 @@ pub unsafe extern "C-unwind" fn av1_get_second_pass_params(
             gf_group,
         );
         (*rc).frames_till_gf_update_due = (*p_rc).baseline_gf_interval;
-        if cfg!(debug_assertions) as i32 != 0 && !((*cpi).gf_frame_index as i32 == 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->gf_frame_index == 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                4300 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"av1_get_second_pass_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-    if cfg!(debug_assertions) as i32 != 0 && !(((*cpi).gf_frame_index as i32) < (*gf_group).size) {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->gf_frame_index < gf_group->size\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8 as *const core::ffi::c_char,
-            4315 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_get_second_pass_params\0",
-            ))
-            .as_ptr(),
+        c_assert!(
+            (*cpi).gf_frame_index as i32 == 0,
+            c"cpi->gf_frame_index == 0",
+            c"upstream/aom/av1/encoder/pass2_strategy.c",
+            4300,
+            c"av1_get_second_pass_params"
         );
-    } else {
-    };
+    }
+    c_assert!(
+        ((*cpi).gf_frame_index as i32) < (*gf_group).size,
+        c"cpi->gf_frame_index < gf_group->size",
+        c"upstream/aom/av1/encoder/pass2_strategy.c",
+        4315,
+        c"av1_get_second_pass_params"
+    );
     if (*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32 == ARF_UPDATE as i32
         || (*gf_group).update_type[(*cpi).gf_frame_index as usize] as i32 == INTNL_ARF_UPDATE as i32
     {
@@ -5316,23 +5210,14 @@ pub unsafe extern "C-unwind" fn av1_twopass_postencode_update(cpi: *mut AV1_COMP
                 log_intra_error: 0.,
                 log_coded_error: 0.,
             };
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*cpi).twopass_frame.stats_in
-                    > (*(*twopass).stats_buf_ctx).stats_in_start as *const FIRSTPASS_STATS)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"cpi->twopass_frame.stats_in > twopass->stats_buf_ctx->stats_in_start\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pass2_strategy.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    4464 as u32,
-                    (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                        *b"av1_twopass_postencode_update\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*cpi).twopass_frame.stats_in
+                    > (*(*twopass).stats_buf_ctx).stats_in_start as *const FIRSTPASS_STATS,
+                c"cpi->twopass_frame.stats_in > twopass->stats_buf_ctx->stats_in_start",
+                c"upstream/aom/av1/encoder/pass2_strategy.c",
+                4464,
+                c"av1_twopass_postencode_update"
+            );
             (*cpi).twopass_frame.stats_in = ((*cpi).twopass_frame.stats_in).offset(-1);
             if (*(*cpi).ppi).lap_enabled != 0 {
                 input_stats_lap(twopass, &raw mut (*cpi).twopass_frame, &raw mut this_frame);

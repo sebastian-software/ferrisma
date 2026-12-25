@@ -19,21 +19,20 @@ use crate::aom_scale::generic::yv12config::{
 };
 use crate::av1::encoder::extend::av1_copy_and_extend_frame;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{calloc, free, memset};
 
 unsafe extern "C-unwind" fn pop(ctx: *mut lookahead_ctx, idx: *mut i32) -> *mut lookahead_entry {
     let mut index: i32 = *idx;
     let buf: *mut lookahead_entry = ((*ctx).buf).offset(index as isize);
-    if cfg!(debug_assertions) as i32 != 0 && !(index < (*ctx).max_sz) {
-        crate::platform::ferrisma_assert_fail(
-            b"index < ctx->max_sz\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            27 as u32,
-            (::core::mem::transmute::<[u8; 4], [core::ffi::c_char; 4]>(*b"pop\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        index < (*ctx).max_sz,
+        c"index < ctx->max_sz",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        27,
+        c"pop"
+    );
     index += 1;
     if index >= (*ctx).max_sz {
         index -= (*ctx).max_sz;
@@ -165,18 +164,13 @@ pub unsafe extern "C-unwind" fn av1_lookahead_push(
     let subsampling_y: i32 = (*src).subsampling_y;
     let mut larger_dimensions: i32 = 0;
     let mut new_dimensions: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ctx).read_ctxs[ENCODE_STAGE as i32 as usize].valid == 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ctx->read_ctxs[ENCODE_STAGE].valid == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            110 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_lookahead_push\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*ctx).read_ctxs[ENCODE_STAGE as i32 as usize].valid == 1,
+        c"ctx->read_ctxs[ENCODE_STAGE].valid == 1",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        110,
+        c"av1_lookahead_push"
+    );
     if (*ctx).read_ctxs[ENCODE_STAGE as i32 as usize].sz + (*ctx).max_pre_frames as i32
         > (*ctx).max_sz
     {
@@ -197,16 +191,13 @@ pub unsafe extern "C-unwind" fn av1_lookahead_push(
         || uv_width > (*buf).img.c2rust_unnamed_1.c2rust_unnamed.uv_crop_width
         || uv_height > (*buf).img.c2rust_unnamed_2.c2rust_unnamed.uv_crop_height)
         as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(larger_dimensions == 0 || new_dimensions != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"!larger_dimensions || new_dimensions\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            128 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_lookahead_push\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        larger_dimensions == 0 || new_dimensions != 0,
+        c"!larger_dimensions || new_dimensions",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        128,
+        c"av1_lookahead_push"
+    );
     if larger_dimensions != 0 {
         let mut new_img: YV12_BUFFER_CONFIG = yv12_buffer_config {
             c2rust_unnamed: yv12_buffer_config_widths {
@@ -336,18 +327,13 @@ pub unsafe extern "C-unwind" fn av1_lookahead_pop(
     if !ctx.is_null() {
         let read_ctx: *mut read_ctx =
             &raw mut *((*ctx).read_ctxs).as_mut_ptr().offset(stage as isize) as *mut read_ctx;
-        if cfg!(debug_assertions) as i32 != 0 && !((*read_ctx).valid == 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"read_ctx->valid == 1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-                171 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"av1_lookahead_pop\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*read_ctx).valid == 1,
+            c"read_ctx->valid == 1",
+            c"upstream/aom/av1/encoder/lookahead.c",
+            171,
+            c"av1_lookahead_pop"
+        );
         if (*read_ctx).sz != 0 && (drain != 0 || (*read_ctx).sz == (*read_ctx).pop_sz) {
             buf = pop(ctx, &raw mut (*read_ctx).read_idx);
             (*read_ctx).sz -= 1;
@@ -368,16 +354,13 @@ pub unsafe extern "C-unwind" fn av1_lookahead_peek(
     }
     let read_ctx: *mut read_ctx =
         &raw mut *((*ctx).read_ctxs).as_mut_ptr().offset(stage as isize) as *mut read_ctx;
-    if cfg!(debug_assertions) as i32 != 0 && !((*read_ctx).valid == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"read_ctx->valid == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            188 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_lookahead_peek\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*read_ctx).valid == 1,
+        c"read_ctx->valid == 1",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        188,
+        c"av1_lookahead_peek"
+    );
     if index >= 0 {
         if index < (*read_ctx).sz {
             index += (*read_ctx).read_idx;
@@ -403,32 +386,22 @@ pub unsafe extern "C-unwind" fn av1_lookahead_depth(
     ctx: *mut lookahead_ctx,
     stage: COMPRESSOR_STAGE,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && ctx.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ctx != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            209 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_lookahead_depth\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ctx.is_null(),
+        c"ctx != NULL",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        209,
+        c"av1_lookahead_depth"
+    );
     let read_ctx: *mut read_ctx =
         &raw mut *((*ctx).read_ctxs).as_mut_ptr().offset(stage as isize) as *mut read_ctx;
-    if cfg!(debug_assertions) as i32 != 0 && !((*read_ctx).valid == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"read_ctx->valid == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            212 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_lookahead_depth\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*read_ctx).valid == 1,
+        c"read_ctx->valid == 1",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        212,
+        c"av1_lookahead_depth"
+    );
     return (*read_ctx).sz;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -437,31 +410,21 @@ pub unsafe extern "C-unwind" fn av1_lookahead_pop_sz(
     ctx: *mut lookahead_ctx,
     stage: COMPRESSOR_STAGE,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && ctx.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ctx != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            217 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_lookahead_pop_sz\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ctx.is_null(),
+        c"ctx != NULL",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        217,
+        c"av1_lookahead_pop_sz"
+    );
     let read_ctx: *mut read_ctx =
         &raw mut *((*ctx).read_ctxs).as_mut_ptr().offset(stage as isize) as *mut read_ctx;
-    if cfg!(debug_assertions) as i32 != 0 && !((*read_ctx).valid == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"read_ctx->valid == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/lookahead.c\0" as *const u8 as *const core::ffi::c_char,
-            220 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_lookahead_pop_sz\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*read_ctx).valid == 1,
+        c"read_ctx->valid == 1",
+        c"upstream/aom/av1/encoder/lookahead.c",
+        220,
+        c"av1_lookahead_pop_sz"
+    );
     return (*read_ctx).pop_sz;
 }

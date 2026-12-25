@@ -47,6 +47,7 @@ use crate::av1::encoder::reconinter_enc::{
 use crate::av1::encoder::tpl_model::convert_length_to_bsize;
 use crate::av1::encoder::tx_search::av1_estimate_txfm_yrd;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::qsort;
 use crate::types::*;
 use libc::{abs, memset};
@@ -89,23 +90,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_get_search_site_config(
         return ((*mv_search_params).search_site_cfg[SS_CFG_LOOKAHEAD as i32 as usize]).as_ptr();
     }
     search_method = search_method_lookup[search_method as usize];
-    if cfg!(debug_assertions) as i32 != 0
-        && !(search_method_lookup[search_method as usize] as i32 == search_method as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"search_method_lookup[search_method] == search_method && \"The search_method_lookup table should be idempotent.\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.h\0" as *const u8
-                as *const core::ffi::c_char,
-            88 as u32,
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"av1_get_search_site_config\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(search_method_lookup[search_method as usize] as i32 == search_method as i32, c"search_method_lookup[search_method] == search_method && \"The search_method_lookup table should be idempotent.\"", c"upstream/aom/av1/encoder/motion_search_facade.h", 88, c"av1_get_search_site_config");
     if ref_stride != (*x).search_site_cfg_buf[search_method as usize].stride {
         av1_refresh_search_site_config(
             ((*x).search_site_cfg_buf).as_mut_ptr(),
@@ -116,7 +101,7 @@ pub(crate) unsafe extern "C-unwind" fn av1_get_search_site_config(
     return ((*x).search_site_cfg_buf).as_mut_ptr();
 }
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_faster_search_method(
+pub(crate) extern "C-unwind" fn av1_get_faster_search_method(
     search_method: SEARCH_METHODS,
 ) -> SEARCH_METHODS {
     match search_method as i32 {
@@ -130,19 +115,13 @@ pub(crate) unsafe extern "C-unwind" fn av1_get_faster_search_method(
         7 => return FAST_BIGDIA as i32 as SEARCH_METHODS,
         8 => return VFAST_DIAMOND as i32 as SEARCH_METHODS,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid search method!\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/motion_search_facade.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    115 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"av1_get_faster_search_method\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid search method!\"",
+                c"upstream/aom/av1/encoder/motion_search_facade.h",
+                115,
+                c"av1_get_faster_search_method"
+            );
             return DIAMOND as i32 as SEARCH_METHODS;
         }
     };
@@ -429,19 +408,13 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
                     if (*mbmi).mode as i32 == NEAR_NEWMV as i32
                         || (*mbmi).mode as i32 == NEW_NEARMV as i32
                     {
-                        if cfg!(debug_assertions) as i32 != 0 && has_second_ref(mbmi) == 0 {
-                            crate::platform::ferrisma_assert_fail(
-                                b"has_second_ref(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                209 as u32,
-                                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                                    *b"av1_single_motion_search\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            has_second_ref(mbmi) != 0,
+                            c"has_second_ref(mbmi)",
+                            c"upstream/aom/av1/encoder/motion_search_facade.c",
+                            209,
+                            c"av1_single_motion_search"
+                        );
                         this_ref_mv_idx = (this_ref_mv_idx as i32 + 1) as u8;
                     }
                     let this_ref_mv: MV = (av1_get_ref_mv_from_stack(
@@ -451,44 +424,12 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
                         &raw mut (*x).mbmi_ext,
                     ))
                     .as_mv as MV;
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(!((*args).ref_mv_idx_stack[stack_idx as usize] as i32
+                    c_assert!(!((*args).ref_mv_idx_stack[stack_idx as usize] as i32
                             == (*mbmi).ref_mv_idx() as i32)
-                            || this_ref_mv.row as i32 == ref_mv.row as i32)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.row == ref_mv.row)\0"
-                                as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/motion_search_facade.c\0"
-                                as *const u8 as *const core::ffi::c_char,
-                            218 as u32,
-                            (::core::mem::transmute::<
-                                [u8; 25],
-                                [core::ffi::c_char; 25],
-                            >(*b"av1_single_motion_search\0"))
-                                .as_ptr(),
-                        );
-                    } else {
-                    };
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(!((*args).ref_mv_idx_stack[stack_idx as usize] as i32
+                            || this_ref_mv.row as i32 == ref_mv.row as i32, c"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.row == ref_mv.row)", c"upstream/aom/av1/encoder/motion_search_facade.c", 218, c"av1_single_motion_search");
+                    c_assert!(!((*args).ref_mv_idx_stack[stack_idx as usize] as i32
                             == (*mbmi).ref_mv_idx() as i32)
-                            || this_ref_mv.col as i32 == ref_mv.col as i32)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.col == ref_mv.col)\0"
-                                as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/motion_search_facade.c\0"
-                                as *const u8 as *const core::ffi::c_char,
-                            220 as u32,
-                            (::core::mem::transmute::<
-                                [u8; 25],
-                                [core::ffi::c_char; 25],
-                            >(*b"av1_single_motion_search\0"))
-                                .as_ptr(),
-                        );
-                    } else {
-                    };
+                            || this_ref_mv.col as i32 == ref_mv.col as i32, c"IMPLIES(args->ref_mv_idx_stack[stack_idx] == mbmi->ref_mv_idx, this_ref_mv.col == ref_mv.col)", c"upstream/aom/av1/encoder/motion_search_facade.c", 220, c"av1_single_motion_search");
                     let this_fullpel_ref_mv: FULLPEL_MV =
                         get_fullmv_from_mv(&this_ref_mv) as FULLPEL_MV;
                     let ref_mv_row_diff: i32 =
@@ -518,20 +459,13 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
             if skip_cand_mv != 0 {
                 cand[cand_idx as usize].fmv.as_int = INVALID_MV as u32;
             } else {
-                if cfg!(debug_assertions) as i32 != 0 && !((*args).start_mv_cnt < 3 * 2) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"args->start_mv_cnt < MAX_REF_MV_SEARCH * 2\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        252 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"av1_single_motion_search\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*args).start_mv_cnt < 3 * 2,
+                    c"args->start_mv_cnt < MAX_REF_MV_SEARCH * 2",
+                    c"upstream/aom/av1/encoder/motion_search_facade.c",
+                    252,
+                    c"av1_single_motion_search"
+                );
                 (*args).start_mv_stack[(*args).start_mv_cnt as usize] = (*fmv_cand).as_fullmv;
                 (*args).ref_mv_idx_stack[(*args).start_mv_cnt as usize] = (*mbmi).ref_mv_idx();
                 (*args).start_mv_cnt += 1;
@@ -682,19 +616,13 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid motion mode!\\n\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    333 as u32,
-                    (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                        *b"av1_single_motion_search\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid motion mode!\\n\"",
+                c"upstream/aom/av1/encoder/motion_search_facade.c",
+                333,
+                c"av1_single_motion_search"
+            );
         }
     }
     if (*best_mv).as_int == INVALID_MV as u32 {
@@ -819,22 +747,13 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
             cost_list.as_mut_ptr(),
         );
         let mut subpel_start_mv: MV = get_mv_from_fullmv(&raw mut (*best_mv).as_fullmv);
-        if cfg!(debug_assertions) as i32 != 0
-            && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) == 0
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                411 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_single_motion_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) != 0,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            411,
+            c"av1_single_motion_search"
+        );
         match (*mbmi).motion_mode as i32 {
             0 => {
                 if (*mv_sf).use_accurate_subpel_search != 0 {
@@ -995,20 +914,13 @@ pub unsafe extern "C-unwind" fn av1_single_motion_search(
                 );
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"Invalid motion mode!\\n\"\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        496 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"av1_single_motion_search\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0 && \"Invalid motion mode!\\n\"",
+                    c"upstream/aom/av1/encoder/motion_search_facade.c",
+                    496,
+                    c"av1_single_motion_search"
+                );
             }
         }
         if (*cpi).sf.inter_sf.skip_newmv_in_drl >= 1
@@ -1091,19 +1003,13 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
     let plane: i32 = 0;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && has_second_ref(mbmi) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"has_second_ref(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            559 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_joint_motion_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        has_second_ref(mbmi) != 0,
+        c"has_second_ref(mbmi)",
+        c"upstream/aom/av1/encoder/motion_search_facade.c",
+        559,
+        c"av1_joint_motion_search"
+    );
     let init_mv: [int_mv; 2] = [*cur_mv.offset(0), *cur_mv.offset(1)];
     let refs: [i32; 2] = [(*mbmi).ref_frame[0] as i32, (*mbmi).ref_frame[1] as i32];
     let mv_costs: *const MvCosts = (*x).mv_costs;
@@ -1228,8 +1134,7 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
             }
             ref_0 += 1;
         }
-        if cfg!(debug_assertions) as i32 != 0
-            && !((scaled_ref_frame[0]).is_null()
+        c_assert!((scaled_ref_frame[0]).is_null()
                 || (*cm).width
                     == (*scaled_ref_frame[0])
                         .c2rust_unnamed_1
@@ -1239,24 +1144,8 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
                         == (*scaled_ref_frame[0])
                             .c2rust_unnamed_2
                             .c2rust_unnamed
-                            .y_crop_height)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(scaled_ref_frame[0] != NULL, cm->width == scaled_ref_frame[0]->y_crop_width && cm->height == scaled_ref_frame[0]->y_crop_height)\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                625 as u32,
-                (::core::mem::transmute::<
-                    [u8; 24],
-                    [core::ffi::c_char; 24],
-                >(*b"av1_joint_motion_search\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !((scaled_ref_frame[1]).is_null()
+                            .y_crop_height, c"IMPLIES(scaled_ref_frame[0] != NULL, cm->width == scaled_ref_frame[0]->y_crop_width && cm->height == scaled_ref_frame[0]->y_crop_height)", c"upstream/aom/av1/encoder/motion_search_facade.c", 625, c"av1_joint_motion_search");
+        c_assert!((scaled_ref_frame[1]).is_null()
                 || (*cm).width
                     == (*scaled_ref_frame[1])
                         .c2rust_unnamed_1
@@ -1266,22 +1155,7 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
                         == (*scaled_ref_frame[1])
                             .c2rust_unnamed_2
                             .c2rust_unnamed
-                            .y_crop_height)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(scaled_ref_frame[1] != NULL, cm->width == scaled_ref_frame[1]->y_crop_width && cm->height == scaled_ref_frame[1]->y_crop_height)\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                628 as u32,
-                (::core::mem::transmute::<
-                    [u8; 24],
-                    [core::ffi::c_char; 24],
-                >(*b"av1_joint_motion_search\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                            .y_crop_height, c"IMPLIES(scaled_ref_frame[1] != NULL, cm->width == scaled_ref_frame[1]->y_crop_width && cm->height == scaled_ref_frame[1]->y_crop_height)", c"upstream/aom/av1/encoder/motion_search_facade.c", 628, c"av1_joint_motion_search");
         av1_init_inter_params(
             &raw mut inter_pred_params,
             pw,
@@ -1497,22 +1371,13 @@ pub unsafe extern "C-unwind" fn av1_joint_motion_search(
                 ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as i32 as MV_COST_TYPE;
             }
             let start_mv: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-            if cfg!(debug_assertions) as i32 != 0
-                && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, start_mv) == 0
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    727 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_joint_motion_search\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, start_mv) != 0,
+                c"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)",
+                c"upstream/aom/av1/encoder/motion_search_facade.c",
+                727,
+                c"av1_joint_motion_search"
+            );
             bestsme = ((*cpi).mv_search_params.find_fractional_mv_step)
                 .expect("non-null function pointer")(
                 xd,
@@ -1612,22 +1477,13 @@ pub unsafe extern "C-unwind" fn av1_compound_single_motion_search(
     }; 3];
     let scaled_ref_frame: *const YV12_BUFFER_CONFIG =
         av1_get_scaled_ref_frame(cpi as *const AV1_COMP, ref_0);
-    if cfg!(debug_assertions) as i32 != 0
-        && !(has_second_ref(mbmi) != 0 || ref_idx == 0 && is_interintra_mode(mbmi) != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"has_second_ref(mbmi) || (ref_idx == 0 && is_interintra_mode(mbmi))\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            792 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_compound_single_motion_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        has_second_ref(mbmi) != 0 || ref_idx == 0 && is_interintra_mode(mbmi) != 0,
+        c"has_second_ref(mbmi) || (ref_idx == 0 && is_interintra_mode(mbmi))",
+        c"upstream/aom/av1/encoder/motion_search_facade.c",
+        792,
+        c"av1_compound_single_motion_search"
+    );
     let mut orig_yv12: buf_2d = buf_2d {
         buf: 0 as *mut u8,
         buf0: 0 as *mut u8,
@@ -1813,22 +1669,13 @@ pub unsafe extern "C-unwind" fn av1_compound_single_motion_search(
         );
         ms_params.forced_stop = EIGHTH_PEL as i32 as SUBPEL_FORCE_STOP;
         let start_mv: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-        if cfg!(debug_assertions) as i32 != 0
-            && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, start_mv) == 0
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                871 as u32,
-                (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                    *b"av1_compound_single_motion_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, start_mv) != 0,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            871,
+            c"av1_compound_single_motion_search"
+        );
         bestsme = ((*cpi).mv_search_params.find_fractional_mv_step)
             .expect("non-null function pointer")(
             xd,
@@ -1879,19 +1726,13 @@ unsafe extern "C-unwind" fn build_second_inter_pred(
     let mi_col: i32 = (*xd).mi_col;
     let p_col: i32 = mi_col * MI_SIZE >> (*pd).subsampling_x;
     let p_row: i32 = mi_row * MI_SIZE >> (*pd).subsampling_y;
-    if cfg!(debug_assertions) as i32 != 0 && has_second_ref(mbmi) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"has_second_ref(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            907 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"build_second_inter_pred\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        has_second_ref(mbmi) != 0,
+        c"has_second_ref(mbmi)",
+        c"upstream/aom/av1/encoder/motion_search_facade.c",
+        907,
+        c"build_second_inter_pred"
+    );
     let plane: i32 = 0;
     let mut ref_yv12: buf_2d = (*xd).plane[plane as usize].pre[(ref_idx == 0) as i32 as usize];
     let mut sf: scale_factors = scale_factors {
@@ -1989,19 +1830,13 @@ unsafe extern "C-unwind" fn compound_single_motion_search_interinter(
     ref_idx: i32,
 ) -> i32 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    if cfg!(debug_assertions) as i32 != 0 && has_second_ref(*((*xd).mi).offset(0)) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"has_second_ref(xd->mi[0])\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            936 as u32,
-            (::core::mem::transmute::<[u8; 41], [core::ffi::c_char; 41]>(
-                *b"compound_single_motion_search_interinter\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        has_second_ref(*((*xd).mi).offset(0)) != 0,
+        c"has_second_ref(xd->mi[0])",
+        c"upstream/aom/av1/encoder/motion_search_facade.c",
+        936,
+        c"compound_single_motion_search_interinter"
+    );
     let mut second_pred_alloc_16: crate::platform::Aligned16<[u16; 16384]> =
         crate::platform::Aligned16([0; 16384]);
     let mut second_pred: *mut u8 = 0 as *mut u8;
@@ -2146,35 +1981,14 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_sse_var(
     sse: *mut u32,
     var: *mut u32,
 ) -> int_mv {
-    if cfg!(debug_assertions) as i32 != 0 && !(num_planes == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_planes == 1 && \"Currently simple_motion_search only supports luma plane\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1022 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_simple_motion_search_sse_var\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(frame_is_intra_only(&raw mut (*cpi).common) == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"!frame_is_intra_only(&cpi->common) && \"Simple motion search only enabled for non-key frames\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1024 as u32,
-            (::core::mem::transmute::<
-                [u8; 33],
-                [core::ffi::c_char; 33],
-            >(*b"av1_simple_motion_search_sse_var\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_planes == 1,
+        c"num_planes == 1 && \"Currently simple_motion_search only supports luma plane\"",
+        c"upstream/aom/av1/encoder/motion_search_facade.c",
+        1022,
+        c"av1_simple_motion_search_sse_var"
+    );
+    c_assert!(frame_is_intra_only(&raw mut (*cpi).common) == 0, c"!frame_is_intra_only(&cpi->common) && \"Simple motion search only enabled for non-key frames\"", c"upstream/aom/av1/encoder/motion_search_facade.c", 1024, c"av1_simple_motion_search_sse_var");
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     set_offsets_for_motion_search(cpi, x, mi_row, mi_col, bsize);
@@ -2359,22 +2173,13 @@ pub unsafe extern "C-unwind" fn av1_simple_motion_search_sse_var(
         );
         ms_params.forced_stop = (*mv_sf).simple_motion_subpel_force_stop;
         let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-        if cfg!(debug_assertions) as i32 != 0
-            && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) == 0
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/motion_search_facade.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1095 as u32,
-                (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                    *b"av1_simple_motion_search_sse_var\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) != 0,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+            c"upstream/aom/av1/encoder/motion_search_facade.c",
+            1095,
+            c"av1_simple_motion_search_sse_var"
+        );
         ((*cpi).mv_search_params.find_fractional_mv_step).expect("non-null function pointer")(
             xd,
             cm,

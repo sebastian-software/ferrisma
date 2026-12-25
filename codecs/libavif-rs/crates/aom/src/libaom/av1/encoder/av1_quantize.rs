@@ -34,6 +34,7 @@ use crate::av1::common::seg_common::segfeature_active;
 use crate::av1::encoder::encoder::is_stat_consumption_stage;
 use crate::av1::encoder::rd::{av1_compute_rd_mult, av1_set_error_per_bit, av1_set_sad_per_bit};
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -704,19 +705,13 @@ pub unsafe extern "C-unwind" fn av1_quantize_fp_facade(
                 );
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/av1_quantize.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        299 as u32,
-                        (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                            *b"av1_quantize_fp_facade\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/encoder/av1_quantize.c",
+                    299,
+                    c"av1_quantize_fp_facade"
+                );
             }
         }
     };
@@ -805,19 +800,13 @@ pub unsafe extern "C-unwind" fn av1_quantize_b_facade(
                     );
                 }
                 _ => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/av1_quantize.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            339 as u32,
-                            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                                *b"av1_quantize_b_facade\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/encoder/av1_quantize.c",
+                        339,
+                        c"av1_quantize_b_facade"
+                    );
                 }
             }
         }
@@ -892,19 +881,13 @@ pub unsafe extern "C-unwind" fn av1_quantize_b_facade(
                 );
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/av1_quantize.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        371 as u32,
-                        (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                            *b"av1_quantize_b_facade\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/encoder/av1_quantize.c",
+                    371,
+                    c"av1_quantize_b_facade"
+                );
             }
         }
     };
@@ -988,20 +971,13 @@ pub unsafe extern "C-unwind" fn av1_quantize_dc_facade(
     qparam: *const QUANT_PARAM,
 ) {
     let skip_block: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !((*qparam).log_scale >= 0 && (*qparam).log_scale < 3)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"qparam->log_scale >= 0 && qparam->log_scale < (3)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_quantize.c\0" as *const u8 as *const core::ffi::c_char,
-            416 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_quantize_dc_facade\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*qparam).log_scale >= 0 && (*qparam).log_scale < 3,
+        c"qparam->log_scale >= 0 && qparam->log_scale < (3)",
+        c"upstream/aom/av1/encoder/av1_quantize.c",
+        416,
+        c"av1_quantize_dc_facade"
+    );
     let qm_ptr: *const qm_val_t = (*qparam).qmatrix;
     let iqm_ptr: *const qm_val_t = (*qparam).iqmatrix;
     quantize_dc(
@@ -1159,19 +1135,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_b_facade(
                     );
                 }
                 _ => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/av1_quantize.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            481 as u32,
-                            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                                *b"av1_highbd_quantize_b_facade\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/encoder/av1_quantize.c",
+                        481,
+                        c"av1_highbd_quantize_b_facade"
+                    );
                 }
             }
         }
@@ -1246,19 +1216,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_quantize_b_facade(
                 );
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/av1_quantize.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        513 as u32,
-                        (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                            *b"av1_highbd_quantize_b_facade\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0",
+                    c"upstream/aom/av1/encoder/av1_quantize.c",
+                    513,
+                    c"av1_highbd_quantize_b_facade"
+                );
             }
         }
     };
@@ -1430,20 +1394,13 @@ unsafe extern "C-unwind" fn get_qzbin_factor(q: i32, bit_depth: aom_bit_depth_t)
             };
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/av1_quantize.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    599 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"get_qzbin_factor\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/av1_quantize.c",
+                599,
+                c"get_qzbin_factor"
+            );
             return -1;
         }
     };

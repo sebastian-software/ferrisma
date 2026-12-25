@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 3839 356474
+lines 4856 341700
 module api.rs 0 0
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -23,7 +23,7 @@ module libaom/aom_dsp/aom_dsp_common.rs 0 0
 module libaom/aom_dsp/aom_dsp_rtcd.rs 4 4
 module libaom/aom_dsp/avg.rs 26 26
 module libaom/aom_dsp/binary_codes_reader.rs 3 3
-module libaom/aom_dsp/binary_codes_writer.rs 7 7
+module libaom/aom_dsp/binary_codes_writer.rs 5 5
 module libaom/aom_dsp/bitreader.rs 11 11
 module libaom/aom_dsp/bitreader_buffer.rs 10 10
 module libaom/aom_dsp/bitwriter.rs 8 8
@@ -57,12 +57,12 @@ module libaom/aom_dsp/recenter.rs 0 0
 module libaom/aom_dsp/sad.rs 229 229
 module libaom/aom_dsp/sad_av1.rs 92 92
 module libaom/aom_dsp/sse.rs 2 2
-module libaom/aom_dsp/ssim.rs 7 7
+module libaom/aom_dsp/ssim.rs 6 6
 module libaom/aom_dsp/subtract.rs 2 2
 module libaom/aom_dsp/sum_squares.rs 5 5
 module libaom/aom_dsp/variance.rs 572 572
-module libaom/aom_mem/aom_mem.rs 10 10
-module libaom/aom_ports/bitops.rs 2 2
+module libaom/aom_mem/aom_mem.rs 8 8
+module libaom/aom_ports/bitops.rs 0 0 forbid
 module libaom/aom_ports/mem_ops.rs 1 1
 module libaom/aom_ports/x86.rs 3 2
 module libaom/aom_scale/aom_scale_rtcd.rs 4 4
@@ -76,17 +76,17 @@ module libaom/av1/av1_iface_common.rs 2 2
 module libaom/av1/common/alloccommon.rs 19 19
 module libaom/av1/common/av1_common_int.rs 42 42
 module libaom/av1/common/av1_inv_txfm1d.rs 12 12
-module libaom/av1/common/av1_inv_txfm2d.rs 27 27
+module libaom/av1/common/av1_inv_txfm2d.rs 26 26
 module libaom/av1/common/av1_loopfilter.rs 20 20
 module libaom/av1/common/av1_rtcd.rs 4 4
-module libaom/av1/common/av1_txfm.rs 5 5
-module libaom/av1/common/blockd.rs 41 41
+module libaom/av1/common/av1_txfm.rs 3 3
+module libaom/av1/common/blockd.rs 30 30
 module libaom/av1/common/cdef.rs 15 15
-module libaom/av1/common/cdef_block.rs 17 17
-module libaom/av1/common/cfl.rs 158 158
-module libaom/av1/common/common.rs 1 1
+module libaom/av1/common/cdef_block.rs 16 16
+module libaom/av1/common/cfl.rs 156 156
+module libaom/av1/common/common.rs 0 0 forbid
 module libaom/av1/common/common_data.rs 0 0
-module libaom/av1/common/convolve.rs 39 39
+module libaom/av1/common/convolve.rs 37 37
 module libaom/av1/common/debugmodes.rs 2 2
 module libaom/av1/common/entropy.rs 5 5
 module libaom/av1/common/entropymode.rs 7 7
@@ -98,12 +98,12 @@ module libaom/av1/common/mv.rs 7 7
 module libaom/av1/common/mvref_common.rs 41 41
 module libaom/av1/common/obmc.rs 2 2
 module libaom/av1/common/obu_util.rs 4 4
-module libaom/av1/common/pred_common.rs 52 52
+module libaom/av1/common/pred_common.rs 51 51
 module libaom/av1/common/quant_common.rs 7 7
 module libaom/av1/common/reconinter.rs 51 51
-module libaom/av1/common/reconintra.rs 38 38
+module libaom/av1/common/reconintra.rs 37 37
 module libaom/av1/common/resize.rs 32 32
-module libaom/av1/common/restoration.rs 42 42
+module libaom/av1/common/restoration.rs 41 41
 module libaom/av1/common/scale.rs 6 6
 module libaom/av1/common/scan.rs 2 2
 module libaom/av1/common/seg_common.rs 8 8
@@ -126,21 +126,21 @@ module libaom/av1/encoder/aq_cyclicrefresh.rs 18 18
 module libaom/av1/encoder/aq_variance.rs 9 9
 module libaom/av1/encoder/av1_ext_ratectrl.rs 10 10
 module libaom/av1/encoder/av1_fwd_txfm1d.rs 12 12
-module libaom/av1/encoder/av1_fwd_txfm2d.rs 24 24
+module libaom/av1/encoder/av1_fwd_txfm2d.rs 23 23
 module libaom/av1/encoder/av1_noise_estimate.rs 4 4
 module libaom/av1/encoder/av1_quantize.rs 27 27
 module libaom/av1/encoder/bitstream.rs 117 117
-module libaom/av1/encoder/block.rs 3 3
+module libaom/av1/encoder/block.rs 2 2
 module libaom/av1/encoder/cnn.rs 31 31
 module libaom/av1/encoder/compound_type.rs 35 35
 module libaom/av1/encoder/context_tree.rs 10 10
-module libaom/av1/encoder/cost.rs 3 3
+module libaom/av1/encoder/cost.rs 1 1
 module libaom/av1/encoder/dwt.rs 7 7
 module libaom/av1/encoder/encode_strategy.rs 23 23
-module libaom/av1/encoder/encodeframe.rs 63 63
+module libaom/av1/encoder/encodeframe.rs 62 62
 module libaom/av1/encoder/encodeframe_utils.rs 47 47
 module libaom/av1/encoder/encodemb.rs 28 28
-module libaom/av1/encoder/encodemv.rs 13 13
+module libaom/av1/encoder/encodemv.rs 12 12
 module libaom/av1/encoder/encoder.rs 616 616
 module libaom/av1/encoder/encoder_alloc.rs 9 9
 module libaom/av1/encoder/encoder_utils.rs 30 30
@@ -148,7 +148,7 @@ module libaom/av1/encoder/encodetxb.rs 17 17
 module libaom/av1/encoder/ethread.rs 108 108
 module libaom/av1/encoder/extend.rs 3 3
 module libaom/av1/encoder/external_partition.rs 5 5
-module libaom/av1/encoder/firstpass.rs 46 46
+module libaom/av1/encoder/firstpass.rs 45 45
 module libaom/av1/encoder/global_motion.rs 14 14
 module libaom/av1/encoder/global_motion_facade.rs 13 13
 module libaom/av1/encoder/gop_structure.rs 17 17
@@ -157,19 +157,19 @@ module libaom/av1/encoder/hash_motion.rs 15 15
 module libaom/av1/encoder/hybrid_fwd_txfm.rs 26 26
 module libaom/av1/encoder/interp_search.rs 15 15
 module libaom/av1/encoder/intra_mode_search.rs 39 39
-module libaom/av1/encoder/intra_mode_search_utils.rs 6 6
+module libaom/av1/encoder/intra_mode_search_utils.rs 4 4
 module libaom/av1/encoder/level.rs 28 28
 module libaom/av1/encoder/lookahead.rs 9 9
 module libaom/av1/encoder/mcomp.rs 97 97
 module libaom/av1/encoder/ml.rs 4 4
 module libaom/av1/encoder/model_rd.rs 6 6
-module libaom/av1/encoder/motion_search_facade.rs 16 16
+module libaom/av1/encoder/motion_search_facade.rs 15 15
 module libaom/av1/encoder/mv_prec.rs 12 12
 module libaom/av1/encoder/nonrd_opt.rs 16 16
-module libaom/av1/encoder/nonrd_pickmode.rs 54 54
-module libaom/av1/encoder/palette.rs 30 30
-module libaom/av1/encoder/partition_search.rs 62 62
-module libaom/av1/encoder/partition_strategy.rs 43 43
+module libaom/av1/encoder/nonrd_pickmode.rs 53 53
+module libaom/av1/encoder/palette.rs 29 29
+module libaom/av1/encoder/partition_search.rs 61 61
+module libaom/av1/encoder/partition_strategy.rs 41 41
 module libaom/av1/encoder/pass2_strategy.rs 82 82
 module libaom/av1/encoder/pickcdef.rs 21 21
 module libaom/av1/encoder/picklpf.rs 5 5
@@ -177,19 +177,19 @@ module libaom/av1/encoder/pickrst.rs 49 49
 module libaom/av1/encoder/random.rs 2 2
 module libaom/av1/encoder/ratectrl.rs 83 83
 module libaom/av1/encoder/rc_utils.rs 3 3
-module libaom/av1/encoder/rd.rs 47 47
-module libaom/av1/encoder/rdopt.rs 112 112
+module libaom/av1/encoder/rd.rs 45 45
+module libaom/av1/encoder/rdopt.rs 108 108
 module libaom/av1/encoder/rdopt_utils.rs 17 17
 module libaom/av1/encoder/reconinter_enc.rs 28 28
 module libaom/av1/encoder/segmentation.rs 5 5
 module libaom/av1/encoder/speed_features.rs 30 30
 module libaom/av1/encoder/superres_scale.rs 13 13
 module libaom/av1/encoder/svc_layercontext.rs 20 20
-module libaom/av1/encoder/temporal_filter.rs 34 34
+module libaom/av1/encoder/temporal_filter.rs 33 33
 module libaom/av1/encoder/tokenize.rs 11 11
-module libaom/av1/encoder/tpl_model.rs 51 51
+module libaom/av1/encoder/tpl_model.rs 50 50
 module libaom/av1/encoder/tx_search.rs 58 57
-module libaom/av1/encoder/txb_rdopt.rs 24 24
+module libaom/av1/encoder/txb_rdopt.rs 23 23
 module libaom/av1/encoder/txb_rdopt_utils.rs 1 1
 module libaom/av1/encoder/types.rs 0 0
 module libaom/av1/encoder/var_based_part.rs 33 33

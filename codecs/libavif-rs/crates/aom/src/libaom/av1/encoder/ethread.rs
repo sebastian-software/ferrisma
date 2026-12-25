@@ -85,6 +85,7 @@ use crate::av1::encoder::tpl_model::{
     tpl_alloc_temp_buffers, tpl_dealloc_temp_buffers,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::qsort;
 use crate::platform::{pthread_cond_t, pthread_condattr_t, pthread_mutex_t, pthread_mutexattr_t};
 use crate::types::*;
@@ -271,18 +272,13 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
     rows: i32,
 ) {
     let mut i: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            184 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"row_mt_sync_mem_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        184,
+        c"row_mt_sync_mem_alloc"
+    );
     (*row_mt_sync).mutex_ = aom_malloc(
         (::core::mem::size_of::<pthread_mutex_t>() as usize).wrapping_mul(rows as usize),
     ) as *mut pthread_mutex_t;
@@ -315,18 +311,13 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
             i += 1;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            192 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"row_mt_sync_mem_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        192,
+        c"row_mt_sync_mem_alloc"
+    );
     (*row_mt_sync).cond_ =
         aom_malloc((::core::mem::size_of::<pthread_cond_t>() as usize).wrapping_mul(rows as usize))
             as *mut pthread_cond_t;
@@ -358,18 +349,13 @@ unsafe extern "C-unwind" fn row_mt_sync_mem_alloc(
             i += 1;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            201 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"row_mt_sync_mem_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        201,
+        c"row_mt_sync_mem_alloc"
+    );
     (*row_mt_sync).num_finished_cols =
         aom_malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(rows as usize))
             as *mut i32;
@@ -451,17 +437,13 @@ unsafe extern "C-unwind" fn row_mt_mem_alloc(
     let mut tile_col: i32 = 0;
     let mut tile_row: i32 = 0;
     av1_row_mt_mem_dealloc(cpi);
-    if cfg!(debug_assertions) as i32 != 0 && !((*cpi).allocated_tiles == tile_cols * tile_rows) {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->allocated_tiles == tile_cols * tile_rows\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            252 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"row_mt_mem_alloc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cpi).allocated_tiles == tile_cols * tile_rows,
+        c"cpi->allocated_tiles == tile_cols * tile_rows",
+        c"upstream/aom/av1/encoder/ethread.c",
+        252,
+        c"row_mt_mem_alloc"
+    );
     tile_row = 0;
     while tile_row < tile_rows {
         tile_col = 0;
@@ -475,33 +457,21 @@ unsafe extern "C-unwind" fn row_mt_mem_alloc(
                 max_rows,
             );
             if alloc_row_ctx != 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(max_cols > 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"max_cols > 0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        261 as u32,
-                        (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                            *b"row_mt_mem_alloc\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    max_cols > 0,
+                    c"max_cols > 0",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    261,
+                    c"row_mt_mem_alloc"
+                );
                 let num_row_ctx: i32 = if 1 > max_cols - 1 { 1 } else { max_cols - 1 };
-                if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        265 as u32,
-                        (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                            *b"row_mt_mem_alloc\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*(*cm).error).setjmp != 0,
+                    c"((cm)->error)->setjmp",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    265,
+                    c"row_mt_mem_alloc"
+                );
                 (*this_tile).row_ctx = aom_memalign(
                     16 as usize,
                     (num_row_ctx as usize)
@@ -535,16 +505,13 @@ unsafe extern "C-unwind" fn row_mt_mem_alloc(
     (*enc_row_mt).allocated_tile_cols = tile_cols;
     (*enc_row_mt).allocated_tile_rows = tile_rows;
     let sb_rows: i32 = get_sb_rows_in_frame(cm as *mut AV1_COMMON) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            274 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"row_mt_mem_alloc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        274,
+        c"row_mt_mem_alloc"
+    );
     (*enc_row_mt).num_tile_cols_done =
         aom_malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(sb_rows as usize))
             as *mut i32;
@@ -768,19 +735,13 @@ unsafe extern "C-unwind" fn fp_enc_row_mt_worker_hook(
             (*error_info).setjmp = 1;
             let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
             let mut cur_tile_id: i32 = (*enc_row_mt).thread_id_to_tile_id[thread_id as usize];
-            if cfg!(debug_assertions) as i32 != 0 && !(cur_tile_id != -1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"cur_tile_id != -1\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    471 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"fp_enc_row_mt_worker_hook\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                cur_tile_id != -1,
+                c"cur_tile_id != -1",
+                c"upstream/aom/av1/encoder/ethread.c",
+                471,
+                c"fp_enc_row_mt_worker_hook"
+            );
             let fp_block_size: BLOCK_SIZE = (*cpi).fp_block_size;
             let unit_height: i32 = mi_size_high[fp_block_size as usize] as i32;
             let mut end_of_frame: i32 = 0;
@@ -813,23 +774,13 @@ unsafe extern "C-unwind" fn fp_enc_row_mt_worker_hook(
                     &raw mut *((*cpi).tile_data).offset(cur_tile_id as isize) as *mut TileDataEnc;
                 let row_mt_sync: *mut AV1EncRowMultiThreadSync = &raw mut (*this_tile).row_mt_sync;
                 let td: *mut ThreadData = (*thread_data).td as *mut ThreadData;
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(current_mi_row != -1 && current_mi_row < (*this_tile).tile_info.mi_row_end)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                b"current_mi_row != -1 && current_mi_row < this_tile->tile_info.mi_row_end\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                502 as u32,
-                (::core::mem::transmute::<
-                    [u8; 26],
-                    [core::ffi::c_char; 26],
-                >(*b"fp_enc_row_mt_worker_hook\0"))
-                    .as_ptr(),
-            );
-                } else {
-                };
+                c_assert!(
+                    current_mi_row != -1 && current_mi_row < (*this_tile).tile_info.mi_row_end,
+                    c"current_mi_row != -1 && current_mi_row < this_tile->tile_info.mi_row_end",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    502,
+                    c"fp_enc_row_mt_worker_hook"
+                );
                 let unit_height_log2: i32 = mi_size_high_log2[fp_block_size as usize] as i32;
                 av1_first_pass_row(
                     cpi as *mut AV1_COMP,
@@ -989,19 +940,13 @@ unsafe extern "C-unwind" fn enc_row_mt_worker_hook(
             } else {
                 (*(*thread_data).td).pc_root = 0 as *mut PC_TREE;
             }
-            if cfg!(debug_assertions) as i32 != 0 && !(cur_tile_id != -1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"cur_tile_id != -1\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    653 as u32,
-                    (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                        *b"enc_row_mt_worker_hook\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                cur_tile_id != -1,
+                c"cur_tile_id != -1",
+                c"upstream/aom/av1/encoder/ethread.c",
+                653,
+                c"enc_row_mt_worker_hook"
+            );
             let fp_block_size: BLOCK_SIZE = (*cpi).fp_block_size;
             let mut end_of_frame: i32 = 0;
             let mut row_mt_exit: bool = 0 != 0;
@@ -1043,22 +988,13 @@ unsafe extern "C-unwind" fn enc_row_mt_worker_hook(
                 let tile_col: i32 = (*tile_info).tile_col;
                 let td: *mut ThreadData = (*thread_data).td as *mut ThreadData;
                 let sb_row: i32 = current_mi_row >> mib_size_log2;
-                if cfg!(debug_assertions) as i32 != 0
-                    && !(current_mi_row != -1 && current_mi_row <= (*tile_info).mi_row_end)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"current_mi_row != -1 && current_mi_row <= tile_info->mi_row_end\0"
-                            as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        703 as u32,
-                        (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                            *b"enc_row_mt_worker_hook\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    current_mi_row != -1 && current_mi_row <= (*tile_info).mi_row_end,
+                    c"current_mi_row != -1 && current_mi_row <= tile_info->mi_row_end",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    703,
+                    c"enc_row_mt_worker_hook"
+                );
                 (*td).mb.e_mbd.tile_ctx = (*td).tctx;
                 (*td).mb.tile_pb_ctx = &raw mut (*this_tile).tctx;
                 (*td).abs_sum_level = 0 as u64;
@@ -1269,19 +1205,13 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
             if is_first_pass != 0 || (*cpi).oxcf.row_mt as i32 == 1 {
                 let enc_row_mt: *mut AV1EncRowMultiThreadInfo = &raw mut (*mt_info).enc_row_mt;
                 if ((*enc_row_mt).mutex_).is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            859 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_init_mt_sync\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        859,
+                        c"av1_init_mt_sync"
+                    );
                     (*enc_row_mt).mutex_ =
                         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize)
                             as *mut pthread_mutex_t;
@@ -1313,19 +1243,13 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
                     }
                 }
                 if ((*enc_row_mt).cond_).is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            864 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_init_mt_sync\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        864,
+                        c"av1_init_mt_sync"
+                    );
                     (*enc_row_mt).cond_ =
                         aom_malloc(::core::mem::size_of::<pthread_cond_t>() as usize)
                             as *mut pthread_cond_t;
@@ -1360,19 +1284,13 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
             if is_first_pass == 0 {
                 let gm_sync: *mut AV1GlobalMotionSync = &raw mut (*mt_info).gm_sync;
                 if ((*gm_sync).mutex_).is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            874 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_init_mt_sync\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        874,
+                        c"av1_init_mt_sync"
+                    );
                     (*gm_sync).mutex_ =
                         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize)
                             as *mut pthread_mutex_t;
@@ -1405,19 +1323,13 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
                 }
                 let tf_sync: *mut AV1TemporalFilterSync = &raw mut (*mt_info).tf_sync;
                 if ((*tf_sync).mutex_).is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            882 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_init_mt_sync\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        882,
+                        c"av1_init_mt_sync"
+                    );
                     (*tf_sync).mutex_ =
                         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize)
                             as *mut pthread_mutex_t;
@@ -1450,19 +1362,13 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
                 }
                 let cdef_sync: *mut AV1CdefSync = &raw mut (*mt_info).cdef_sync;
                 if ((*cdef_sync).mutex_).is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            890 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_init_mt_sync\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        890,
+                        c"av1_init_mt_sync"
+                    );
                     (*cdef_sync).mutex_ =
                         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize)
                             as *mut pthread_mutex_t;
@@ -1506,19 +1412,13 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
                 }
                 let tpl_row_mt: *mut AV1TplRowMultiThreadInfo = &raw mut (*mt_info).tpl_row_mt;
                 if ((*tpl_row_mt).mutex_).is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            912 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_init_mt_sync\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        912,
+                        c"av1_init_mt_sync"
+                    );
                     (*tpl_row_mt).mutex_ =
                         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize)
                             as *mut pthread_mutex_t;
@@ -1573,19 +1473,13 @@ pub unsafe extern "C-unwind" fn av1_init_mt_sync(cpi: *mut AV1_COMP, is_first_pa
                 }
                 let pack_bs_sync: *mut AV1EncPackBSSync = &raw mut (*mt_info).pack_bs_sync;
                 if ((*pack_bs_sync).mutex_).is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            938 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_init_mt_sync\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        938,
+                        c"av1_init_mt_sync"
+                    );
                     (*pack_bs_sync).mutex_ =
                         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize)
                             as *mut pthread_mutex_t;
@@ -1652,64 +1546,43 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
     is_first_pass: i32,
 ) {
     let p_mt_info: *mut PrimaryMultiThreadInfo = &raw mut (*ppi).p_mt_info;
-    if cfg!(debug_assertions) as i32 != 0 && ((*p_mt_info).workers).is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"p_mt_info->workers != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            964 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_init_tile_thread_data\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && ((*p_mt_info).tile_thr_data).is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"p_mt_info->tile_thr_data != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            965 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_init_tile_thread_data\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*p_mt_info).workers).is_null(),
+        c"p_mt_info->workers != NULL",
+        c"upstream/aom/av1/encoder/ethread.c",
+        964,
+        c"av1_init_tile_thread_data"
+    );
+    c_assert!(
+        !((*p_mt_info).tile_thr_data).is_null(),
+        c"p_mt_info->tile_thr_data != NULL",
+        c"upstream/aom/av1/encoder/ethread.c",
+        965,
+        c"av1_init_tile_thread_data"
+    );
     let is_highbitdepth: i32 = (*ppi).seq_params.use_highbitdepth as i32;
     let num_workers: i32 = (*p_mt_info).num_workers;
     let num_enc_workers: i32 = av1_get_num_mod_workers_for_alloc(p_mt_info, MOD_ENC);
-    if cfg!(debug_assertions) as i32 != 0 && !(num_enc_workers <= num_workers) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_enc_workers <= num_workers\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            970 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_init_tile_thread_data\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_enc_workers <= num_workers,
+        c"num_enc_workers <= num_workers",
+        c"upstream/aom/av1/encoder/ethread.c",
+        970,
+        c"av1_init_tile_thread_data"
+    );
     let mut i: i32 = num_workers - 1;
     while i >= 0 {
         let thread_data: *mut EncWorkerData =
             &raw mut *((*p_mt_info).tile_thr_data).offset(i as isize) as *mut EncWorkerData;
         if i > 0 {
             let mut td: *mut ThreadData = 0 as *mut ThreadData;
-            if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    977 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"av1_init_tile_thread_data\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*ppi).error.setjmp != 0,
+                c"(&ppi->error)->setjmp",
+                c"upstream/aom/av1/encoder/ethread.c",
+                977,
+                c"av1_init_tile_thread_data"
+            );
             td = aom_memalign(32 as usize, ::core::mem::size_of::<ThreadData>() as usize)
                 as *mut ThreadData;
             if td.is_null() {
@@ -1743,19 +1616,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                 &raw mut (*td).shared_coeff_buf,
                 &raw mut (*ppi).error,
             );
-            if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    986 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"av1_init_tile_thread_data\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*ppi).error.setjmp != 0,
+                c"(&ppi->error)->setjmp",
+                c"upstream/aom/av1/encoder/ethread.c",
+                986,
+                c"av1_init_tile_thread_data"
+            );
             (*td).tmp_conv_dst = aom_memalign(
                 32 as usize,
                 (((1 << 7) * (1 << 7)) as usize)
@@ -1793,19 +1660,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                     );
                 }
             }
-            if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1000 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"av1_init_tile_thread_data\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*ppi).error.setjmp != 0,
+                c"(&ppi->error)->setjmp",
+                c"upstream/aom/av1/encoder/ethread.c",
+                1000,
+                c"av1_init_tile_thread_data"
+            );
             (*td).upsample_pred = aom_memalign(
                 16 as usize,
                 (((1 + is_highbitdepth) * ((1 << 7) + 16 + 16) * (1 << 7)) as usize)
@@ -1841,19 +1702,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                 }
                 let mut x: i32 = 0;
                 while x < 2 {
-                    if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1013 as u32,
-                            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                                *b"av1_init_tile_thread_data\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*ppi).error.setjmp != 0,
+                        c"(&ppi->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        1013,
+                        c"av1_init_tile_thread_data"
+                    );
                     (*td).hash_value_buffer[x as usize] = aom_malloc(
                         (4096 as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
                     ) as *mut u32;
@@ -1880,19 +1735,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                     }
                     x += 1;
                 }
-                if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1018 as u32,
-                        (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                            *b"av1_init_tile_thread_data\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*ppi).error.setjmp != 0,
+                    c"(&ppi->error)->setjmp",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    1018,
+                    c"av1_init_tile_thread_data"
+                );
                 (*td).counts =
                     aom_calloc(1 as usize, ::core::mem::size_of::<FRAME_COUNTS>() as usize)
                         as *mut FRAME_COUNTS;
@@ -1916,19 +1765,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                         );
                     }
                 }
-                if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1022 as u32,
-                        (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                            *b"av1_init_tile_thread_data\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*ppi).error.setjmp != 0,
+                    c"(&ppi->error)->setjmp",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    1022,
+                    c"av1_init_tile_thread_data"
+                );
                 (*td).palette_buffer = aom_memalign(
                     16 as usize,
                     ::core::mem::size_of::<PALETTE_BUFFER>() as usize,
@@ -1961,19 +1804,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                     );
                     let mut j: i32 = 0;
                     while j < 2 {
-                        if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                            crate::platform::ferrisma_assert_fail(
-                                b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1038 as u32,
-                                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                                    *b"av1_init_tile_thread_data\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            (*ppi).error.setjmp != 0,
+                            c"(&ppi->error)->setjmp",
+                            c"upstream/aom/av1/encoder/ethread.c",
+                            1038,
+                            c"av1_init_tile_thread_data"
+                        );
                         (*td).tmp_pred_bufs[j as usize] = aom_memalign(
                             32 as usize,
                             ((2 * 3 * ((1 << 7) * (1 << 7))) as usize)
@@ -2005,19 +1842,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                 }
                 let plane_types: i32 =
                     PLANE_TYPES as i32 as i32 >> (*ppi).seq_params.monochrome as i32;
-                if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1045 as u32,
-                        (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                            *b"av1_init_tile_thread_data\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*ppi).error.setjmp != 0,
+                    c"(&ppi->error)->setjmp",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    1045,
+                    c"av1_init_tile_thread_data"
+                );
                 (*td).pixel_gradient_info = aom_malloc(
                     (::core::mem::size_of::<PixelLevelGradientInfo>() as usize)
                         .wrapping_mul(plane_types as usize)
@@ -2047,19 +1878,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                     let sb_size: BLOCK_SIZE = (*(*(*ppi).cpi).common.seq_params).sb_size;
                     let mi_count_in_sb: i32 = mi_size_wide[sb_size as usize] as i32
                         * mi_size_high[sb_size as usize] as i32;
-                    if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1055 as u32,
-                            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                                *b"av1_init_tile_thread_data\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*ppi).error.setjmp != 0,
+                        c"(&ppi->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        1055,
+                        c"av1_init_tile_thread_data"
+                    );
                     (*td).src_var_info_of_4x4_sub_blocks = aom_malloc(
                         (::core::mem::size_of::<Block4x4VarInfo>() as usize)
                             .wrapping_mul(mi_count_in_sb as usize),
@@ -2097,19 +1922,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                         } else {
                             4
                         };
-                    if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1063 as u32,
-                            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                                *b"av1_init_tile_thread_data\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*ppi).error.setjmp != 0,
+                        c"(&ppi->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        1063,
+                        c"av1_init_tile_thread_data"
+                    );
                     (*td).vt64x64 = aom_malloc(
                         (::core::mem::size_of::<VP64x64>() as usize)
                             .wrapping_mul(num_64x64_blocks as usize),
@@ -2141,19 +1960,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
             if i == 0 {
                 let mut j_0: i32 = 0;
                 while j_0 < (*ppi).num_fp_contexts {
-                    if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1073 as u32,
-                            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                                *b"av1_init_tile_thread_data\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*ppi).error.setjmp != 0,
+                        c"(&ppi->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        1073,
+                        c"av1_init_tile_thread_data"
+                    );
                     (*(*ppi).parallel_cpi[j_0 as usize]).td.tctx = aom_memalign(
                         16 as usize,
                         ::core::mem::size_of::<FRAME_CONTEXT>() as usize,
@@ -2183,19 +1996,13 @@ pub unsafe extern "C-unwind" fn av1_init_tile_thread_data(
                     j_0 += 1;
                 }
             } else {
-                if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1078 as u32,
-                        (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                            *b"av1_init_tile_thread_data\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*ppi).error.setjmp != 0,
+                    c"(&ppi->error)->setjmp",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    1078,
+                    c"av1_init_tile_thread_data"
+                );
                 (*(*thread_data).td).tctx = aom_memalign(
                     16 as usize,
                     ::core::mem::size_of::<FRAME_CONTEXT>() as usize,
@@ -2232,26 +2039,20 @@ pub unsafe extern "C-unwind" fn av1_create_workers(ppi: *mut AV1_PRIMARY, num_wo
     let p_mt_info: *mut PrimaryMultiThreadInfo = &raw mut (*ppi).p_mt_info;
     let winterface: *const AVxWorkerInterface =
         aom_get_worker_interface() as *const AVxWorkerInterface;
-    if cfg!(debug_assertions) as i32 != 0 && !((*p_mt_info).num_workers == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"p_mt_info->num_workers == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1091 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_create_workers\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1094 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_create_workers\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*p_mt_info).num_workers == 0,
+        c"p_mt_info->num_workers == 0",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1091,
+        c"av1_create_workers"
+    );
+    c_assert!(
+        (*ppi).error.setjmp != 0,
+        c"(&ppi->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1094,
+        c"av1_create_workers"
+    );
     (*p_mt_info).workers = aom_malloc(
         (num_workers as usize).wrapping_mul(::core::mem::size_of::<AVxWorker>() as usize),
     ) as *mut AVxWorker;
@@ -2273,16 +2074,13 @@ pub unsafe extern "C-unwind" fn av1_create_workers(ppi: *mut AV1_PRIMARY, num_wo
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1098 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_create_workers\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*ppi).error.setjmp != 0,
+        c"(&ppi->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1098,
+        c"av1_create_workers"
+    );
     (*p_mt_info).tile_thr_data = aom_calloc(
         num_workers as usize,
         ::core::mem::size_of::<EncWorkerData>() as usize,
@@ -2542,21 +2340,13 @@ unsafe extern "C-unwind" fn prepare_fpmt_workers(
     hook: AVxWorkerHook,
     parallel_frame_count: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(parallel_frame_count <= (*ppi).num_fp_contexts && parallel_frame_count > 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"parallel_frame_count <= ppi->num_fp_contexts && parallel_frame_count > 1\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1288 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"prepare_fpmt_workers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        parallel_frame_count <= (*ppi).num_fp_contexts && parallel_frame_count > 1,
+        c"parallel_frame_count <= ppi->num_fp_contexts && parallel_frame_count > 1",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1288,
+        c"prepare_fpmt_workers"
+    );
     let p_mt_info: *mut PrimaryMultiThreadInfo = &raw mut (*ppi).p_mt_info;
     let num_workers: i32 = (*p_mt_info).num_workers;
     let mut frame_idx: i32 = 0;
@@ -2604,22 +2394,13 @@ unsafe extern "C-unwind" fn prepare_fpmt_workers(
                 }
                 if is_restoration_used(cm) != 0 {
                     let idx: i32 = i + (*mt_info).num_workers - 1;
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(idx < (*mt_info).lr_row_sync.num_workers)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"idx < mt_info->lr_row_sync.num_workers\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1341 as u32,
-                            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                                *b"prepare_fpmt_workers\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        idx < (*mt_info).lr_row_sync.num_workers,
+                        c"idx < mt_info->lr_row_sync.num_workers",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        1341,
+                        c"prepare_fpmt_workers"
+                    );
                     (*mt_info).restore_state_buf.rst_tmpbuf =
                         (*((*mt_info).lr_row_sync.lrworkerdata).offset(idx as isize)).rst_tmpbuf;
                     (*mt_info).restore_state_buf.rlbs =
@@ -2692,21 +2473,13 @@ unsafe extern "C-unwind" fn restore_workers_after_fpmt(
     parallel_frame_count: i32,
     num_fpmt_workers_prepared: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(parallel_frame_count <= (*ppi).num_fp_contexts && parallel_frame_count > 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"parallel_frame_count <= ppi->num_fp_contexts && parallel_frame_count > 1\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1391 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"restore_workers_after_fpmt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        parallel_frame_count <= (*ppi).num_fp_contexts && parallel_frame_count > 1,
+        c"parallel_frame_count <= ppi->num_fp_contexts && parallel_frame_count > 1",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1391,
+        c"restore_workers_after_fpmt"
+    );
     let p_mt_info: *mut PrimaryMultiThreadInfo = &raw mut (*ppi).p_mt_info;
     let mut frame_idx: i32 = 0;
     let mut i: i32 = 0;
@@ -2726,20 +2499,13 @@ unsafe extern "C-unwind" fn restore_workers_after_fpmt(
         }
         if is_restoration_used(cm) != 0 {
             let idx: i32 = i + (*mt_info).num_workers - 1;
-            if cfg!(debug_assertions) as i32 != 0 && !(idx < (*mt_info).lr_row_sync.num_workers) {
-                crate::platform::ferrisma_assert_fail(
-                    b"idx < mt_info->lr_row_sync.num_workers\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1415 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"restore_workers_after_fpmt\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                idx < (*mt_info).lr_row_sync.num_workers,
+                c"idx < mt_info->lr_row_sync.num_workers",
+                c"upstream/aom/av1/encoder/ethread.c",
+                1415,
+                c"restore_workers_after_fpmt"
+            );
             let fresh8 =
                 &raw mut (*((*mt_info).lr_row_sync.lrworkerdata).offset(idx as isize)).rst_tmpbuf;
             *fresh8 = (*mt_info).restore_state_buf.rst_tmpbuf;
@@ -2958,19 +2724,13 @@ unsafe extern "C-unwind" fn prepare_enc_workers(
                 x += 1;
             }
             if (*cpi).sf.inter_sf.mv_cost_upd_level as u32 != INTERNAL_COST_UPD_OFF as i32 as u32 {
-                if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1623 as u32,
-                        (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                            *b"prepare_enc_workers\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*(*cm).error).setjmp != 0,
+                    c"((cm)->error)->setjmp",
+                    c"upstream/aom/av1/encoder/ethread.c",
+                    1623,
+                    c"prepare_enc_workers"
+                );
                 (*(*thread_data_0).td).mv_costs_alloc =
                     aom_malloc(::core::mem::size_of::<MvCosts>() as usize) as *mut MvCosts;
                 if ((*(*thread_data_0).td).mv_costs_alloc).is_null() {
@@ -3000,19 +2760,13 @@ unsafe extern "C-unwind" fn prepare_enc_workers(
             if (*cpi).sf.intra_sf.dv_cost_upd_level as u32 != INTERNAL_COST_UPD_OFF as i32 as u32 {
                 (*(*thread_data_0).td).mb.dv_costs = 0 as *mut IntraBCMVCosts;
                 if av1_need_dv_costs(cpi) {
-                    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1635 as u32,
-                            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                                *b"prepare_enc_workers\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        (*(*cm).error).setjmp != 0,
+                        c"((cm)->error)->setjmp",
+                        c"upstream/aom/av1/encoder/ethread.c",
+                        1635,
+                        c"prepare_enc_workers"
+                    );
                     (*(*thread_data_0).td).dv_costs_alloc =
                         aom_malloc(::core::mem::size_of::<IntraBCMVCosts>() as usize)
                             as *mut IntraBCMVCosts;
@@ -3175,18 +2929,13 @@ pub unsafe extern "C-unwind" fn av1_get_max_num_workers(cpi: *const AV1_COMP) ->
         };
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(max_num_workers >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"max_num_workers >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1741 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_get_max_num_workers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        max_num_workers >= 1,
+        c"max_num_workers >= 1",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1741,
+        c"av1_get_max_num_workers"
+    );
     return if max_num_workers < (*cpi).oxcf.max_threads {
         max_num_workers
     } else {
@@ -3211,21 +2960,13 @@ pub unsafe extern "C-unwind" fn av1_encode_tiles_mt(cpi: *mut AV1_COMP) {
     let tile_cols: i32 = (*cm).tiles.cols;
     let tile_rows: i32 = (*cm).tiles.rows;
     let mut num_workers: i32 = (*mt_info).num_mod_workers[MOD_ENC as i32 as usize];
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1761 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_encode_tiles_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0,
+        c"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1761,
+        c"av1_encode_tiles_mt"
+    );
     if (*cpi).allocated_tiles != tile_cols * tile_rows {
         av1_alloc_tile_data(cpi as *mut AV1_COMP);
     }
@@ -3417,33 +3158,20 @@ unsafe extern "C-unwind" fn lpf_pipeline_mt_init(cpi: *mut AV1_COMP, num_workers
         return;
     }
     let method: LPF_PICK_METHOD = (*cpi).sf.lpf_sf.lpf_pick;
-    if cfg!(debug_assertions) as i32 != 0 && !(method as i32 == LPF_PICK_FROM_Q as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"method == LPF_PICK_FROM_Q\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1895 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"lpf_pipeline_mt_init\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).oxcf.algo_cfg.loopfilter_control as u32 != LOOPFILTER_SELECTIVELY as i32 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->oxcf.algo_cfg.loopfilter_control != LOOPFILTER_SELECTIVELY\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1896 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"lpf_pipeline_mt_init\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        method as i32 == LPF_PICK_FROM_Q as i32,
+        c"method == LPF_PICK_FROM_Q",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1895,
+        c"lpf_pipeline_mt_init"
+    );
+    c_assert!(
+        (*cpi).oxcf.algo_cfg.loopfilter_control as u32 != LOOPFILTER_SELECTIVELY as i32 as u32,
+        c"cpi->oxcf.algo_cfg.loopfilter_control != LOOPFILTER_SELECTIVELY",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1896,
+        c"lpf_pipeline_mt_init"
+    );
     av1_pick_filter_level((*cpi).source, cpi as *mut AV1_COMP, method);
     let lf: *mut loopfilter = &raw mut (*cm).lf;
     let plane_start: i32 = 0;
@@ -3455,37 +3183,24 @@ unsafe extern "C-unwind" fn lpf_pipeline_mt_init(cpi: *mut AV1_COMP, num_workers
     ) {
         set_planes_to_loop_filter(lf, planes_to_lf.as_mut_ptr(), plane_start, plane_end);
         let lpf_opt_level: i32 = get_lpf_opt_level(&raw mut (*cpi).sf);
-        if cfg!(debug_assertions) as i32 != 0 && !(lpf_opt_level == 2) {
-            crate::platform::ferrisma_assert_fail(
-                b"lpf_opt_level == 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-                1908 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"lpf_pipeline_mt_init\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            lpf_opt_level == 2,
+            c"lpf_opt_level == 2",
+            c"upstream/aom/av1/encoder/ethread.c",
+            1908,
+            c"lpf_pipeline_mt_init"
+        );
         let start_mi_row: i32 = 0;
         let end_mi_row: i32 = start_mi_row + (*cm).mi_params.mi_rows;
         av1_loop_filter_frame_init(cm as *mut AV1Common, plane_start, plane_end);
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*mt_info).num_mod_workers[MOD_ENC as i32 as usize]
-                == (*mt_info).num_mod_workers[MOD_LPF as i32 as usize])
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"mt_info->num_mod_workers[MOD_ENC] == mt_info->num_mod_workers[MOD_LPF]\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-                1916 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"lpf_pipeline_mt_init\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*mt_info).num_mod_workers[MOD_ENC as i32 as usize]
+                == (*mt_info).num_mod_workers[MOD_LPF as i32 as usize],
+            c"mt_info->num_mod_workers[MOD_ENC] == mt_info->num_mod_workers[MOD_LPF]",
+            c"upstream/aom/av1/encoder/ethread.c",
+            1916,
+            c"lpf_pipeline_mt_init"
+        );
         loop_filter_frame_mt_init(
             cm,
             start_mi_row,
@@ -3540,52 +3255,30 @@ pub unsafe extern "C-unwind" fn av1_encode_tiles_row_mt(cpi: *mut AV1_COMP) {
         || (*enc_row_mt).allocated_cols != max_sb_cols_in_tile - 1
         || (*enc_row_mt).allocated_sb_rows != sb_rows_in_frame;
     let alloc_tile_data: bool = (*cpi).allocated_tiles != tile_cols * tile_rows;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).tile_data).is_null() || alloc_tile_data as i32 != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->tile_data == NULL, alloc_tile_data)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1952 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_encode_tiles_row_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1953 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_encode_tiles_row_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*cpi).tile_data).is_null() || alloc_tile_data as i32 != 0,
+        c"IMPLIES(cpi->tile_data == NULL, alloc_tile_data)",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1952,
+        c"av1_encode_tiles_row_mt"
+    );
+    c_assert!(
+        !((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0,
+        c"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1953,
+        c"av1_encode_tiles_row_mt"
+    );
     if alloc_tile_data {
         av1_alloc_tile_data(cpi as *mut AV1_COMP);
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(!alloc_tile_data || alloc_row_mt_mem as i32 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(alloc_tile_data, alloc_row_mt_mem)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            1958 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_encode_tiles_row_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !alloc_tile_data || alloc_row_mt_mem as i32 != 0,
+        c"IMPLIES(alloc_tile_data, alloc_row_mt_mem)",
+        c"upstream/aom/av1/encoder/ethread.c",
+        1958,
+        c"av1_encode_tiles_row_mt"
+    );
     if alloc_row_mt_mem {
         row_mt_mem_alloc(
             cpi,
@@ -3683,52 +3376,30 @@ pub unsafe extern "C-unwind" fn av1_fp_encode_tiles_row_mt(cpi: *mut AV1_COMP) {
         || (*enc_row_mt).allocated_tile_rows != tile_rows
         || (*enc_row_mt).allocated_rows != max_mb_rows;
     let alloc_tile_data: bool = (*cpi).allocated_tiles != tile_cols * tile_rows;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).tile_data).is_null() || alloc_tile_data as i32 != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->tile_data == NULL, alloc_tile_data)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2031 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_fp_encode_tiles_row_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2032 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_fp_encode_tiles_row_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*cpi).tile_data).is_null() || alloc_tile_data as i32 != 0,
+        c"IMPLIES(cpi->tile_data == NULL, alloc_tile_data)",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2031,
+        c"av1_fp_encode_tiles_row_mt"
+    );
+    c_assert!(
+        !((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0,
+        c"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2032,
+        c"av1_fp_encode_tiles_row_mt"
+    );
     if alloc_tile_data {
         av1_alloc_tile_data(cpi as *mut AV1_COMP);
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(!alloc_tile_data || alloc_row_mt_mem as i32 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(alloc_tile_data, alloc_row_mt_mem)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2037 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_fp_encode_tiles_row_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !alloc_tile_data || alloc_row_mt_mem as i32 != 0,
+        c"IMPLIES(alloc_tile_data, alloc_row_mt_mem)",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2037,
+        c"av1_fp_encode_tiles_row_mt"
+    );
     if alloc_row_mt_mem {
         row_mt_mem_alloc(cpi, max_mb_rows, -1, 0);
     }
@@ -3953,16 +3624,13 @@ unsafe extern "C-unwind" fn tpl_worker_hook(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tpl_dealloc")]
 pub unsafe extern "C-unwind" fn av1_tpl_dealloc(tpl_sync: *mut AV1TplRowMultiThreadSync) {
-    if cfg!(debug_assertions) as i32 != 0 && tpl_sync.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"tpl_sync != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2234 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_tpl_dealloc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !tpl_sync.is_null(),
+        c"tpl_sync != NULL",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2234,
+        c"av1_tpl_dealloc"
+    );
     if !((*tpl_sync).mutex_).is_null() {
         let mut i: i32 = 0;
         while i < (*tpl_sync).rows {
@@ -3996,16 +3664,13 @@ unsafe extern "C-unwind" fn av1_tpl_alloc(
     mb_rows: i32,
 ) {
     (*tpl_sync).rows = mb_rows;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2262 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_tpl_alloc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2262,
+        c"av1_tpl_alloc"
+    );
     (*tpl_sync).mutex_ = aom_malloc(
         (::core::mem::size_of::<pthread_mutex_t>() as usize).wrapping_mul(mb_rows as usize),
     ) as *mut pthread_mutex_t;
@@ -4037,16 +3702,13 @@ unsafe extern "C-unwind" fn av1_tpl_alloc(
             i += 1;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2269 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_tpl_alloc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2269,
+        c"av1_tpl_alloc"
+    );
     (*tpl_sync).cond_ = aom_malloc(
         (::core::mem::size_of::<pthread_cond_t>() as usize).wrapping_mul(mb_rows as usize),
     ) as *mut pthread_cond_t;
@@ -4078,16 +3740,13 @@ unsafe extern "C-unwind" fn av1_tpl_alloc(
             i_0 += 1;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2277 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_tpl_alloc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2277,
+        c"av1_tpl_alloc"
+    );
     (*tpl_sync).num_finished_cols =
         aom_malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(mb_rows as usize))
             as *mut i32;
@@ -4203,16 +3862,13 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_mt(cpi: *mut AV1_COMP) {
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_tf_mt_dealloc")]
 pub unsafe extern "C-unwind" fn av1_tf_mt_dealloc(tf_sync: *mut AV1TemporalFilterSync) {
-    if cfg!(debug_assertions) as i32 != 0 && tf_sync.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"tf_sync != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2382 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_tf_mt_dealloc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !tf_sync.is_null(),
+        c"tf_sync != NULL",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2382,
+        c"av1_tf_mt_dealloc"
+    );
     if !((*tf_sync).mutex_).is_null() {
         crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*tf_sync).mutex_));
         aom_free((*tf_sync).mutex_ as *mut core::ffi::c_void);
@@ -4254,20 +3910,13 @@ unsafe extern "C-unwind" fn tf_worker_hook(
         match crate::jump::scope((((*error_info).jmp).as_mut_ptr()).cast(), || {
             (*error_info).setjmp = 1;
             let num_planes: i32 = av1_num_planes(&raw mut (*cpi).common) as i32;
-            if cfg!(debug_assertions) as i32 != 0 && !(num_planes >= 1 && num_planes <= 3) {
-                crate::platform::ferrisma_assert_fail(
-                    b"num_planes >= 1 && num_planes <= MAX_MB_PLANE\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2444 as u32,
-                    (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                        *b"tf_worker_hook\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                num_planes >= 1 && num_planes <= 3,
+                c"num_planes >= 1 && num_planes <= MAX_MB_PLANE",
+                c"upstream/aom/av1/encoder/ethread.c",
+                2444,
+                c"tf_worker_hook"
+            );
             let mbd: *mut MACROBLOCKD = &raw mut (*td).mb.e_mbd;
             let mut input_buffer: [*mut u8; 3] = [0 as *mut u8; 3];
             let mut input_mb_mode_info: *mut *mut MB_MODE_INFO = 0 as *mut *mut MB_MODE_INFO;
@@ -4652,18 +4301,13 @@ unsafe extern "C-unwind" fn set_mb_wiener_var_calc_done(cpi: *mut AV1_COMP) {
     let mi_params: *const CommonModeInfoParams = &raw mut (*cpi).common.mi_params;
     let bsize: BLOCK_SIZE = (*cpi).weber_bsize;
     let mb_step: i32 = mi_size_wide[bsize as usize] as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !((BLOCK_64X64 as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"MB_WIENER_MT_UNIT_SIZE < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2782 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"set_mb_wiener_var_calc_done\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (BLOCK_64X64 as i32) < BLOCK_SIZES_ALL as i32,
+        c"MB_WIENER_MT_UNIT_SIZE < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2782,
+        c"set_mb_wiener_var_calc_done"
+    );
     let mt_unit_step: i32 = mi_size_wide[BLOCK_64X64 as i32 as usize] as i32;
     let mt_unit_cols: i32 = ((*mi_params).mi_cols + (mt_unit_step >> 1)) / mt_unit_step;
     let intra_mt: *const AV1EncAllIntraMultiThreadInfo = &raw mut (*cpi).mt_info.intra_mt;
@@ -4825,18 +4469,13 @@ unsafe extern "C-unwind" fn get_next_pack_bs_tile_idx(
     pack_bs_sync: *mut AV1EncPackBSSync,
     num_tiles: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((*pack_bs_sync).next_job_idx <= num_tiles) {
-        crate::platform::ferrisma_assert_fail(
-            b"pack_bs_sync->next_job_idx <= num_tiles\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2930 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"get_next_pack_bs_tile_idx\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*pack_bs_sync).next_job_idx <= num_tiles,
+        c"pack_bs_sync->next_job_idx <= num_tiles",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2930,
+        c"get_next_pack_bs_tile_idx"
+    );
     if (*pack_bs_sync).next_job_idx == num_tiles {
         return -1;
     }
@@ -4853,16 +4492,13 @@ unsafe extern "C-unwind" fn get_bs_chunk_size(
     is_last_chunk: i32,
 ) -> usize {
     let mut this_chunk_size: usize = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(*remain_buf_size > 0 as usize) {
-        crate::platform::ferrisma_assert_fail(
-            b"*remain_buf_size > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2944 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_bs_chunk_size\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *remain_buf_size > 0 as usize,
+        c"*remain_buf_size > 0",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2944,
+        c"get_bs_chunk_size"
+    );
     if is_last_chunk != 0 {
         this_chunk_size = *remain_buf_size;
         *remain_buf_size = 0 as usize;
@@ -4870,29 +4506,21 @@ unsafe extern "C-unwind" fn get_bs_chunk_size(
         let size_scale: u64 = (max_buf_size as u64).wrapping_mul(tg_or_tile_size as u64);
         this_chunk_size = size_scale.wrapping_div(frame_or_tg_size as u64) as usize;
         *remain_buf_size = (*remain_buf_size).wrapping_sub(this_chunk_size);
-        if cfg!(debug_assertions) as i32 != 0 && !(*remain_buf_size > 0 as usize) {
-            crate::platform::ferrisma_assert_fail(
-                b"*remain_buf_size > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-                2952 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"get_bs_chunk_size\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-    if cfg!(debug_assertions) as i32 != 0 && !(this_chunk_size > 0 as usize) {
-        crate::platform::ferrisma_assert_fail(
-            b"this_chunk_size > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            2954 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_bs_chunk_size\0"))
-                .as_ptr(),
+        c_assert!(
+            *remain_buf_size > 0 as usize,
+            c"*remain_buf_size > 0",
+            c"upstream/aom/av1/encoder/ethread.c",
+            2952,
+            c"get_bs_chunk_size"
         );
-    } else {
-    };
+    }
+    c_assert!(
+        this_chunk_size > 0 as usize,
+        c"this_chunk_size > 0",
+        c"upstream/aom/av1/encoder/ethread.c",
+        2954,
+        c"get_bs_chunk_size"
+    );
     return this_chunk_size;
 }
 unsafe extern "C-unwind" fn init_tile_pack_bs_params(
@@ -4949,18 +4577,13 @@ unsafe extern "C-unwind" fn init_tile_pack_bs_params(
         }
         tile_idx += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(dst_size > 0 as usize) {
-        crate::platform::ferrisma_assert_fail(
-            b"dst_size > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            3013 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"init_tile_pack_bs_params\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dst_size > 0 as usize,
+        c"dst_size > 0",
+        c"upstream/aom/av1/encoder/ethread.c",
+        3013,
+        c"init_tile_pack_bs_params"
+    );
     let mut tg_buf_size: [usize; 512] = [
         0 as usize, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -5323,18 +4946,13 @@ pub unsafe extern "C-unwind" fn av1_write_tile_obu_mt(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_cdef_mt_dealloc")]
 pub unsafe extern "C-unwind" fn av1_cdef_mt_dealloc(cdef_sync: *mut AV1CdefSync) {
-    if cfg!(debug_assertions) as i32 != 0 && cdef_sync.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"cdef_sync != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ethread.c\0" as *const u8 as *const core::ffi::c_char,
-            3270 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_cdef_mt_dealloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !cdef_sync.is_null(),
+        c"cdef_sync != NULL",
+        c"upstream/aom/av1/encoder/ethread.c",
+        3270,
+        c"av1_cdef_mt_dealloc"
+    );
     if !((*cdef_sync).mutex_).is_null() {
         crate::platform::sync_op(crate::platform::SyncOp::MutexDestroy((*cdef_sync).mutex_));
         aom_free((*cdef_sync).mutex_ as *mut core::ffi::c_void);
@@ -5592,19 +5210,13 @@ unsafe extern "C-unwind" fn compute_num_mod_workers(
             }
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ethread.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    3494 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"compute_num_mod_workers\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/ethread.c",
+                3494,
+                c"compute_num_mod_workers"
+            );
         }
     }
     return num_mod_workers;

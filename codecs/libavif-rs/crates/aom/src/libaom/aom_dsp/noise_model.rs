@@ -19,6 +19,7 @@ use crate::aom_dsp::noise_util::{
     aom_noise_tx_inverse, aom_noise_tx_malloc, aom_normalized_cross_correlation,
 };
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc, aom_memalign};
+use crate::platform::c_assert;
 use crate::platform::libm::{ceil, cos, exp, fabs, floor, log2, pow, qsort, round, sqrt};
 use crate::types::*;
 use libc::{abs, fprintf, memcpy, memmove, memset};
@@ -1289,18 +1290,13 @@ pub unsafe extern "C-unwind" fn aom_noise_model_init(
         }
         y += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(i == n) {
-        crate::platform::ferrisma_assert_fail(
-            b"i == n\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/noise_model.c\0" as *const u8 as *const core::ffi::c_char,
-            756 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_noise_model_init\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        i == n,
+        c"i == n",
+        c"upstream/aom/aom_dsp/noise_model.c",
+        756,
+        c"aom_noise_model_init"
+    );
     return 1;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

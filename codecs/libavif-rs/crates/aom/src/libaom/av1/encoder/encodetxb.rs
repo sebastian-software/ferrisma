@@ -41,6 +41,7 @@ use crate::av1::encoder::bitstream::av1_write_tx_type;
 use crate::av1::encoder::encodemb::av1_foreach_transformed_block_in_plane;
 use crate::av1::encoder::encoder_utils::size_in_mi;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
@@ -98,16 +99,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_txb_buf(cpi: *mut AV1_COMP) {
     let num_tcoeffs: usize = (size as usize).wrapping_mul(total_max_sb_square as usize);
     let txb_unit_size: i32 = TX_SIZE_W_MIN * TX_SIZE_H_MIN;
     av1_free_txb_buf(cpi);
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            64 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_alloc_txb_buf\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/encodetxb.c",
+        64,
+        c"av1_alloc_txb_buf"
+    );
     (*cpi).coeff_buffer_base = aom_malloc(
         (::core::mem::size_of::<CB_COEFF_BUFFER>() as usize).wrapping_mul(size as usize),
     ) as *mut CB_COEFF_BUFFER;
@@ -139,16 +137,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_txb_buf(cpi: *mut AV1_COMP) {
             b"A multiplication would overflow size_t\0" as *const u8 as *const core::ffi::c_char,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            71 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_alloc_txb_buf\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/encodetxb.c",
+        71,
+        c"av1_alloc_txb_buf"
+    );
     (*coeff_buf_pool).tcoeff = aom_memalign(
         32 as usize,
         (::core::mem::size_of::<tran_low_t>() as usize).wrapping_mul(num_tcoeffs),
@@ -179,16 +174,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_txb_buf(cpi: *mut AV1_COMP) {
             b"A multiplication would overflow size_t\0" as *const u8 as *const core::ffi::c_char,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            78 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_alloc_txb_buf\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/encodetxb.c",
+        78,
+        c"av1_alloc_txb_buf"
+    );
     (*coeff_buf_pool).eobs = aom_malloc(
         (::core::mem::size_of::<u16>() as usize)
             .wrapping_mul(num_tcoeffs)
@@ -220,16 +212,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_txb_buf(cpi: *mut AV1_COMP) {
             b"A multiplication would overflow size_t\0" as *const u8 as *const core::ffi::c_char,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            85 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_alloc_txb_buf\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/encodetxb.c",
+        85,
+        c"av1_alloc_txb_buf"
+    );
     (*coeff_buf_pool).entropy_ctx = aom_malloc(
         (::core::mem::size_of::<u8>() as usize)
             .wrapping_mul(num_tcoeffs)
@@ -304,16 +293,13 @@ unsafe extern "C-unwind" fn write_golomb(w: *mut aom_writer, level: i32) {
         i >>= 1;
         length += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(length > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"length > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            125 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"write_golomb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        length > 0,
+        c"length > 0",
+        c"upstream/aom/av1/encoder/encodetxb.c",
+        125,
+        c"write_golomb"
+    );
     i = 0;
     while i < length - 1 {
         aom_write_bit(w, 0);
@@ -819,28 +805,12 @@ pub unsafe extern "C-unwind" fn av1_write_intra_coeffs_mb(
     let mut block: [i32; 3] = [0; 3];
     let mut row: i32 = 0;
     let mut col: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(bsize as i32
+    c_assert!(bsize as i32
             == get_plane_block_size(
                 bsize,
                 (*xd).plane[0].subsampling_x,
                 (*xd).plane[0].subsampling_y,
-            ) as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize == get_plane_block_size(bsize, xd->plane[0].subsampling_x, xd->plane[0].subsampling_y)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8
-                as *const core::ffi::c_char,
-            447 as u32,
-            (::core::mem::transmute::<
-                [u8; 26],
-                [core::ffi::c_char; 26],
-            >(*b"av1_write_intra_coeffs_mb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            ) as i32, c"bsize == get_plane_block_size(bsize, xd->plane[0].subsampling_x, xd->plane[0].subsampling_y)", c"upstream/aom/av1/encoder/encodetxb.c", 447, c"av1_write_intra_coeffs_mb");
     let max_blocks_wide: i32 = max_block_wide(xd, bsize, 0) as i32;
     let max_blocks_high: i32 = max_block_high(xd, bsize, 0) as i32;
     let max_unit_bsize: BLOCK_SIZE = BLOCK_64X64;
@@ -973,33 +943,22 @@ unsafe extern "C-unwind" fn update_tx_type_count(
     ) as TX_TYPE;
     if is_inter != 0 {
         if (*cpi).oxcf.txfm_cfg.use_inter_dct_only {
-            if cfg!(debug_assertions) as i32 != 0 && !(tx_type as i32 == DCT_DCT as i32) {
-                crate::platform::ferrisma_assert_fail(
-                    b"tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    522 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"update_tx_type_count\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                tx_type as i32 == DCT_DCT as i32,
+                c"tx_type == DCT_DCT",
+                c"upstream/aom/av1/encoder/encodetxb.c",
+                522,
+                c"update_tx_type_count"
+            );
         }
     } else if (*cpi).oxcf.txfm_cfg.use_intra_dct_only {
-        if cfg!(debug_assertions) as i32 != 0 && !(tx_type as i32 == DCT_DCT as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-                526 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"update_tx_type_count\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tx_type as i32 == DCT_DCT as i32,
+            c"tx_type == DCT_DCT",
+            c"upstream/aom/av1/encoder/encodetxb.c",
+            526,
+            c"update_tx_type_count"
+        );
     } else if (*cpi).oxcf.txfm_cfg.use_intra_default_tx_only {
         let default_type: TX_TYPE = get_default_tx_type(
             PLANE_TYPE_Y as i32 as PLANE_TYPE,
@@ -1007,25 +966,9 @@ unsafe extern "C-unwind" fn update_tx_type_count(
             tx_size,
             (*cpi).use_screen_content_tools,
         ) as TX_TYPE;
-        if cfg!(debug_assertions) as i32 != 0
-            && !(tx_type as i32 == default_type as i32
+        c_assert!(tx_type as i32 == default_type as i32
                 || (*cpi).sf.rt_sf.use_nonrd_pick_mode != 0
-                || (*cpi).oxcf.mode as i32 == REALTIME as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"tx_type == default_type || cpi->sf.rt_sf.use_nonrd_pick_mode || cpi->oxcf.mode == REALTIME\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                538 as u32,
-                (::core::mem::transmute::<
-                    [u8; 21],
-                    [core::ffi::c_char; 21],
-                >(*b"update_tx_type_count\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                || (*cpi).oxcf.mode as i32 == REALTIME as i32, c"tx_type == default_type || cpi->sf.rt_sf.use_nonrd_pick_mode || cpi->oxcf.mode == REALTIME", c"upstream/aom/av1/encoder/encodetxb.c", 538, c"update_tx_type_count");
     }
     if get_ext_tx_types(tx_size, is_inter, reduced_tx_set_used) > 1
         && (*cm).quant_params.base_qindex > 0
@@ -1110,19 +1053,13 @@ pub unsafe extern "C-unwind" fn av1_update_and_record_txb_context(
     ) as TX_TYPE;
     let scan_order: *const SCAN_ORDER = get_scan(tx_size, tx_type) as *const SCAN_ORDER;
     let mut tcoeff: *mut tran_low_t = 0 as *mut tran_low_t;
-    if cfg!(debug_assertions) as i32 != 0 && !((*args).dry_run as i32 != DRY_RUN_COSTCOEFFS as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"args->dry_run != DRY_RUN_COSTCOEFFS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            601 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_update_and_record_txb_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*args).dry_run as i32 != DRY_RUN_COSTCOEFFS as i32,
+        c"args->dry_run != DRY_RUN_COSTCOEFFS",
+        c"upstream/aom/av1/encoder/encodetxb.c",
+        601,
+        c"av1_update_and_record_txb_context"
+    );
     if (*args).dry_run as i32 == OUTPUT_ENABLED as i32 {
         let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
         let mut txb_ctx: TXB_CTX = txb_ctx {
@@ -1213,19 +1150,13 @@ pub unsafe extern "C-unwind" fn av1_update_and_record_txb_context(
             }
             if allow_update_cdf != 0 {
                 if c == eob - 1 {
-                    if cfg!(debug_assertions) as i32 != 0 && !(coeff_ctx < 4) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"coeff_ctx < 4\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            679 as u32,
-                            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                                *b"av1_update_and_record_txb_context\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        coeff_ctx < 4,
+                        c"coeff_ctx < 4",
+                        c"upstream/aom/av1/encoder/encodetxb.c",
+                        679,
+                        c"av1_update_and_record_txb_context"
+                    );
                     update_cdf(
                         ((*ec_ctx).coeff_base_eob_cdf[txsize_ctx as usize][plane_type as usize]
                             [coeff_ctx as usize])
@@ -1252,19 +1183,13 @@ pub unsafe extern "C-unwind" fn av1_update_and_record_txb_context(
                 }
             }
             if c == eob - 1 {
-                if cfg!(debug_assertions) as i32 != 0 && !(coeff_ctx < 4) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"coeff_ctx < 4\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        689 as u32,
-                        (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                            *b"av1_update_and_record_txb_context\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    coeff_ctx < 4,
+                    c"coeff_ctx < 4",
+                    c"upstream/aom/av1/encoder/encodetxb.c",
+                    689,
+                    c"av1_update_and_record_txb_context"
+                );
             }
             if level > NUM_BASE_LEVELS as tran_low_t {
                 let base_range: i32 = level as i32 - 1 - NUM_BASE_LEVELS;
@@ -1373,19 +1298,13 @@ pub unsafe extern "C-unwind" fn av1_record_txb_context(
     ) as TX_TYPE;
     let scan_order: *const SCAN_ORDER = get_scan(tx_size, tx_type) as *const SCAN_ORDER;
     let mut tcoeff: *mut tran_low_t = 0 as *mut tran_low_t;
-    if cfg!(debug_assertions) as i32 != 0 && !((*args).dry_run as i32 != DRY_RUN_COSTCOEFFS as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"args->dry_run != DRY_RUN_COSTCOEFFS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            763 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_record_txb_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*args).dry_run as i32 != DRY_RUN_COSTCOEFFS as i32,
+        c"args->dry_run != DRY_RUN_COSTCOEFFS",
+        c"upstream/aom/av1/encoder/encodetxb.c",
+        763,
+        c"av1_record_txb_context"
+    );
     if (*args).dry_run as i32 == OUTPUT_ENABLED as i32 {
         let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
         let mut txb_ctx: TXB_CTX = txb_ctx {

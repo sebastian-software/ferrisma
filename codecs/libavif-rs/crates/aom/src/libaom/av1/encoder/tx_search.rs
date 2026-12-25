@@ -66,6 +66,7 @@ use crate::av1::encoder::txb_rdopt::{
     av1_cost_coeffs_txb, av1_cost_coeffs_txb_laplacian, optimize_b_below,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{llabs, log1pf, sqrtf};
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -9891,18 +9892,13 @@ pub(crate) unsafe extern "C-unwind" fn tx_size_cost(
     bsize: BLOCK_SIZE,
     tx_size: TX_SIZE,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(bsize as i32 == (**((*x).e_mbd.mi).offset(0)).bsize as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize == x->e_mbd.mi[0]->bsize\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.h\0" as *const u8 as *const core::ffi::c_char,
-            38 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"tx_size_cost\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bsize as i32 == (**((*x).e_mbd.mi).offset(0)).bsize as i32,
+        c"bsize == x->e_mbd.mi[0]->bsize",
+        c"upstream/aom/av1/encoder/tx_search.h",
+        38,
+        c"tx_size_cost"
+    );
     if (*x).txfm_search_params.tx_mode_search_type as i32 != TX_MODE_SELECT as i32
         || block_signals_txsize(bsize) == 0
     {
@@ -10303,18 +10299,13 @@ unsafe extern "C-unwind" fn push_inter_block_tx_no_split_rd(
     blk_idx: i32,
     prune_inter_tx_split_rd_eval_lvl: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(blk_idx < 1 << (7 - 6) * 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"blk_idx < MAX_TX_BLOCKS_IN_MAX_SB\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            321 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"push_inter_block_tx_no_split_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        blk_idx < 1 << (7 - 6) * 2,
+        c"blk_idx < MAX_TX_BLOCKS_IN_MAX_SB",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        321,
+        c"push_inter_block_tx_no_split_rd"
+    );
     if prune_inter_tx_split_rd_eval_lvl == 0 {
         return;
     }
@@ -10324,33 +10315,22 @@ unsafe extern "C-unwind" fn push_inter_block_tx_no_split_rd(
     if (*mbmi).skip_mode() as i32 != 0 || is_intrabc_block(mbmi) != 0 {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(prune_inter_tx_split_rd_eval_lvl <= 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"prune_inter_tx_split_rd_eval_lvl <= 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            329 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"push_inter_block_tx_no_split_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        prune_inter_tx_split_rd_eval_lvl <= 2,
+        c"prune_inter_tx_split_rd_eval_lvl <= 2",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        329,
+        c"push_inter_block_tx_no_split_rd"
+    );
     let num_top_cand: i32 =
         num_inter_tx_no_split_cand[(prune_inter_tx_split_rd_eval_lvl - 1) as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(num_top_cand <= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            332 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"push_inter_block_tx_no_split_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_top_cand <= 4,
+        c"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        332,
+        c"push_inter_block_tx_no_split_rd"
+    );
     let mut i: i32 = 0;
     while i < num_top_cand {
         if tmp_rd < (*x).top_inter_tx_no_split_rd[blk_idx as usize][i as usize] {
@@ -10384,33 +10364,22 @@ unsafe extern "C-unwind" fn prune_tx_split_eval_using_no_split_rd(
     if (*mbmi).skip_mode() as i32 != 0 || is_intrabc_block(mbmi) != 0 {
         return 0 != 0;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(prune_inter_tx_split_rd_eval_lvl <= 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"prune_inter_tx_split_rd_eval_lvl <= 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            358 as u32,
-            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                *b"prune_tx_split_eval_using_no_split_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        prune_inter_tx_split_rd_eval_lvl <= 2,
+        c"prune_inter_tx_split_rd_eval_lvl <= 2",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        358,
+        c"prune_tx_split_eval_using_no_split_rd"
+    );
     let num_top_cand: i32 =
         num_inter_tx_no_split_cand[(prune_inter_tx_split_rd_eval_lvl - 1) as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(num_top_cand <= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            361 as u32,
-            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                *b"prune_tx_split_eval_using_no_split_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_top_cand <= 4,
+        c"num_top_cand <= TOP_INTER_TX_NO_SPLIT_COUNT",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        361,
+        c"prune_tx_split_eval_using_no_split_rd"
+    );
     if (*x).top_inter_tx_no_split_rd[blk_idx as usize][(num_top_cand - 1) as usize]
         == i64::MAX as i64
     {
@@ -10633,26 +10602,20 @@ unsafe extern "C-unwind" fn pixel_dist(
         &raw mut visible_cols,
         &raw mut visible_rows,
     );
-    if cfg!(debug_assertions) as i32 != 0 && !(visible_rows > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"visible_rows > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            994 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"pixel_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(visible_cols > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"visible_cols > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            995 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"pixel_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        visible_rows > 0,
+        c"visible_rows > 0",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        994,
+        c"pixel_dist"
+    );
+    c_assert!(
+        visible_cols > 0,
+        c"visible_cols > 0",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        995,
+        c"pixel_dist"
+    );
     let sse: u32 = pixel_dist_visible_only(
         cpi,
         x,
@@ -10695,31 +10658,20 @@ unsafe extern "C-unwind" fn dist_block_px_domain(
     let dst: *const u8 = &raw mut *((*((*xd).plane).as_mut_ptr().offset(plane as isize)).dst.buf)
         .offset(dst_idx as isize) as *mut u8;
     let dqcoeff: *const tran_low_t = ((*p).dqcoeff).offset((block << 4) as isize);
-    if cfg!(debug_assertions) as i32 != 0 && cpi.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1023 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"dist_block_px_domain\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(tx_size_wide_log2[0] == tx_size_high_log2[0]) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_size_wide_log2[0] == tx_size_high_log2[0]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1024 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"dist_block_px_domain\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !cpi.is_null(),
+        c"cpi != NULL",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1023,
+        c"dist_block_px_domain"
+    );
+    c_assert!(
+        tx_size_wide_log2[0] == tx_size_high_log2[0],
+        c"tx_size_wide_log2[0] == tx_size_high_log2[0]",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1024,
+        c"dist_block_px_domain"
+    );
     let mut recon: *mut u8 = 0 as *mut u8;
     let mut recon16 = crate::platform::Aligned16(core::mem::MaybeUninit::<[u16; 4096]>::uninit());
     if is_cur_buf_hbd(xd) != 0 {
@@ -10939,20 +10891,13 @@ unsafe extern "C-unwind" fn prune_txk_type_separ(
         &raw mut quant_param,
     );
     let mut tx_type: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(txsize_sqr_up_map[tx_size as usize] as i32 <= TX_16X16 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"txsize_sqr_up_map[tx_size] <= TX_16X16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1195 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"prune_txk_type_separ\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        txsize_sqr_up_map[tx_size as usize] as i32 <= TX_16X16 as i32,
+        c"txsize_sqr_up_map[tx_size] <= TX_16X16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1195,
+        c"prune_txk_type_separ"
+    );
     txfm_param.tx_set_type = EXT_TX_SET_ALL16 as i32 as TxSetType;
     let mut rate_cost: i32 = 0;
     let mut dist: i64 = 0 as i64;
@@ -11485,26 +11430,20 @@ unsafe extern "C-unwind" fn prune_tx_2D(
     let bh: i32 = tx_size_high[tx_size as usize];
     let hfeatures_num: i32 = if bw <= 8 { bw } else { bw / 2 };
     let vfeatures_num: i32 = if bh <= 8 { bh } else { bh / 2 };
-    if cfg!(debug_assertions) as i32 != 0 && !(hfeatures_num <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"hfeatures_num <= 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1556 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"prune_tx_2D\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(vfeatures_num <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"vfeatures_num <= 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1557 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"prune_tx_2D\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        hfeatures_num <= 16,
+        c"hfeatures_num <= 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1556,
+        c"prune_tx_2D"
+    );
+    c_assert!(
+        vfeatures_num <= 16,
+        c"vfeatures_num <= 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1557,
+        c"prune_tx_2D"
+    );
     let p: *const macroblock_plane =
         &raw mut *((*x).plane).as_mut_ptr().offset(0) as *mut macroblock_plane;
     let diff_stride: i32 = block_size_wide[bsize as usize] as i32;
@@ -11548,16 +11487,13 @@ unsafe extern "C-unwind" fn prune_tx_2D(
         *cur_scores_2D.offset(3) = vscores[i as usize] * hscores[3];
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(TX_TYPES as i32 == 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"TX_TYPES == 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1585 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"prune_tx_2D\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        TX_TYPES as i32 == 16,
+        c"TX_TYPES == 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1585,
+        c"prune_tx_2D"
+    );
     av1_nn_fast_softmax_16_c(scores_2D_raw.as_mut_ptr(), scores_2D_raw.as_mut_ptr());
     let score_thresh: f32 =
         get_adaptive_thresholds(tx_size, tx_set_type, prune_2d_txfm_mode) as f32;
@@ -11642,22 +11578,13 @@ unsafe extern "C-unwind" fn prune_tx_2D(
             if score_ratio as f64 > 30.0f64 && tx_count >= 2 {
                 break;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx_0 as usize])
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx])\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1664 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"prune_tx_2D\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx_0 as usize]),
+                c"check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx])",
+                c"upstream/aom/av1/encoder/tx_search.c",
+                1664,
+                c"prune_tx_2D"
+            );
             temp_score += scores_2D[tx_idx_0 as usize];
             score_ratio = temp_score * inv_sum_score;
             tx_count += 1;
@@ -11724,26 +11651,20 @@ unsafe extern "C-unwind" fn prune_tx_2D(
     let bh: i32 = tx_size_high[tx_size as usize];
     let hfeatures_num: i32 = if bw <= 8 { bw } else { bw / 2 };
     let vfeatures_num: i32 = if bh <= 8 { bh } else { bh / 2 };
-    if cfg!(debug_assertions) as i32 != 0 && !(hfeatures_num <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"hfeatures_num <= 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1556 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"prune_tx_2D\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(vfeatures_num <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"vfeatures_num <= 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1557 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"prune_tx_2D\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        hfeatures_num <= 16,
+        c"hfeatures_num <= 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1556,
+        c"prune_tx_2D"
+    );
+    c_assert!(
+        vfeatures_num <= 16,
+        c"vfeatures_num <= 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1557,
+        c"prune_tx_2D"
+    );
     let p: *const macroblock_plane =
         &raw mut *((*x).plane).as_mut_ptr().offset(0) as *mut macroblock_plane;
     let diff_stride: i32 = block_size_wide[bsize as usize] as i32;
@@ -11787,16 +11708,13 @@ unsafe extern "C-unwind" fn prune_tx_2D(
         *cur_scores_2D.offset(3) = vscores[i as usize] * hscores[3];
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(TX_TYPES as i32 == 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"TX_TYPES == 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1585 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"prune_tx_2D\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        TX_TYPES as i32 == 16,
+        c"TX_TYPES == 16",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1585,
+        c"prune_tx_2D"
+    );
     av1_nn_fast_softmax_16.expect("non-null function pointer")(
         scores_2D_raw.as_mut_ptr(),
         scores_2D_raw.as_mut_ptr(),
@@ -11884,22 +11802,13 @@ unsafe extern "C-unwind" fn prune_tx_2D(
             if score_ratio as f64 > 30.0f64 && tx_count >= 2 {
                 break;
             }
-            if cfg!(debug_assertions) as i32 != 0
-                && !check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx_0 as usize])
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx])\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1664 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"prune_tx_2D\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx_0 as usize]),
+                c"check_bit_mask(allow_bitmask, tx_type_allowed[tx_idx])",
+                c"upstream/aom/av1/encoder/tx_search.c",
+                1664,
+                c"prune_tx_2D"
+            );
             temp_score += scores_2D[tx_idx_0 as usize];
             score_ratio = temp_score * inv_sum_score;
             tx_count += 1;
@@ -12152,16 +12061,13 @@ unsafe extern "C-unwind" fn get_tx_mask(
         allowed_tx_mask = av1_derived_intra_tx_used_flag[intra_dir as usize];
         allowed_tx_mask = (allowed_tx_mask as i32 & ext_tx_used_flag as i32) as u16;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(plane == 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane == 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-                1866 as u32,
-                (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_tx_mask\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            plane == 0,
+            c"plane == 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            1866,
+            c"get_tx_mask"
+        );
         allowed_tx_mask = ext_tx_used_flag;
         let mut num_allowed: i32 = 0;
         let mut i_0: i32 = 0;
@@ -12199,16 +12105,13 @@ unsafe extern "C-unwind" fn get_tx_mask(
             }
             i_0 += 1;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(num_allowed > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"num_allowed > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-                1893 as u32,
-                (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_tx_mask\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            num_allowed > 0,
+            c"num_allowed > 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            1893,
+            c"get_tx_mask"
+        );
         if num_allowed > 2 && (*cpi).sf.tx_sf.tx_type_search.prune_tx_type_est_rd != 0 {
             let pf: i32 = prune_factors[(*txfm_params).prune_2d_txfm_mode as usize];
             let mf: i32 = mul_factors[(*txfm_params).prune_2d_txfm_mode as usize];
@@ -12251,19 +12154,13 @@ unsafe extern "C-unwind" fn get_tx_mask(
                 allowed_tx_mask = (allowed_tx_mask as i32 & !(prune_1 as i32)) as u16;
             }
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(num_allowed > 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"num_allowed > 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1914 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"get_tx_mask\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                num_allowed > 0,
+                c"num_allowed > 0",
+                c"upstream/aom/av1/encoder/tx_search.c",
+                1914,
+                c"get_tx_mask"
+            );
             let allowed_tx_count: i32 =
                 if (*txfm_params).prune_2d_txfm_mode >= TX_TYPE_PRUNE_4 as i32 {
                     1
@@ -12296,20 +12193,14 @@ unsafe extern "C-unwind" fn get_tx_mask(
         }) as TX_TYPE;
         allowed_tx_mask = (1 << txk_allowed as i32) as u16;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((txk_allowed as i32) < TX_TYPES as i32)
-            || allowed_tx_mask as i32 == 1 << txk_allowed as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(txk_allowed < TX_TYPES, allowed_tx_mask == 1 << txk_allowed)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            1932 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_tx_mask\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((txk_allowed as i32) < TX_TYPES as i32)
+            || allowed_tx_mask as i32 == 1 << txk_allowed as i32,
+        c"IMPLIES(txk_allowed < TX_TYPES, allowed_tx_mask == 1 << txk_allowed)",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        1932,
+        c"get_tx_mask"
+    );
     *allowed_txk_types = txk_allowed;
     return allowed_tx_mask;
 }
@@ -12424,23 +12315,16 @@ unsafe extern "C-unwind" fn predict_dc_only_block(
         per_px_mean,
         &raw mut block_var,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*block_mse_q8
+    c_assert!(
+        *block_mse_q8
             != (2147483647 as u32)
                 .wrapping_mul(2 as u32)
-                .wrapping_add(1 as u32))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(*block_mse_q8) != UINT_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2012 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"predict_dc_only_block\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+                .wrapping_add(1 as u32),
+        c"(*block_mse_q8) != UINT_MAX",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2012,
+        c"predict_dc_only_block"
+    );
     let var_threshold: u64 = (1.8f64 * qstep as f64 * qstep as f64) as u64;
     if is_cur_buf_hbd(xd) != 0 {
         block_var =
@@ -12450,18 +12334,13 @@ unsafe extern "C-unwind" fn predict_dc_only_block(
         return;
     }
     let predict_dc_level: u32 = (*x).txfm_search_params.predict_dc_level;
-    if cfg!(debug_assertions) as i32 != 0 && !(predict_dc_level != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"predict_dc_level != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2019 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"predict_dc_only_block\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        predict_dc_level != 0 as u32,
+        c"predict_dc_level != 0",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2019,
+        c"predict_dc_only_block"
+    );
     if (llabs(*per_px_mean) * dc_coeff_scale[tx_size as usize] as i64) < (dc_qstep << 12) as i64 {
         (*best_rd_stats).skip_txfm = 1 as u8;
         *((*x).plane[plane as usize].eobs).offset(block as isize) = 0 as u16;
@@ -12623,21 +12502,16 @@ unsafe extern "C-unwind" fn search_tx_type(
             txsize_to_bsize[tx_size as usize],
             &raw mut block_mse_q8,
         );
-        if cfg!(debug_assertions) as i32 != 0
-            && !(block_mse_q8
+        c_assert!(
+            block_mse_q8
                 != (2147483647 as u32)
                     .wrapping_mul(2 as u32)
-                    .wrapping_add(1 as u32))
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"block_mse_q8 != UINT_MAX\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-                2128 as u32,
-                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"search_tx_type\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+                    .wrapping_add(1 as u32),
+            c"block_mse_q8 != UINT_MAX",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            2128,
+            c"search_tx_type"
+        );
     }
     let mut tx_mask: u16 = 0;
     if dc_only_blk != 0 || (*cpi).sf.rt_sf.dct_only_palette_nonrd == 1 {
@@ -12889,21 +12763,13 @@ unsafe extern "C-unwind" fn search_tx_type(
                             this_rd_stats.dist = tx_domain_dist;
                         }
                     } else {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !(sse_diff < 9223372036854775807 as i64)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"sse_diff < INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                2285 as u32,
-                                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                                    *b"search_tx_type\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            sse_diff < 9223372036854775807 as i64,
+                            c"sse_diff < INT64_MAX",
+                            c"upstream/aom/av1/encoder/tx_search.c",
+                            2285,
+                            c"search_tx_type"
+                        );
                         this_rd_stats.dist += sse_diff;
                     }
                     this_rd_stats.sse = block_sse;
@@ -12937,16 +12803,13 @@ unsafe extern "C-unwind" fn search_tx_type(
         }
         idx += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(best_rd != 9223372036854775807 as i64) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_rd != INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2364 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"search_tx_type\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_rd != 9223372036854775807 as i64,
+        c"best_rd != INT64_MAX",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2364,
+        c"search_tx_type"
+    );
     (*best_rd_stats).skip_txfm = (best_eob as i32 == 0) as i32 as u8;
     if plane == 0 {
         update_txk_array(xd, blk_row, blk_col, tx_size, best_tx_type);
@@ -13004,16 +12867,13 @@ unsafe extern "C-unwind" fn tx_type_rd(
     ftxs_mode: FAST_TX_SEARCH_MODE,
     ref_rdcost: i64,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(*((*x).e_mbd.mi).offset(0)) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_inter_block(x->e_mbd.mi[0])\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2401 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"tx_type_rd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(*((*x).e_mbd.mi).offset(0)) != 0,
+        c"is_inter_block(x->e_mbd.mi[0])",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2401,
+        c"tx_type_rd"
+    );
     let mut this_rd_stats: RD_STATS = RD_STATS {
         rate: 0,
         zero_rate: 0,
@@ -13087,18 +12947,13 @@ unsafe extern "C-unwind" fn try_tx_block_no_split(
         ftxs_mode,
         ref_best_rd,
     );
-    if cfg!(debug_assertions) as i32 != 0 && !((*rd_stats).rate < 2147483647) {
-        crate::platform::ferrisma_assert_fail(
-            b"rd_stats->rate < INT_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2430 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"try_tx_block_no_split\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*rd_stats).rate < 2147483647,
+        c"rd_stats->rate < INT_MAX",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2430,
+        c"try_tx_block_no_split"
+    );
     let pick_skip_txfm: i32 = ((*xd).lossless[(*mbmi).segment_id() as usize] == 0
         && ((*rd_stats).skip_txfm as i32 == 1
             || ((*rd_stats).rate as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
@@ -13143,16 +12998,13 @@ unsafe extern "C-unwind" fn try_tx_block_split(
     ftxs_mode: FAST_TX_SEARCH_MODE,
     split_rd_stats: *mut RD_STATS,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((tx_size as i32) < TX_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_size < TX_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2463 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"try_tx_block_split\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (tx_size as i32) < TX_SIZES_ALL as i32,
+        c"tx_size < TX_SIZES_ALL",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2463,
+        c"try_tx_block_split"
+    );
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let max_blocks_high: i32 = max_block_high(xd, plane_bsize, 0) as i32;
     let max_blocks_wide: i32 = max_block_wide(xd, plane_bsize, 0) as i32;
@@ -13163,16 +13015,13 @@ unsafe extern "C-unwind" fn try_tx_block_split(
     let sub_txb_height: i32 = tx_size_high_unit[sub_txs as usize];
     let sub_step: i32 = sub_txb_width * sub_txb_height;
     let nblks: i32 = txb_height / sub_txb_height * (txb_width / sub_txb_width);
-    if cfg!(debug_assertions) as i32 != 0 && !(nblks > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"nblks > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2475 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"try_tx_block_split\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        nblks > 0,
+        c"nblks > 0",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2475,
+        c"try_tx_block_split"
+    );
     av1_init_rd_stats(split_rd_stats);
     (*split_rd_stats).rate = (*x).mode_costs.txfm_partition_cost[txfm_partition_ctx as usize][1];
     let mut r: i32 = 0;
@@ -13184,19 +13033,13 @@ unsafe extern "C-unwind" fn try_tx_block_split(
         }
         let mut c: i32 = 0;
         while c < txb_width {
-            if cfg!(debug_assertions) as i32 != 0 && !(blk_idx < 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"blk_idx < 4\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2484 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"try_tx_block_split\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                blk_idx < 4,
+                c"blk_idx < 4",
+                c"upstream/aom/av1/encoder/tx_search.c",
+                2484,
+                c"try_tx_block_split"
+            );
             let offsetc: i32 = blk_col + c;
             if !(offsetc >= max_blocks_wide) {
                 let mut this_rd_stats: RD_STATS = RD_STATS {
@@ -13381,40 +13224,21 @@ unsafe extern "C-unwind" fn select_tx_block(
     ftxs_mode: FAST_TX_SEARCH_MODE,
     blk_idx: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((tx_size as i32) < TX_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_size < TX_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2610 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"select_tx_block\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (tx_size as i32) < TX_SIZES_ALL as i32,
+        c"tx_size < TX_SIZES_ALL",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2610,
+        c"select_tx_block"
+    );
     av1_init_rd_stats(rd_stats);
     if ref_best_rd < 0 as i64 {
         *is_cost_valid = 0;
         return;
     }
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(blk_row < max_block_high(xd, plane_bsize, 0)
-            && blk_col < max_block_wide(xd, plane_bsize, 0))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"blk_row < max_block_high(xd, plane_bsize, 0) && blk_col < max_block_wide(xd, plane_bsize, 0)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2619 as u32,
-            (::core::mem::transmute::<
-                [u8; 16],
-                [core::ffi::c_char; 16],
-            >(*b"select_tx_block\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(blk_row < max_block_high(xd, plane_bsize, 0)
+            && blk_col < max_block_wide(xd, plane_bsize, 0), c"blk_row < max_block_high(xd, plane_bsize, 0) && blk_col < max_block_wide(xd, plane_bsize, 0)", c"upstream/aom/av1/encoder/tx_search.c", 2619, c"select_tx_block");
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
     let ctx: i32 = txfm_partition_context(
         tx_above.offset(blk_col as isize),
@@ -13762,19 +13586,13 @@ unsafe extern "C-unwind" fn ml_predict_intra_tx_depth_prune(
     let fresh7 = feature_idx;
     feature_idx = feature_idx + 1;
     features[fresh7 as usize] = log_dc_q_square;
-    if cfg!(debug_assertions) as i32 != 0 && !(feature_idx == 14) {
-        crate::platform::ferrisma_assert_fail(
-            b"feature_idx == NUM_INTRA_TX_SPLIT_FEATURES\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2874 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"ml_predict_intra_tx_depth_prune\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        feature_idx == 14,
+        c"feature_idx == NUM_INTRA_TX_SPLIT_FEATURES",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2874,
+        c"ml_predict_intra_tx_depth_prune"
+    );
     let mut i: i32 = 0;
     while i < NUM_INTRA_TX_SPLIT_FEATURES {
         features[i as usize] = (features[i as usize] - av1_intra_tx_split_8x8_mean[i as usize])
@@ -13804,19 +13622,13 @@ unsafe extern "C-unwind" fn uniform_txfm_yrd(
     tx_size: TX_SIZE,
     ftxs_mode: FAST_TX_SEARCH_MODE,
 ) -> i64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(is_rect_tx(tx_size) == 0 || is_rect_tx_allowed_bsize(bs) != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(is_rect_tx(tx_size), is_rect_tx_allowed_bsize(bs))\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            2912 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"uniform_txfm_yrd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_rect_tx(tx_size) == 0 || is_rect_tx_allowed_bsize(bs) != 0,
+        c"IMPLIES(is_rect_tx(tx_size), is_rect_tx_allowed_bsize(bs))",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        2912,
+        c"uniform_txfm_yrd"
+    );
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
     let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
@@ -14089,18 +13901,13 @@ unsafe extern "C-unwind" fn block_rd_txfm(
         &raw mut this_rd_stats,
     );
     if plane == AOM_PLANE_Y && (*xd).cfl.store_y != 0 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(is_inter == 0 || (plane_bsize as i32) < BLOCK_8X8 as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"!is_inter || plane_bsize < BLOCK_8X8\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-                3113 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"block_rd_txfm\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            is_inter == 0 || (plane_bsize as i32) < BLOCK_8X8 as i32,
+            c"!is_inter || plane_bsize < BLOCK_8X8",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            3113,
+            c"block_rd_txfm"
+        );
         cfl_store_tx(xd, blk_row, blk_col, tx_size, plane_bsize);
     }
     av1_set_txb_context(x, plane, block, tx_size, a, l);
@@ -14374,28 +14181,22 @@ unsafe extern "C-unwind" fn tx_block_yrd(
     rd_stats: *mut RD_STATS,
     ftxs_mode: FAST_TX_SEARCH_MODE,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((tx_size as i32) < TX_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_size < TX_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3279 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"tx_block_yrd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (tx_size as i32) < TX_SIZES_ALL as i32,
+        c"tx_size < TX_SIZES_ALL",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3279,
+        c"tx_block_yrd"
+    );
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(mbmi) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_inter_block(mbmi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3282 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"tx_block_yrd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(mbmi) != 0,
+        c"is_inter_block(mbmi)",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3282,
+        c"tx_block_yrd"
+    );
     let max_blocks_high: i32 = max_block_high(xd, plane_bsize, 0) as i32;
     let max_blocks_wide: i32 = max_block_wide(xd, plane_bsize, 0) as i32;
     if blk_row >= max_blocks_high || blk_col >= max_blocks_wide {
@@ -14485,16 +14286,13 @@ unsafe extern "C-unwind" fn tx_block_yrd(
             skip_txfm: 0,
         };
         let mut this_rd: i64 = 0 as i64;
-        if cfg!(debug_assertions) as i32 != 0 && !(txb_width > 0 && txb_height > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"txb_width > 0 && txb_height > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-                3335 as u32,
-                (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"tx_block_yrd\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            txb_width > 0 && txb_height > 0,
+            c"txb_width > 0 && txb_height > 0",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            3335,
+            c"tx_block_yrd"
+        );
         let mut row: i32 = 0;
         while row < row_end {
             let offsetr: i32 = blk_row + row;
@@ -14667,30 +14465,20 @@ unsafe extern "C-unwind" fn select_tx_size_and_type(
 ) -> i64 {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(*((*xd).mi).offset(0)) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_inter_block(xd->mi[0])\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3444 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"select_tx_size_and_type\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3445 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"select_tx_size_and_type\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(*((*xd).mi).offset(0)) != 0,
+        c"is_inter_block(xd->mi[0])",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3444,
+        c"select_tx_size_and_type"
+    );
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3445,
+        c"select_tx_size_and_type"
+    );
     let fast_tx_search: i32 =
         ((*txfm_params).tx_size_search_method as i32 > USE_FULL_RD as i32) as i32;
     let mut rd_thresh: i64 = ref_best_rd;
@@ -14703,18 +14491,13 @@ unsafe extern "C-unwind" fn select_tx_size_and_type(
             rd_thresh += rd_thresh >> 3;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(rd_thresh > 0 as i64) {
-        crate::platform::ferrisma_assert_fail(
-            b"rd_thresh > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3455 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"select_tx_size_and_type\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rd_thresh > 0 as i64,
+        c"rd_thresh > 0",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3455,
+        c"select_tx_size_and_type"
+    );
     let ftxs_mode: FAST_TX_SEARCH_MODE = (if fast_tx_search != 0 {
         FTXS_DCT_AND_1D_DCT_ONLY as i32
     } else {
@@ -14722,18 +14505,13 @@ unsafe extern "C-unwind" fn select_tx_size_and_type(
     }) as FAST_TX_SEARCH_MODE;
     let pd: *const macroblockd_plane =
         &raw mut *((*xd).plane).as_mut_ptr().offset(0) as *mut macroblockd_plane;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3459 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"select_tx_size_and_type\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3459,
+        c"select_tx_size_and_type"
+    );
     let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
     let mi_height: i32 = mi_size_high[bsize as usize] as i32;
     let mut ctxa: [ENTROPY_CONTEXT; 32] = [0; 32];
@@ -14882,18 +14660,13 @@ unsafe extern "C-unwind" fn model_based_tx_search_prune(
     ref_best_rd: i64,
 ) -> i32 {
     let level: i32 = (*cpi).sf.tx_sf.model_based_prune_tx_search_level;
-    if cfg!(debug_assertions) as i32 != 0 && !(level >= 0 && level <= 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"level >= 0 && level <= 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3542 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"model_based_tx_search_prune\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        level >= 0 && level <= 2,
+        c"level >= 0 && level <= 2",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3542,
+        c"model_based_tx_search_prune"
+    );
     let mut model_rate: i32 = 0;
     let mut model_dist: i64 = 0;
     let mut model_skip: u8 = 0;
@@ -14936,18 +14709,13 @@ pub unsafe extern "C-unwind" fn av1_pick_recursive_tx_size_type_yrd(
 ) {
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let txfm_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_block(*((*xd).mi).offset(0)) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_inter_block(xd->mi[0])\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3564 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_pick_recursive_tx_size_type_yrd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_block(*((*xd).mi).offset(0)) != 0,
+        c"is_inter_block(xd->mi[0])",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3564,
+        c"av1_pick_recursive_tx_size_type_yrd"
+    );
     av1_invalid_rd_stats(rd_stats);
     if (*cpi).sf.tx_sf.model_based_prune_tx_search_level != 0 && ref_best_rd != i64::MAX as i64 {
         if model_based_tx_search_prune(cpi, x, bsize, ref_best_rd) != 0 {
@@ -14996,34 +14764,24 @@ pub unsafe extern "C-unwind" fn av1_pick_recursive_tx_size_type_yrd(
     }
     let rd: i64 = select_tx_size_and_type(cpi, x, rd_stats, bsize, ref_best_rd) as i64;
     if rd == i64::MAX as i64 {
-        if cfg!(debug_assertions) as i32 != 0 && !(ref_best_rd != 9223372036854775807 as i64) {
-            crate::platform::ferrisma_assert_fail(
-                b"ref_best_rd != INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-                3622 as u32,
-                (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                    *b"av1_pick_recursive_tx_size_type_yrd\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            ref_best_rd != 9223372036854775807 as i64,
+            c"ref_best_rd != INT64_MAX",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            3622,
+            c"av1_pick_recursive_tx_size_type_yrd"
+        );
         av1_invalid_rd_stats(rd_stats);
         return;
     }
     if is_mb_rd_hash_enabled != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && mb_rd_record.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"mb_rd_record != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-                3629 as u32,
-                (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                    *b"av1_pick_recursive_tx_size_type_yrd\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !mb_rd_record.is_null(),
+            c"mb_rd_record != NULL",
+            c"upstream/aom/av1/encoder/tx_search.c",
+            3629,
+            c"av1_pick_recursive_tx_size_type_yrd"
+        );
         save_mb_rd_info(n4, hash, x, rd_stats, mb_rd_record);
     }
 }
@@ -15042,18 +14800,13 @@ pub unsafe extern "C-unwind" fn av1_pick_uniform_tx_size_type_yrd(
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
     let tx_params: *const TxfmSearchParams = &raw mut (*x).txfm_search_params;
-    if cfg!(debug_assertions) as i32 != 0 && !(bs as i32 == (*mbmi).bsize as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bs == mbmi->bsize\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3640 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_pick_uniform_tx_size_type_yrd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bs as i32 == (*mbmi).bsize as i32,
+        c"bs == mbmi->bsize",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3640,
+        c"av1_pick_uniform_tx_size_type_yrd"
+    );
     let is_inter: i32 = is_inter_block(mbmi) as i32;
     let mi_row: i32 = (*xd).mi_row;
     let mi_col: i32 = (*xd).mi_col;
@@ -15216,21 +14969,13 @@ pub unsafe extern "C-unwind" fn av1_txfm_rd_in_plane(
     tx_size: TX_SIZE,
     ftxs_mode: FAST_TX_SEARCH_MODE,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(plane == 0) || (**((*x).e_mbd.mi).offset(0)).tx_size as i32 == tx_size as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(plane == 0, x->e_mbd.mi[0]->tx_size == tx_size)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tx_search.c\0" as *const u8 as *const core::ffi::c_char,
-            3761 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_txfm_rd_in_plane\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(plane == 0) || (**((*x).e_mbd.mi).offset(0)).tx_size as i32 == tx_size as i32,
+        c"IMPLIES(plane == 0, x->e_mbd.mi[0]->tx_size == tx_size)",
+        c"upstream/aom/av1/encoder/tx_search.c",
+        3761,
+        c"av1_txfm_rd_in_plane"
+    );
     if !(*cpi).oxcf.txfm_cfg.enable_tx64
         && txsize_sqr_up_map[tx_size as usize] as i32 == TX_64X64 as i32
     {

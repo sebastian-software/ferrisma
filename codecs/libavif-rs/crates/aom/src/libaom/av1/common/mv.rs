@@ -13,6 +13,7 @@
 
 use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::av1::common::common_data::{block_size_high, block_size_wide};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::abs;
 
@@ -141,21 +142,13 @@ pub(crate) unsafe extern "C-unwind" fn gm_get_motion_vector(
     if (*gm).wmtype as i32 == TRANSLATION as i32 {
         res.as_mv.row = ((*gm).wmmat[0] >> GM_TRANS_ONLY_PREC_DIFF) as i16;
         res.as_mv.col = ((*gm).wmmat[1] >> GM_TRANS_ONLY_PREC_DIFF) as i16;
-        if cfg!(debug_assertions) as i32 != 0
-            && !(1 & (res.as_mv.row as i32 | res.as_mv.col as i32) == 0 || allow_hp != 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(1 & (res.as_mv.row | res.as_mv.col), allow_hp)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mv.h\0" as *const u8 as *const core::ffi::c_char,
-                268 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"gm_get_motion_vector\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            1 & (res.as_mv.row as i32 | res.as_mv.col as i32) == 0 || allow_hp != 0,
+            c"IMPLIES(1 & (res.as_mv.row | res.as_mv.col), allow_hp)",
+            c"upstream/aom/av1/common/mv.h",
+            268,
+            c"gm_get_motion_vector"
+        );
         if is_integer != 0 {
             integer_mv_precision(&raw mut res.as_mv);
         }
@@ -164,30 +157,20 @@ pub(crate) unsafe extern "C-unwind" fn gm_get_motion_vector(
     x = block_center_x(mi_col, bsize);
     y = block_center_y(mi_row, bsize);
     if (*gm).wmtype as i32 == ROTZOOM as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !((*gm).wmmat[5] == (*gm).wmmat[2]) {
-            crate::platform::ferrisma_assert_fail(
-                b"gm->wmmat[5] == gm->wmmat[2]\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mv.h\0" as *const u8 as *const core::ffi::c_char,
-                279 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"gm_get_motion_vector\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !((*gm).wmmat[4] == -(*gm).wmmat[3]) {
-            crate::platform::ferrisma_assert_fail(
-                b"gm->wmmat[4] == -gm->wmmat[3]\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mv.h\0" as *const u8 as *const core::ffi::c_char,
-                280 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"gm_get_motion_vector\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*gm).wmmat[5] == (*gm).wmmat[2],
+            c"gm->wmmat[5] == gm->wmmat[2]",
+            c"upstream/aom/av1/common/mv.h",
+            279,
+            c"gm_get_motion_vector"
+        );
+        c_assert!(
+            (*gm).wmmat[4] == -(*gm).wmmat[3],
+            c"gm->wmmat[4] == -gm->wmmat[3]",
+            c"upstream/aom/av1/common/mv.h",
+            280,
+            c"gm_get_motion_vector"
+        );
     }
     let xc: i32 =
         (*mat.offset(2) - (1 << WARPEDMODEL_PREC_BITS)) * x + *mat.offset(3) * y + *mat.offset(0);

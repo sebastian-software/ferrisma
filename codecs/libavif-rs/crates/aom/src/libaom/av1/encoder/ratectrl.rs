@@ -39,6 +39,7 @@ use crate::av1::encoder::svc_layercontext::{
     av1_svc_get_min_ref_dist, av1_svc_reset_temporal_layers, av1_update_temporal_layer_framerate,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{ceil, fabs, llabs, log10, round, sqrt, tanh};
 use crate::types::*;
 use libc::abs;
@@ -240,20 +241,13 @@ pub unsafe extern "C-unwind" fn av1_convert_qindex_to_q(
             return av1_ac_quant_QTX(qindex, 0, bit_depth) as i32 as f64 / 64.0f64;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    206 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"av1_convert_qindex_to_q\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                206,
+                c"av1_convert_qindex_to_q"
+            );
             return -1.0f64;
         }
     };
@@ -338,19 +332,13 @@ pub unsafe extern "C-unwind" fn av1_rc_bits_per_mb(
     let bit_depth: aom_bit_depth_t = (*(*cm).seq_params).bit_depth;
     let q: f64 = av1_convert_qindex_to_q(qindex, bit_depth) as f64;
     let mut enumerator: i32 = get_bpmb_enumerator(frame_type, is_screen_content_type);
-    if cfg!(debug_assertions) as i32 != 0
-        && !(correction_factor <= 50 as f64 && correction_factor >= 0.005f64)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"correction_factor <= MAX_BPB_FACTOR && correction_factor >= MIN_BPB_FACTOR\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            282 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_rc_bits_per_mb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        correction_factor <= 50 as f64 && correction_factor >= 0.005f64,
+        c"correction_factor <= MAX_BPB_FACTOR && correction_factor >= MIN_BPB_FACTOR",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        282,
+        c"av1_rc_bits_per_mb"
+    );
     if (*cpi).oxcf.rc_cfg.mode as u32 == AOM_CBR as i32 as u32
         && frame_type as i32 != KEY_FRAME as i32
         && accurate_estimate != 0
@@ -954,18 +942,13 @@ unsafe extern "C-unwind" fn get_rate_factor_level(
     gf_frame_index: i32,
 ) -> RATE_FACTOR_LEVEL {
     let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[gf_frame_index as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !((update_type as i32) < FRAME_UPDATE_TYPES as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"update_type < FRAME_UPDATE_TYPES\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            821 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"get_rate_factor_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (update_type as i32) < FRAME_UPDATE_TYPES as i32,
+        c"update_type < FRAME_UPDATE_TYPES",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        821,
+        c"get_rate_factor_level"
+    );
     return rate_factor_levels[update_type as usize];
 }
 unsafe extern "C-unwind" fn get_rate_correction_factor(
@@ -1230,18 +1213,13 @@ unsafe extern "C-unwind" fn find_closest_qindex_by_rate(
     let use_cyclic_refresh: i32 = ((*cpi).oxcf.q_cfg.aq_mode as i32 == CYCLIC_REFRESH_AQ as i32
         && (*(*cpi).cyclic_refresh).apply_cyclic_refresh != 0)
         as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(best_qindex <= worst_qindex) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_qindex <= worst_qindex\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1096 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"find_closest_qindex_by_rate\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_qindex <= worst_qindex,
+        c"best_qindex <= worst_qindex",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1096,
+        c"find_closest_qindex_by_rate"
+    );
     let mut low: i32 = best_qindex;
     let mut high: i32 = worst_qindex;
     while low < high {
@@ -1254,18 +1232,13 @@ unsafe extern "C-unwind" fn find_closest_qindex_by_rate(
             high = mid;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(low == high) {
-        crate::platform::ferrisma_assert_fail(
-            b"low == high\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1109 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"find_closest_qindex_by_rate\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        low == high,
+        c"low == high",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1109,
+        c"find_closest_qindex_by_rate"
+    );
     let curr_q: i32 = low;
     let curr_bits_per_mb: i32 =
         get_bits_per_mb(cpi, use_cyclic_refresh, correction_factor, curr_q) as i32;
@@ -1274,21 +1247,13 @@ unsafe extern "C-unwind" fn find_closest_qindex_by_rate(
     } else {
         i32::MAX
     };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(curr_bit_diff != 2147483647 && curr_bit_diff >= 0 || curr_q == worst_qindex)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(curr_bit_diff != INT_MAX && curr_bit_diff >= 0) || curr_q == worst_qindex\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1119 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"find_closest_qindex_by_rate\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        curr_bit_diff != 2147483647 && curr_bit_diff >= 0 || curr_q == worst_qindex,
+        c"(curr_bit_diff != INT_MAX && curr_bit_diff >= 0) || curr_q == worst_qindex",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1119,
+        c"find_closest_qindex_by_rate"
+    );
     let prev_q: i32 = curr_q - 1;
     let mut prev_bit_diff: i32 = 0;
     if curr_bit_diff == i32::MAX || curr_q == best_qindex {
@@ -1296,19 +1261,13 @@ unsafe extern "C-unwind" fn find_closest_qindex_by_rate(
     } else {
         let prev_bits_per_mb: i32 =
             get_bits_per_mb(cpi, use_cyclic_refresh, correction_factor, prev_q) as i32;
-        if cfg!(debug_assertions) as i32 != 0 && !(prev_bits_per_mb > desired_bits_per_mb) {
-            crate::platform::ferrisma_assert_fail(
-                b"prev_bits_per_mb > desired_bits_per_mb\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-                1129 as u32,
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"find_closest_qindex_by_rate\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            prev_bits_per_mb > desired_bits_per_mb,
+            c"prev_bits_per_mb > desired_bits_per_mb",
+            c"upstream/aom/av1/encoder/ratectrl.c",
+            1129,
+            c"find_closest_qindex_by_rate"
+        );
         prev_bit_diff = prev_bits_per_mb - desired_bits_per_mb;
     }
     return if curr_bit_diff <= prev_bit_diff {
@@ -1390,20 +1349,13 @@ unsafe extern "C-unwind" fn get_kf_active_quality(
                 .as_mut_ptr();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1178 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"get_kf_active_quality\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                1178,
+                c"get_kf_active_quality"
+            );
             kf_low_motion_minq = 0 as *mut i32;
         }
     }
@@ -1424,20 +1376,13 @@ unsafe extern "C-unwind" fn get_kf_active_quality(
                 .as_mut_ptr();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1179 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"get_kf_active_quality\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                1179,
+                c"get_kf_active_quality"
+            );
             kf_high_motion_minq = 0 as *mut i32;
         }
     }
@@ -1486,20 +1431,13 @@ unsafe extern "C-unwind" fn get_gf_active_quality_no_rc(
                 .as_mut_ptr();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1193 as u32,
-                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                        *b"get_gf_active_quality_no_rc\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                1193,
+                c"get_gf_active_quality_no_rc"
+            );
             arfgf_low_motion_minq = 0 as *mut i32;
         }
     }
@@ -1520,20 +1458,13 @@ unsafe extern "C-unwind" fn get_gf_active_quality_no_rc(
                 .as_mut_ptr();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1194 as u32,
-                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                        *b"get_gf_active_quality_no_rc\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                1194,
+                c"get_gf_active_quality_no_rc"
+            );
             arfgf_high_motion_minq = 0 as *mut i32;
         }
     }
@@ -1596,20 +1527,13 @@ unsafe extern "C-unwind" fn get_gf_high_motion_quality(
                 .as_mut_ptr();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1222 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"get_gf_high_motion_quality\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                1222,
+                c"get_gf_high_motion_quality"
+            );
             arfgf_high_motion_minq = 0 as *mut i32;
         }
     }
@@ -1806,20 +1730,13 @@ unsafe extern "C-unwind" fn calc_active_best_quality_no_stats_cbr(
             rtc_minq = core::ptr::addr_of_mut!(rtc_minq_12).cast::<i32>();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1380 as u32,
-                    (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                        *b"calc_active_best_quality_no_stats_cbr\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                1380,
+                c"calc_active_best_quality_no_stats_cbr"
+            );
             rtc_minq = 0 as *mut i32;
         }
     }
@@ -1914,32 +1831,20 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds_no_stats_cbr(
     let mut active_worst_quality: i32 = calc_active_worst_quality_no_stats_cbr(cpi);
     let mut active_best_quality: i32 =
         calc_active_best_quality_no_stats_cbr(cpi, active_worst_quality, width, height);
-    if cfg!(debug_assertions) as i32 != 0 && has_no_stats_stage(cpi) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"has_no_stats_stage(cpi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1490 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"rc_pick_q_and_bounds_no_stats_cbr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).oxcf.rc_cfg.mode as u32 == AOM_CBR as i32 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->oxcf.rc_cfg.mode == AOM_CBR\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1491 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"rc_pick_q_and_bounds_no_stats_cbr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        has_no_stats_stage(cpi) != 0,
+        c"has_no_stats_stage(cpi)",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1490,
+        c"rc_pick_q_and_bounds_no_stats_cbr"
+    );
+    c_assert!(
+        (*cpi).oxcf.rc_cfg.mode as u32 == AOM_CBR as i32 as u32,
+        c"cpi->oxcf.rc_cfg.mode == AOM_CBR",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1491,
+        c"rc_pick_q_and_bounds_no_stats_cbr"
+    );
     active_best_quality = clamp(active_best_quality, (*rc).best_quality, (*rc).worst_quality);
     active_worst_quality = clamp(
         active_worst_quality,
@@ -1981,50 +1886,27 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds_no_stats_cbr(
             q = *top_index;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*top_index <= rc->worst_quality && *top_index >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1528 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"rc_pick_q_and_bounds_no_stats_cbr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1530 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"rc_pick_q_and_bounds_no_stats_cbr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(q <= (*rc).worst_quality && q >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"q <= rc->worst_quality && q >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1531 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"rc_pick_q_and_bounds_no_stats_cbr\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality,
+        c"*top_index <= rc->worst_quality && *top_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1528,
+        c"rc_pick_q_and_bounds_no_stats_cbr"
+    );
+    c_assert!(
+        *bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality,
+        c"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1530,
+        c"rc_pick_q_and_bounds_no_stats_cbr"
+    );
+    c_assert!(
+        q <= (*rc).worst_quality && q >= (*rc).best_quality,
+        c"q <= rc->worst_quality && q >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1531,
+        c"rc_pick_q_and_bounds_no_stats_cbr"
+    );
     return q;
 }
 unsafe extern "C-unwind" fn gf_group_pyramid_level(
@@ -2099,37 +1981,16 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds_no_stats(
     }) >= 480) as i32;
     let res_idx: i32 = is_480p_or_larger + is_608p_or_larger;
     let rtc_mode: bool = (*cpi).oxcf.mode as i32 == REALTIME as i32;
-    if cfg!(debug_assertions) as i32 != 0 && has_no_stats_stage(cpi) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"has_no_stats_stage(cpi)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1605 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"rc_pick_q_and_bounds_no_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(rc_mode as u32 == AOM_VBR as i32 as u32
+    c_assert!(
+        has_no_stats_stage(cpi) != 0,
+        c"has_no_stats_stage(cpi)",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1605,
+        c"rc_pick_q_and_bounds_no_stats"
+    );
+    c_assert!(rc_mode as u32 == AOM_VBR as i32 as u32
             || 0 == 0 && rc_mode as u32 == AOM_CQ as i32 as u32
-            || rc_mode as u32 == AOM_Q as i32 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"rc_mode == AOM_VBR || (!USE_UNRESTRICTED_Q_IN_CQ_MODE && rc_mode == AOM_CQ) || rc_mode == AOM_Q\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1608 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"rc_pick_q_and_bounds_no_stats\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            || rc_mode as u32 == AOM_Q as i32 as u32, c"rc_mode == AOM_VBR || (!USE_UNRESTRICTED_Q_IN_CQ_MODE && rc_mode == AOM_CQ) || rc_mode == AOM_Q", c"upstream/aom/av1/encoder/ratectrl.c", 1608, c"rc_pick_q_and_bounds_no_stats");
     let cq_level: i32 = get_active_cq_level(
         rc,
         p_rc,
@@ -2157,20 +2018,13 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds_no_stats(
                 (inter_minq_12[rtc_mode as usize][(res_idx > 1) as i32 as usize]).as_mut_ptr();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1619 as u32,
-                    (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                        *b"rc_pick_q_and_bounds_no_stats\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                1619,
+                c"rc_pick_q_and_bounds_no_stats"
+            );
             inter_minq = 0 as *mut i32;
         }
     }
@@ -2346,50 +2200,27 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds_no_stats(
             }
         }
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*top_index <= rc->worst_quality && *top_index >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1766 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"rc_pick_q_and_bounds_no_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1768 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"rc_pick_q_and_bounds_no_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(q <= (*rc).worst_quality && q >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"q <= rc->worst_quality && q >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            1769 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"rc_pick_q_and_bounds_no_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality,
+        c"*top_index <= rc->worst_quality && *top_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1766,
+        c"rc_pick_q_and_bounds_no_stats"
+    );
+    c_assert!(
+        *bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality,
+        c"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1768,
+        c"rc_pick_q_and_bounds_no_stats"
+    );
+    c_assert!(
+        q <= (*rc).worst_quality && q >= (*rc).best_quality,
+        c"q <= rc->worst_quality && q >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        1769,
+        c"rc_pick_q_and_bounds_no_stats"
+    );
     return q;
 }
 static arf_layer_deltas: [f64; 7] = [2.50f64, 2.00f64, 1.75f64, 1.50f64, 1.25f64, 1.15f64, 1.0f64];
@@ -2680,20 +2511,13 @@ unsafe extern "C-unwind" fn get_active_best_quality(
                 (inter_minq_12[rtc_mode as usize][(res_idx > 1) as i32 as usize]).as_mut_ptr();
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2081 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"get_active_best_quality\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10\" \" or AOM_BITS_12\"",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                2081,
+                c"get_active_best_quality"
+            );
             inter_minq = 0 as *mut i32;
         }
     }
@@ -2796,50 +2620,27 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds_q_mode(
     );
     *bottom_index = clamp(active_best_quality, (*rc).best_quality, (*rc).worst_quality);
     q = *bottom_index;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*top_index <= rc->worst_quality && *top_index >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2165 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"rc_pick_q_and_bounds_q_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2167 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"rc_pick_q_and_bounds_q_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(q <= (*rc).worst_quality && q >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"q <= rc->worst_quality && q >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2168 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"rc_pick_q_and_bounds_q_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality,
+        c"*top_index <= rc->worst_quality && *top_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2165,
+        c"rc_pick_q_and_bounds_q_mode"
+    );
+    c_assert!(
+        *bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality,
+        c"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2167,
+        c"rc_pick_q_and_bounds_q_mode"
+    );
+    c_assert!(
+        q <= (*rc).worst_quality && q >= (*rc).best_quality,
+        c"q <= rc->worst_quality && q >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2168,
+        c"rc_pick_q_and_bounds_q_mode"
+    );
     return q;
 }
 unsafe extern "C-unwind" fn rc_pick_q_and_bounds(
@@ -2856,25 +2657,9 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds(
     let oxcf: *const AV1EncoderConfig = &(*cpi).oxcf;
     let refresh_frame: *const RefreshFrameInfo = &(*cpi).refresh_frame;
     let gf_group: *const GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(has_no_stats_stage(cpi) == 0
+    c_assert!(has_no_stats_stage(cpi) == 0
             || (*cpi).oxcf.rc_cfg.mode as u32 == AOM_Q as i32 as u32
-                && (*gf_group).update_type[gf_index as usize] as i32 != ARF_UPDATE as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(has_no_stats_stage(cpi), cpi->oxcf.rc_cfg.mode == AOM_Q && gf_group->update_type[gf_index] != ARF_UPDATE)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2199 as u32,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"rc_pick_q_and_bounds\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+                && (*gf_group).update_type[gf_index as usize] as i32 != ARF_UPDATE as i32, c"IMPLIES(has_no_stats_stage(cpi), cpi->oxcf.rc_cfg.mode == AOM_Q && gf_group->update_type[gf_index] != ARF_UPDATE)", c"upstream/aom/av1/encoder/ratectrl.c", 2199, c"rc_pick_q_and_bounds");
     let cq_level: i32 = get_active_cq_level(
         rc,
         p_rc,
@@ -2940,50 +2725,27 @@ unsafe extern "C-unwind" fn rc_pick_q_and_bounds(
     }
     *top_index = active_worst_quality;
     *bottom_index = active_best_quality;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*top_index <= rc->worst_quality && *top_index >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2277 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"rc_pick_q_and_bounds\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2279 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"rc_pick_q_and_bounds\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(q <= (*rc).worst_quality && q >= (*rc).best_quality)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"q <= rc->worst_quality && q >= rc->best_quality\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2280 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"rc_pick_q_and_bounds\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *top_index <= (*rc).worst_quality && *top_index >= (*rc).best_quality,
+        c"*top_index <= rc->worst_quality && *top_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2277,
+        c"rc_pick_q_and_bounds"
+    );
+    c_assert!(
+        *bottom_index <= (*rc).worst_quality && *bottom_index >= (*rc).best_quality,
+        c"*bottom_index <= rc->worst_quality && *bottom_index >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2279,
+        c"rc_pick_q_and_bounds"
+    );
+    c_assert!(
+        q <= (*rc).worst_quality && q >= (*rc).best_quality,
+        c"q <= rc->worst_quality && q >= rc->best_quality",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2280,
+        c"rc_pick_q_and_bounds"
+    );
     return q;
 }
 unsafe extern "C-unwind" fn rc_compute_variance_onepass_rt(cpi: *mut AV1_COMP) {
@@ -3219,18 +2981,13 @@ unsafe extern "C-unwind" fn rc_compute_variance_onepass_rt(cpi: *mut AV1_COMP) {
         pre_y = pre_y.offset(((pre_ystride << 6) - (sb_cols << 6)) as isize);
         sbi_row += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(num_samples > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_samples > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2345 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"rc_compute_variance_onepass_rt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_samples > 0,
+        c"num_samples > 0",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2345,
+        c"rc_compute_variance_onepass_rt"
+    );
     if num_samples > 0 {
         (*cpi).rec_sse = if fsse > 0 as u64 { fsse } else { 1 as u64 };
     }
@@ -3290,18 +3047,13 @@ pub unsafe extern "C-unwind" fn av1_rc_compute_frame_size_bounds(
         *frame_under_shoot_limit = 0;
         *frame_over_shoot_limit = i32::MAX;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !((*cpi).sf.hl_sf.recode_tolerance <= 100) {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->sf.hl_sf.recode_tolerance <= 100\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-                2399 as u32,
-                (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                    *b"av1_rc_compute_frame_size_bounds\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*cpi).sf.hl_sf.recode_tolerance <= 100,
+            c"cpi->sf.hl_sf.recode_tolerance <= 100",
+            c"upstream/aom/av1/encoder/ratectrl.c",
+            2399,
+            c"av1_rc_compute_frame_size_bounds"
+        );
         let tolerance: i32 = (if 100 as i64
             > (*cpi).sf.hl_sf.recode_tolerance as i64 * frame_target as i64 / 100 as i64
         {
@@ -3514,16 +3266,13 @@ pub unsafe extern "C-unwind" fn av1_find_qindex(
     best_qindex: i32,
     worst_qindex: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(best_qindex <= worst_qindex) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_qindex <= worst_qindex\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2621 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_find_qindex\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_qindex <= worst_qindex,
+        c"best_qindex <= worst_qindex",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2621,
+        c"av1_find_qindex"
+    );
     let mut low: i32 = best_qindex;
     let mut high: i32 = worst_qindex;
     while low < high {
@@ -3535,29 +3284,20 @@ pub unsafe extern "C-unwind" fn av1_find_qindex(
             high = mid;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(low == high) {
-        crate::platform::ferrisma_assert_fail(
-            b"low == high\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2633 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_find_qindex\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(av1_convert_qindex_to_q(low, bit_depth) >= desired_q || low == worst_qindex)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_convert_qindex_to_q(low, bit_depth) >= desired_q || low == worst_qindex\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2635 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_find_qindex\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        low == high,
+        c"low == high",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2633,
+        c"av1_find_qindex"
+    );
+    c_assert!(
+        av1_convert_qindex_to_q(low, bit_depth) >= desired_q || low == worst_qindex,
+        c"av1_convert_qindex_to_q(low, bit_depth) >= desired_q || low == worst_qindex",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2635,
+        c"av1_find_qindex"
+    );
     return low;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -3581,18 +3321,13 @@ unsafe extern "C-unwind" fn find_qindex_by_rate(
     best_qindex: i32,
     worst_qindex: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(best_qindex <= worst_qindex) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_qindex <= worst_qindex\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2656 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"find_qindex_by_rate\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_qindex <= worst_qindex,
+        c"best_qindex <= worst_qindex",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2656,
+        c"find_qindex_by_rate"
+    );
     let mut low: i32 = best_qindex;
     let mut high: i32 = worst_qindex;
     while low < high {
@@ -3604,36 +3339,15 @@ unsafe extern "C-unwind" fn find_qindex_by_rate(
             high = mid;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(low == high) {
-        crate::platform::ferrisma_assert_fail(
-            b"low == high\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2669 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"find_qindex_by_rate\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(av1_rc_bits_per_mb(cpi, frame_type, low, 1.0f64, 0) <= desired_bits_per_mb
-            || low == worst_qindex)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_rc_bits_per_mb(cpi, frame_type, low, 1.0, 0) <= desired_bits_per_mb || low == worst_qindex\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2672 as u32,
-            (::core::mem::transmute::<
-                [u8; 20],
-                [core::ffi::c_char; 20],
-            >(*b"find_qindex_by_rate\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        low == high,
+        c"low == high",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2669,
+        c"find_qindex_by_rate"
+    );
+    c_assert!(av1_rc_bits_per_mb(cpi, frame_type, low, 1.0f64, 0) <= desired_bits_per_mb
+            || low == worst_qindex, c"av1_rc_bits_per_mb(cpi, frame_type, low, 1.0, 0) <= desired_bits_per_mb || low == worst_qindex", c"upstream/aom/av1/encoder/ratectrl.c", 2672, c"find_qindex_by_rate");
     return low;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -3755,18 +3469,13 @@ unsafe extern "C-unwind" fn vbr_rate_correction(cpi: *mut AV1_COMP, this_frame_t
         } else {
             stats_count - (*cpi).common.current_frame.frame_number as f64
         }) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(50 <= 100) {
-        crate::platform::ferrisma_assert_fail(
-            b"VBR_PCT_ADJUSTMENT_LIMIT <= 100\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-            2775 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"vbr_rate_correction\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        50 <= 100,
+        c"VBR_PCT_ADJUSTMENT_LIMIT <= 100",
+        c"upstream/aom/av1/encoder/ratectrl.c",
+        2775,
+        c"vbr_rate_correction"
+    );
     if frame_window > 0 {
         let max_delta: i64 = if (llabs(vbr_bits_off_target as i64 / frame_window as i64) as i64)
             < frame_target * 50 as i64 / 100 as i64
@@ -4169,18 +3878,13 @@ pub unsafe extern "C-unwind" fn av1_set_rtc_reference_structure_one_layer(
             [30000 as u64, 25000 as u64, 20000 as u64],
         ];
         let th_idx: i32 = (*cpi).sf.rt_sf.sad_based_adp_altref_lag - 1;
-        if cfg!(debug_assertions) as i32 != 0 && !(th_idx < 4) {
-            crate::platform::ferrisma_assert_fail(
-                b"th_idx < 4\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8 as *const core::ffi::c_char,
-                3115 as u32,
-                (::core::mem::transmute::<[u8; 42], [core::ffi::c_char; 42]>(
-                    *b"av1_set_rtc_reference_structure_one_layer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            th_idx < 4,
+            c"th_idx < 4",
+            c"upstream/aom/av1/encoder/ratectrl.c",
+            3115,
+            c"av1_set_rtc_reference_structure_one_layer"
+        );
         if (*rc).avg_source_sad > th_frame_sad[th_idx as usize][0] {
             lag_alt = 3 as u32;
         } else if (*rc).avg_source_sad > th_frame_sad[th_idx as usize][1] {
@@ -4508,19 +4212,13 @@ pub unsafe extern "C-unwind" fn av1_rc_scene_detection_onepass_rt(
     {
         if (*cpi).src_sad_blk_alloc_size != sb_cols * sb_rows {
             aom_free((*cpi).src_sad_blk_64x64 as *mut core::ffi::c_void);
-            if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/ratectrl.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    3370 as u32,
-                    (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                        *b"av1_rc_scene_detection_onepass_rt\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*cm).error).setjmp != 0,
+                c"((cm)->error)->setjmp",
+                c"upstream/aom/av1/encoder/ratectrl.c",
+                3370,
+                c"av1_rc_scene_detection_onepass_rt"
+            );
             (*cpi).src_sad_blk_64x64 = aom_calloc(
                 (sb_cols * sb_rows) as usize,
                 ::core::mem::size_of::<u64>() as usize,

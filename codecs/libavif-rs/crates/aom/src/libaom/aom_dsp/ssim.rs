@@ -12,6 +12,8 @@
 // Ported from upstream/aom/aom_dsp/ssim.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_ssim_parms_8x8_c")]
 pub unsafe extern "C-unwind" fn aom_ssim_parms_8x8_c(
@@ -52,7 +54,7 @@ static cc1_10: i64 = 428658 as i64;
 static cc2_10: i64 = 3857925 as i64;
 static cc1_12: i64 = 6868593 as i64;
 static cc2_12: i64 = 61817334 as i64;
-unsafe extern "C-unwind" fn similarity(
+extern "C-unwind" fn similarity(
     sum_s: u32,
     sum_r: u32,
     sum_sq_s: u32,
@@ -75,16 +77,13 @@ unsafe extern "C-unwind" fn similarity(
         c1 = cc1_12 * count as i64 * count as i64 >> 12;
         c2 = cc2_12 * count as i64 * count as i64 >> 12;
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/aom_dsp/ssim.c\0" as *const u8 as *const core::ffi::c_char,
-                58 as u32,
-                (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"similarity\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0",
+            c"upstream/aom/aom_dsp/ssim.c",
+            58,
+            c"similarity"
+        );
         return 0 as f64;
     }
     ssim_n = (2.0f64 * sum_s as f64 * sum_r as f64 + c1 as f64)

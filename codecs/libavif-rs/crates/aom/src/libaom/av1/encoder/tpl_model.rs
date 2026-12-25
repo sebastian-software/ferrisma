@@ -77,6 +77,7 @@ use crate::av1::encoder::rdopt::{coded_to_superres_mi, prune_ref_by_selective_re
 use crate::av1::encoder::reconinter_enc::av1_enc_build_one_inter_predictor;
 use crate::av1::encoder::temporal_filter::av1_tf_info_get_filtered_buf;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{exp, fmax, log, log2, pow, qsort, sqrt};
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -88,7 +89,7 @@ pub struct center_mv_t {
     pub sad: i32,
 }
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
+pub(crate) extern "C-unwind" fn convert_length_to_bsize(length: i32) -> BLOCK_SIZE {
     match length {
         64 => return BLOCK_64X64,
         32 => return BLOCK_32X32,
@@ -96,20 +97,13 @@ pub(crate) unsafe extern "C-unwind" fn convert_length_to_bsize(length: i32) -> B
         8 => return BLOCK_8X8,
         4 => return BLOCK_4X4,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid block size for tpl model\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    51 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"convert_length_to_bsize\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid block size for tpl model\"",
+                c"upstream/aom/av1/encoder/tpl_model.h",
+                51,
+                c"convert_length_to_bsize"
+            );
             return BLOCK_16X16;
         }
     };
@@ -292,18 +286,13 @@ unsafe extern "C-unwind" fn set_tpl_stats_block_size(
 ) {
     *block_mis_log2 = 2 as u8;
     *tpl_bsize_1d = 16 as u8;
-    if cfg!(debug_assertions) as i32 != 0 && !(*tpl_bsize_1d as i32 >= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"*tpl_bsize_1d >= 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            149 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"set_tpl_stats_block_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *tpl_bsize_1d as i32 >= 16,
+        c"*tpl_bsize_1d >= 16",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        149,
+        c"set_tpl_stats_block_size"
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_setup_tpl_buffers")]
@@ -350,18 +339,13 @@ pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
     if lag_in_frames <= 1 {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            186 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_setup_tpl_buffers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*ppi).error.setjmp != 0,
+        c"(&ppi->error)->setjmp",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        186,
+        c"av1_setup_tpl_buffers"
+    );
     (*tpl_data).txfm_stats_list = aom_calloc(
         (2 * 48 + REF_FRAMES as i32 + 1) as usize,
         ::core::mem::size_of::<TplTxfmStats>() as usize,
@@ -387,18 +371,13 @@ pub unsafe extern "C-unwind" fn av1_setup_tpl_buffers(
     }
     let mut frame_0: i32 = 0;
     while frame_0 < lag_in_frames {
-        if cfg!(debug_assertions) as i32 != 0 && (*ppi).error.setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"(&ppi->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                193 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_setup_tpl_buffers\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*ppi).error.setjmp != 0,
+            c"(&ppi->error)->setjmp",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            193,
+            c"av1_setup_tpl_buffers"
+        );
         (*tpl_data).tpl_stats_pool[frame_0 as usize] = aom_calloc(
             ((*tpl_data).tpl_stats_buffer[frame_0 as usize].width
                 * (*tpl_data).tpl_stats_buffer[frame_0 as usize].height) as usize,
@@ -480,16 +459,13 @@ unsafe extern "C-unwind" fn tpl_subtract_block(
     pred8: *const u8,
     pred_stride: isize,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(rows >= 4 && cols >= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"rows >= 4 && cols >= 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            220 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"tpl_subtract_block\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rows >= 4 && cols >= 4,
+        c"rows >= 4 && cols >= 4",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        220,
+        c"tpl_subtract_block"
+    );
     if bd_info.use_highbitdepth_buf != 0 {
         aom_highbd_subtract_block.expect("non-null function pointer")(
             rows,
@@ -553,19 +529,13 @@ unsafe extern "C-unwind" fn rate_estimator(
         .offset(tx_size as isize))
     .as_ptr()
     .offset(DCT_DCT as i32 as isize) as *const SCAN_ORDER;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32 >= eob)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]]) >= eob\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            249 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"rate_estimator\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        1 << num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32 >= eob,
+        c"(1 << num_pels_log2_lookup[txsize_to_bsize[tx_size]]) >= eob",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        249,
+        c"rate_estimator"
+    );
     let mut rate_cost: i32 = 1;
     let mut idx: i32 = 0;
     while idx < eob {
@@ -683,16 +653,13 @@ unsafe extern "C-unwind" fn motion_estimation(
             [SS_CFG_LOOKAHEAD as i32 as usize])
             .as_mut_ptr();
     }
-    if cfg!(debug_assertions) as i32 != 0 && !((*search_site_cfg).stride == ref_stride) {
-        crate::platform::ferrisma_assert_fail(
-            b"search_site_cfg->stride == ref_stride\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            314 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"motion_estimation\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*search_site_cfg).stride == ref_stride,
+        c"search_site_cfg->stride == ref_stride",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        314,
+        c"motion_estimation"
+    );
     let mut full_ms_params: FULLPEL_MOTION_SEARCH_PARAMS = FULLPEL_MOTION_SEARCH_PARAMS {
         bsize: BLOCK_4X4,
         vfp: 0 as *const aom_variance_fn_ptr_t,
@@ -809,19 +776,13 @@ unsafe extern "C-unwind" fn motion_estimation(
     ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as i32 as MV_COST_TYPE;
     best_mv_stats.err_cost = 0;
     let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut (*best_mv).as_fullmv);
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            341 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"motion_estimation\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) != 0,
+        c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        341,
+        c"motion_estimation"
+    );
     bestsme = ((*cpi).mv_search_params.find_fractional_mv_step).expect("non-null function pointer")(
         xd,
         cm,
@@ -1775,18 +1736,13 @@ unsafe extern "C-unwind" fn mode_estimation(
         rf_idx += 1;
     }
     if best_inter_cost < i32::MAX as i32 && (*tpl_frame).use_pred_sad != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(best_rf_idx != -1) {
-            crate::platform::ferrisma_assert_fail(
-                b"best_rf_idx != -1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                886 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"mode_estimation\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            best_rf_idx != -1,
+            c"best_rf_idx != -1",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            886,
+            c"mode_estimation"
+        );
         best_inter_cost = get_inter_cost(
             cpi,
             xd,
@@ -2467,33 +2423,20 @@ unsafe extern "C-unwind" fn tpl_model_update_b(
                 av1_get_overlap_area(grid_pos_row, grid_pos_col, ref_pos_row, ref_pos_col, bw, bh);
             let ref_mi_row: i32 = round_floor(grid_pos_row, bh) * mi_height;
             let ref_mi_col: i32 = round_floor(grid_pos_col, bw) * mi_width;
-            if cfg!(debug_assertions) as i32 != 0 && !(1 << block_mis_log2 as i32 == mi_height) {
-                crate::platform::ferrisma_assert_fail(
-                    b"(1 << block_mis_log2) == mi_height\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1297 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"tpl_model_update_b\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !(1 << block_mis_log2 as i32 == mi_width) {
-                crate::platform::ferrisma_assert_fail(
-                    b"(1 << block_mis_log2) == mi_width\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1298 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"tpl_model_update_b\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                1 << block_mis_log2 as i32 == mi_height,
+                c"(1 << block_mis_log2) == mi_height",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                1297,
+                c"tpl_model_update_b"
+            );
+            c_assert!(
+                1 << block_mis_log2 as i32 == mi_width,
+                c"(1 << block_mis_log2) == mi_width",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                1298,
+                c"tpl_model_update_b"
+            );
             let des_stats: *mut TplDepStats = &raw mut *ref_stats_ptr.offset((av1_tpl_ptr_pos
                 as unsafe extern "C-unwind" fn(i32, i32, i32, u8) -> i32)(
                 ref_mi_row,
@@ -2820,20 +2763,13 @@ unsafe extern "C-unwind" fn init_mc_flow_dispenser(
             ::core::mem::size_of::<MB_MODE_INFO_EXT>() as usize,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*xd).mi == &raw mut mbmi_ptr as *mut *mut MB_MODE_INFO)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"xd->mi == &mbmi_ptr\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            1478 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"init_mc_flow_dispenser\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*xd).mi == &raw mut mbmi_ptr as *mut *mut MB_MODE_INFO,
+        c"xd->mi == &mbmi_ptr",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        1478,
+        c"init_mc_flow_dispenser"
+    );
     (*xd).mi = 0 as *mut *mut MB_MODE_INFO;
     let layer_depth_th: i32 = if (*tpl_sf).use_sad_for_mode_decision == 1 {
         5
@@ -2925,36 +2861,20 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
     let tplb_row: i32 = mi_row + (1 << mi_size_high_log2[bsize as usize] as i32 >> 1)
         >> mi_size_high_log2[bsize as usize] as i32;
     let block_mis_log2: i32 = (*tpl_data).tpl_stats_block_mis_log2 as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_size_high[bsize as usize] as i32 == 1 << block_mis_log2)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_size_high[bsize] == (1 << block_mis_log2)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            1559 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_mc_flow_dispenser_row\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_size_wide[bsize as usize] as i32 == 1 << block_mis_log2)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_size_wide[bsize] == (1 << block_mis_log2)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            1560 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_mc_flow_dispenser_row\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_size_high[bsize as usize] as i32 == 1 << block_mis_log2,
+        c"mi_size_high[bsize] == (1 << block_mis_log2)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        1559,
+        c"av1_mc_flow_dispenser_row"
+    );
+    c_assert!(
+        mi_size_wide[bsize as usize] as i32 == 1 << block_mis_log2,
+        c"mi_size_wide[bsize] == (1 << block_mis_log2)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        1560,
+        c"av1_mc_flow_dispenser_row"
+    );
     let use_extrc: i32 = av1_use_tpl_for_extrc(&raw mut (*cpi).ext_ratectrl) as i32;
     let mut tpl_frame_stats_before_propagation: *mut AomTplFrameStats = 0 as *mut AomTplFrameStats;
     let mut cols: i32 = 0;
@@ -3033,22 +2953,13 @@ pub unsafe extern "C-unwind" fn av1_mc_flow_dispenser_row(
         if use_extrc != 0 {
             let block_index: i32 =
                 av1_tpl_ptr_pos(mi_row, mi_col, cols, block_mis_log2 as u8) as i32;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(block_index < (*tpl_frame_stats_before_propagation).num_blocks)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"block_index < tpl_frame_stats_before_propagation->num_blocks\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1605 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"av1_mc_flow_dispenser_row\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                block_index < (*tpl_frame_stats_before_propagation).num_blocks,
+                c"block_index < tpl_frame_stats_before_propagation->num_blocks",
+                c"upstream/aom/av1/encoder/tpl_model.c",
+                1605,
+                c"av1_mc_flow_dispenser_row"
+            );
             let block_stats: *mut AomTplBlockStats =
                 &raw mut *((*tpl_frame_stats_before_propagation).block_stats_list)
                     .offset(block_index as isize) as *mut AomTplBlockStats;
@@ -3111,36 +3022,20 @@ unsafe extern "C-unwind" fn mc_flow_synthesizer(
     let bsize: BLOCK_SIZE = convert_length_to_bsize((*tpl_data).tpl_bsize_1d as i32) as BLOCK_SIZE;
     let mi_height: i32 = mi_size_high[bsize as usize] as i32;
     let mi_width: i32 = mi_size_wide[bsize as usize] as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_height == 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_height == (1 << tpl_data->tpl_stats_block_mis_log2)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            1647 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"mc_flow_synthesizer\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_width == 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_width == (1 << tpl_data->tpl_stats_block_mis_log2)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            1648 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"mc_flow_synthesizer\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_height == 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32,
+        c"mi_height == (1 << tpl_data->tpl_stats_block_mis_log2)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        1647,
+        c"mc_flow_synthesizer"
+    );
+    c_assert!(
+        mi_width == 1 << (*tpl_data).tpl_stats_block_mis_log2 as i32,
+        c"mi_width == (1 << tpl_data->tpl_stats_block_mis_log2)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        1648,
+        c"mc_flow_synthesizer"
+    );
     let mut mi_row: i32 = 0;
     while mi_row < mi_rows {
         let mut mi_col: i32 = 0;
@@ -3160,18 +3055,13 @@ unsafe extern "C-unwind" fn init_gop_frames_for_tpl(
     pframe_qindex: *mut i32,
 ) -> i32 {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    if cfg!(debug_assertions) as i32 != 0 && !((*cpi).gf_frame_index as i32 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->gf_frame_index == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            1664 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"init_gop_frames_for_tpl\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cpi).gf_frame_index as i32 == 0,
+        c"cpi->gf_frame_index == 0",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        1664,
+        c"init_gop_frames_for_tpl"
+    );
     *pframe_qindex = 0;
     let mut leaf_frame_qindex: i32 = *pframe_qindex;
     let mut ref_frame_map_pairs: [RefFrameMapPair; 8] = [RefFrameMapPair {
@@ -3282,21 +3172,13 @@ unsafe extern "C-unwind" fn init_gop_frames_for_tpl(
         }
         (*tpl_frame).frame_display_index =
             (lookahead_index as u32).wrapping_add((*cm).current_frame.frame_number) as u32;
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*buf).display_idx == (*cpi).frame_index_set.show_frame_count + lookahead_index)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"buf->display_idx == cpi->frame_index_set.show_frame_count + lookahead_index\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                1761 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"init_gop_frames_for_tpl\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*buf).display_idx == (*cpi).frame_index_set.show_frame_count + lookahead_index,
+            c"buf->display_idx == cpi->frame_index_set.show_frame_count + lookahead_index",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            1761,
+            c"init_gop_frames_for_tpl"
+        );
         if frame_update_type as i32 != OVERLAY_UPDATE as i32
             && frame_update_type as i32 != INTNL_OVERLAY_UPDATE as i32
         {
@@ -3645,18 +3527,13 @@ unsafe extern "C-unwind" fn init_tpl_stats_before_propagation(
     frame_height: i32,
 ) {
     av1_free_tpl_gop_stats(extrc_tpl_gop_stats);
-    if cfg!(debug_assertions) as i32 != 0 && (*error_info).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error_info)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            2051 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"init_tpl_stats_before_propagation\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error_info).setjmp != 0,
+        c"(error_info)->setjmp",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        2051,
+        c"init_tpl_stats_before_propagation"
+    );
     (*extrc_tpl_gop_stats).frame_stats_list = aom_calloc(
         tpl_gop_frames as usize,
         ::core::mem::size_of::<AomTplFrameStats>() as usize,
@@ -3690,18 +3567,13 @@ unsafe extern "C-unwind" fn init_tpl_stats_before_propagation(
         let this_frame_stats: *mut AomTplFrameStats =
             &raw mut *((*extrc_tpl_gop_stats).frame_stats_list).offset(frame_index as isize)
                 as *mut AomTplFrameStats;
-        if cfg!(debug_assertions) as i32 != 0 && (*error_info).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"(error_info)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                2065 as u32,
-                (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                    *b"init_tpl_stats_before_propagation\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*error_info).setjmp != 0,
+            c"(error_info)->setjmp",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            2065,
+            c"init_tpl_stats_before_propagation"
+        );
         (*this_frame_stats).block_stats_list = aom_calloc(
             (block_rows * block_cols) as usize,
             ::core::mem::size_of::<AomTplBlockStats>() as usize,
@@ -3748,16 +3620,13 @@ unsafe extern "C-unwind" fn trim_tpl_stats(
                 as *const core::ffi::c_char,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*error_info).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"(error_info)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            2083 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"trim_tpl_stats\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*error_info).setjmp != 0,
+        c"(error_info)->setjmp",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        2083,
+        c"trim_tpl_stats"
+    );
     new_frame_stats = aom_calloc(
         new_size as usize,
         ::core::mem::size_of::<AomTplFrameStats>() as usize,
@@ -3790,16 +3659,13 @@ unsafe extern "C-unwind" fn trim_tpl_stats(
         (*new_frame_stats.offset(i as isize)).frame_width = (*frame_stats).frame_width;
         (*new_frame_stats.offset(i as isize)).frame_height = (*frame_stats).frame_height;
         (*new_frame_stats.offset(i as isize)).num_blocks = num_blocks;
-        if cfg!(debug_assertions) as i32 != 0 && (*error_info).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"(error_info)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                2093 as u32,
-                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"trim_tpl_stats\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*error_info).setjmp != 0,
+            c"(error_info)->setjmp",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            2093,
+            c"trim_tpl_stats"
+        );
         let fresh7 = &raw mut (*new_frame_stats.offset(i as isize)).block_stats_list;
         *fresh7 = aom_calloc(
             num_blocks as usize,
@@ -3843,18 +3709,13 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     gop_eval: i32,
     frame_params: *const EncodeFrameParams,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((*cpi).gf_frame_index as i32 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->gf_frame_index == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            2107 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_tpl_setup_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cpi).gf_frame_index as i32 == 0,
+        c"cpi->gf_frame_index == 0",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        2107,
+        c"av1_tpl_setup_stats"
+    );
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mt_info: *mut MultiThreadInfo = &raw mut (*cpi).mt_info;
     let tpl_row_mt: *mut AV1TplRowMultiThreadInfo = &raw mut (*mt_info).tpl_row_mt;
@@ -3863,21 +3724,13 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
     let approx_gop_eval: i32 = (gop_eval > 1) as i32;
     if (*cpi).superres_mode as u32 != AOM_SUPERRES_NONE as i32 as u32 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*cpi).superres_mode as u32 != AOM_SUPERRES_AUTO as i32 as u32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->superres_mode != AOM_SUPERRES_AUTO\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-                2117 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"av1_tpl_setup_stats\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*cpi).superres_mode as u32 != AOM_SUPERRES_AUTO as i32 as u32,
+            c"cpi->superres_mode != AOM_SUPERRES_AUTO",
+            c"upstream/aom/av1/encoder/tpl_model.c",
+            2117,
+            c"av1_tpl_setup_stats"
+        );
         av1_init_tpl_stats(tpl_data);
         return 0;
     }
@@ -4046,18 +3899,13 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
     if gop_eval == 0 {
         return 0;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !((*gf_group).arf_index >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"gf_group->arf_index >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            2258 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_tpl_setup_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*gf_group).arf_index >= 0,
+        c"gf_group->arf_index >= 0",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        2258,
+        c"av1_tpl_setup_stats"
+    );
     let mut beta: [f64; 2] = [0.0f64, 0.];
     let frame_idx_0_0: i32 = (*gf_group).arf_index;
     let frame_idx_1: i32 = if (tpl_gf_group_frames - 1) < (*gf_group).arf_index + 1 {
@@ -4074,21 +3922,13 @@ pub unsafe extern "C-unwind" fn av1_tpl_setup_stats(
 pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup(cpi: *mut AV1_COMP) {
     let cm: *const AV1_COMMON = &raw mut (*cpi).common;
     let tpl_idx: i32 = (*cpi).gf_frame_index as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*(*cpi).ppi).gf_group.size > 0) || tpl_idx < (*(*cpi).ppi).gf_group.size)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->ppi->gf_group.size > 0, tpl_idx < cpi->ppi->gf_group.size)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            2277 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_tpl_rdmult_setup\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*(*cpi).ppi).gf_group.size > 0) || tpl_idx < (*(*cpi).ppi).gf_group.size,
+        c"IMPLIES(cpi->ppi->gf_group.size > 0, tpl_idx < cpi->ppi->gf_group.size)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        2277,
+        c"av1_tpl_rdmult_setup"
+    );
     let tpl_data: *mut TplParams = &raw mut (*(*cpi).ppi).tpl_data;
     let tpl_frame: *const TplDepFrame =
         &raw mut *((*tpl_data).tpl_frame).offset(tpl_idx as isize) as *mut TplDepFrame;
@@ -4159,22 +3999,14 @@ pub unsafe extern "C-unwind" fn av1_tpl_rdmult_setup_sb(
 ) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let gf_group: *mut GF_GROUP = &raw mut (*(*cpi).ppi).gf_group;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*(*cpi).ppi).gf_group.size > 0)
-            || ((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tpl_model.c\0" as *const u8 as *const core::ffi::c_char,
-            2328 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_tpl_rdmult_setup_sb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*(*cpi).ppi).gf_group.size > 0)
+            || ((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size,
+        c"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)",
+        c"upstream/aom/av1/encoder/tpl_model.c",
+        2328,
+        c"av1_tpl_rdmult_setup_sb"
+    );
     let tpl_idx: i32 = (*cpi).gf_frame_index as i32;
     let boost_index: i32 = if 15 < (*(*cpi).ppi).p_rc.gfu_boost / 100 {
         15

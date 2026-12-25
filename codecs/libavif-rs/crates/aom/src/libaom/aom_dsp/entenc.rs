@@ -14,6 +14,7 @@
 
 use crate::aom_dsp::entcode::od_ec_tell_frac;
 use crate::aom_ports::bitops::get_msb;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{free, malloc, memcpy, realloc};
 
@@ -52,18 +53,13 @@ unsafe extern "C-unwind" fn write_enc_data_to_out_buf(
         8 as usize,
     );
     if carry != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(offs > 0 as u32) {
-            crate::platform::ferrisma_assert_fail(
-                b"offs > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/aom_dsp/entenc.h\0" as *const u8 as *const core::ffi::c_char,
-                95 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"write_enc_data_to_out_buf\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            offs > 0 as u32,
+            c"offs > 0",
+            c"upstream/aom/aom_dsp/entenc.h",
+            95,
+            c"write_enc_data_to_out_buf"
+        );
         propagate_carry_bwd(out, offs.wrapping_sub(1 as u32));
     }
     *enc_offs = offs.wrapping_add(num_bytes_ready as u32);
@@ -80,18 +76,13 @@ unsafe extern "C-unwind" fn od_ec_enc_normalize(
         return;
     }
     c = (*enc).cnt as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(rng <= 65535 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"rng <= 65535U\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            63 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"od_ec_enc_normalize\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rng <= 65535 as u32,
+        c"rng <= 65535U",
+        c"upstream/aom/aom_dsp/entenc.c",
+        63,
+        c"od_ec_enc_normalize"
+    );
     d = 16 - (1 + get_msb(rng));
     s = c + d;
     if s >= 40 {
@@ -172,46 +163,34 @@ unsafe extern "C-unwind" fn od_ec_encode_q15(
     let mut v: u32 = 0;
     l = (*enc).low;
     r = (*enc).rng as u32;
-    if cfg!(debug_assertions) as i32 != 0 && !(32768 as u32 <= r) {
-        crate::platform::ferrisma_assert_fail(
-            b"32768U <= r\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            168 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(fh <= fl) {
-        crate::platform::ferrisma_assert_fail(
-            b"fh <= fl\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            169 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(fl <= 32768 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"fl <= 32768U\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            170 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(7 - 6 >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"7 - EC_PROB_SHIFT >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            171 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"od_ec_encode_q15\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        32768 as u32 <= r,
+        c"32768U <= r",
+        c"upstream/aom/aom_dsp/entenc.c",
+        168,
+        c"od_ec_encode_q15"
+    );
+    c_assert!(
+        fh <= fl,
+        c"fh <= fl",
+        c"upstream/aom/aom_dsp/entenc.c",
+        169,
+        c"od_ec_encode_q15"
+    );
+    c_assert!(
+        fl <= 32768 as u32,
+        c"fl <= 32768U",
+        c"upstream/aom/aom_dsp/entenc.c",
+        170,
+        c"od_ec_encode_q15"
+    );
+    c_assert!(
+        7 - 6 >= 0,
+        c"7 - EC_PROB_SHIFT >= 0",
+        c"upstream/aom/aom_dsp/entenc.c",
+        171,
+        c"od_ec_encode_q15"
+    );
     let N: i32 = nsyms - 1;
     if fl < CDF_PROB_TOP as u32 {
         u = ((r as u32 >> 8 as i32).wrapping_mul((fl >> EC_PROB_SHIFT) as u32) >> 7 - EC_PROB_SHIFT)
@@ -234,44 +213,29 @@ pub unsafe extern "C-unwind" fn od_ec_encode_bool_q15(enc: *mut od_ec_enc, val: 
     let mut l: od_ec_enc_window = 0;
     let mut r: u32 = 0;
     let mut v: u32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !((0 as u32) < f) {
-        crate::platform::ferrisma_assert_fail(
-            b"0 < f\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            198 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"od_ec_encode_bool_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(f < 32768 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"f < 32768U\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            199 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"od_ec_encode_bool_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (0 as u32) < f,
+        c"0 < f",
+        c"upstream/aom/aom_dsp/entenc.c",
+        198,
+        c"od_ec_encode_bool_q15"
+    );
+    c_assert!(
+        f < 32768 as u32,
+        c"f < 32768U",
+        c"upstream/aom/aom_dsp/entenc.c",
+        199,
+        c"od_ec_encode_bool_q15"
+    );
     l = (*enc).low;
     r = (*enc).rng as u32;
-    if cfg!(debug_assertions) as i32 != 0 && !(32768 as u32 <= r) {
-        crate::platform::ferrisma_assert_fail(
-            b"32768U <= r\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            202 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"od_ec_encode_bool_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        32768 as u32 <= r,
+        c"32768U <= r",
+        c"upstream/aom/aom_dsp/entenc.c",
+        202,
+        c"od_ec_encode_bool_q15"
+    );
     v = ((r as u32 >> 8 as i32).wrapping_mul((f >> EC_PROB_SHIFT) as u32) >> 7 - EC_PROB_SHIFT)
         as u32;
     v = v.wrapping_add(EC_MIN_PROB as u32);
@@ -289,44 +253,27 @@ pub unsafe extern "C-unwind" fn od_ec_encode_cdf_q15(
     icdf: *const u16,
     nsyms: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(s >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"s >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            225 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_encode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(s < nsyms) {
-        crate::platform::ferrisma_assert_fail(
-            b"s < nsyms\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            226 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_encode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*icdf.offset((nsyms - 1) as isize) as i32 == (1 << 15) - (1 << 15))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"icdf[nsyms - 1] == OD_ICDF(CDF_PROB_TOP)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-            227 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_encode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        s >= 0,
+        c"s >= 0",
+        c"upstream/aom/aom_dsp/entenc.c",
+        225,
+        c"od_ec_encode_cdf_q15"
+    );
+    c_assert!(
+        s < nsyms,
+        c"s < nsyms",
+        c"upstream/aom/aom_dsp/entenc.c",
+        226,
+        c"od_ec_encode_cdf_q15"
+    );
+    c_assert!(
+        *icdf.offset((nsyms - 1) as isize) as i32 == (1 << 15) - (1 << 15),
+        c"icdf[nsyms - 1] == OD_ICDF(CDF_PROB_TOP)",
+        c"upstream/aom/aom_dsp/entenc.c",
+        227,
+        c"od_ec_encode_cdf_q15"
+    );
     od_ec_encode_q15(
         enc,
         (if s > 0 {
@@ -381,33 +328,23 @@ pub unsafe extern "C-unwind" fn od_ec_enc_done(enc: *mut od_ec_enc, nbytes: *mut
         let mut n: u64 = 0;
         n = ((1 as u64) << c + 16 as i32).wrapping_sub(1 as u64);
         loop {
-            if cfg!(debug_assertions) as i32 != 0 && !(offs < storage) {
-                crate::platform::ferrisma_assert_fail(
-                    b"offs < storage\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-                    293 as u32,
-                    (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                        *b"od_ec_enc_done\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                offs < storage,
+                c"offs < storage",
+                c"upstream/aom/aom_dsp/entenc.c",
+                293,
+                c"od_ec_enc_done"
+            );
             let val: u16 = (e >> c + 16) as u16;
             *out.offset(offs as isize) = (val as i32 & 0xff) as u8;
             if val as i32 & 0x100 != 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(offs > 0 as u32) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"offs > 0\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/aom_dsp/entenc.c\0" as *const u8 as *const core::ffi::c_char,
-                        297 as u32,
-                        (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                            *b"od_ec_enc_done\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    offs > 0 as u32,
+                    c"offs > 0",
+                    c"upstream/aom/aom_dsp/entenc.c",
+                    297,
+                    c"od_ec_enc_done"
+                );
                 propagate_carry_bwd(out, offs.wrapping_sub(1 as u32));
             }
             offs = offs.wrapping_add(1);

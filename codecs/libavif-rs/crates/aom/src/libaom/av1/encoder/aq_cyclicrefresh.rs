@@ -32,6 +32,7 @@ use crate::av1::encoder::segmentation::{
     av1_disable_segfeature, av1_disable_segmentation, av1_enable_segmentation,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::round;
 use crate::types::*;
 use libc::memset;
@@ -252,19 +253,13 @@ pub unsafe extern "C-unwind" fn av1_cyclic_reset_segment_skip(
     } else {
         bh
     };
-    if cfg!(debug_assertions) as i32 != 0 && (*cm).seg.enabled == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"cm->seg.enabled\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/aq_cyclicrefresh.c\0" as *const u8
-                as *const core::ffi::c_char,
-            166 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_cyclic_reset_segment_skip\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cm).seg.enabled != 0,
+        c"cm->seg.enabled",
+        c"upstream/aom/av1/encoder/aq_cyclicrefresh.c",
+        166,
+        c"av1_cyclic_reset_segment_skip"
+    );
     if (*cr).skip_over4x4 == 0 && (*cpi).roi.reference_enabled == 0 {
         (*mbmi).set_segment_id(av1_get_spatial_seg_pred(
             cm,
@@ -484,19 +479,13 @@ unsafe extern "C-unwind" fn cyclic_refresh_update_map(cpi: *mut AV1_COMP) {
     if (*cr).sb_index >= sbs_in_frame {
         (*cr).sb_index = 0;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !((*cr).sb_index < sbs_in_frame) {
-        crate::platform::ferrisma_assert_fail(
-            b"cr->sb_index < sbs_in_frame\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/aq_cyclicrefresh.c\0" as *const u8
-                as *const core::ffi::c_char,
-            322 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"cyclic_refresh_update_map\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cr).sb_index < sbs_in_frame,
+        c"cr->sb_index < sbs_in_frame",
+        c"upstream/aom/av1/encoder/aq_cyclicrefresh.c",
+        322,
+        c"cyclic_refresh_update_map"
+    );
     i = (*cr).sb_index;
     (*cr).last_sb_index = (*cr).sb_index;
     (*cr).target_num_seg_blocks = 0;
@@ -506,32 +495,20 @@ unsafe extern "C-unwind" fn cyclic_refresh_update_map(cpi: *mut AV1_COMP) {
         let sb_col_index: i32 = i - sb_row_index * sb_cols;
         let mi_row: i32 = sb_row_index * (*(*cm).seq_params).mib_size;
         let mi_col: i32 = sb_col_index * (*(*cm).seq_params).mib_size;
-        if cfg!(debug_assertions) as i32 != 0 && !(mi_row >= 0 && mi_row < mi_rows) {
-            crate::platform::ferrisma_assert_fail(
-                b"mi_row >= 0 && mi_row < mi_rows\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/aq_cyclicrefresh.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                333 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"cyclic_refresh_update_map\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !(mi_col >= 0 && mi_col < mi_cols) {
-            crate::platform::ferrisma_assert_fail(
-                b"mi_col >= 0 && mi_col < mi_cols\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/aq_cyclicrefresh.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                334 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"cyclic_refresh_update_map\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            mi_row >= 0 && mi_row < mi_rows,
+            c"mi_row >= 0 && mi_row < mi_rows",
+            c"upstream/aom/av1/encoder/aq_cyclicrefresh.c",
+            333,
+            c"cyclic_refresh_update_map"
+        );
+        c_assert!(
+            mi_col >= 0 && mi_col < mi_cols,
+            c"mi_col >= 0 && mi_col < mi_cols",
+            c"upstream/aom/av1/encoder/aq_cyclicrefresh.c",
+            334,
+            c"cyclic_refresh_update_map"
+        );
         bl_index = mi_row * mi_stride + mi_col;
         xmis = if mi_cols - mi_col < (*(*cm).seq_params).mib_size {
             mi_cols - mi_col

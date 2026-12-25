@@ -22,6 +22,7 @@ use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels
 use crate::av1::common::pred_common::av1_get_skip_txfm_context;
 use crate::av1::encoder::rd::{get_rd_opt_coeff_thresh, reset_mb_rd_record};
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memcpy;
 use libc::memmove;
@@ -1798,16 +1799,13 @@ pub(crate) unsafe extern "C-unwind" fn check_txfm_eval(
     let qslope: i32 = 2 * (is_luma_only == 0) as i32;
     let level_to_qindex_map: [i32; 6] = [0, 0, 0, 80, 100, 140];
     let mut aggr_factor: i32 = 4;
-    if cfg!(debug_assertions) as i32 != 0 && !(level <= 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"level <= MAX_TX_RD_GATE_LEVEL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/rdopt_utils.h\0" as *const u8 as *const core::ffi::c_char,
-            420 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"check_txfm_eval\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        level <= 5,
+        c"level <= MAX_TX_RD_GATE_LEVEL",
+        c"upstream/aom/av1/encoder/rdopt_utils.h",
+        420,
+        c"check_txfm_eval"
+    );
     let pred_qindex_thresh: i32 = level_to_qindex_map[level as usize];
     if is_luma_only == 0 && level <= 2 {
         aggr_factor = 4
@@ -1853,22 +1851,13 @@ pub(crate) unsafe extern "C-unwind" fn get_global_mv_mode_bias(
     if (*cpi).common.features.cur_frame_force_integer_mv {
         return 0.0f32;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*mbmi).mode as i32 == GLOBALMV as i32
-            || (*mbmi).mode as i32 == GLOBAL_GLOBALMV as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mbmi->mode == GLOBALMV || mbmi->mode == GLOBAL_GLOBALMV\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/rdopt_utils.h\0" as *const u8 as *const core::ffi::c_char,
-            719 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"get_global_mv_mode_bias\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*mbmi).mode as i32 == GLOBALMV as i32 || (*mbmi).mode as i32 == GLOBAL_GLOBALMV as i32,
+        c"mbmi->mode == GLOBALMV || mbmi->mode == GLOBAL_GLOBALMV",
+        c"upstream/aom/av1/encoder/rdopt_utils.h",
+        719,
+        c"get_global_mv_mode_bias"
+    );
     let mut ref_trans_type: TransformationType =
         (*cpi).common.global_motion[(*mbmi).ref_frame[0] as usize].wmtype;
     if is_global_mv_block(mbmi, ref_trans_type) != 0 {
@@ -1908,18 +1897,13 @@ pub(crate) unsafe extern "C-unwind" fn get_txfm_rd_gate_level(
     tx_search_case: TX_SEARCH_CASE,
     eval_motion_mode: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((tx_search_case as i32) < TX_SEARCH_CASES as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_search_case < TX_SEARCH_CASES\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/rdopt_utils.h\0" as *const u8 as *const core::ffi::c_char,
-            891 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"get_txfm_rd_gate_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (tx_search_case as i32) < TX_SEARCH_CASES as i32,
+        c"tx_search_case < TX_SEARCH_CASES",
+        c"upstream/aom/av1/encoder/rdopt_utils.h",
+        891,
+        c"get_txfm_rd_gate_level"
+    );
     if tx_search_case as i32 == TX_SEARCH_MOTION_MODE as i32
         && eval_motion_mode == 0
         && num_pels_log2_lookup[bsize as usize] as i32 > 8
@@ -2077,21 +2061,14 @@ pub(crate) unsafe extern "C-unwind" fn select_tx_mode(
     if tx_size_search_method as i32 == USE_LARGESTALL as i32 {
         return TX_MODE_LARGEST as i32 as TX_MODE;
     } else {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(tx_size_search_method as i32 == USE_FULL_RD as i32
-                || tx_size_search_method as i32 == USE_FAST_RD as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"tx_size_search_method == USE_FULL_RD || tx_size_search_method == USE_FAST_RD\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/rdopt_utils.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                458 as u32,
-                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"select_tx_mode\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tx_size_search_method as i32 == USE_FULL_RD as i32
+                || tx_size_search_method as i32 == USE_FAST_RD as i32,
+            c"tx_size_search_method == USE_FULL_RD || tx_size_search_method == USE_FAST_RD",
+            c"upstream/aom/av1/encoder/rdopt_utils.h",
+            458,
+            c"select_tx_mode"
+        );
         return TX_MODE_SELECT as i32 as TX_MODE;
     };
 }
@@ -2208,19 +2185,13 @@ pub(crate) unsafe extern "C-unwind" fn set_mode_eval_params(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/rdopt_utils.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    700 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"set_mode_eval_params\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/rdopt_utils.h",
+                700,
+                c"set_mode_eval_params"
+            );
         }
     }
     if (*txfm_params).mode_eval_type != mode_eval_type as i32 {
@@ -2349,21 +2320,13 @@ pub(crate) unsafe extern "C-unwind" fn store_winner_mode_stats(
         return;
     }
     let max_winner_mode_count: i32 = winner_mode_count_allowed[multi_winner_mode_type as usize];
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*x).winner_mode_count >= 0 && (*x).winner_mode_count <= max_winner_mode_count)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"x->winner_mode_count >= 0 && x->winner_mode_count <= max_winner_mode_count\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/rdopt_utils.h\0" as *const u8 as *const core::ffi::c_char,
-            804 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"store_winner_mode_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*x).winner_mode_count >= 0 && (*x).winner_mode_count <= max_winner_mode_count,
+        c"x->winner_mode_count >= 0 && x->winner_mode_count <= max_winner_mode_count",
+        c"upstream/aom/av1/encoder/rdopt_utils.h",
+        804,
+        c"store_winner_mode_stats"
+    );
     if (*x).winner_mode_count != 0 {
         mode_idx = 0;
         while mode_idx < (*x).winner_mode_count {

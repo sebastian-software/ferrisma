@@ -43,6 +43,7 @@ use crate::av1::encoder::rd::av1_get_entropy_contexts;
 use crate::av1::encoder::rdopt_utils::get_visible_dimensions;
 use crate::av1::encoder::txb_rdopt::optimize_b_below;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memset};
 
@@ -117,16 +118,13 @@ unsafe extern "C-unwind" fn avg_wxh_block_c(
     w: i32,
     h: i32,
 ) -> i16 {
-    if cfg!(debug_assertions) as i32 != 0 && !(w > 0 && h > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"w > 0 && h > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            41 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"avg_wxh_block_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w > 0 && h > 0,
+        c"w > 0 && h > 0",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        41,
+        c"avg_wxh_block_c"
+    );
     let mut sum: i32 = 0;
     let mut row: i32 = 0;
     while row < h {
@@ -153,18 +151,13 @@ unsafe extern "C-unwind" fn avg_wxh_block_horiz_c(
     h: i32,
     out: *mut i16,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(w > 0 && h > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"w > 0 && h > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            54 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"avg_wxh_block_horiz_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w > 0 && h > 0,
+        c"w > 0 && h > 0",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        54,
+        c"avg_wxh_block_horiz_c"
+    );
     let mut row: i32 = 0;
     while row < h {
         let mut sum: i32 = 0;
@@ -191,18 +184,13 @@ unsafe extern "C-unwind" fn avg_wxh_block_vert_c(
     h: i32,
     out: *mut i16,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(w > 0 && h > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"w > 0 && h > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            67 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"avg_wxh_block_vert_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w > 0 && h > 0,
+        c"w > 0 && h > 0",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        67,
+        c"avg_wxh_block_vert_c"
+    );
     let mut col: i32 = 0;
     while col < w {
         let mut sum: i32 = 0;
@@ -300,20 +288,13 @@ unsafe extern "C-unwind" fn fill_residue_outside_frame(
             }
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(vtx_tab[tx_type as usize] as i32 == IDTX_1D as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"vtx_tab[tx_type] == IDTX_1D\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-                122 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"fill_residue_outside_frame\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            vtx_tab[tx_type as usize] as i32 == IDTX_1D as i32,
+            c"vtx_tab[tx_type] == IDTX_1D",
+            c"upstream/aom/av1/encoder/encodemb.c",
+            122,
+            c"fill_residue_outside_frame"
+        );
         let right_pixels_1: i32 = tx_cols - visible_tx_cols;
         if right_pixels_1 != 0 {
             let mut out_0: [i16; 64] = [
@@ -372,16 +353,13 @@ pub unsafe extern "C-unwind" fn av1_subtract_block(
     tx_type: TX_TYPE,
     do_border_pad: bool,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(rows >= 4 && cols >= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"rows >= 4 && cols >= 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            149 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_subtract_block\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rows >= 4 && cols >= 4,
+        c"rows >= 4 && cols >= 4",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        149,
+        c"av1_subtract_block"
+    );
     let xd: *const MACROBLOCKD = &(*x).e_mbd;
     let bd_info: BitDepthInfo = get_bit_depth_info(xd);
     if bd_info.use_highbitdepth_buf != 0 {
@@ -496,16 +474,13 @@ pub unsafe extern "C-unwind" fn av1_subtract_plane(
         &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
     let pd: *const macroblockd_plane =
         &raw mut *((*x).e_mbd.plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
-    if cfg!(debug_assertions) as i32 != 0 && !((plane_bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane_bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            199 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_subtract_plane\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"plane_bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        199,
+        c"av1_subtract_plane"
+    );
     let bw: i32 = block_size_wide[plane_bsize as usize] as i32;
     let bh: i32 = block_size_high[plane_bsize as usize] as i32;
     av1_subtract_block(
@@ -726,16 +701,13 @@ pub unsafe extern "C-unwind" fn av1_xform_dc_only(
     txfm_param: *mut TxfmParam,
     per_px_mean: i64,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(per_px_mean != 9223372036854775807 as i64) {
-        crate::platform::ferrisma_assert_fail(
-            b"per_px_mean != INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            395 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_xform_dc_only\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        per_px_mean != 9223372036854775807 as i64,
+        c"per_px_mean != INT64_MAX",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        395,
+        c"av1_xform_dc_only"
+    );
     let p: *const macroblock_plane =
         &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
     let block_offset: i32 = block << 4;
@@ -1066,24 +1038,8 @@ unsafe extern "C-unwind" fn encode_block_inter(
         (*mbmi).inter_tx_size[av1_get_txb_size_index(plane_bsize, blk_row, blk_col) as usize] as i32
     }) as TX_SIZE;
     if plane == 0 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(tx_size_wide[tx_size as usize] >= tx_size_wide[plane_tx_size as usize]
-                && tx_size_high[tx_size as usize] >= tx_size_high[plane_tx_size as usize])
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"tx_size_wide[tx_size] >= tx_size_wide[plane_tx_size] && tx_size_high[tx_size] >= tx_size_high[plane_tx_size]\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                626 as u32,
-                (::core::mem::transmute::<
-                    [u8; 19],
-                    [core::ffi::c_char; 19],
-                >(*b"encode_block_inter\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(tx_size_wide[tx_size as usize] >= tx_size_wide[plane_tx_size as usize]
+                && tx_size_high[tx_size as usize] >= tx_size_high[plane_tx_size as usize], c"tx_size_wide[tx_size] >= tx_size_wide[plane_tx_size] && tx_size_high[tx_size] >= tx_size_high[plane_tx_size]", c"upstream/aom/av1/encoder/encodemb.c", 626, c"encode_block_inter");
     }
     if tx_size as i32 == plane_tx_size as i32 || plane != 0 {
         encode_block(
@@ -1097,49 +1053,28 @@ unsafe extern "C-unwind" fn encode_block_inter(
             dry_run,
         );
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !((tx_size as i32) < TX_SIZES_ALL as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"tx_size < TX_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-                633 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"encode_block_inter\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (tx_size as i32) < TX_SIZES_ALL as i32,
+            c"tx_size < TX_SIZES_ALL",
+            c"upstream/aom/av1/encoder/encodemb.c",
+            633,
+            c"encode_block_inter"
+        );
         let sub_txs: TX_SIZE = sub_tx_size_map[tx_size as usize];
-        if cfg!(debug_assertions) as i32 != 0
-            && !(!(tx_size as i32 <= TX_4X4 as i32) || sub_txs as i32 == tx_size as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(tx_size <= TX_4X4, sub_txs == tx_size)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-                635 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"encode_block_inter\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(!(tx_size as i32 > TX_4X4 as i32) || (sub_txs as i32) < tx_size as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(tx_size > TX_4X4, sub_txs < tx_size)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-                636 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"encode_block_inter\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !(tx_size as i32 <= TX_4X4 as i32) || sub_txs as i32 == tx_size as i32,
+            c"IMPLIES(tx_size <= TX_4X4, sub_txs == tx_size)",
+            c"upstream/aom/av1/encoder/encodemb.c",
+            635,
+            c"encode_block_inter"
+        );
+        c_assert!(
+            !(tx_size as i32 > TX_4X4 as i32) || (sub_txs as i32) < tx_size as i32,
+            c"IMPLIES(tx_size > TX_4X4, sub_txs < tx_size)",
+            c"upstream/aom/av1/encoder/encodemb.c",
+            636,
+            c"encode_block_inter"
+        );
         let bsw: i32 = tx_size_wide_unit[sub_txs as usize];
         let bsh: i32 = tx_size_high_unit[sub_txs as usize];
         let step: i32 = bsh * bsw;
@@ -1153,18 +1088,13 @@ unsafe extern "C-unwind" fn encode_block_inter(
         } else {
             max_blocks_wide - blk_col
         };
-        if cfg!(debug_assertions) as i32 != 0 && !(bsw > 0 && bsh > 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"bsw > 0 && bsh > 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-                645 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"encode_block_inter\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            bsw > 0 && bsh > 0,
+            c"bsw > 0 && bsh > 0",
+            c"upstream/aom/av1/encoder/encodemb.c",
+            645,
+            c"encode_block_inter"
+        );
         let mut row: i32 = 0;
         while row < row_end {
             let offsetr: i32 = blk_row + row;
@@ -1262,18 +1192,13 @@ pub unsafe extern "C-unwind" fn av1_foreach_transformed_block_in_plane(
         }
         r += mu_blocks_high;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(i >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"i >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            708 as u32,
-            (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                *b"av1_foreach_transformed_block_in_plane\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        i >= 1,
+        c"i >= 1",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        708,
+        c"av1_foreach_transformed_block_in_plane"
+    );
 }
 unsafe extern "C-unwind" fn encode_block_pass1(
     plane: i32,
@@ -1395,16 +1320,13 @@ pub unsafe extern "C-unwind" fn av1_encode_sb(
     bsize: BLOCK_SIZE,
     dry_run: RUN_TYPE,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            762 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_encode_sb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        762,
+        c"av1_encode_sb"
+    );
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
     (*mbmi).skip_txfm = 1 as u8;
@@ -1440,16 +1362,13 @@ pub unsafe extern "C-unwind" fn av1_encode_sb(
         }
         let plane_bsize: BLOCK_SIZE =
             get_plane_block_size(bsize, subsampling_x, subsampling_y) as BLOCK_SIZE;
-        if cfg!(debug_assertions) as i32 != 0 && !((plane_bsize as i32) < BLOCK_SIZES_ALL as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane_bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-                788 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_encode_sb\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"plane_bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/encoder/encodemb.c",
+            788,
+            c"av1_encode_sb"
+        );
         let mi_width: i32 = mi_size_wide[plane_bsize as usize] as i32;
         let mi_height: i32 = mi_size_high[plane_bsize as usize] as i32;
         let max_tx_size: TX_SIZE = get_vartx_max_txsize(xd, plane_bsize, plane) as TX_SIZE;
@@ -1706,18 +1625,13 @@ pub unsafe extern "C-unwind" fn av1_encode_intra_block_plane(
     dry_run: RUN_TYPE,
     enable_optimize_b: TRELLIS_OPT_TYPE,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodemb.c\0" as *const u8 as *const core::ffi::c_char,
-            928 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_encode_intra_block_plane\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/encodemb.c",
+        928,
+        c"av1_encode_intra_block_plane"
+    );
     let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
     if plane != 0 && !(*xd).is_chroma_ref {
         return;

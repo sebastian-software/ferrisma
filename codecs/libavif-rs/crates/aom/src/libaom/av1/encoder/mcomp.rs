@@ -43,6 +43,7 @@ use crate::av1::encoder::reconinter_enc::{
     aom_highbd_upsampled_pred_c, aom_upsampled_pred_c, av1_enc_build_inter_predictor,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::third_party::vector::vector::{aom_iterator_get, aom_iterator_increment};
 use crate::types::*;
 use libc::{abs, memcpy};
@@ -313,31 +314,21 @@ pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
     (*ms_params).sdx4df = (*(*ms_params).vfp).sdx4df;
     (*ms_params).sdx3df = (*(*ms_params).vfp).sdx3df;
     if (*mv_sf).use_downsampled_sad == 2 && block_size_high[bsize as usize] as i32 >= 16 {
-        if cfg!(debug_assertions) as i32 != 0 && ((*(*ms_params).vfp).sdsf).is_none() {
-            crate::platform::ferrisma_assert_fail(
-                b"ms_params->vfp->sdsf != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                132 as u32,
-                (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                    *b"av1_make_default_fullpel_ms_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !(((*(*ms_params).vfp).sdsf).is_none()),
+            c"ms_params->vfp->sdsf != NULL",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            132,
+            c"av1_make_default_fullpel_ms_params"
+        );
         (*ms_params).sdf = (*(*ms_params).vfp).sdsf;
-        if cfg!(debug_assertions) as i32 != 0 && ((*(*ms_params).vfp).sdsx4df).is_none() {
-            crate::platform::ferrisma_assert_fail(
-                b"ms_params->vfp->sdsx4df != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                134 as u32,
-                (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                    *b"av1_make_default_fullpel_ms_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !(((*(*ms_params).vfp).sdsx4df).is_none()),
+            c"ms_params->vfp->sdsx4df != NULL",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            134,
+            c"av1_make_default_fullpel_ms_params"
+        );
         (*ms_params).sdx4df = (*(*ms_params).vfp).sdsx4df;
         (*ms_params).sdx3df = (*(*ms_params).vfp).sdsx4df;
     } else if (*mv_sf).use_downsampled_sad == 1
@@ -354,18 +345,13 @@ pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
         let src_stride: i32 = (*src).stride;
         let mut start_mv_sad_even_rows: u32 = 0;
         let mut start_mv_sad_odd_rows: u32 = 0;
-        if cfg!(debug_assertions) as i32 != 0 && ((*(*ms_params).vfp).sdsf).is_none() {
-            crate::platform::ferrisma_assert_fail(
-                b"ms_params->vfp->sdsf != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                152 as u32,
-                (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                    *b"av1_make_default_fullpel_ms_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !(((*(*ms_params).vfp).sdsf).is_none()),
+            c"ms_params->vfp->sdsf != NULL",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            152,
+            c"av1_make_default_fullpel_ms_params"
+        );
         start_mv_sad_even_rows = ((*(*ms_params).vfp).sdsf).expect("non-null function pointer")(
             src_buf,
             src_stride,
@@ -383,18 +369,13 @@ pub unsafe extern "C-unwind" fn av1_make_default_fullpel_ms_params(
         let mult_thresh: i32 = 4;
         if odd_to_even_diff_sad * mult_thresh < start_mv_sad_even_rows as i32 {
             (*ms_params).sdf = (*(*ms_params).vfp).sdsf;
-            if cfg!(debug_assertions) as i32 != 0 && ((*(*ms_params).vfp).sdsx4df).is_none() {
-                crate::platform::ferrisma_assert_fail(
-                    b"ms_params->vfp->sdsx4df != NULL\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                    166 as u32,
-                    (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                        *b"av1_make_default_fullpel_ms_params\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                !(((*(*ms_params).vfp).sdsx4df).is_none()),
+                c"ms_params->vfp->sdsx4df != NULL",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                166,
+                c"av1_make_default_fullpel_ms_params"
+            );
             (*ms_params).sdx4df = (*(*ms_params).vfp).sdsx4df;
             (*ms_params).sdx3df = (*(*ms_params).vfp).sdsx4df;
         }
@@ -647,18 +628,13 @@ unsafe extern "C-unwind" fn mv_err_cost(
         }
         4 => return 0,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid rd_cost_type\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                    339 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"mv_err_cost\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid rd_cost_type\"",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                339,
+                c"mv_err_cost"
+            );
             return 0;
         }
     };
@@ -714,18 +690,13 @@ unsafe extern "C-unwind" fn mvsad_err_cost(
         }
         4 => return 0,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid rd_cost_type\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                    375 as u32,
-                    (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                        *b"mvsad_err_cost\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid rd_cost_type\"",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                375,
+                c"mvsad_err_cost"
+            );
             return 0;
         }
     };
@@ -2489,18 +2460,13 @@ unsafe extern "C-unwind" fn get_mvpred_compound_sad(
             invert_mask,
         ) as i32;
     } else if !second_pred.is_null() {
-        if cfg!(debug_assertions) as i32 != 0 && ((*vfp).sdaf).is_none() {
-            crate::platform::ferrisma_assert_fail(
-                b"vfp->sdaf != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                730 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"get_mvpred_compound_sad\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !(((*vfp).sdaf).is_none()),
+            c"vfp->sdaf != NULL",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            730,
+            c"get_mvpred_compound_sad"
+        );
         return ((*vfp).sdaf).expect("non-null function pointer")(
             src_buf,
             src_stride,
@@ -2560,19 +2526,13 @@ unsafe extern "C-unwind" fn calc_int_sad_list(
     let ref_stride: i32 = (*ref_0).stride;
     let br: i32 = best_mv.row as i32;
     let bc: i32 = best_mv.col as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_is_fullmv_in_range(&(*ms_params).mv_limits, best_mv) == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_is_fullmv_in_range(&ms_params->mv_limits, best_mv)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-            791 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"calc_int_sad_list\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_is_fullmv_in_range(&(*ms_params).mv_limits, best_mv) != 0,
+        c"av1_is_fullmv_in_range(&ms_params->mv_limits, best_mv)",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        791,
+        c"calc_int_sad_list"
+    );
     if costlist_has_sad == 0 {
         *cost_list.offset(0) = get_mvpred_sad(
             ms_params,
@@ -2944,16 +2904,13 @@ unsafe extern "C-unwind" fn pattern_search(
     } else {
         11 - 1
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(search_step >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"search_step >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-            1026 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"pattern_search\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        search_step >= 0,
+        c"search_step >= 0",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        1026,
+        c"pattern_search"
+    );
     let mut best_init_s: i32 = search_steps[search_step as usize];
     clamp_fullmv(&raw mut start_mv, &(*ms_params).mv_limits);
     br = start_mv.row as i32;
@@ -3210,18 +3167,13 @@ unsafe extern "C-unwind" fn pattern_search(
         if s == 0 {
             *cost_list.offset(0) = raw_bestsad as i32;
             costlist_has_sad = 1;
-            if cfg!(debug_assertions) as i32 != 0 && !(*num_candidates.offset(s as isize) == 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"num_candidates[s] == 4\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                    1159 as u32,
-                    (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                        *b"pattern_search\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                *num_candidates.offset(s as isize) == 4,
+                c"num_candidates[s] == 4",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                1159,
+                c"pattern_search"
+            );
             if do_init_search == 0 || s != best_init_s {
                 let center_mv_2: FULLPEL_MV = {
                     let init = fullpel_mv {
@@ -3304,20 +3256,13 @@ unsafe extern "C-unwind" fn pattern_search(
                     init
                 };
                 if check_bounds(&(*ms_params).mv_limits, br, bc, 1 << s) != 0 {
-                    if cfg!(debug_assertions) as i32 != 0 && !(3 == 3) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"PATTERN_CANDIDATES_REF == 3\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1192 as u32,
-                            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(
-                                *b"pattern_search\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        3 == 3,
+                        c"PATTERN_CANDIDATES_REF == 3",
+                        c"upstream/aom/av1/encoder/mcomp.c",
+                        1192,
+                        c"pattern_search"
+                    );
                     calc_sad3_update_bestmv(
                         ms_params,
                         mv_cost_params,
@@ -3359,23 +3304,7 @@ unsafe extern "C-unwind" fn pattern_search(
     }
     (*best_mv).row = br as i16;
     (*best_mv).col = bc as i16;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(center_address == get_buf_from_fullmv(ref_0, best_mv))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"center_address == get_buf_from_fullmv(ref, best_mv) && \"center address is out of sync with best_mv!\\n\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1216 as u32,
-            (::core::mem::transmute::<
-                [u8; 15],
-                [core::ffi::c_char; 15],
-            >(*b"pattern_search\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(center_address == get_buf_from_fullmv(ref_0, best_mv), c"center_address == get_buf_from_fullmv(ref, best_mv) && \"center address is out of sync with best_mv!\\n\"", c"upstream/aom/av1/encoder/mcomp.c", 1216, c"pattern_search");
     if !cost_list.is_null() {
         calc_int_sad_list(*best_mv, ms_params, cost_list, costlist_has_sad);
     }
@@ -3849,18 +3778,13 @@ unsafe extern "C-unwind" fn exhaustive_mesh_search(
     let mut start_row: i32 = 0;
     let mut end_row: i32 = 0;
     let col_step: i32 = if step > 1 { step } else { 4 };
-    if cfg!(debug_assertions) as i32 != 0 && !(step >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"step >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-            1556 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"exhaustive_mesh_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        step >= 1,
+        c"step >= 1",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        1556,
+        c"exhaustive_mesh_search"
+    );
     clamp_fullmv(&raw mut start_mv, &(*ms_params).mv_limits);
     *best_mv = start_mv;
     best_sad = get_mvpred_sad(
@@ -4009,21 +3933,13 @@ unsafe extern "C-unwind" fn full_pixel_exhaustive(
     let mut interval: i32 = (*mesh_patterns.offset(0)).interval;
     let mut range: i32 = (*mesh_patterns.offset(0)).range;
     let mut baseline_interval_divisor: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(((*ms_params).ms_buffers.second_pred).is_null()) {
-        crate::platform::ferrisma_assert_fail(
-            b"!ms_params->ms_buffers.second_pred && \"Mesh search does not support compound mode!\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1635 as u32,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"full_pixel_exhaustive\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ((*ms_params).ms_buffers.second_pred).is_null(),
+        c"!ms_params->ms_buffers.second_pred && \"Mesh search does not support compound mode!\"",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        1635,
+        c"full_pixel_exhaustive"
+    );
     *best_mv = start_mv;
     if range < kMinRange || range > kMaxRange || interval < kMinInterval || interval > range {
         return i32::MAX;
@@ -4300,21 +4216,13 @@ pub unsafe extern "C-unwind" fn av1_full_pixel_search(
         *cost_list.offset(3) = i32::MAX;
         *cost_list.offset(4) = i32::MAX;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*ms_params).ms_buffers.ref_0).stride == (*(*ms_params).search_sites).stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ms_params->ms_buffers.ref->stride == ms_params->search_sites->stride\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-            1793 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_full_pixel_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*ms_params).ms_buffers.ref_0).stride == (*(*ms_params).search_sites).stride,
+        c"ms_params->ms_buffers.ref->stride == ms_params->search_sites->stride",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        1793,
+        c"av1_full_pixel_search"
+    );
     match search_method as i32 {
         7 => {
             var = fast_bigdia_search(
@@ -4383,18 +4291,13 @@ pub unsafe extern "C-unwind" fn av1_full_pixel_search(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid search method.\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                    1823 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"av1_full_pixel_search\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid search method.\"",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                1823,
+                c"av1_full_pixel_search"
+            );
         }
     }
     if run_mesh_search == 0
@@ -5732,66 +5635,40 @@ unsafe extern "C-unwind" fn second_level_check_fast(
     distortion: *mut i32,
     is_scaled: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(diag_step.row as i32 == hstep || diag_step.row as i32 == -hstep)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"diag_step.row == hstep || diag_step.row == -hstep\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-            2733 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"second_level_check_fast\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(diag_step.col as i32 == hstep || diag_step.col as i32 == -hstep)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"diag_step.col == hstep || diag_step.col == -hstep\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-            2734 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"second_level_check_fast\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        diag_step.row as i32 == hstep || diag_step.row as i32 == -hstep,
+        c"diag_step.row == hstep || diag_step.row == -hstep",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        2733,
+        c"second_level_check_fast"
+    );
+    c_assert!(
+        diag_step.col as i32 == hstep || diag_step.col as i32 == -hstep,
+        c"diag_step.col == hstep || diag_step.col == -hstep",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        2734,
+        c"second_level_check_fast"
+    );
     let tr: i32 = this_mv.row as i32;
     let tc: i32 = this_mv.col as i32;
     let br: i32 = (*best_mv).row as i32;
     let bc: i32 = (*best_mv).col as i32;
     let mut dummy: i32 = 0;
     if tr != br && tc != bc {
-        if cfg!(debug_assertions) as i32 != 0 && !(diag_step.col as i32 == bc - tc) {
-            crate::platform::ferrisma_assert_fail(
-                b"diag_step.col == bc - tc\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                2741 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"second_level_check_fast\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0 && !(diag_step.row as i32 == br - tr) {
-            crate::platform::ferrisma_assert_fail(
-                b"diag_step.row == br - tr\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                2742 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"second_level_check_fast\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            diag_step.col as i32 == bc - tc,
+            c"diag_step.col == bc - tc",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            2741,
+            c"second_level_check_fast"
+        );
+        c_assert!(
+            diag_step.row as i32 == br - tr,
+            c"diag_step.row == br - tr",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            2742,
+            c"second_level_check_fast"
+        );
         let chess_mv_1: MV = {
             let init = mv {
                 row: br as i16,
@@ -5835,18 +5712,13 @@ unsafe extern "C-unwind" fn second_level_check_fast(
             is_scaled,
         );
     } else if tr == br && tc != bc {
-        if cfg!(debug_assertions) as i32 != 0 && !(diag_step.col as i32 == bc - tc) {
-            crate::platform::ferrisma_assert_fail(
-                b"diag_step.col == bc - tc\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                2753 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"second_level_check_fast\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            diag_step.col as i32 == bc - tc,
+            c"diag_step.col == bc - tc",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            2753,
+            c"second_level_check_fast"
+        );
         let bottom_long_mv: MV = {
             let init = mv {
                 row: (br + hstep) as i16,
@@ -5911,18 +5783,13 @@ unsafe extern "C-unwind" fn second_level_check_fast(
             is_scaled,
         );
     } else if tr != br && tc == bc {
-        if cfg!(debug_assertions) as i32 != 0 && !(diag_step.row as i32 == br - tr) {
-            crate::platform::ferrisma_assert_fail(
-                b"diag_step.row == br - tr\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                2770 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"second_level_check_fast\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            diag_step.row as i32 == br - tr,
+            c"diag_step.row == br - tr",
+            c"upstream/aom/av1/encoder/mcomp.c",
+            2770,
+            c"second_level_check_fast"
+        );
         let right_long_mv: MV = {
             let init = mv {
                 row: (br + diag_step.row as i32) as i16,
@@ -6169,24 +6036,8 @@ unsafe extern "C-unwind" fn second_level_check_v2(
     distortion: *mut i32,
     is_scaled: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*best_mv).row as i32 == this_mv.row as i32 + diag_step.row as i32
-            || (*best_mv).col as i32 == this_mv.col as i32 + diag_step.col as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"best_mv->row == this_mv.row + diag_step.row || best_mv->col == this_mv.col + diag_step.col\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8
-                as *const core::ffi::c_char,
-            2854 as u32,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"second_level_check_v2\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*best_mv).row as i32 == this_mv.row as i32 + diag_step.row as i32
+            || (*best_mv).col as i32 == this_mv.col as i32 + diag_step.col as i32, c"best_mv->row == this_mv.row + diag_step.row || best_mv->col == this_mv.col + diag_step.col", c"upstream/aom/av1/encoder/mcomp.c", 2854, c"second_level_check_v2");
     if this_mv.row as i32 == (*best_mv).row as i32 && this_mv.col as i32 == (*best_mv).col as i32 {
         return;
     } else if this_mv.row as i32 == (*best_mv).row as i32 {
@@ -7322,19 +7173,13 @@ pub unsafe extern "C-unwind" fn av1_refine_warped_mv(
     let mut bestmse: u32 = 0;
     let mv_limits: *const SubpelMvLimits = &(*ms_params).mv_limits;
     let mv_shift: i32 = if (*ms_params).allow_hp != 0 { 0 } else { 1 };
-    if cfg!(debug_assertions) as i32 != 0 && av1_is_subpelmv_in_range(mv_limits, *best_mv) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_is_subpelmv_in_range(mv_limits, *best_mv)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-            3553 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_refine_warped_mv\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_is_subpelmv_in_range(mv_limits, *best_mv) != 0,
+        c"av1_is_subpelmv_in_range(mv_limits, *best_mv)",
+        c"upstream/aom/av1/encoder/mcomp.c",
+        3553,
+        c"av1_refine_warped_mv"
+    );
     bestmse = compute_motion_cost(xd, cm, ms_params, bsize, best_mv);
     let mut pts: [i32; 16] = [0; 16];
     let mut pts_inref: [i32; 16] = [0; 16];
@@ -7565,19 +7410,13 @@ unsafe extern "C-unwind" fn estimate_obmc_mvcost(
         }
         4 => return 0,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"L1 norm is not tuned for estimated obmc mvcost\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8 as *const core::ffi::c_char,
-                    3733 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"estimate_obmc_mvcost\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"L1 norm is not tuned for estimated obmc mvcost\"",
+                c"upstream/aom/av1/encoder/mcomp.c",
+                3733,
+                c"estimate_obmc_mvcost"
+            );
             return 0;
         }
     };
@@ -7844,24 +7683,8 @@ unsafe extern "C-unwind" fn obmc_second_level_check_v2(
     sse1: *mut u32,
     distortion: *mut i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*best_mv).row as i32 == this_mv.row as i32 + diag_step.row as i32
-            || (*best_mv).col as i32 == this_mv.col as i32 + diag_step.col as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"best_mv->row == this_mv.row + diag_step.row || best_mv->col == this_mv.col + diag_step.col\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/mcomp.c\0" as *const u8
-                as *const core::ffi::c_char,
-            3866 as u32,
-            (::core::mem::transmute::<
-                [u8; 27],
-                [core::ffi::c_char; 27],
-            >(*b"obmc_second_level_check_v2\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*best_mv).row as i32 == this_mv.row as i32 + diag_step.row as i32
+            || (*best_mv).col as i32 == this_mv.col as i32 + diag_step.col as i32, c"best_mv->row == this_mv.row + diag_step.row || best_mv->col == this_mv.col + diag_step.col", c"upstream/aom/av1/encoder/mcomp.c", 3866, c"obmc_second_level_check_v2");
     if this_mv.row as i32 == (*best_mv).row as i32 && this_mv.col as i32 == (*best_mv).col as i32 {
         return;
     } else if this_mv.row as i32 == (*best_mv).row as i32 {

@@ -26,6 +26,7 @@ use crate::av1::common::blockd::{
     av1_ext_tx_used, av1_get_ext_tx_set_type, av1_get_max_eob, is_cur_buf_hbd, is_inter_block,
 };
 use crate::av1::common::common_data::{tx_size_2d, tx_size_high, tx_size_wide};
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
@@ -62,39 +63,26 @@ unsafe extern "C-unwind" fn highbd_inv_txfm_add_4x4_c(
     stride: i32,
     txfm_param: *const TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-            44 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_inv_txfm_add_4x4_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] != 0,
+        c"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]",
+        c"upstream/aom/av1/common/idct.c",
+        44,
+        c"highbd_inv_txfm_add_4x4_c"
+    );
     let eob: i32 = (*txfm_param).eob;
     let bd: i32 = (*txfm_param).bd;
     let lossless: i32 = (*txfm_param).lossless;
     let src: *const i32 = cast_to_int32(input);
     let tx_type: TX_TYPE = (*txfm_param).tx_type;
     if lossless != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(tx_type as i32 == DCT_DCT as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-                51 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"highbd_inv_txfm_add_4x4_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tx_type as i32 == DCT_DCT as i32,
+            c"tx_type == DCT_DCT",
+            c"upstream/aom/av1/common/idct.c",
+            51,
+            c"highbd_inv_txfm_add_4x4_c"
+        );
         av1_highbd_iwht4x4_add(input, dest, stride, eob, bd);
         return;
     }
@@ -106,21 +94,13 @@ unsafe extern "C-unwind" fn highbd_inv_txfm_add_4x8_c(
     stride: i32,
     txfm_param: *const TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-            61 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_inv_txfm_add_4x8_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] != 0,
+        c"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]",
+        c"upstream/aom/av1/common/idct.c",
+        61,
+        c"highbd_inv_txfm_add_4x8_c"
+    );
     let src: *const i32 = cast_to_int32(input);
     av1_inv_txfm2d_add_4x8_c(
         src,
@@ -136,21 +116,13 @@ unsafe extern "C-unwind" fn highbd_inv_txfm_add_8x4_c(
     stride: i32,
     txfm_param: *const TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-            69 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_inv_txfm_add_8x4_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] != 0,
+        c"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]",
+        c"upstream/aom/av1/common/idct.c",
+        69,
+        c"highbd_inv_txfm_add_8x4_c"
+    );
     let src: *const i32 = cast_to_int32(input);
     av1_inv_txfm2d_add_8x4_c(
         src,
@@ -382,18 +354,13 @@ unsafe extern "C-unwind" fn highbd_inv_txfm_add_64x64_c(
     let bd: i32 = (*txfm_param).bd;
     let tx_type: TX_TYPE = (*txfm_param).tx_type;
     let src: *const i32 = cast_to_int32(input);
-    if cfg!(debug_assertions) as i32 != 0 && !(tx_type as i32 == DCT_DCT as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_type == DCT_DCT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-            208 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"highbd_inv_txfm_add_64x64_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        tx_type as i32 == DCT_DCT as i32,
+        c"tx_type == DCT_DCT",
+        c"upstream/aom/av1/common/idct.c",
+        208,
+        c"highbd_inv_txfm_add_64x64_c"
+    );
     av1_inv_txfm2d_add_64x64_c(src, ((dest as usize) << 1) as *mut u16, stride, tx_type, bd);
 }
 unsafe extern "C-unwind" fn init_txfm_param(
@@ -428,21 +395,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_c(
     stride: i32,
     txfm_param: *const TxfmParam,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-            229 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_highbd_inv_txfm_add_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_ext_tx_used[(*txfm_param).tx_set_type as usize][(*txfm_param).tx_type as usize] != 0,
+        c"av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]",
+        c"upstream/aom/av1/common/idct.c",
+        229,
+        c"av1_highbd_inv_txfm_add_c"
+    );
     let tx_size: TX_SIZE = (*txfm_param).tx_size;
     match tx_size as i32 {
         3 => {
@@ -503,18 +462,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_inv_txfm_add_c(
             highbd_inv_txfm_add_32x8_c(input, dest, stride, txfm_param);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid transform size\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-                    292 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"av1_highbd_inv_txfm_add_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid transform size\"",
+                c"upstream/aom/av1/common/idct.c",
+                292,
+                c"av1_highbd_inv_txfm_add_c"
+            );
         }
     };
 }
@@ -576,18 +530,13 @@ pub unsafe extern "C-unwind" fn av1_inverse_transform_block(
     if eob == 0 {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(eob <= av1_get_max_eob(tx_size)) {
-        crate::platform::ferrisma_assert_fail(
-            b"eob <= av1_get_max_eob(tx_size)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-            325 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_inverse_transform_block\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        eob <= av1_get_max_eob(tx_size),
+        c"eob <= av1_get_max_eob(tx_size)",
+        c"upstream/aom/av1/common/idct.c",
+        325,
+        c"av1_inverse_transform_block"
+    );
     let mut txfm_param: TxfmParam = txfm_param {
         tx_type: 0,
         tx_size: 0,
@@ -606,21 +555,13 @@ pub unsafe extern "C-unwind" fn av1_inverse_transform_block(
         reduced_tx_set,
         &raw mut txfm_param,
     );
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_ext_tx_used[txfm_param.tx_set_type as usize][txfm_param.tx_type as usize] == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_ext_tx_used[txfm_param.tx_set_type][txfm_param.tx_type]\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/idct.c\0" as *const u8 as *const core::ffi::c_char,
-            330 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_inverse_transform_block\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_ext_tx_used[txfm_param.tx_set_type as usize][txfm_param.tx_type as usize] != 0,
+        c"av1_ext_tx_used[txfm_param.tx_set_type][txfm_param.tx_type]",
+        c"upstream/aom/av1/common/idct.c",
+        330,
+        c"av1_inverse_transform_block"
+    );
     if txfm_param.is_hbd != 0 {
         av1_highbd_inv_txfm_add.expect("non-null function pointer")(
             dqcoeff,

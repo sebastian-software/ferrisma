@@ -11,20 +11,18 @@
 
 // Ported from upstream/aom/aom_dsp/prob.h: the functions and tables that more than one module uses.
 
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: i32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(nsymbs < 17) {
-        crate::platform::ferrisma_assert_fail(
-            b"nsymbs < 17\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/prob.h\0" as *const u8 as *const core::ffi::c_char,
-            111 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"update_cdf\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        nsymbs < 17,
+        c"nsymbs < 17",
+        c"upstream/aom/aom_dsp/prob.h",
+        111,
+        c"update_cdf"
+    );
     let count: i32 = *cdf.offset(nsymbs as isize) as i32;
     let rate: i32 = 4 + (count >> 4) + (nsymbs > 3) as i32;
     let mut i: i32 = 0;

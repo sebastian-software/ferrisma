@@ -52,6 +52,7 @@ use crate::av1::encoder::wedge_utils::{
     av1_wedge_compute_delta_squares_c, av1_wedge_sign_from_residuals_c,
     av1_wedge_sse_from_residuals_c,
 };
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -274,18 +275,13 @@ unsafe extern "C-unwind" fn estimate_wedge_sign(
     let mut tl: i64 = 0;
     let mut br: i64 = 0;
     let f_index: BLOCK_SIZE = split_qtr[bsize as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(f_index as i32 != BLOCK_INVALID as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"f_index != BLOCK_INVALID\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            159 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"estimate_wedge_sign\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        f_index as i32 != BLOCK_INVALID as i32,
+        c"f_index != BLOCK_INVALID",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        159,
+        c"estimate_wedge_sign"
+    );
     if is_cur_buf_hbd(&(*x).e_mbd) != 0 {
         pred0 = (pred0 as usize >> 1) as *mut u8;
         pred1 = (pred1 as usize >> 1) as *mut u8;
@@ -344,16 +340,13 @@ unsafe extern "C-unwind" fn pick_wedge(
     let bw: i32 = block_size_wide[bsize as usize] as i32;
     let bh: i32 = block_size_high[bsize as usize] as i32;
     let N: i32 = bw * bh;
-    if cfg!(debug_assertions) as i32 != 0 && !(N >= 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"N >= 64\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            200 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"pick_wedge\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        N >= 64,
+        c"N >= 64",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        200,
+        c"pick_wedge"
+    );
     let mut rate: i32 = 0;
     let mut dist: i64 = 0;
     let mut rd: i64 = 0;
@@ -449,18 +442,13 @@ unsafe extern "C-unwind" fn pick_wedge_fixed_sign(
     let bw: i32 = block_size_wide[bsize as usize] as i32;
     let bh: i32 = block_size_high[bsize as usize] as i32;
     let N: i32 = bw * bh;
-    if cfg!(debug_assertions) as i32 != 0 && !(N >= 64) {
-        crate::platform::ferrisma_assert_fail(
-            b"N >= 64\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            271 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"pick_wedge_fixed_sign\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        N >= 64,
+        c"N >= 64",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        271,
+        c"pick_wedge_fixed_sign"
+    );
     let mut rate: i32 = 0;
     let mut dist: i64 = 0;
     let mut rd: i64 = 0;
@@ -520,35 +508,20 @@ unsafe extern "C-unwind" fn pick_interinter_wedge(
     let mut rd: i64 = 0;
     let mut wedge_index: i8 = -1 as i8;
     let mut wedge_sign: i8 = 0 as i8;
-    if cfg!(debug_assertions) as i32 != 0
-        && is_interinter_compound_used(COMPOUND_WEDGE as i32 as COMPOUND_TYPE, bsize) == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"is_interinter_compound_used(COMPOUND_WEDGE, bsize)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            315 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"pick_interinter_wedge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cpi).common.seq_params).enable_masked_compound == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->common.seq_params->enable_masked_compound\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            316 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"pick_interinter_wedge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_interinter_compound_used(COMPOUND_WEDGE as i32 as COMPOUND_TYPE, bsize) != 0,
+        c"is_interinter_compound_used(COMPOUND_WEDGE, bsize)",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        315,
+        c"pick_interinter_wedge"
+    );
+    c_assert!(
+        (*(*cpi).common.seq_params).enable_masked_compound != 0,
+        c"cpi->common.seq_params->enable_masked_compound",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        316,
+        c"pick_interinter_wedge"
+    );
     if (*cpi).sf.inter_sf.fast_wedge_sign_estimate != 0 {
         wedge_sign = estimate_wedge_sign(cpi, x, bsize, p0, bw, p1, bw);
         rd = pick_wedge_fixed_sign(
@@ -671,33 +644,20 @@ unsafe extern "C-unwind" fn pick_interintra_wedge(
 ) -> i64 {
     let xd: *const MACROBLOCKD = &(*x).e_mbd;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && av1_is_wedge_used(bsize) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_is_wedge_used(bsize)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            399 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"pick_interintra_wedge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && (*(*cpi).common.seq_params).enable_interintra_compound == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->common.seq_params->enable_interintra_compound\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            400 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"pick_interintra_wedge\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_is_wedge_used(bsize) != 0,
+        c"av1_is_wedge_used(bsize)",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        399,
+        c"pick_interintra_wedge"
+    );
+    c_assert!(
+        (*(*cpi).common.seq_params).enable_interintra_compound != 0,
+        c"cpi->common.seq_params->enable_interintra_compound",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        400,
+        c"pick_interintra_wedge"
+    );
     let src: *const buf_2d = &(*((*x).plane).as_ptr().offset(0)).src;
     let bw: i32 = block_size_wide[bsize as usize] as i32;
     let bh: i32 = block_size_high[bsize as usize] as i32;
@@ -1023,24 +983,8 @@ unsafe extern "C-unwind" fn handle_smooth_inter_intra_mode(
         }
         *((*args).inter_intra_mode).offset((*mbmi).ref_frame[0] as isize) = *best_interintra_mode;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*cpi).oxcf.comp_type_cfg.enable_smooth_interintra
-            || *best_interintra_mode as i32 != II_SMOOTH_PRED as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->oxcf.comp_type_cfg.enable_smooth_interintra, *best_interintra_mode != II_SMOOTH_PRED)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8
-                as *const core::ffi::c_char,
-            578 as u32,
-            (::core::mem::transmute::<
-                [u8; 31],
-                [core::ffi::c_char; 31],
-            >(*b"handle_smooth_inter_intra_mode\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*cpi).oxcf.comp_type_cfg.enable_smooth_interintra
+            || *best_interintra_mode as i32 != II_SMOOTH_PRED as i32, c"IMPLIES(!cpi->oxcf.comp_type_cfg.enable_smooth_interintra, *best_interintra_mode != II_SMOOTH_PRED)", c"upstream/aom/av1/encoder/compound_type.c", 578, c"handle_smooth_inter_intra_mode");
     let interintra_mode_reuse: bool = (*cpi).sf.inter_sf.reuse_inter_intra_mode != 0
         || *best_interintra_mode as i32 != INTERINTRA_MODES as i32;
     if interintra_mode_reuse as i32 != 0
@@ -1284,33 +1228,22 @@ unsafe extern "C-unwind" fn push_comp_avg_est_rd(
     if skip_cmp_using_top_cmp_avg_est_rd_lvl == 0 {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            742 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"push_comp_avg_est_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3,
+        c"skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        742,
+        c"push_comp_avg_est_rd"
+    );
     let num_top_cand: i32 =
         num_comp_mode_skip_cand[(skip_cmp_using_top_cmp_avg_est_rd_lvl - 1) as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(num_top_cand <= 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_top_cand <= TOP_COMP_AVG_EST_RD_COUNT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            746 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"push_comp_avg_est_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_top_cand <= 5,
+        c"num_top_cand <= TOP_COMP_AVG_EST_RD_COUNT",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        746,
+        c"push_comp_avg_est_rd"
+    );
     let mut i: i32 = 0;
     while i < num_top_cand {
         if tmp_rd < *top_comp_avg_est_rd.offset(i as isize) {
@@ -1337,33 +1270,22 @@ unsafe extern "C-unwind" fn prune_comp_eval_using_comp_avg_est_rd(
     if skip_cmp_using_top_cmp_avg_est_rd_lvl == 0 {
         return 0 != 0;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            766 as u32,
-            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                *b"prune_comp_eval_using_comp_avg_est_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3,
+        c"skip_cmp_using_top_cmp_avg_est_rd_lvl <= 3",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        766,
+        c"prune_comp_eval_using_comp_avg_est_rd"
+    );
     let num_top_cand: i32 =
         num_comp_mode_skip_cand[(skip_cmp_using_top_cmp_avg_est_rd_lvl - 1) as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !(num_top_cand <= 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_top_cand <= TOP_COMP_AVG_EST_RD_COUNT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            770 as u32,
-            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                *b"prune_comp_eval_using_comp_avg_est_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_top_cand <= 5,
+        c"num_top_cand <= TOP_COMP_AVG_EST_RD_COUNT",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        770,
+        c"prune_comp_eval_using_comp_avg_est_rd"
+    );
     if *top_comp_avg_est_rd.offset((num_top_cand - 1) as isize) == i64::MAX as i64
         || ref_best_rd == i64::MAX as i64
     {
@@ -1744,20 +1666,13 @@ unsafe extern "C-unwind" fn get_interinter_compound_mask_rate(
             0
         };
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(compound_type as i32 == COMPOUND_DIFFWTD as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"compound_type == COMPOUND_DIFFWTD\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1037 as u32,
-                (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                    *b"get_interinter_compound_mask_rate\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            compound_type as i32 == COMPOUND_DIFFWTD as i32,
+            c"compound_type == COMPOUND_DIFFWTD",
+            c"upstream/aom/av1/encoder/compound_type.c",
+            1037,
+            c"get_interinter_compound_mask_rate"
+        );
         return 1 * (1 << AV1_PROB_COST_SHIFT);
     };
 }
@@ -1846,22 +1761,14 @@ unsafe extern "C-unwind" fn masked_compound_type_rd(
     let mut best_rd_cur: i64 = i64::MAX as i64;
     let mut rd: i64 = i64::MAX as i64;
     let compound_type: COMPOUND_TYPE = (*mbmi).interinter_comp.type_0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(compound_type as i32 == COMPOUND_WEDGE as i32
-            || compound_type as i32 == COMPOUND_DIFFWTD as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"compound_type == COMPOUND_WEDGE || compound_type == COMPOUND_DIFFWTD\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            1098 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"masked_compound_type_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        compound_type as i32 == COMPOUND_WEDGE as i32
+            || compound_type as i32 == COMPOUND_DIFFWTD as i32,
+        c"compound_type == COMPOUND_WEDGE || compound_type == COMPOUND_DIFFWTD",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        1098,
+        c"masked_compound_type_rd"
+    );
     let mut rate_sum: i32 = 0;
     let mut tmp_skip_txfm_sb: u8 = 0;
     let mut dist_sum: i64 = 0;
@@ -1887,18 +1794,13 @@ unsafe extern "C-unwind" fn masked_compound_type_rd(
     *rs2 += get_interinter_compound_mask_rate(&raw mut (*x).mode_costs, mbmi);
     best_rd_cur += ((*rs2 + rate_mv) as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64 >> 9)
         + (0 * (1 << RDDIV_BITS)) as i64;
-    if cfg!(debug_assertions) as i32 != 0 && !(cur_sse != 18446744073709551615 as u64) {
-        crate::platform::ferrisma_assert_fail(
-            b"cur_sse != UINT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8 as *const core::ffi::c_char,
-            1121 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"masked_compound_type_rd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        cur_sse != 18446744073709551615 as u64,
+        c"cur_sse != UINT64_MAX",
+        c"upstream/aom/av1/encoder/compound_type.c",
+        1121,
+        c"masked_compound_type_rd"
+    );
     let skip_rd_cur: i64 = (((*rs2 + rate_mv) as i64 * (*x).rdmult as i64 + (1 << 9 >> 1) as i64
         >> 9) as u64)
         .wrapping_add((cur_sse << 4 as i32).wrapping_mul((1 << RDDIV_BITS) as u64))
@@ -2032,72 +1934,30 @@ unsafe extern "C-unwind" fn masked_compound_type_rd(
             );
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(*comp_dist.offset(compound_type as isize) != 9223372036854775807 as i64)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"comp_dist[compound_type] != INT64_MAX\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1208 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"masked_compound_type_rd\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(!(have_newmv_in_inter_mode(this_mode) != 0
+        c_assert!(
+            *comp_dist.offset(compound_type as isize) != 9223372036854775807 as i64,
+            c"comp_dist[compound_type] != INT64_MAX",
+            c"upstream/aom/av1/encoder/compound_type.c",
+            1208,
+            c"masked_compound_type_rd"
+        );
+        c_assert!(!(have_newmv_in_inter_mode(this_mode) != 0
                 && compound_type as i32 == COMPOUND_WEDGE as i32)
-                || (*cpi).sf.inter_sf.disable_interinter_wedge_newmv_search != 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES((have_newmv_in_inter_mode(this_mode) && (compound_type == COMPOUND_WEDGE)), cpi->sf.inter_sf.disable_interinter_wedge_newmv_search)\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1213 as u32,
-                (::core::mem::transmute::<
-                    [u8; 24],
-                    [core::ffi::c_char; 24],
-                >(*b"masked_compound_type_rd\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*mbmi).mv[0].as_int == (*cur_mv.offset(0)).as_int)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"mbmi->mv[0].as_int == cur_mv[0].as_int\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1214 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"masked_compound_type_rd\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*mbmi).mv[1].as_int == (*cur_mv.offset(1)).as_int)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"mbmi->mv[1].as_int == cur_mv[1].as_int\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1215 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"masked_compound_type_rd\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+                || (*cpi).sf.inter_sf.disable_interinter_wedge_newmv_search != 0, c"IMPLIES((have_newmv_in_inter_mode(this_mode) && (compound_type == COMPOUND_WEDGE)), cpi->sf.inter_sf.disable_interinter_wedge_newmv_search)", c"upstream/aom/av1/encoder/compound_type.c", 1213, c"masked_compound_type_rd");
+        c_assert!(
+            (*mbmi).mv[0].as_int == (*cur_mv.offset(0)).as_int,
+            c"mbmi->mv[0].as_int == cur_mv[0].as_int",
+            c"upstream/aom/av1/encoder/compound_type.c",
+            1214,
+            c"masked_compound_type_rd"
+        );
+        c_assert!(
+            (*mbmi).mv[1].as_int == (*cur_mv.offset(1)).as_int,
+            c"mbmi->mv[1].as_int == cur_mv[1].as_int",
+            c"upstream/aom/av1/encoder/compound_type.c",
+            1215,
+            c"masked_compound_type_rd"
+        );
         *out_rate_mv = rate_mv;
         rd = ((*rs2 + *out_rate_mv + *comp_rate.offset(compound_type as isize)) as i64
             * (*x).rdmult as i64
@@ -2353,23 +2213,13 @@ pub unsafe extern "C-unwind" fn av1_compound_type_rd(
                                     );
                                 }
                             } else {
-                                if cfg!(debug_assertions) as i32 != 0
-                                    && !(comp_dist[cur_type as usize] != 9223372036854775807 as i64)
-                                {
-                                    crate::platform::ferrisma_assert_fail(
-                                        b"comp_dist[cur_type] != INT64_MAX\0" as *const u8
-                                            as *const core::ffi::c_char,
-                                        b"upstream/aom/av1/encoder/compound_type.c\0" as *const u8
-                                            as *const core::ffi::c_char,
-                                        1381 as u32,
-                                        (::core::mem::transmute::<
-                                            [u8; 21],
-                                            [core::ffi::c_char; 21],
-                                        >(*b"av1_compound_type_rd\0"))
-                                            .as_ptr(),
-                                    );
-                                } else {
-                                };
+                                c_assert!(
+                                    comp_dist[cur_type as usize] != 9223372036854775807 as i64,
+                                    c"comp_dist[cur_type] != INT64_MAX",
+                                    c"upstream/aom/av1/encoder/compound_type.c",
+                                    1381,
+                                    c"av1_compound_type_rd"
+                                );
                                 best_rd_cur =
                                     ((rs2 as i32 + *rate_mv + comp_rate[cur_type as usize]) as i64
                                         * (*x).rdmult as i64

@@ -17,6 +17,7 @@ use crate::aom_dsp::flow_estimation::disflow::aom_compute_flow_at_point_c;
 use crate::aom_dsp::flow_estimation::ransac::ransac;
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::platform::c_assert;
 use crate::platform::libm::sqrt;
 use crate::types::*;
 
@@ -343,37 +344,20 @@ pub unsafe extern "C-unwind" fn av1_compute_global_motion_feature_match(
     let src_height: i32 = (*((*src_pyramid).layers).offset(0)).height;
     let src_stride: i32 = (*((*src_pyramid).layers).offset(0)).stride;
     let ref_buffer: *const u8 = (*((*ref_pyramid).layers).offset(0)).buffer;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*((*ref_pyramid).layers).offset(0)).width == src_width)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_pyramid->layers[0].width == src_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/corner_match.c\0" as *const u8
-                as *const core::ffi::c_char,
-            289 as u32,
-            (::core::mem::transmute::<[u8; 40], [core::ffi::c_char; 40]>(
-                *b"av1_compute_global_motion_feature_match\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*((*ref_pyramid).layers).offset(0)).height == src_height)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_pyramid->layers[0].height == src_height\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/corner_match.c\0" as *const u8
-                as *const core::ffi::c_char,
-            290 as u32,
-            (::core::mem::transmute::<[u8; 40], [core::ffi::c_char; 40]>(
-                *b"av1_compute_global_motion_feature_match\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*((*ref_pyramid).layers).offset(0)).width == src_width,
+        c"ref_pyramid->layers[0].width == src_width",
+        c"upstream/aom/aom_dsp/flow_estimation/corner_match.c",
+        289,
+        c"av1_compute_global_motion_feature_match"
+    );
+    c_assert!(
+        (*((*ref_pyramid).layers).offset(0)).height == src_height,
+        c"ref_pyramid->layers[0].height == src_height",
+        c"upstream/aom/aom_dsp/flow_estimation/corner_match.c",
+        290,
+        c"av1_compute_global_motion_feature_match"
+    );
     let ref_stride: i32 = (*((*ref_pyramid).layers).offset(0)).stride;
     correspondences = aom_malloc(
         ((*src_corners).num_corners as usize)

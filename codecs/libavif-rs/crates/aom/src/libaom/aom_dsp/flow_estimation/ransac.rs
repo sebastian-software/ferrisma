@@ -16,6 +16,7 @@ use crate::aom_dsp::flow_estimation::flow_estimation::kIdentityParams;
 use crate::aom_dsp::mathutils::linsolve;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::encoder::random::lcg_next;
+use crate::platform::c_assert;
 use crate::platform::libm::{qsort, rint};
 use crate::types::*;
 use libc::{memcpy, memset};
@@ -91,15 +92,13 @@ unsafe extern "C-unwind" fn lcg_randint(state: *mut u32, n: u32) -> u32 {
 }
 #[inline]
 unsafe extern "C-unwind" fn lcg_pick(n: i32, k: i32, out: *mut i32, seed: *mut u32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(0 <= k && k <= n) {
-        crate::platform::ferrisma_assert_fail(
-            b"0 <= k && k <= n\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/random.h\0" as *const u8 as *const core::ffi::c_char,
-            60 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"lcg_pick\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        0 <= k && k <= n,
+        c"0 <= k && k <= n",
+        c"upstream/aom/av1/encoder/random.h",
+        60,
+        c"lcg_pick"
+    );
     let mut i: i32 = 0;
     while i < k {
         let mut v: i32 = 0;
@@ -301,17 +300,13 @@ unsafe extern "C-unwind" fn ransac_internal(
     model_info: *const RansacModelInfo,
     mem_alloc_failed: *mut bool,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && !(npoints >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"npoints >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/ransac.c\0" as *const u8
-                as *const core::ffi::c_char,
-            290 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"ransac_internal\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        npoints >= 0,
+        c"npoints >= 0",
+        c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
+        290,
+        c"ransac_internal"
+    );
     let mut i: i32 = 0;
     let minpts: i32 = (*model_info).minpts;
     let mut ret_val: bool = 1 != 0;
@@ -421,20 +416,13 @@ unsafe extern "C-unwind" fn ransac_internal(
                 let mut refine_count: i32 = 0;
                 while refine_count < NUM_REFINES {
                     let num_inliers: i32 = (*motions.offset(i as isize)).num_inliers;
-                    if cfg!(debug_assertions) as i32 != 0 && !(num_inliers >= min_inliers) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"num_inliers >= min_inliers\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/aom_dsp/flow_estimation/ransac.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            416 as u32,
-                            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                                *b"ransac_internal\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        num_inliers >= min_inliers,
+                        c"num_inliers >= min_inliers",
+                        c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
+                        416,
+                        c"ransac_internal"
+                    );
                     if !((*model_info).find_transformation).expect("non-null function pointer")(
                         matched_points,
                         (*motions.offset(i as isize)).inlier_indices,
@@ -538,18 +526,13 @@ pub unsafe extern "C-unwind" fn ransac(
     num_desired_motions: i32,
     mem_alloc_failed: *mut bool,
 ) -> bool {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(type_0 as i32 > TRANSLATION as i32 && (type_0 as i32) < TRANS_TYPES as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"type > TRANSLATION && type < TRANS_TYPES\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/flow_estimation/ransac.c\0" as *const u8
-                as *const core::ffi::c_char,
-            497 as u32,
-            (::core::mem::transmute::<[u8; 7], [core::ffi::c_char; 7]>(*b"ransac\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        type_0 as i32 > TRANSLATION as i32 && (type_0 as i32) < TRANS_TYPES as i32,
+        c"type > TRANSLATION && type < TRANS_TYPES",
+        c"upstream/aom/aom_dsp/flow_estimation/ransac.c",
+        497,
+        c"ransac"
+    );
     return ransac_internal(
         matched_points,
         npoints,

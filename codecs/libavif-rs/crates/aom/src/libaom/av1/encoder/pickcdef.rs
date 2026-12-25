@@ -32,6 +32,7 @@ use crate::av1::common::quant_common::av1_ac_quant_QTX;
 use crate::av1::common::reconinter::av1_setup_dst_planes;
 use crate::av1::encoder::ethread::av1_cdef_mse_calc_frame_mt;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::roundf;
 use crate::types::*;
 use libc::{memcpy, memset};
@@ -130,150 +131,87 @@ unsafe extern "C-unwind" fn get_cdef_filter_strengths(
     }
     match pick_method as u32 {
         1 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(pri_idx < 8) {
-                crate::platform::ferrisma_assert_fail(
-                    b"pri_idx < REDUCED_PRI_STRENGTHS_LVL1\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    46 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                pri_idx < 8,
+                c"pri_idx < REDUCED_PRI_STRENGTHS_LVL1",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                46,
+                c"get_cdef_filter_strengths"
+            );
             *pri_strength = priconv_lvl1[pri_idx as usize];
         }
         2 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(pri_idx < 5) {
-                crate::platform::ferrisma_assert_fail(
-                    b"pri_idx < REDUCED_PRI_STRENGTHS_LVL2\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    50 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                pri_idx < 5,
+                c"pri_idx < REDUCED_PRI_STRENGTHS_LVL2",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                50,
+                c"get_cdef_filter_strengths"
+            );
             *pri_strength = priconv_lvl2[pri_idx as usize];
         }
         3 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(pri_idx < 5) {
-                crate::platform::ferrisma_assert_fail(
-                    b"pri_idx < REDUCED_PRI_STRENGTHS_LVL2\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    54 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !(sec_idx < 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"sec_idx < REDUCED_SEC_STRENGTHS_LVL3\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    55 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                pri_idx < 5,
+                c"pri_idx < REDUCED_PRI_STRENGTHS_LVL2",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                54,
+                c"get_cdef_filter_strengths"
+            );
+            c_assert!(
+                sec_idx < 2,
+                c"sec_idx < REDUCED_SEC_STRENGTHS_LVL3",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                55,
+                c"get_cdef_filter_strengths"
+            );
             *pri_strength = priconv_lvl2[pri_idx as usize];
             *sec_strength = secconv_lvl3[sec_idx as usize];
         }
         4 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(pri_idx < 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"pri_idx < REDUCED_PRI_STRENGTHS_LVL4\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    60 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !(sec_idx < 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"sec_idx < REDUCED_SEC_STRENGTHS_LVL3\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    61 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                pri_idx < 2,
+                c"pri_idx < REDUCED_PRI_STRENGTHS_LVL4",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                60,
+                c"get_cdef_filter_strengths"
+            );
+            c_assert!(
+                sec_idx < 2,
+                c"sec_idx < REDUCED_SEC_STRENGTHS_LVL3",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                61,
+                c"get_cdef_filter_strengths"
+            );
             *pri_strength = priconv_lvl4[pri_idx as usize];
             *sec_strength = secconv_lvl3[sec_idx as usize];
         }
         5 => {
-            if cfg!(debug_assertions) as i32 != 0 && !(pri_idx < 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"pri_idx < REDUCED_PRI_STRENGTHS_LVL4\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    66 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !(sec_idx < 1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"sec_idx < REDUCED_SEC_STRENGTHS_LVL5\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    67 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                pri_idx < 2,
+                c"pri_idx < REDUCED_PRI_STRENGTHS_LVL4",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                66,
+                c"get_cdef_filter_strengths"
+            );
+            c_assert!(
+                sec_idx < 1,
+                c"sec_idx < REDUCED_SEC_STRENGTHS_LVL5",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                67,
+                c"get_cdef_filter_strengths"
+            );
             *pri_strength = priconv_lvl5[pri_idx as usize];
             *sec_strength = secconv_lvl5[sec_idx as usize];
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid CDEF search method\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    71 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"get_cdef_filter_strengths\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid CDEF search method\"",
+                c"upstream/aom/av1/encoder/pickcdef.c",
+                71,
+                c"get_cdef_filter_strengths"
+            );
         }
     };
 }
@@ -496,26 +434,16 @@ unsafe extern "C-unwind" fn compute_cdef_dist_highbd(
     row: i32,
     col: i32,
 ) -> u64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(bsize as i32 == BLOCK_4X4 as i32
+    c_assert!(
+        bsize as i32 == BLOCK_4X4 as i32
             || bsize as i32 == BLOCK_4X8 as i32
             || bsize as i32 == BLOCK_8X4 as i32
-            || bsize as i32 == BLOCK_8X8 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize == BLOCK_4X4 || bsize == BLOCK_4X8 || bsize == BLOCK_8X4 || bsize == BLOCK_8X8\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                as *const core::ffi::c_char,
-            242 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"compute_cdef_dist_highbd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            || bsize as i32 == BLOCK_8X8 as i32,
+        c"bsize == BLOCK_4X4 || bsize == BLOCK_4X8 || bsize == BLOCK_8X4 || bsize == BLOCK_8X8",
+        c"upstream/aom/av1/encoder/pickcdef.c",
+        242,
+        c"compute_cdef_dist_highbd"
+    );
     let mut sum: u64 = 0 as u64;
     let mut bi: i32 = 0;
     let mut bx: i32 = 0;
@@ -562,18 +490,13 @@ unsafe extern "C-unwind" fn is_dual_or_quad_applicable(
     bi: i32,
     iter: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(width == 8 || width == 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"width == 8 || width == 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8 as *const core::ffi::c_char,
-            265 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"is_dual_or_quad_applicable\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        width == 8 || width == 4,
+        c"width == 8 || width == 4",
+        c"upstream/aom/av1/encoder/pickcdef.c",
+        265,
+        c"is_dual_or_quad_applicable"
+    );
     let blk_offset: i32 = if width == 8 { 1 } else { 3 };
     if iter + blk_offset >= cdef_count {
         return 0;
@@ -598,26 +521,16 @@ unsafe extern "C-unwind" fn compute_cdef_dist(
     row: i32,
     col: i32,
 ) -> u64 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(bsize as i32 == BLOCK_4X4 as i32
+    c_assert!(
+        bsize as i32 == BLOCK_4X4 as i32
             || bsize as i32 == BLOCK_4X8 as i32
             || bsize as i32 == BLOCK_8X4 as i32
-            || bsize as i32 == BLOCK_8X8 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize == BLOCK_4X4 || bsize == BLOCK_4X8 || bsize == BLOCK_8X4 || bsize == BLOCK_8X8\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8
-                as *const core::ffi::c_char,
-            281 as u32,
-            (::core::mem::transmute::<
-                [u8; 18],
-                [core::ffi::c_char; 18],
-            >(*b"compute_cdef_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            || bsize as i32 == BLOCK_8X8 as i32,
+        c"bsize == BLOCK_4X4 || bsize == BLOCK_4X8 || bsize == BLOCK_8X4 || bsize == BLOCK_8X8",
+        c"upstream/aom/av1/encoder/pickcdef.c",
+        281,
+        c"compute_cdef_dist"
+    );
     let mut sum: u64 = 0 as u64;
     let mut bi: i32 = 0;
     let mut bx: i32 = 0;
@@ -1184,16 +1097,13 @@ unsafe extern "C-unwind" fn cdef_alloc_data(
 ) {
     let nvfb: i32 = (*cdef_search_ctx).nvfb;
     let nhfb: i32 = (*cdef_search_ctx).nhfb;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8 as *const core::ffi::c_char,
-            660 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"cdef_alloc_data\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/pickcdef.c",
+        660,
+        c"cdef_alloc_data"
+    );
     (*cdef_search_ctx).sb_index =
         aom_malloc(((nvfb * nhfb) as usize).wrapping_mul(::core::mem::size_of::<i32>() as usize))
             as *mut i32;
@@ -1217,16 +1127,13 @@ unsafe extern "C-unwind" fn cdef_alloc_data(
         }
     }
     (*cdef_search_ctx).sb_count = 0;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8 as *const core::ffi::c_char,
-            663 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"cdef_alloc_data\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/pickcdef.c",
+        663,
+        c"cdef_alloc_data"
+    );
     (*cdef_search_ctx).mse[0] = aom_malloc(
         (::core::mem::size_of::<[u64; 64]>() as usize)
             .wrapping_mul(nvfb as usize)
@@ -1251,16 +1158,13 @@ unsafe extern "C-unwind" fn cdef_alloc_data(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8 as *const core::ffi::c_char,
-            665 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"cdef_alloc_data\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/pickcdef.c",
+        665,
+        c"cdef_alloc_data"
+    );
     (*cdef_search_ctx).mse[1] = aom_malloc(
         (::core::mem::size_of::<[u64; 64]>() as usize)
             .wrapping_mul(nvfb as usize)
@@ -1498,16 +1402,13 @@ pub unsafe extern "C-unwind" fn av1_cdef_search(cpi: *mut AV1_COMP) {
     let apply_adaptive_cdef: bool = cdef_control as u32 == CDEF_ADAPTIVE as i32 as u32
         && ((*cpi).oxcf.rc_cfg.mode as u32 == AOM_Q as i32 as u32
             || (*cpi).oxcf.rc_cfg.mode as u32 == AOM_CQ as i32 as u32);
-    if cfg!(debug_assertions) as i32 != 0 && !(cdef_control as u32 != CDEF_NONE as i32 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"cdef_control != CDEF_NONE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8 as *const core::ffi::c_char,
-            845 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_cdef_search\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        cdef_control as u32 != CDEF_NONE as i32 as u32,
+        c"cdef_control != CDEF_NONE",
+        c"upstream/aom/av1/encoder/pickcdef.c",
+        845,
+        c"av1_cdef_search"
+    );
     if cdef_control as u32 == CDEF_REFERENCE as i32 as u32
         && (*(*cpi).ppi).rtc_ref.non_reference_frame != 0
         || apply_adaptive_cdef as i32 != 0 && (*cpi).oxcf.rc_cfg.cq_level <= 32
@@ -1553,18 +1454,13 @@ pub unsafe extern "C-unwind" fn av1_cdef_search(cpi: *mut AV1_COMP) {
     let num_planes: i32 = av1_num_planes(cm) as i32;
     let xd: *mut MACROBLOCKD = &raw mut (*cpi).td.mb.e_mbd;
     if ((*cpi).cdef_search_ctx).is_null() {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/pickcdef.c\0" as *const u8 as *const core::ffi::c_char,
-                893 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"av1_cdef_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/encoder/pickcdef.c",
+            893,
+            c"av1_cdef_search"
+        );
         (*cpi).cdef_search_ctx =
             aom_calloc(1 as usize, ::core::mem::size_of::<CdefSearchCtx>() as usize)
                 as *mut CdefSearchCtx;

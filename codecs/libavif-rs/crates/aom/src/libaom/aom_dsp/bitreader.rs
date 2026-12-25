@@ -19,6 +19,8 @@ use crate::aom_dsp::entdec::{
 };
 #[cfg(feature = "decode")]
 use crate::aom_dsp::prob::update_cdf;
+#[cfg(feature = "decode")]
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -89,16 +91,13 @@ pub(crate) unsafe extern "C-unwind" fn aom_read_cdf_(
     nsymbs: i32,
 ) -> i32 {
     let mut symb: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && cdf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"cdf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitreader.h\0" as *const u8 as *const core::ffi::c_char,
-            171 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_read_cdf_\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !cdf.is_null(),
+        c"cdf != NULL",
+        c"upstream/aom/aom_dsp/bitreader.h",
+        171,
+        c"aom_read_cdf_"
+    );
     symb = od_ec_decode_cdf_q15(&raw mut (*r).ec, cdf as *const u16, nsymbs);
     return symb;
 }

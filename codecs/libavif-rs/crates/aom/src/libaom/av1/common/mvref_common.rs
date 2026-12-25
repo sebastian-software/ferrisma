@@ -25,6 +25,7 @@ use crate::av1::common::common_data::{
 use crate::av1::common::mv::{
     clamp_mv, convert_fullmv_to_mv, gm_get_motion_vector, integer_mv_precision,
 };
+use crate::platform::c_assert;
 use crate::platform::libm::qsort;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -46,36 +47,27 @@ pub(crate) unsafe extern "C-unwind" fn get_relative_dist(
         return 0;
     }
     let bits: i32 = (*oh).order_hint_bits_minus_1 + 1;
-    if cfg!(debug_assertions) as i32 != 0 && !(bits >= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits >= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            42 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(a >= 0 && a < 1 << bits) {
-        crate::platform::ferrisma_assert_fail(
-            b"a >= 0 && a < (1 << bits)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(b >= 0 && b < 1 << bits) {
-        crate::platform::ferrisma_assert_fail(
-            b"b >= 0 && b < (1 << bits)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.h\0" as *const u8 as *const core::ffi::c_char,
-            44 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_relative_dist\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits >= 1,
+        c"bits >= 1",
+        c"upstream/aom/av1/common/mvref_common.h",
+        42,
+        c"get_relative_dist"
+    );
+    c_assert!(
+        a >= 0 && a < 1 << bits,
+        c"a >= 0 && a < (1 << bits)",
+        c"upstream/aom/av1/common/mvref_common.h",
+        43,
+        c"get_relative_dist"
+    );
+    c_assert!(
+        b >= 0 && b < 1 << bits,
+        c"b >= 0 && b < (1 << bits)",
+        c"upstream/aom/av1/common/mvref_common.h",
+        44,
+        c"get_relative_dist"
+    );
     let mut diff: i32 = a - b;
     let m: i32 = 1 << bits - 1;
     diff = (diff & m - 1) - (diff & m);
@@ -246,19 +238,13 @@ pub(crate) unsafe extern "C-unwind" fn av1_set_ref_frame(
         *rf.offset(0) = ref_frame_map[(ref_frame_type as i32 - REF_FRAMES as i32) as usize][0];
         *rf.offset(1) = ref_frame_map[(ref_frame_type as i32 - REF_FRAMES as i32) as usize][1];
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(ref_frame_type as i32 > NONE_FRAME as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"ref_frame_type > NONE_FRAME\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mvref_common.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                158 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"av1_set_ref_frame\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            ref_frame_type as i32 > NONE_FRAME as i32,
+            c"ref_frame_type > NONE_FRAME",
+            c"upstream/aom/av1/common/mvref_common.h",
+            158,
+            c"av1_set_ref_frame"
+        );
         *rf.offset(0) = ref_frame_type;
         *rf.offset(1) = NONE_FRAME as i32 as MV_REFERENCE_FRAME;
     };
@@ -370,18 +356,13 @@ unsafe extern "C-unwind" fn add_ref_mv_candidate(
     if is_inter_block(candidate) == 0 {
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(weight as i32 % 2 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"weight % 2 == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            82 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"add_ref_mv_candidate\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        weight as i32 % 2 == 0,
+        c"weight % 2 == 0",
+        c"upstream/aom/av1/common/mvref_common.c",
+        82,
+        c"add_ref_mv_candidate"
+    );
     let mut index: i32 = 0;
     let mut ref_0: i32 = 0;
     if *rf.offset(1) as i32 == NONE_FRAME as i32 {
@@ -676,16 +657,13 @@ unsafe extern "C-unwind" fn has_top_right(
         return 0;
     }
     let mut has_tr: i32 = !(mask_row & bs != 0 && mask_col & bs != 0) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(bs > 0 && bs & bs - 1 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"bs > 0 && !(bs & (bs - 1))\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            276 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"has_top_right\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bs > 0 && bs & bs - 1 == 0,
+        c"bs > 0 && !(bs & (bs - 1))",
+        c"upstream/aom/av1/common/mvref_common.c",
+        276,
+        c"has_top_right"
+    );
     while bs < sb_mi_size {
         if !(mask_col & bs != 0) {
             break;
@@ -1389,19 +1367,13 @@ unsafe extern "C-unwind" fn setup_ref_mv_list(
                 idx_5 += 1;
             }
             if *refmv_count != 0 {
-                if cfg!(debug_assertions) as i32 != 0 && !(*refmv_count as i32 == 1) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"*refmv_count == 1\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/mvref_common.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        724 as u32,
-                        (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                            *b"setup_ref_mv_list\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    *refmv_count as i32 == 1,
+                    c"*refmv_count == 1",
+                    c"upstream/aom/av1/common/mvref_common.c",
+                    724,
+                    c"setup_ref_mv_list"
+                );
                 if comp_list[0][0].as_int == (*ref_mv_stack.offset(0)).this_mv.as_int
                     && comp_list[0][1].as_int == (*ref_mv_stack.offset(0)).comp_mv.as_int
                 {
@@ -1426,19 +1398,13 @@ unsafe extern "C-unwind" fn setup_ref_mv_list(
                 }
             }
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(*refmv_count as i32 >= 2) {
-            crate::platform::ferrisma_assert_fail(
-                b"*refmv_count >= 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mvref_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                745 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"setup_ref_mv_list\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            *refmv_count as i32 >= 2,
+            c"*refmv_count >= 2",
+            c"upstream/aom/av1/common/mvref_common.c",
+            745,
+            c"setup_ref_mv_list"
+        );
         let mut idx_7: i32 = 0;
         while idx_7 < *refmv_count as i32 {
             clamp_mv_ref(
@@ -1969,16 +1935,13 @@ pub unsafe extern "C-unwind" fn av1_selectSamples(
     let bh: i32 = block_size_high[bsize as usize] as i32;
     let thresh: i32 = clamp(if bw > bh { bw } else { bh }, 16, 112) as i32;
     let mut ret: u8 = 0 as u8;
-    if cfg!(debug_assertions) as i32 != 0 && !(len <= 1 << 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"len <= LEAST_SQUARES_SAMPLES_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1098 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_selectSamples\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        len <= 1 << 3,
+        c"len <= LEAST_SQUARES_SAMPLES_MAX",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1098,
+        c"av1_selectSamples"
+    );
     let mut i: i32 = 0;
     while i < len {
         let diff: i32 = abs(*pts_inref.offset((2 * i) as isize)
@@ -2074,16 +2037,13 @@ pub unsafe extern "C-unwind" fn av1_findSamples(
             }
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(np as i32 <= 1 << 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"np <= LEAST_SQUARES_SAMPLES_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1168 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_findSamples\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        np as i32 <= 1 << 3,
+        c"np <= LEAST_SQUARES_SAMPLES_MAX",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1168,
+        c"av1_findSamples"
+    );
     if left_available != 0 {
         let mi_col_offset: i32 = -1;
         let mut mbmi_0: *const MB_MODE_INFO = *((*xd).mi).offset(mi_col_offset as isize);
@@ -2130,16 +2090,13 @@ pub unsafe extern "C-unwind" fn av1_findSamples(
             }
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(np as i32 <= 1 << 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"np <= LEAST_SQUARES_SAMPLES_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1207 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_findSamples\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        np as i32 <= 1 << 3,
+        c"np <= LEAST_SQUARES_SAMPLES_MAX",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1207,
+        c"av1_findSamples"
+    );
     if do_tl != 0 && left_available != 0 && up_available != 0 {
         let mi_row_offset_0: i32 = -1;
         let mi_col_offset_0: i32 = -1;
@@ -2157,16 +2114,13 @@ pub unsafe extern "C-unwind" fn av1_findSamples(
             }
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(np as i32 <= 1 << 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"np <= LEAST_SQUARES_SAMPLES_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1222 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_findSamples\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        np as i32 <= 1 << 3,
+        c"np <= LEAST_SQUARES_SAMPLES_MAX",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1222,
+        c"av1_findSamples"
+    );
     if do_tr != 0
         && has_top_right(
             cm,
@@ -2204,16 +2158,13 @@ pub unsafe extern "C-unwind" fn av1_findSamples(
             }
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(np as i32 <= 1 << 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"np <= LEAST_SQUARES_SAMPLES_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1241 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"av1_findSamples\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        np as i32 <= 1 << 3,
+        c"np <= LEAST_SQUARES_SAMPLES_MAX",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1241,
+        c"av1_findSamples"
+    );
     return np;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -2325,19 +2276,13 @@ unsafe extern "C-unwind" fn set_ref_frame_info(
     frame_idx: i32,
     ref_info: *mut REF_FRAME_INFO,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(frame_idx >= 0 && frame_idx < INTER_REFS_PER_FRAME as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"frame_idx >= 0 && frame_idx < INTER_REFS_PER_FRAME\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1341 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"set_ref_frame_info\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        frame_idx >= 0 && frame_idx < INTER_REFS_PER_FRAME as i32,
+        c"frame_idx >= 0 && frame_idx < INTER_REFS_PER_FRAME",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1341,
+        c"set_ref_frame_info"
+    );
     *remapped_ref_idx.offset(frame_idx as isize) = (*ref_info).map_idx;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -2350,32 +2295,20 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
 ) {
     let mut lst_frame_sort_idx: i32 = -1;
     let mut gld_frame_sort_idx: i32 = -1;
-    if cfg!(debug_assertions) as i32 != 0
-        && (*(*cm).seq_params).order_hint_info.enable_order_hint == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cm->seq_params->order_hint_info.enable_order_hint\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1351 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_set_frame_refs\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cm).seq_params).order_hint_info.order_hint_bits_minus_1 >= 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cm->seq_params->order_hint_info.order_hint_bits_minus_1 >= 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8 as *const core::ffi::c_char,
-            1352 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_set_frame_refs\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).seq_params).order_hint_info.enable_order_hint != 0,
+        c"cm->seq_params->order_hint_info.enable_order_hint",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1351,
+        c"av1_set_frame_refs"
+    );
+    c_assert!(
+        (*(*cm).seq_params).order_hint_info.order_hint_bits_minus_1 >= 0,
+        c"cm->seq_params->order_hint_info.order_hint_bits_minus_1 >= 0",
+        c"upstream/aom/av1/common/mvref_common.c",
+        1352,
+        c"av1_set_frame_refs"
+    );
     let cur_order_hint: i32 = (*cm).current_frame.order_hint as i32;
     let cur_frame_sort_idx: i32 = 1 << (*(*cm).seq_params).order_hint_info.order_hint_bits_minus_1;
     let mut ref_frame_info: [REF_FRAME_INFO; 8] = [REF_FRAME_INFO {
@@ -2392,19 +2325,13 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
         let buf: *mut RefCntBuffer = (*cm).ref_frame_map[map_idx as usize];
         ref_frame_info[i as usize].buf = buf;
         if !buf.is_null() {
-            if cfg!(debug_assertions) as i32 != 0 && !((*buf).ref_count > 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"buf->ref_count > 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/mvref_common.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1371 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_set_frame_refs\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*buf).ref_count > 0,
+                c"buf->ref_count > 0",
+                c"upstream/aom/av1/common/mvref_common.c",
+                1371,
+                c"av1_set_frame_refs"
+            );
             let offset: i32 = (*buf).order_hint as i32;
             ref_frame_info[i as usize].sort_idx = if offset == -1 {
                 -1
@@ -2416,19 +2343,13 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
                         cur_order_hint,
                     )
             };
-            if cfg!(debug_assertions) as i32 != 0 && !(ref_frame_info[i as usize].sort_idx >= -1) {
-                crate::platform::ferrisma_assert_fail(
-                    b"ref_frame_info[i].sort_idx >= -1\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/mvref_common.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1379 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_set_frame_refs\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                ref_frame_info[i as usize].sort_idx >= -1,
+                c"ref_frame_info[i].sort_idx >= -1",
+                c"upstream/aom/av1/common/mvref_common.c",
+                1379,
+                c"av1_set_frame_refs"
+            );
             if map_idx == lst_map_idx {
                 lst_frame_sort_idx = ref_frame_info[i as usize].sort_idx;
             }
@@ -2520,24 +2441,8 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
         }
         i_1 += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(ref_flag_list[(LAST_FRAME as i32 - LAST_FRAME as i32) as usize] == 1
-            && ref_flag_list[(GOLDEN_FRAME as i32 - LAST_FRAME as i32) as usize] == 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_flag_list[LAST_FRAME - LAST_FRAME] == 1 && ref_flag_list[GOLDEN_FRAME - LAST_FRAME] == 1\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/mvref_common.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1464 as u32,
-            (::core::mem::transmute::<
-                [u8; 19],
-                [core::ffi::c_char; 19],
-            >(*b"av1_set_frame_refs\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(ref_flag_list[(LAST_FRAME as i32 - LAST_FRAME as i32) as usize] == 1
+            && ref_flag_list[(GOLDEN_FRAME as i32 - LAST_FRAME as i32) as usize] == 1, c"ref_flag_list[LAST_FRAME - LAST_FRAME] == 1 && ref_flag_list[GOLDEN_FRAME - LAST_FRAME] == 1", c"upstream/aom/av1/common/mvref_common.c", 1464, c"av1_set_frame_refs");
     static ref_frame_list: [MV_REFERENCE_FRAME; 5] = [
         LAST2_FRAME as i32 as MV_REFERENCE_FRAME,
         LAST3_FRAME as i32 as MV_REFERENCE_FRAME,
@@ -2583,19 +2488,13 @@ pub unsafe extern "C-unwind" fn av1_set_frame_refs(
     }
     let mut i_2: i32 = 0;
     while i_2 < INTER_REFS_PER_FRAME as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(ref_flag_list[i_2 as usize] == 1) {
-            crate::platform::ferrisma_assert_fail(
-                b"ref_flag_list[i] == 1\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/mvref_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1508 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"av1_set_frame_refs\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            ref_flag_list[i_2 as usize] == 1,
+            c"ref_flag_list[i] == 1",
+            c"upstream/aom/av1/common/mvref_common.c",
+            1508,
+            c"av1_set_frame_refs"
+        );
         i_2 += 1;
     }
 }
@@ -2769,26 +2668,15 @@ pub(crate) unsafe extern "C-unwind" fn av1_ref_frame_type(rf: *const MV_REFERENC
     if *rf.offset(1) as i32 > INTRA_FRAME as i32 {
         let uni_comp_ref_idx: i8 = get_uni_comp_ref_idx(rf) as i8;
         if uni_comp_ref_idx as i32 >= 0 {
-            if cfg!(debug_assertions) as i32 != 0
-                && !((REF_FRAMES as i32
-                    + FWD_REFS as i32 * BWD_REFS as i32
-                    + uni_comp_ref_idx as i32)
+            c_assert!(
+                (REF_FRAMES as i32 + FWD_REFS as i32 * BWD_REFS as i32 + uni_comp_ref_idx as i32)
                     < REF_FRAMES as i32
-                        + (FWD_REFS as i32 * BWD_REFS as i32 + TOTAL_UNIDIR_COMP_REFS as i32))
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"(REF_FRAMES + FWD_REFS * BWD_REFS + uni_comp_ref_idx) < MODE_CTX_REF_FRAMES\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/mvref_common.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    118 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_ref_frame_type\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+                        + (FWD_REFS as i32 * BWD_REFS as i32 + TOTAL_UNIDIR_COMP_REFS as i32),
+                c"(REF_FRAMES + FWD_REFS * BWD_REFS + uni_comp_ref_idx) < MODE_CTX_REF_FRAMES",
+                c"upstream/aom/av1/common/mvref_common.h",
+                118,
+                c"av1_ref_frame_type"
+            );
             return (REF_FRAMES as i32 + FWD_REFS as i32 * BWD_REFS as i32 + uni_comp_ref_idx as i32)
                 as i8;
         } else {

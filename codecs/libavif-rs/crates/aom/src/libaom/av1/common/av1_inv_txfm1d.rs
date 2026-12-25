@@ -16,6 +16,7 @@ use crate::aom_dsp::aom_dsp_common::clamp64;
 use crate::av1::common::av1_txfm::{
     av1_range_check_buf, cospi_arr, half_btf, round_shift, sinpi_arr, NewSqrt2,
 };
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
@@ -39,15 +40,13 @@ pub unsafe extern "C-unwind" fn av1_idct4(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            18 as u32,
-            (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"av1_idct4\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        18,
+        c"av1_idct4"
+    );
     let size: i32 = 4;
     let cospi: *const i32 = cospi_arr(cos_bit as i32);
     let mut stage: i32 = 0;
@@ -121,15 +120,13 @@ pub unsafe extern "C-unwind" fn av1_idct8(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            59 as u32,
-            (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"av1_idct8\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        59,
+        c"av1_idct8"
+    );
     let size: i32 = 8;
     let cospi: *const i32 = cospi_arr(cos_bit as i32);
     let mut stage: i32 = 0;
@@ -311,16 +308,13 @@ pub unsafe extern "C-unwind" fn av1_idct16(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            140 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"av1_idct16\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        140,
+        c"av1_idct16"
+    );
     let size: i32 = 16;
     let cospi: *const i32 = cospi_arr(cos_bit as i32);
     let mut stage: i32 = 0;
@@ -774,16 +768,13 @@ pub unsafe extern "C-unwind" fn av1_idct32(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            305 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"av1_idct32\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        305,
+        c"av1_idct32"
+    );
     let size: i32 = 32;
     let cospi: *const i32 = cospi_arr(cos_bit as i32);
     let mut stage: i32 = 0;
@@ -1925,18 +1916,13 @@ pub unsafe extern "C-unwind" fn av1_iadst4(
         *output.offset(0) = *fresh2;
         return;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*sinpi.offset(1) + *sinpi.offset(2) == *sinpi.offset(4))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"sinpi[1] + sinpi[2] == sinpi[4]\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            672 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"av1_iadst4\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *sinpi.offset(1) + *sinpi.offset(2) == *sinpi.offset(4),
+        c"sinpi[1] + sinpi[2] == sinpi[4]",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        672,
+        c"av1_iadst4"
+    );
     s0 = range_check_value64(
         *sinpi.offset(1) as i64 * x0,
         (*stage_range.offset(1) as i32 + bit) as i8,
@@ -1993,16 +1979,13 @@ pub unsafe extern "C-unwind" fn av1_iadst8(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            715 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"av1_iadst8\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        715,
+        c"av1_iadst8"
+    );
     let size: i32 = 8;
     let cospi: *const i32 = cospi_arr(cos_bit as i32);
     let mut stage: i32 = 0;
@@ -2243,16 +2226,13 @@ pub unsafe extern "C-unwind" fn av1_iadst16(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            823 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"av1_iadst16\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        823,
+        c"av1_iadst16"
+    );
     let size: i32 = 16;
     let cospi: *const i32 = cospi_arr(cos_bit as i32);
     let mut stage: i32 = 0;
@@ -2837,16 +2817,13 @@ pub unsafe extern "C-unwind" fn av1_iidentity4_c(
         );
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(*stage_range.offset(0) as i32 + 12 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"stage_range[0] + NewSqrt2Bits <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            1036 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_iidentity4_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *stage_range.offset(0) as i32 + 12 <= 32,
+        c"stage_range[0] + NewSqrt2Bits <= 32",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        1036,
+        c"av1_iidentity4_c"
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity8_c")]
@@ -2878,16 +2855,13 @@ pub unsafe extern "C-unwind" fn av1_iidentity16_c(
         );
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(*stage_range.offset(0) as i32 + 12 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"stage_range[0] + NewSqrt2Bits <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            1052 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_iidentity16_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *stage_range.offset(0) as i32 + 12 <= 32,
+        c"stage_range[0] + NewSqrt2Bits <= 32",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        1052,
+        c"av1_iidentity16_c"
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_iidentity32_c")]
@@ -2911,16 +2885,13 @@ pub unsafe extern "C-unwind" fn av1_idct64(
     cos_bit: i8,
     stage_range: *const i8,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_inv_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            1064 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"av1_idct64\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/common/av1_inv_txfm1d.c",
+        1064,
+        c"av1_idct64"
+    );
     let size: i32 = 64;
     let cospi: *const i32 = cospi_arr(cos_bit as i32);
     let mut stage: i32 = 0;

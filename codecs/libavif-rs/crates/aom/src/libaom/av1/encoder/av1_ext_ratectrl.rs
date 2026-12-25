@@ -14,6 +14,7 @@
 
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -110,52 +111,31 @@ pub unsafe extern "C-unwind" fn av1_extrc_send_firstpass_stats(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     first_pass_info: *const FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
-    if cfg!(debug_assertions) as i32 != 0 && first_pass_info.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"first_pass_info != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            88 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_extrc_send_firstpass_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && ext_ratectrl.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_ratectrl != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            89 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_extrc_send_firstpass_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !first_pass_info.is_null(),
+        c"first_pass_info != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        88,
+        c"av1_extrc_send_firstpass_stats"
+    );
+    c_assert!(
+        !ext_ratectrl.is_null(),
+        c"ext_ratectrl != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        89,
+        c"av1_extrc_send_firstpass_stats"
+    );
     if (*ext_ratectrl).ready != 0 {
         let mut rc_status: aom_rc_status_t = AOM_RC_OK;
         let rc_firstpass_stats: *mut aom_rc_firstpass_stats_t =
             &raw mut (*ext_ratectrl).rc_firstpass_stats;
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*rc_firstpass_stats).num_frames == (*first_pass_info).stats_buf_size)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"rc_firstpass_stats->num_frames == first_pass_info->stats_buf_size\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                94 as u32,
-                (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                    *b"av1_extrc_send_firstpass_stats\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*rc_firstpass_stats).num_frames == (*first_pass_info).stats_buf_size,
+            c"rc_firstpass_stats->num_frames == first_pass_info->stats_buf_size",
+            c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+            94,
+            c"av1_extrc_send_firstpass_stats"
+        );
         let mut i: i32 = 0;
         while i < (*rc_firstpass_stats).num_frames {
             gen_rc_firstpass_stats(
@@ -183,32 +163,20 @@ pub unsafe extern "C-unwind" fn av1_extrc_send_tpl_stats(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     extrc_tpl_gop_stats: *const AomTplGopStats,
 ) -> aom_codec_err_t {
-    if cfg!(debug_assertions) as i32 != 0 && ext_ratectrl.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_ratectrl != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            110 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_extrc_send_tpl_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && extrc_tpl_gop_stats.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"extrc_tpl_gop_stats != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            111 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_extrc_send_tpl_stats\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_ratectrl.is_null(),
+        c"ext_ratectrl != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        110,
+        c"av1_extrc_send_tpl_stats"
+    );
+    c_assert!(
+        !extrc_tpl_gop_stats.is_null(),
+        c"extrc_tpl_gop_stats != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        111,
+        c"av1_extrc_send_tpl_stats"
+    );
     if (*ext_ratectrl).ready != 0 && ((*ext_ratectrl).funcs.send_tpl_gop_stats).is_some() {
         let rc_status: aom_rc_status_t = ((*ext_ratectrl).funcs.send_tpl_gop_stats)
             .expect("non-null function pointer")(
@@ -230,32 +198,20 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_gop_decision(
     gop_decision: *mut aom_rc_gop_decision_t,
 ) -> aom_codec_err_t {
     let mut rc_status: aom_rc_status_t = AOM_RC_OK;
-    if cfg!(debug_assertions) as i32 != 0 && ext_ratectrl.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_ratectrl != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            125 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_extrc_get_gop_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && gop_decision.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"gop_decision != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            126 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_extrc_get_gop_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_ratectrl.is_null(),
+        c"ext_ratectrl != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        125,
+        c"av1_extrc_get_gop_decision"
+    );
+    c_assert!(
+        !gop_decision.is_null(),
+        c"gop_decision != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        126,
+        c"av1_extrc_get_gop_decision"
+    );
     if (*ext_ratectrl).funcs.rc_type as u32 & AOM_RC_GOP as i32 as u32 == 0 as u32 {
         return AOM_CODEC_INVALID_PARAM;
     }
@@ -278,49 +234,28 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_encodeframe_decision(
     gop_index: i32,
     encode_frame_decision: *mut aom_rc_encodeframe_decision_t,
 ) -> aom_codec_err_t {
-    if cfg!(debug_assertions) as i32 != 0 && ext_ratectrl.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_ratectrl != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            141 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_extrc_get_encodeframe_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*ext_ratectrl).ready != 0
-            && (*ext_ratectrl).funcs.rc_type as u32 & AOM_RC_QP as i32 as u32 != 0 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_ratectrl->ready && (ext_ratectrl->funcs.rc_type & AOM_RC_QP) != 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            142 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_extrc_get_encodeframe_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && encode_frame_decision.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"encode_frame_decision != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            143 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_extrc_get_encodeframe_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_ratectrl.is_null(),
+        c"ext_ratectrl != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        141,
+        c"av1_extrc_get_encodeframe_decision"
+    );
+    c_assert!(
+        (*ext_ratectrl).ready != 0
+            && (*ext_ratectrl).funcs.rc_type as u32 & AOM_RC_QP as i32 as u32 != 0 as u32,
+        c"ext_ratectrl->ready && (ext_ratectrl->funcs.rc_type & AOM_RC_QP) != 0",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        142,
+        c"av1_extrc_get_encodeframe_decision"
+    );
+    c_assert!(
+        !encode_frame_decision.is_null(),
+        c"encode_frame_decision != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        143,
+        c"av1_extrc_get_encodeframe_decision"
+    );
     let rc_status: aom_rc_status_t = ((*ext_ratectrl).funcs.get_encodeframe_decision)
         .expect("non-null function pointer")(
         (*ext_ratectrl).model,
@@ -342,19 +277,13 @@ pub unsafe extern "C-unwind" fn av1_extrc_update_encodeframe_result(
     bit_count: i64,
     actual_encoding_qindex: i32,
 ) -> aom_codec_err_t {
-    if cfg!(debug_assertions) as i32 != 0 && ext_ratectrl.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_ratectrl != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            155 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_extrc_update_encodeframe_result\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_ratectrl.is_null(),
+        c"ext_ratectrl != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        155,
+        c"av1_extrc_update_encodeframe_result"
+    );
     if (*ext_ratectrl).ready != 0 {
         let mut rc_status: aom_rc_status_t = AOM_RC_OK;
         let mut encode_frame_result: aom_rc_encodeframe_result_t = aom_rc_encodeframe_result {
@@ -383,19 +312,13 @@ pub unsafe extern "C-unwind" fn av1_extrc_get_key_frame_decision(
     ext_ratectrl: *mut AOM_EXT_RATECTRL,
     key_frame_decision: *mut aom_rc_key_frame_decision_t,
 ) -> aom_codec_err_t {
-    if cfg!(debug_assertions) as i32 != 0 && ext_ratectrl.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ext_ratectrl != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_ext_ratectrl.c\0" as *const u8
-                as *const core::ffi::c_char,
-            173 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_extrc_get_key_frame_decision\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_ratectrl.is_null(),
+        c"ext_ratectrl != NULL",
+        c"upstream/aom/av1/encoder/av1_ext_ratectrl.c",
+        173,
+        c"av1_extrc_get_key_frame_decision"
+    );
     if (*ext_ratectrl).ready == 0
         || (*ext_ratectrl).funcs.rc_type as u32 & AOM_RC_GOP as i32 as u32 == 0 as u32
     {
