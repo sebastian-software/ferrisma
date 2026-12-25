@@ -61,7 +61,15 @@ fn planes_start_zeroed_and_other_requests_stay_plain() {
         alloc: Some(plain),
         free: Some(release),
     };
-    for (manager, counts) in [(&zeroing, (0, 1)), (&ordinary, (1, 0))] {
+    // Miri gives a function several addresses, so the port may not recognize
+    // the allocator there. It then clears the block itself. With this many
+    // attempts it takes both ways.
+    let attempts = if cfg!(miri) { 64 } else { 1 };
+    let mut recognized = 0;
+    let zeroing_plane = (&zeroing, (0, 1));
+    for (manager, counts) in
+        std::iter::repeat_n(zeroing_plane, attempts).chain([(&ordinary, (1, 0))])
+    {
         heap.plain.set(0);
         heap.zeroed.set(0);
         // SAFETY: The manager is live and valid until the plane is dropped.
@@ -69,9 +77,8 @@ fn planes_start_zeroed_and_other_requests_stay_plain() {
         let plane = Plane::<f32>::create_in(100, 7, 3, pointer).unwrap();
         assert!(plane.pixels().unwrap().iter().all(|v| v.to_bits() == 0));
         let actual = (heap.plain.get(), heap.zeroed.get());
-        // Miri gives a function several addresses, so the port may not
-        // recognize the allocator there. It then clears the block itself.
         assert!(actual == counts || cfg!(miri) && actual == (1, 0));
+        recognized += heap.zeroed.get();
         drop(plane);
         assert!(heap.blocks.borrow().is_empty());
 
@@ -79,6 +86,7 @@ fn planes_start_zeroed_and_other_requests_stay_plain() {
         assert!(Plane::<f32>::create_in(100, 7, 0, pointer).is_err());
         heap.refuse.set(false);
     }
+    assert!(recognized > 0);
 
     heap.plain.set(0);
     // SAFETY: The manager is live; the block is released exactly once.

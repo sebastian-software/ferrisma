@@ -569,6 +569,33 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Refusing = Refusing;
 
+    #[test]
+    fn the_test_allocator_refuses_the_chosen_request() {
+        let mut values = Vec::new();
+        UNTIL_REFUSAL.set(Some(1));
+        assert!(values.try_reserve_exact(3).is_ok());
+        values.extend([1, 2, 3]);
+        assert!(values.try_reserve_exact(1000).is_err());
+        assert_eq!(UNTIL_REFUSAL.get(), None);
+        assert_eq!(values, [1, 2, 3]);
+        assert!(values.try_reserve_exact(1000).is_ok());
+        assert_eq!(values, [1, 2, 3]);
+    }
+
+    /// One leaf for each value of the gradient from `leaves` down.
+    fn chain_tree(leaves: i32, seed: &mut u32) -> Tree {
+        let mut tree = vec![random_leaf(seed)];
+        for value in (1..leaves).rev() {
+            let last = tree.len() - 1;
+            tree[last] = Node::split(9, value, last as i32 + 1, last as i32 + 2);
+            tree.extend([random_leaf(seed), random_leaf(seed)]);
+        }
+        for (i, leaf) in tree.iter_mut().filter(|n| n.property == -1).enumerate() {
+            leaf.lchild = i as u32;
+        }
+        tree
+    }
+
     /// A code with residuals of up to `bits` bits for each of the contexts.
     fn code(contexts: usize, force_huffman: bool, bits: i32, seed: &mut u32) -> (ANSCode, Vec<u8>) {
         let mut tokens = vec![Vec::new()];
@@ -766,11 +793,17 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "too slow, and the loops are safe code")]
     fn a_refused_allocation_leaves_the_channel_to_the_other_loops() {
-        let (size, mut seed) = ((64, 64), 13);
+        let (size, mut seed) = ((100, 80), 13);
         let all: Vec<i32> = (0..=15).collect();
-        for leaves in [1, 100, 250] {
-            let tree = random_tree(&all, leaves, 20, random_leaf, &mut seed);
-            let code = code(leaves, false, 16, &mut seed);
+        // The number of reachable leaves decides the width of the sets.
+        for (tree, reachable) in [
+            (chain_tree(1, &mut seed), 1..=1),
+            (random_tree(&all, 100, 20, random_leaf, &mut seed), 2..=64),
+            (chain_tree(100, &mut seed), 65..=128),
+            (chain_tree(200, &mut seed), 129..=256),
+            (chain_tree(400, &mut seed), 257..=512),
+        ] {
+            let code = code(tree.len().div_ceil(2), false, 16, &mut seed);
             let bytes = random_bytes(size, &mut seed);
             let header = weighted::Header::default();
             let expected = decoded_by_tree::<true>(&code, &bytes, size, &tree, &header);
@@ -780,6 +813,8 @@ mod tests {
             for node in flat.iter_mut().filter(|n| n.property0 == -1) {
                 node.child_id = u32::from(code.1[node.child_id as usize]);
             }
+            let leaves = Leaves::new(&flat, 512).unwrap().leaves().len();
+            assert!(reachable.contains(&leaves), "{leaves} leaves");
             let wp = wp.then_some(&header);
             let mut refused = 0;
             loop {
@@ -813,16 +848,7 @@ mod tests {
     fn very_wide_channels_match_the_tree_walking_loops() {
         let mut seed = 11;
         for (leaves, limit) in [(40, MAX_WORDS), (200, MAX_WORDS / 4)] {
-            // One leaf for each value of the gradient from `leaves` down.
-            let mut tree = vec![random_leaf(&mut seed)];
-            for value in (1..leaves).rev() {
-                let last = tree.len() - 1;
-                tree[last] = Node::split(9, value, last as i32 + 1, last as i32 + 2);
-                tree.extend([random_leaf(&mut seed), random_leaf(&mut seed)]);
-            }
-            for (i, leaf) in tree.iter_mut().filter(|n| n.property == -1).enumerate() {
-                leaf.lchild = i as u32;
-            }
+            let tree = chain_tree(leaves, &mut seed);
             for (w, accepted) in [(limit, true), (limit + 1, false)] {
                 let actual = compare(&tree, (w, 3), false, 16, &mut seed);
                 assert_eq!(actual, accepted, "width {w}");
