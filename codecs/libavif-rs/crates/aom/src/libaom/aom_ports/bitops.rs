@@ -11,6 +11,8 @@
 
 // Ported from upstream/aom/aom_ports/bitops.h: the functions and tables that more than one module uses.
 
+#![forbid(unsafe_code)]
+
 use crate::platform::c_assert;
 
 #[inline]

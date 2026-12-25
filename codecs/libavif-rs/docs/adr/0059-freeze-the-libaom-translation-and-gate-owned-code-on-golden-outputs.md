@@ -1133,7 +1133,7 @@ Resolved:
   every target and with debug assertions on and off. Exported functions keep
   their signature. The crate has 13,757 function-body lines less, the safe
   share is 1.38 % (1.05 % before), and 8,689 `unsafe` regions are left (8,743
-  before).
+  before). `bitops.rs` and `common.rs` have none left and forbid `unsafe` now.
 - 2026-12-24 — Owner decision: the ratchet lets a change merge identical copies
   of a function although the module that takes it gains regions and the safe
   share falls, and it lets no new identical copy in (section "Merging identical

@@ -11,6 +11,8 @@
 
 // Ported from upstream/aom/av1/common/common.h: the functions and tables that more than one module uses.
 
+#![forbid(unsafe_code)]
+
 use crate::aom_ports::bitops::get_msb;
 
 #[inline]

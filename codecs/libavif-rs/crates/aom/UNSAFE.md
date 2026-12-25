@@ -32,7 +32,7 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 | Regions without a `SAFETY:` comment | 8,680 |
 | Modules | 327 |
 | Modules without an `unsafe` region | 18 |
-| Modules under `#![forbid(unsafe_code)]` | 2 |
+| Modules under `#![forbid(unsafe_code)]` | 4 |
 
 ## Categories
 
@@ -393,9 +393,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/entcode.rs` | 19 | no |
 | `libaom/aom_dsp/odintrin.rs` | 0 | no |
 | `libaom/aom_dsp/recenter.rs` | 28 | no |
-| `libaom/aom_ports/bitops.rs` | 12 | no |
+| `libaom/aom_ports/bitops.rs` | 12 | yes |
 | `libaom/av1/arg_defs.rs` | 0 | no |
-| `libaom/av1/common/common.rs` | 5 | no |
+| `libaom/av1/common/common.rs` | 5 | yes |
 | `libaom/av1/common/common_data.rs` | 0 | no |
 | `libaom/av1/decoder/types.rs` | 0 | no |
 | `libaom/av1/encoder/types.rs` | 9 | no |
