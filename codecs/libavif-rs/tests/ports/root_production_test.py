@@ -68,6 +68,7 @@ class OwnedProductionProof(unittest.TestCase):
             'src/platform.rs': 'platform',
             'src/read_sample_access.rs': 'owned',
             'src/safe.rs': 'safe',
+            'src/tracks.rs': 'tracks',
             'src/types.rs': 'types',
         }
         for rel in sorted(production.translation_units().values()):

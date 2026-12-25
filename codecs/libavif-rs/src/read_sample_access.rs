@@ -1,5 +1,6 @@
 //! Rust-side access to parsed containers and coded samples, without a C original.
 
+use crate::boxes::{ColourInformation, Properties, Property};
 use crate::obu::parse_sequence_header;
 use crate::read::*;
 use crate::types::*;
@@ -24,6 +25,10 @@ pub struct AvifContainerFindings {
     pub extra_xmp: bool,
     pub other_metadata: bool,
     pub unknown_properties: bool,
+    /// `mdcv` (mastering display color volume) on a consumed item.
+    pub mastering_display: bool,
+    /// Any of `unknown_properties` except the HDR metadata `clli` and `mdcv`.
+    pub unknown_non_hdr_properties: bool,
 }
 
 /// Container metadata extracted from a retained parsed `avifDecoder` without
@@ -58,22 +63,6 @@ pub struct AvifContainerMetadata {
     pub findings: AvifContainerFindings,
 }
 
-const UNDERSTOOD_PROPERTIES: [&[u8; 4]; 8] = [
-    b"av1C", b"ispe", b"colr", b"pixi", b"irot", b"imir", b"clap", b"auxC",
-];
-
-const DECODER_PROPERTIES: [&[u8; 4]; 3] = [b"a1op", b"lsel", b"a1lx"];
-
-unsafe fn item_properties(item: &avifDecoderItem) -> &[avifProperty] {
-    if item.properties.count == 0 || item.properties.prop.is_null() {
-        &[]
-    } else {
-        // SAFETY: The parser owns the initialized property array while the
-        // decoder is live and immutably borrowed.
-        unsafe { std::slice::from_raw_parts(item.properties.prop, item.properties.count as usize) }
-    }
-}
-
 unsafe fn item_dimg_inputs(item: &avifDecoderItem) -> &[u32] {
     if item.dimgInputs.count == 0 || item.dimgInputs.id.is_null() {
         &[]
@@ -81,16 +70,6 @@ unsafe fn item_dimg_inputs(item: &avifDecoderItem) -> &[u32] {
         // SAFETY: The parser owns the initialized dimg input ID array while
         // the decoder is live and immutably borrowed.
         unsafe { std::slice::from_raw_parts(item.dimgInputs.id, item.dimgInputs.count as usize) }
-    }
-}
-
-unsafe fn item_references(item: &avifDecoderItem) -> &[avifItemReference] {
-    if item.references.count == 0 || item.references.ref_0.is_null() {
-        &[]
-    } else {
-        // SAFETY: The parser owns the initialized item reference array while
-        // the decoder is live and immutably borrowed.
-        unsafe { std::slice::from_raw_parts(item.references.ref_0, item.references.count as usize) }
     }
 }
 
@@ -181,56 +160,42 @@ pub unsafe fn avif_decoder_container_metadata(
 
     if primary_id != 0 {
         if let Some(primary) = find_item(primary_id) {
-            // SAFETY: `primary` is a live parser-owned item.
-            for prop in unsafe { item_properties(primary) } {
-                if prop.isOpaque != 0 {
-                    continue;
-                }
-                match &prop.type_0 {
-                    b"colr" => {
-                        // SAFETY: Non-opaque `colr` initializes `prop.u.colr`.
-                        let colr = unsafe { &prop.u.colr };
-                        if colr.hasNCLX != 0 {
-                            if result.nclx.is_some() {
-                                result.duplicate_property = true;
-                            } else {
-                                result.nclx = Some(AvifNclx {
-                                    primaries: colr.colorPrimaries,
-                                    transfer: colr.transferCharacteristics,
-                                    matrix: colr.matrixCoefficients,
-                                    full_range: colr.range == AVIF_RANGE_FULL,
-                                });
-                            }
-                        }
-                        if colr.hasICC != 0 {
-                            if result.icc_range.is_some() {
-                                result.duplicate_property = true;
-                            } else {
-                                result.icc_range = Some((colr.iccOffset, colr.iccSize));
-                            }
+            for prop in &primary.properties.0 {
+                match prop {
+                    Property::ColourInformation(ColourInformation::Nclx(nclx)) => {
+                        if result.nclx.is_some() {
+                            result.duplicate_property = true;
+                        } else {
+                            result.nclx = Some(AvifNclx {
+                                primaries: nclx.primaries,
+                                transfer: nclx.transfer,
+                                matrix: nclx.matrix,
+                                full_range: nclx.range == AVIF_RANGE_FULL,
+                            });
                         }
                     }
-                    b"ispe" => {
-                        // SAFETY: Non-opaque `ispe` initializes `prop.u.ispe`.
-                        let ispe = unsafe { &prop.u.ispe };
+                    Property::ColourInformation(ColourInformation::Profile { offset, size }) => {
+                        if result.icc_range.is_some() {
+                            result.duplicate_property = true;
+                        } else {
+                            result.icc_range = Some((*offset, *size));
+                        }
+                    }
+                    Property::SpatialExtents(ispe) => {
                         if result.extent.is_some() {
                             result.duplicate_property = true;
                         } else {
                             result.extent = Some((ispe.width, ispe.height));
                         }
                     }
-                    b"irot" => {
-                        // SAFETY: Non-opaque `irot` initializes `prop.u.irot`.
-                        let irot = unsafe { &prop.u.irot };
+                    Property::Rotation(irot) => {
                         result.mirror_before_rotation |= result.mirror.is_some();
                         result.rotation = irot.angle & 0b11;
                     }
-                    b"imir" => {
-                        // SAFETY: Non-opaque `imir` initializes `prop.u.imir`.
-                        let imir = unsafe { &prop.u.imir };
+                    Property::Mirror(imir) => {
                         result.mirror = Some(imir.axis & 1);
                     }
-                    b"clap" => {
+                    Property::CleanAperture(_) => {
                         result.clean_aperture = true;
                     }
                     _ => {}
@@ -266,19 +231,17 @@ pub unsafe fn avif_decoder_container_metadata(
             }
             // SAFETY: Non-null entry points to a live parser-owned item.
             let item = unsafe { &*ptr };
-            let references_color = unsafe { item_references(item) }.iter().any(|reference| {
-                &reference.type_0 == b"auxl" && consumed[..color_count].contains(&reference.toID)
-            });
+            let references_color = item
+                .references
+                .to(b"auxl")
+                .any(|id| consumed[..color_count].contains(&id));
             if !references_color {
                 continue;
             }
-            let is_alpha = unsafe { item_properties(item) }.iter().any(|prop| {
-                prop.isOpaque == 0
-                    && &prop.type_0 == b"auxC"
-                    // SAFETY: Non-opaque `auxC` initializes `prop.u.auxC.auxType`
-                    // as a NUL-terminated C string.
-                    && unsafe { isAlphaURN(prop.u.auxC.auxType.as_ptr()) != 0 }
-            });
+            let is_alpha =
+                item.properties.0.iter().any(
+                    |prop| matches!(prop, Property::AuxiliaryType(aux_type) if aux_type.is_alpha),
+                );
             if is_alpha && !consumed.contains(&item.id) {
                 consumed.push(item.id);
             }
@@ -289,40 +252,48 @@ pub unsafe fn avif_decoder_container_metadata(
             let Some(item) = find_item(id) else {
                 continue;
             };
-            // SAFETY: `item` is a live parser-owned item.
-            let props = unsafe { item_properties(item) };
             if item.hasUnsupportedEssentialProperty != 0
                 && result.unsupported_essential_property.is_none()
             {
-                let kind = props
-                    .iter()
-                    .find(|prop| prop.isOpaque != 0)
-                    .map_or(*b"????", |prop| prop.type_0);
+                let mut opaque = item.properties.opaque();
+                let kind = opaque.next().map_or(*b"????", |prop| prop.box_type);
                 result.unsupported_essential_property = Some(kind);
             }
             // SAFETY: `item` is a live parser-owned item.
             let item_active = unsafe { avifDecoderItemShouldBeSkipped(item) == 0 };
-            for prop in props {
-                if item_active && prop.isOpaque == 0 && &prop.type_0 == b"ispe" {
-                    // SAFETY: Non-opaque `ispe` initializes `prop.u.ispe`.
-                    let ispe = unsafe { &prop.u.ispe };
-                    let pixels = u64::from(ispe.width) * u64::from(ispe.height);
-                    result.max_consumed_extent_pixels = Some(
-                        result
-                            .max_consumed_extent_pixels
-                            .map_or(pixels, |prev| prev.max(pixels)),
-                    );
-                }
-                let understood = UNDERSTOOD_PROPERTIES.contains(&&prop.type_0);
-                if !understood && !DECODER_PROPERTIES.contains(&&prop.type_0) {
-                    result.findings.unknown_properties = true;
-                }
-                if &prop.type_0 == b"colr" && prop.isOpaque == 0 {
-                    // SAFETY: Non-opaque `colr` initializes `prop.u.colr`.
-                    let colr = unsafe { &prop.u.colr };
-                    if colr.hasICC == 0 && colr.hasNCLX == 0 {
-                        result.findings.unknown_properties = true;
+            for prop in &item.properties.0 {
+                match prop {
+                    Property::SpatialExtents(ispe) if item_active => {
+                        let pixels = u64::from(ispe.width) * u64::from(ispe.height);
+                        result.max_consumed_extent_pixels = Some(
+                            result
+                                .max_consumed_extent_pixels
+                                .map_or(pixels, |prev| prev.max(pixels)),
+                        );
                     }
+                    Property::ContentLightLevel(_) => result.findings.unknown_properties = true,
+                    Property::Opaque(prop) if &prop.box_type == b"mdcv" => {
+                        result.findings.unknown_properties = true;
+                        result.findings.mastering_display = true;
+                    }
+                    Property::ColourInformation(ColourInformation::Unknown)
+                    | Property::PixelAspectRatio(_)
+                    | Property::Opaque(_) => {
+                        result.findings.unknown_properties = true;
+                        result.findings.unknown_non_hdr_properties = true;
+                    }
+                    // The reader or the decoder uses these.
+                    Property::SpatialExtents(_)
+                    | Property::ColourInformation(_)
+                    | Property::CodecConfiguration(_)
+                    | Property::PixelInformation(_)
+                    | Property::Rotation(_)
+                    | Property::Mirror(_)
+                    | Property::CleanAperture(_)
+                    | Property::AuxiliaryType(_)
+                    | Property::OperatingPoint(_)
+                    | Property::LayerSelector(_)
+                    | Property::LayerSizes(_) => {}
                 }
             }
         }
@@ -358,6 +329,46 @@ pub unsafe fn avif_decoder_container_metadata(
     }
 
     Some(result)
+}
+
+/// Whether the parsed file has any track.
+///
+/// # Safety
+/// `decoder` must be a live, exclusively accessed decoder after
+/// `avifDecoderParse` has returned (with `OK` or an error).
+pub unsafe fn avif_decoder_has_tracks(decoder: *const avifDecoder) -> bool {
+    // SAFETY: The caller owns the live decoder, which owns its data. Parse can
+    // return before allocating data.
+    unsafe { (*decoder).data.as_ref() }.is_some_and(|data| !data.tracks.is_empty())
+}
+
+/// Give the first tile of `category` a codec, for tests of
+/// [`avif_decoder_classify_decode_failure`]. Returns whether there is such a
+/// tile without a codec; only then does the decoder own `codec` afterwards.
+///
+/// # Safety
+/// `decoder` must be a live, exclusively accessed decoder after a successful
+/// `avifDecoderParse`, and `codec` a live codec of the decoder's codec choice.
+#[doc(hidden)]
+pub unsafe fn avif_decoder_attach_codec(
+    decoder: *mut avifDecoder,
+    category: avifItemCategory,
+    codec: *mut avifCodec,
+) -> bool {
+    // SAFETY: Parse allocated the data and its tiles, and the index is checked.
+    unsafe {
+        let data = (*decoder).data;
+        let index = (*data).tileInfos[category as usize].firstTileIndex;
+        if index >= (*data).tiles.count {
+            return false;
+        }
+        let tile = (*data).tiles.tile.add(index as usize);
+        if !(*tile).codec.is_null() {
+            return false;
+        }
+        (*tile).codec = codec;
+    }
+    true
 }
 
 /// Check the primary item against its selected alpha auxiliary image item.
@@ -410,24 +421,11 @@ enum ItemOrientation {
 }
 
 /// Compare orientation properties in the order they are associated.
-unsafe fn item_orientation(
-    properties: &avifPropertyArray,
-) -> impl Iterator<Item = ItemOrientation> + '_ {
-    let properties = if properties.count == 0 {
-        &[]
-    } else {
-        // SAFETY: The selected item owns the initialized property array.
-        // The nonempty allocation stays live and immutable during iteration.
-        unsafe { std::slice::from_raw_parts(properties.prop, properties.count as usize) }
-    };
-    properties.iter().filter_map(|prop| {
-        // SAFETY: The parser initializes the union variant for each known
-        // box. Unknown opaque boxes do not carry either of these variants.
-        match (&prop.type_0, prop.isOpaque) {
-            (b"irot", 0) => Some(ItemOrientation::Rotation(unsafe { prop.u.irot.angle })),
-            (b"imir", 0) => Some(ItemOrientation::Mirror(unsafe { prop.u.imir.axis })),
-            _ => None,
-        }
+fn item_orientation(properties: &Properties) -> impl Iterator<Item = ItemOrientation> + '_ {
+    properties.0.iter().filter_map(|prop| match prop {
+        Property::Rotation(irot) => Some(ItemOrientation::Rotation(irot.angle)),
+        Property::Mirror(imir) => Some(ItemOrientation::Mirror(imir.axis)),
+        _ => None,
     })
 }
 

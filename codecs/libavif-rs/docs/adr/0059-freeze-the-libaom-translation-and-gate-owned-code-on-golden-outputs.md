@@ -1126,6 +1126,24 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — The tracks of `read.rs` are safe Rust, in the new `tracks.rs`: the
+  `moov` box with everything below it, the sample tables and the queries on them. The
+  arrays of the C code are vectors, and the union for the item properties is the enum
+  `Property` in `boxes.rs`. Items use the same properties and references. The metadata
+  of a track is still a C structure, which `TrackMeta` owns. The parsers for it and
+  for the items follow next. The mutation program from the entry below now also resets
+  the decoder after the parser, even after an error, and compares again. It has files
+  with 64-bit chunk offsets too: 134 million files gave the same results on macOS ARM64.
+  `ferrisma-avif-read` read the C structures of the parser directly. It now uses
+  `read_sample_access.rs`, so these structures can change.
+  Miri parses five of the test files without an error: two with tracks and one each with
+  a gain map, grids and a sample transform. It first found a pointer to the diagnostics
+  that a later mutable reference made invalid, which came from the translation. Two
+  things differ on purpose. The number of compatible brands has no limit any more,
+  because the decoder only keeps whether `tmap` is one of them. If the first cell of a
+  grid in a sample transform has an unknown type, C looks for a property with the type
+  `****` and reads it as a codec configuration, although it is not one. The port
+  reports the missing configuration. Both refuse such a file.
 - 2026-12-25 — The first parsers of `read.rs` are safe Rust, in the new `boxes.rs`:
   the item properties, the `grid`, `tmap` and `sato` items, the handler, the
   headers and the edit list of a track, and the file type. These are the boxes

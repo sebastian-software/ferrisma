@@ -19,7 +19,7 @@ pub(crate) type ErrorBuffer = [MaybeUninit<c_char>; 256];
 
 /// Stores the first message of an operation. Later messages have no effect.
 pub(crate) struct Diagnostics<'a> {
-    /// `None` if there is a message or nobody wants one.
+    /// `None` if there is a message or nobody wants one. The first element has a value.
     buffer: Option<&'a mut ErrorBuffer>,
 }
 
@@ -31,6 +31,11 @@ impl<'a> Diagnostics<'a> {
     /// Diagnostics that drop all messages.
     pub fn ignored() -> Self {
         Self::new(None)
+    }
+
+    /// Takes the buffer, so that later messages have no effect.
+    pub fn take_buffer(&mut self) -> Option<&'a mut ErrorBuffer> {
+        self.buffer.take()
     }
 
     pub fn report(&mut self, message: impl fmt::Display) {

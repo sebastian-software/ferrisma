@@ -11,20 +11,13 @@
 #![forbid(unsafe_code)]
 #![warn(nonstandard_style, unused, clippy::all)]
 
-use core::ffi::c_char;
-
 use crate::avif::dimensions_too_large;
 use crate::diag::Diagnostics;
-use crate::read::{
-    avifAV1LayeredImageIndexingProperty, avifAuxiliaryType, avifBrand, avifColourInformationBox,
-    avifImageGrid, avifImageSpatialExtents, avifLayerSelectorProperty,
-    avifOperatingPointSelectorProperty, avifPixelInformationProperty, avifPropertyValue,
-    MAX_PIXI_PLANE_DEPTHS,
-};
+use crate::read::{avifBrand, avifImageGrid};
 use crate::sampletransform;
 use crate::stream::{ReadError, Reader};
 use crate::types::*;
-use crate::utils::vec_with_capacity;
+use crate::utils::{push, vec_with_capacity};
 
 /// Why the content of a box is not usable.
 pub(crate) enum Failure {
@@ -80,6 +73,14 @@ fn parse_box_or<'a, T>(
     })
 }
 
+/// The codec of an item or of a sample description with this type.
+pub(crate) fn codec_type(four_cc: &[u8; 4]) -> avifCodecType {
+    match four_cc {
+        b"av01" => AVIF_CODEC_TYPE_AV1,
+        _ => AVIF_CODEC_TYPE_UNKNOWN,
+    }
+}
+
 /// Reads an integer of at most 8 bits.
 fn read_bits_u8(s: &mut Reader, count: usize) -> Result<u8, ReadError> {
     debug_assert!(count <= 8);
@@ -120,124 +121,286 @@ fn check_time_version(version: u8, name: &str, diag: &mut Diagnostics) -> Result
 
 // Item properties
 
-/// Parses the content of an item property, or returns `None` for a type that libavif
-/// does not know. `offset` is the position of the content in the file.
+/// A property of an item or of a track.
+pub(crate) enum Property {
+    SpatialExtents(SpatialExtents),
+    AuxiliaryType(AuxiliaryType),
+    ColourInformation(ColourInformation),
+    CodecConfiguration(avifCodecConfigurationBox),
+    PixelAspectRatio(avifPixelAspectRatioBox),
+    CleanAperture(avifCleanApertureBox),
+    Rotation(avifImageRotation),
+    Mirror(avifImageMirror),
+    PixelInformation(PixelInformation),
+    OperatingPoint(OperatingPoint),
+    LayerSelector(LayerSelector),
+    LayerSizes(LayerSizes),
+    ContentLightLevel(avifContentLightLevelInformationBox),
+    /// A property that libavif does not know.
+    Opaque(OpaqueProperty),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SpatialExtents {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AuxiliaryType {
+    pub is_alpha: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColourInformation {
+    /// A range of the file with an ICC profile, which is not empty.
+    Profile {
+        offset: u64,
+        size: usize,
+    },
+    Nclx(Nclx),
+    Unknown,
+}
+
+/// Color signaling with the code points of ITU-T H.273.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Nclx {
+    pub primaries: avifColorPrimaries,
+    pub transfer: avifTransferCharacteristics,
+    pub matrix: avifMatrixCoefficients,
+    pub range: avifRange,
+}
+
+/// All planes have the same depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PixelInformation {
+    /// From 1 to 4
+    pub plane_count: u8,
+    pub depth: u8,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OperatingPoint(pub u8);
+
+/// A layer below [`AVIF_MAX_AV1_LAYER_COUNT`], or `None` for all layers.
+#[derive(Clone, Copy)]
+pub(crate) struct LayerSelector(pub Option<u8>);
+
+/// The sizes of all layers but the last one. After a size of zero there is one more
+/// layer, which has the rest of the data.
+#[derive(Clone, Copy)]
+pub(crate) struct LayerSizes(pub [u32; 3]);
+
+pub(crate) struct OpaqueProperty {
+    pub box_type: [u8; 4],
+    /// Zero, unless the type is `uuid`
+    pub user_type: [u8; 16],
+    pub content: Vec<u8>,
+}
+
+impl Property {
+    /// A copy. The content of an opaque property may be too large for one.
+    pub fn try_clone(&self) -> Result<Self, avifResult> {
+        Ok(match self {
+            Self::SpatialExtents(value) => Self::SpatialExtents(*value),
+            Self::AuxiliaryType(value) => Self::AuxiliaryType(*value),
+            Self::ColourInformation(value) => Self::ColourInformation(*value),
+            Self::CodecConfiguration(value) => Self::CodecConfiguration(*value),
+            Self::PixelAspectRatio(value) => Self::PixelAspectRatio(*value),
+            Self::CleanAperture(value) => Self::CleanAperture(*value),
+            Self::Rotation(value) => Self::Rotation(*value),
+            Self::Mirror(value) => Self::Mirror(*value),
+            Self::PixelInformation(value) => Self::PixelInformation(*value),
+            Self::OperatingPoint(value) => Self::OperatingPoint(*value),
+            Self::LayerSelector(value) => Self::LayerSelector(*value),
+            Self::LayerSizes(value) => Self::LayerSizes(*value),
+            Self::ContentLightLevel(value) => Self::ContentLightLevel(*value),
+            Self::Opaque(property) => Self::Opaque(OpaqueProperty {
+                content: copy_bytes(&property.content)?,
+                ..*property
+            }),
+        })
+    }
+}
+
+fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, avifResult> {
+    let mut copy = vec_with_capacity(bytes.len())?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
+
+/// The properties of an item or of a track, in the order of the file.
+#[derive(Default)]
+pub(crate) struct Properties(pub Vec<Property>);
+
+/// Defines methods that return the first property of a kind.
+macro_rules! first_property {
+    ($($method:ident: $variant:ident -> $value:ty,)*) => {$(
+        pub fn $method(&self) -> Option<&$value> {
+            self.0.iter().find_map(|property| match property {
+                Property::$variant(value) => Some(value),
+                _ => None,
+            })
+        }
+    )*};
+}
+
+impl Properties {
+    first_property! {
+        spatial_extents: SpatialExtents -> SpatialExtents,
+        auxiliary_type: AuxiliaryType -> AuxiliaryType,
+        codec_configuration: CodecConfiguration -> avifCodecConfigurationBox,
+        pixel_aspect_ratio: PixelAspectRatio -> avifPixelAspectRatioBox,
+        clean_aperture: CleanAperture -> avifCleanApertureBox,
+        rotation: Rotation -> avifImageRotation,
+        mirror: Mirror -> avifImageMirror,
+        pixel_information: PixelInformation -> PixelInformation,
+        operating_point: OperatingPoint -> OperatingPoint,
+        layer_selector: LayerSelector -> LayerSelector,
+        layer_sizes: LayerSizes -> LayerSizes,
+        content_light_level: ContentLightLevel -> avifContentLightLevelInformationBox,
+    }
+
+    pub fn is_alpha(&self) -> bool {
+        self.auxiliary_type().is_some_and(|value| value.is_alpha)
+    }
+
+    pub fn colour_information(&self) -> impl Iterator<Item = &ColourInformation> + '_ {
+        self.0.iter().filter_map(|property| match property {
+            Property::ColourInformation(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn opaque(&self) -> impl Iterator<Item = &OpaqueProperty> + '_ {
+        self.0.iter().filter_map(|property| match property {
+            Property::Opaque(property) => Some(property),
+            _ => None,
+        })
+    }
+
+    pub fn push(&mut self, property: Property) -> Result<(), avifResult> {
+        push(&mut self.0, property)?;
+        Ok(())
+    }
+
+    /// Appends the properties in the content of an `ipco` box or of a sample entry.
+    /// `offset` is the position of the content in the file.
+    pub fn parse(
+        &mut self,
+        offset: u64,
+        content: &[u8],
+        is_track: bool,
+        diag: &mut Diagnostics,
+    ) -> Result<(), avifResult> {
+        parse_box("ipco", content, diag, |s, diag| {
+            while !s.remaining().is_empty() {
+                let header = s.read_box_header()?;
+                let offset = offset.wrapping_add(s.offset as u64);
+                let content = s.read(header.size)?;
+                self.push(property(&header, offset, content, is_track, diag)?)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Parses the content of an item property. `offset` is the position of the content in
+/// the file.
 pub(crate) fn property(
-    box_type: &[u8; 4],
+    header: &avifBoxHeader,
     offset: u64,
     content: &[u8],
     is_track: bool,
     diag: &mut Diagnostics,
-) -> Result<Option<avifPropertyValue>, avifResult> {
-    let value = match box_type {
-        b"ispe" => avifPropertyValue {
-            ispe: parse_box("ispe", content, diag, spatial_extents)?,
-        },
+) -> Result<Property, avifResult> {
+    Ok(match &header.type_0 {
+        b"ispe" => Property::SpatialExtents(parse_box("ispe", content, diag, spatial_extents)?),
         // A track has the same content in a box with another type.
-        b"auxC" | b"auxi" if is_track == (box_type == b"auxi") => avifPropertyValue {
-            auxC: parse_box("auxC", content, diag, auxiliary_type)?,
-        },
-        b"colr" => avifPropertyValue {
-            colr: parse_box("colr", content, diag, |s, diag| {
+        box_type @ (b"auxC" | b"auxi") if is_track == (box_type == b"auxi") => {
+            Property::AuxiliaryType(parse_box("auxC", content, diag, auxiliary_type)?)
+        }
+        b"colr" => {
+            let colr = parse_box("colr", content, diag, |s, diag| {
                 colour_information(s, offset, diag)
-            })?,
-        },
-        b"av1C" => avifPropertyValue {
-            av1C: parse_box("av1C", content, diag, codec_configuration)?,
-        },
-        b"pasp" => avifPropertyValue {
-            pasp: parse_box("pasp", content, diag, pixel_aspect_ratio)?,
-        },
-        b"clap" => avifPropertyValue {
-            clap: parse_box("clap", content, diag, clean_aperture)?,
-        },
-        b"irot" => avifPropertyValue {
-            irot: parse_box("irot", content, diag, rotation)?,
-        },
-        b"imir" => avifPropertyValue {
-            imir: parse_box("imir", content, diag, mirror)?,
-        },
-        b"pixi" => avifPropertyValue {
-            pixi: parse_box("pixi", content, diag, pixel_information)?,
-        },
-        b"a1op" => avifPropertyValue {
-            a1op: parse_box("a1op", content, diag, operating_point)?,
-        },
-        b"lsel" => avifPropertyValue {
-            lsel: parse_box("lsel", content, diag, layer_selector)?,
-        },
-        b"a1lx" => avifPropertyValue {
-            a1lx: parse_box("a1lx", content, diag, layer_sizes)?,
-        },
-        b"clli" => avifPropertyValue {
-            clli: parse_box("clli", content, diag, content_light_level)?,
-        },
-        _ => return Ok(None),
-    };
-    Ok(Some(value))
+            })?;
+            Property::ColourInformation(colr)
+        }
+        b"av1C" => {
+            Property::CodecConfiguration(parse_box("av1C", content, diag, codec_configuration)?)
+        }
+        b"pasp" => {
+            Property::PixelAspectRatio(parse_box("pasp", content, diag, pixel_aspect_ratio)?)
+        }
+        b"clap" => Property::CleanAperture(parse_box("clap", content, diag, clean_aperture)?),
+        b"irot" => Property::Rotation(parse_box("irot", content, diag, rotation)?),
+        b"imir" => Property::Mirror(parse_box("imir", content, diag, mirror)?),
+        b"pixi" => Property::PixelInformation(parse_box("pixi", content, diag, pixel_information)?),
+        b"a1op" => Property::OperatingPoint(parse_box("a1op", content, diag, operating_point)?),
+        b"lsel" => Property::LayerSelector(parse_box("lsel", content, diag, layer_selector)?),
+        b"a1lx" => Property::LayerSizes(parse_box("a1lx", content, diag, layer_sizes)?),
+        b"clli" => {
+            Property::ContentLightLevel(parse_box("clli", content, diag, content_light_level)?)
+        }
+        box_type => Property::Opaque(OpaqueProperty {
+            box_type: *box_type,
+            user_type: header.usertype,
+            content: copy_bytes(content)?,
+        }),
+    })
 }
 
 // ISO/IEC 23008-12 Section 6.5.3.2
-fn spatial_extents(
-    s: &mut Reader,
-    _: &mut Diagnostics,
-) -> Result<avifImageSpatialExtents, Failure> {
+fn spatial_extents(s: &mut Reader, _: &mut Diagnostics) -> Result<SpatialExtents, Failure> {
     s.read_flags_of_version(0)?;
-    Ok(avifImageSpatialExtents {
+    Ok(SpatialExtents {
         width: s.read_u32()?,
         height: s.read_u32()?,
     })
 }
 
-fn auxiliary_type(s: &mut Reader, _: &mut Diagnostics) -> Result<avifAuxiliaryType, Failure> {
+fn auxiliary_type(s: &mut Reader, _: &mut Diagnostics) -> Result<AuxiliaryType, Failure> {
     s.read_flags_of_version(0)?;
-    let string = s.read_string()?;
-    let mut aux_type = [0; 64];
-    // A string that is too long is cut. The last element stays the terminator.
-    for (character, byte) in aux_type[..63].iter_mut().zip(string) {
-        *character = *byte as c_char;
-    }
-    Ok(avifAuxiliaryType { auxType: aux_type })
+    let urn = s.read_string()?;
+    Ok(AuxiliaryType {
+        is_alpha: [AVIF_URN_ALPHA0, AVIF_URN_ALPHA1]
+            .iter()
+            .any(|alpha| alpha.to_bytes() == urn),
+    })
 }
 
 fn colour_information(
     s: &mut Reader,
     offset: u64,
     diag: &mut Diagnostics,
-) -> Result<avifColourInformationBox, Failure> {
-    let mut colr = avifColourInformationBox {
-        hasICC: AVIF_FALSE,
-        iccOffset: 0,
-        iccSize: 0,
-        hasNCLX: AVIF_FALSE,
-        colorPrimaries: 0,
-        transferCharacteristics: 0,
-        matrixCoefficients: 0,
-        range: AVIF_RANGE_LIMITED,
-    };
-    match &s.read_array()? {
+) -> Result<ColourInformation, Failure> {
+    Ok(match &s.read_array()? {
         b"rICC" | b"prof" => {
-            colr.hasICC = AVIF_TRUE;
-            colr.iccOffset = offset.wrapping_add(s.offset as u64);
-            colr.iccSize = s.remaining().len();
-            if colr.iccSize == 0 {
+            let size = s.remaining().len();
+            if size == 0 {
                 diag.report("Box[colr] contains empty ICC_profile");
                 return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
             }
+            ColourInformation::Profile {
+                offset: offset.wrapping_add(s.offset as u64),
+                size,
+            }
         }
         b"nclx" => {
-            colr.hasNCLX = AVIF_TRUE;
-            colr.colorPrimaries = s.read_u16()?;
-            colr.transferCharacteristics = s.read_u16()?;
-            colr.matrixCoefficients = s.read_u16()?;
-            if s.read_bits(1)? != 0 {
-                colr.range = AVIF_RANGE_FULL;
-            }
+            let nclx = Nclx {
+                primaries: s.read_u16()?,
+                transfer: s.read_u16()?,
+                matrix: s.read_u16()?,
+                range: match s.read_bits(1)? {
+                    0 => AVIF_RANGE_LIMITED,
+                    _ => AVIF_RANGE_FULL,
+                },
+            };
             read_reserved(s, 7, "colr", diag)?;
+            ColourInformation::Nclx(nclx)
         }
-        _ => {}
-    }
-    Ok(colr)
+        _ => ColourInformation::Unknown,
+    })
 }
 
 // https://aomediacodec.github.io/av1-isobmff/v1.2.0.html#av1codecconfigurationbox-syntax
@@ -309,22 +472,20 @@ fn mirror(s: &mut Reader, diag: &mut Diagnostics) -> Result<avifImageMirror, Fai
 }
 
 // ISO/IEC 23008-12 Section 6.5.6.2
-fn pixel_information(
-    s: &mut Reader,
-    diag: &mut Diagnostics,
-) -> Result<avifPixelInformationProperty, Failure> {
+fn pixel_information(s: &mut Reader, diag: &mut Diagnostics) -> Result<PixelInformation, Failure> {
+    const MAX_PLANE_COUNT: u8 = 4;
+
     s.read_flags_of_version(0)?;
     let [plane_count] = s.read_array()?;
-    let mut plane_depths = [0; MAX_PIXI_PLANE_DEPTHS as usize];
-    if plane_count == 0 || usize::from(plane_count) > plane_depths.len() {
+    if plane_count == 0 || plane_count > MAX_PLANE_COUNT {
         diag.report(format_args!(
             "Box[pixi] contains unsupported plane count [{plane_count}]"
         ));
         return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
     }
-    for channel in 0..usize::from(plane_count) {
+    let mut first = None;
+    for channel in 0..plane_count {
         let [depth] = s.read_array()?;
-        plane_depths[channel] = depth;
         if depth == 0 {
             diag.report(format_args!(
                 "Box[pixi] plane depth shall not be 0 for channel {channel}"
@@ -337,7 +498,7 @@ fn pixel_information(
             ));
             return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
         }
-        let first = plane_depths[0];
+        let first = *first.get_or_insert(depth);
         if depth != first {
             diag.report(format_args!(
                 "Box[pixi] contains unsupported mismatched plane depths [{depth} != {first}]"
@@ -345,17 +506,14 @@ fn pixel_information(
             return Err(AVIF_RESULT_NOT_IMPLEMENTED.into());
         }
     }
-    Ok(avifPixelInformationProperty {
-        planeDepths: plane_depths,
-        planeCount: plane_count,
+    Ok(PixelInformation {
+        plane_count,
+        depth: first.expect("there is a plane"),
     })
 }
 
 // https://aomediacodec.github.io/av1-avif/#operating-point-selector-property-syntax
-fn operating_point(
-    s: &mut Reader,
-    diag: &mut Diagnostics,
-) -> Result<avifOperatingPointSelectorProperty, Failure> {
+fn operating_point(s: &mut Reader, diag: &mut Diagnostics) -> Result<OperatingPoint, Failure> {
     let [index] = s.read_array()?;
     if index > 31 {
         diag.report(format_args!(
@@ -363,29 +521,28 @@ fn operating_point(
         ));
         return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
     }
-    Ok(avifOperatingPointSelectorProperty { opIndex: index })
+    Ok(OperatingPoint(index))
 }
 
 // ISO/IEC 23008-12 Section 6.5.11.1
-fn layer_selector(
-    s: &mut Reader,
-    diag: &mut Diagnostics,
-) -> Result<avifLayerSelectorProperty, Failure> {
+fn layer_selector(s: &mut Reader, diag: &mut Diagnostics) -> Result<LayerSelector, Failure> {
     let layer = s.read_u16()?;
-    if layer != 0xffff && i32::from(layer) >= AVIF_MAX_AV1_LAYER_COUNT {
-        diag.report(format_args!(
-            "Box[lsel] contains an unsupported layer [{layer}]"
-        ));
-        return Err(AVIF_RESULT_BMFF_PARSE_FAILED.into());
+    if layer == 0xffff {
+        return Ok(LayerSelector(None));
     }
-    Ok(avifLayerSelectorProperty { layerID: layer })
+    match u8::try_from(layer) {
+        Ok(layer) if i32::from(layer) < AVIF_MAX_AV1_LAYER_COUNT => Ok(LayerSelector(Some(layer))),
+        _ => {
+            diag.report(format_args!(
+                "Box[lsel] contains an unsupported layer [{layer}]"
+            ));
+            Err(AVIF_RESULT_BMFF_PARSE_FAILED.into())
+        }
+    }
 }
 
 // https://aomediacodec.github.io/av1-avif/#layered-image-indexing-property-syntax
-fn layer_sizes(
-    s: &mut Reader,
-    diag: &mut Diagnostics,
-) -> Result<avifAV1LayeredImageIndexingProperty, Failure> {
+fn layer_sizes(s: &mut Reader, diag: &mut Diagnostics) -> Result<LayerSizes, Failure> {
     let [large_size] = s.read_array()?;
     if large_size > 1 {
         diag.report(format_args!(
@@ -400,7 +557,7 @@ fn layer_sizes(
             _ => s.read_u32()?,
         };
     }
-    Ok(avifAV1LayeredImageIndexingProperty { layerSize: sizes })
+    Ok(LayerSizes(sizes))
 }
 
 fn content_light_level(
@@ -411,6 +568,40 @@ fn content_light_level(
         maxCLL: s.read_bits(16)? as u16,
         maxPALL: s.read_bits(16)? as u16,
     })
+}
+
+// References
+
+/// A reference from an item or from a track.
+struct Reference {
+    kind: [u8; 4],
+    to_id: u32,
+}
+
+#[derive(Default)]
+pub(crate) struct References(Vec<Reference>);
+
+impl References {
+    pub fn push(&mut self, kind: [u8; 4], to_id: u32) -> Result<(), avifResult> {
+        push(&mut self.0, Reference { kind, to_id })?;
+        Ok(())
+    }
+
+    /// The IDs that the references of a kind have.
+    pub fn to<'a>(&'a self, kind: &'a [u8; 4]) -> impl Iterator<Item = u32> + 'a {
+        self.0
+            .iter()
+            .filter(move |reference| reference.kind == *kind)
+            .map(|reference| reference.to_id)
+    }
+
+    pub fn contains(&self, kind: &[u8; 4], to_id: u32) -> bool {
+        self.to(kind).any(|id| id == to_id)
+    }
+
+    pub fn contains_kind(&self, kind: &[u8; 4]) -> bool {
+        self.to(kind).next().is_some()
+    }
 }
 
 // Derived images
@@ -788,21 +979,37 @@ pub(crate) fn is_compatible_file(data: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const PARSE_FAILED: avifResult = AVIF_RESULT_BMFF_PARSE_FAILED;
     const NOT_IMPLEMENTED: avifResult = AVIF_RESULT_NOT_IMPLEMENTED;
 
     /// Appends a box to `bytes`.
-    fn push_box(bytes: &mut Vec<u8>, box_type: &[u8; 4], content: &[u8]) {
+    pub(crate) fn push_box(bytes: &mut Vec<u8>, box_type: &[u8; 4], content: &[u8]) {
         bytes.extend((content.len() as u32 + 8).to_be_bytes());
         bytes.extend(box_type);
         bytes.extend(content);
     }
 
-    fn property_error(box_type: &[u8; 4], content: &[u8]) -> Option<avifResult> {
-        property(box_type, 0, content, false, &mut Diagnostics::ignored()).err()
+    fn parse_property(
+        box_type: &[u8; 4],
+        content: &[u8],
+        is_track: bool,
+    ) -> Result<Property, avifResult> {
+        let header = avifBoxHeader {
+            isSizeZeroBox: AVIF_FALSE,
+            size: content.len(),
+            type_0: *box_type,
+            usertype: [0; 16],
+        };
+        property(
+            &header,
+            1000,
+            content,
+            is_track,
+            &mut Diagnostics::ignored(),
+        )
     }
 
     #[test]
@@ -858,7 +1065,7 @@ mod tests {
         ] {
             let name = str::from_utf8(box_type).unwrap();
             assert_eq!(
-                property_error(box_type, content),
+                parse_property(box_type, content, false).err(),
                 error,
                 "{name} {content:?}"
             );
@@ -873,32 +1080,86 @@ mod tests {
             (b"auxi", false, false),
             (b"auxi", true, true),
         ] {
-            let mut diag = Diagnostics::ignored();
-            let value = property(box_type, 0, b"\0\0\0\0\0", is_track, &mut diag);
-            assert_eq!(value.is_ok_and(|value| value.is_some()), is_known);
+            let property = parse_property(box_type, b"\0\0\0\0\0", is_track);
+            assert_eq!(matches!(property, Ok(Property::AuxiliaryType(_))), is_known);
+            assert_eq!(matches!(property, Ok(Property::Opaque(_))), !is_known);
         }
     }
 
     #[test]
-    fn a_long_auxiliary_type_is_cut() {
-        let mut content = vec![b'a'; 100];
-        content[..4].fill(0);
-        content[99] = 0;
-        let mut diag = Diagnostics::ignored();
-        let aux_type = parse_box("auxC", &content, &mut diag, auxiliary_type);
-        let mut expected = [b'a' as c_char; 64];
-        expected[63] = 0;
-        assert_eq!(aux_type.map(|value| value.auxType), Ok(expected));
+    fn an_auxiliary_image_is_alpha_with_one_of_two_names() {
+        for (name, is_alpha) in [
+            ("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0", true),
+            ("urn:mpeg:hevc:2015:auxid:1\0subtypes", true),
+            ("urn:mpeg:hevc:2015:auxid:10\0", false),
+            ("urn:mpeg:hevc:2015:auxid:\0", false),
+        ] {
+            let content = [b"\0\0\0\0", name.as_bytes()].concat();
+            let mut properties = Properties::default();
+            assert!(!properties.is_alpha());
+            let property = parse_property(b"auxC", &content, false).ok().unwrap();
+            assert!(properties.push(property).is_ok());
+            assert_eq!(properties.is_alpha(), is_alpha, "{name}");
+        }
     }
 
     #[test]
     fn a_profile_is_a_range_of_the_file() {
+        let Ok(Property::ColourInformation(colr)) = parse_property(b"colr", b"rICCdata!", false)
+        else {
+            panic!("the box is valid");
+        };
+        let expected = ColourInformation::Profile {
+            offset: 1004,
+            size: 5,
+        };
+        assert_eq!(colr, expected);
+    }
+
+    #[test]
+    fn a_container_has_known_and_opaque_properties_in_the_order_of_the_file() {
+        let user_type = *b"0123456789abcdef";
+        let mut content = Vec::new();
+        push_box(&mut content, b"irot", &[1]);
+        push_box(&mut content, b"uuid", &[&user_type[..], b"abc"].concat());
+        push_box(&mut content, b"irot", &[2]);
+        push_box(&mut content, b"free", b"");
         let mut diag = Diagnostics::ignored();
-        let colr = parse_box("colr", b"rICCdata!", &mut diag, |s, diag| {
-            colour_information(s, 1000, diag)
-        });
-        let range = colr.map(|colr| (colr.hasICC, colr.iccOffset, colr.iccSize));
-        assert_eq!(range, Ok((AVIF_TRUE, 1004, 5)));
+        let mut properties = Properties::default();
+        assert_eq!(properties.parse(0, &content, false, &mut diag), Ok(()));
+        // A second container appends its properties.
+        assert_eq!(properties.parse(0, &content, false, &mut diag), Ok(()));
+
+        assert_eq!(properties.0.len(), 8);
+        assert_eq!(properties.rotation().map(|value| value.angle), Some(1));
+        assert!(properties.mirror().is_none());
+        let copy = properties.0[1].try_clone();
+        let Ok(Property::Opaque(copy)) = copy else {
+            panic!("the property is opaque");
+        };
+        assert_eq!(copy.user_type, user_type);
+        assert_eq!(copy.content, b"abc");
+        let opaque: Vec<_> = properties.opaque().map(|value| value.box_type).collect();
+        assert_eq!(opaque, [*b"uuid", *b"free", *b"uuid", *b"free"]);
+
+        content.pop();
+        assert_eq!(
+            properties.parse(0, &content, false, &mut diag),
+            Err(PARSE_FAILED)
+        );
+    }
+
+    #[test]
+    fn a_reference_has_a_kind_and_a_target() {
+        let mut references = References::default();
+        for (kind, to_id) in [(*b"auxl", 2), (*b"cdsc", 1), (*b"auxl", 3)] {
+            assert_eq!(references.push(kind, to_id), Ok(()));
+        }
+        assert!(references.to(b"auxl").eq([2, 3]));
+        assert!(references.contains(b"cdsc", 1));
+        assert!(!references.contains(b"cdsc", 2));
+        assert!(references.contains_kind(b"cdsc"));
+        assert!(!references.contains_kind(b"thmb"));
     }
 
     #[test]

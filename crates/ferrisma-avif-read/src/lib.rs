@@ -586,10 +586,7 @@ impl<'a> Decoder<'a> {
         // SAFETY: Parse may have initialized decoder data even when no primary
         // item is present (e.g. a track-only `avis` sequence). A file carrying
         // tracks is outside the still-image contract.
-        let has_tracks = unsafe {
-            let data = owner.raw.as_ref().data;
-            !data.is_null() && (*data).tracks.count != 0
-        };
+        let has_tracks = unsafe { read_sample_access::avif_decoder_has_tracks(owner.raw.as_ptr()) };
         if has_tracks
             && matches!(
                 result,
@@ -638,8 +635,6 @@ impl<'a> Decoder<'a> {
             transform_flags,
             image_count,
             clli,
-            has_mdcv,
-            unknown_non_hdr_properties,
         ) = unsafe {
             let decoder = owner.raw.as_ref();
             if decoder.codecChoice != owner.codec.choice() || decoder.image.is_null() {
@@ -668,8 +663,6 @@ impl<'a> Decoder<'a> {
                     max_cll: image.clli.maxCLL,
                     max_pall: image.clli.maxPALL,
                 });
-            let (has_mdcv, unknown_non_hdr_properties) =
-                inspect_hdr_and_unknown_properties(decoder);
             (
                 image.width,
                 image.height,
@@ -685,10 +678,11 @@ impl<'a> Decoder<'a> {
                 image.transformFlags,
                 decoder.imageCount,
                 clli,
-                has_mdcv,
-                unknown_non_hdr_properties,
             )
         };
+        let findings = meta.map(|meta| meta.findings).unwrap_or_default();
+        let has_mdcv = findings.mastering_display;
+        let unknown_non_hdr_properties = findings.unknown_non_hdr_properties;
         // SAFETY: Parse succeeded; owner exclusively holds the decoder and
         // keeps the input memory reader alive for sample preparation.
         let parsed_tiles =
@@ -1161,147 +1155,6 @@ impl<'a> Decoder<'a> {
             Some(std::slice::from_raw_parts(xmp.data, xmp.size))
         }
     }
-}
-
-/// Inspect consumed item properties (primary, grid cells, alpha auxiliary items)
-/// to separate `clli` / `mdcv` HDR metadata from other uninterpreted container
-/// properties (`pasp`, custom boxes, unknown `colr` types).
-///
-/// # Safety
-/// `decoder` must point to a live `avifDecoder` whose `avifDecoderParse` has
-/// already succeeded.
-unsafe fn inspect_hdr_and_unknown_properties(decoder: &types::avifDecoder) -> (bool, bool) {
-    const UNDERSTOOD: [&[u8; 4]; 8] = [
-        b"av1C", b"ispe", b"colr", b"pixi", b"irot", b"imir", b"clap", b"auxC",
-    ];
-    const DECODER_PROPS: [&[u8; 4]; 3] = [b"a1op", b"lsel", b"a1lx"];
-    const ALPHA_URN_MPEG: &[u8] = b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
-    const ALPHA_URN_HEVC: &[u8] = b"urn:mpeg:hevc:2015:auxid:1";
-
-    if decoder.data.is_null() {
-        return (false, false);
-    }
-    // SAFETY: `decoder.data` is non-null and owned by the parsed decoder.
-    let meta = unsafe { (*decoder.data).meta };
-    if meta.is_null() {
-        return (false, false);
-    }
-    // SAFETY: `meta` is non-null and owned by `decoder.data`.
-    let meta = unsafe { &*meta };
-    let primary_id = meta.primaryItemID;
-    if primary_id == 0 || meta.items.count == 0 || meta.items.item.is_null() {
-        return (false, false);
-    }
-    // SAFETY: `meta.items` owns `count` initialized item pointers.
-    let items = unsafe { std::slice::from_raw_parts(meta.items.item, meta.items.count as usize) };
-    let find_item = |id: u32| -> Option<&read::avifDecoderItem> {
-        items.iter().find_map(|&ptr| {
-            if ptr.is_null() {
-                None
-            } else {
-                // SAFETY: Non-null entry points to a live parser-owned item.
-                let item = unsafe { &*ptr };
-                (item.id == id).then_some(item)
-            }
-        })
-    };
-    let item_props = |item: &read::avifDecoderItem| -> &[read::avifProperty] {
-        if item.properties.count == 0 || item.properties.prop.is_null() {
-            &[]
-        } else {
-            // SAFETY: `item.properties` owns `count` initialized properties.
-            unsafe {
-                std::slice::from_raw_parts(item.properties.prop, item.properties.count as usize)
-            }
-        }
-    };
-    let mut consumed = vec![primary_id];
-    let expand_dimg = |consumed: &mut Vec<u32>, start: usize| {
-        let mut at = start;
-        while at < consumed.len() {
-            let id = consumed[at];
-            if let Some(item) = find_item(id)
-                && item.dimgInputs.count != 0
-                && !item.dimgInputs.id.is_null()
-            {
-                // SAFETY: `item.dimgInputs` owns `count` initialized item IDs.
-                let ids = unsafe {
-                    std::slice::from_raw_parts(item.dimgInputs.id, item.dimgInputs.count as usize)
-                };
-                for &target in ids {
-                    if !consumed.contains(&target) {
-                        consumed.push(target);
-                    }
-                }
-            }
-            at += 1;
-        }
-    };
-    expand_dimg(&mut consumed, 0);
-    let color_count = consumed.len();
-    for &ptr in items {
-        if ptr.is_null() {
-            continue;
-        }
-        // SAFETY: Non-null entry points to a live parser-owned item.
-        let item = unsafe { &*ptr };
-        let refs = if item.references.count == 0 || item.references.ref_0.is_null() {
-            &[]
-        } else {
-            // SAFETY: `item.references` owns `count` initialized references.
-            unsafe {
-                std::slice::from_raw_parts(item.references.ref_0, item.references.count as usize)
-            }
-        };
-        let references_color = refs
-            .iter()
-            .any(|r| &r.type_0 == b"auxl" && consumed[..color_count].contains(&r.toID));
-        if !references_color {
-            continue;
-        }
-        let is_alpha = item_props(item).iter().any(|prop| {
-            if prop.isOpaque != 0 || &prop.type_0 != b"auxC" {
-                return false;
-            }
-            // SAFETY: Non-opaque `auxC` initializes `prop.u.auxC.auxType` as a
-            // NUL-terminated C string.
-            let raw = unsafe { std::ffi::CStr::from_ptr(prop.u.auxC.auxType.as_ptr()).to_bytes() };
-            raw == ALPHA_URN_MPEG || raw == ALPHA_URN_HEVC
-        });
-        if is_alpha && !consumed.contains(&item.id) {
-            consumed.push(item.id);
-        }
-    }
-    expand_dimg(&mut consumed, color_count);
-
-    let mut has_mdcv = false;
-    let mut unknown_non_hdr = false;
-    for &id in &consumed {
-        let Some(item) = find_item(id) else {
-            continue;
-        };
-        for prop in item_props(item) {
-            if &prop.type_0 == b"mdcv" {
-                has_mdcv = true;
-                continue;
-            }
-            if &prop.type_0 == b"clli" {
-                continue;
-            }
-            let understood = UNDERSTOOD.contains(&&prop.type_0);
-            if !understood && !DECODER_PROPS.contains(&&prop.type_0) {
-                unknown_non_hdr = true;
-            }
-            if &prop.type_0 == b"colr" && prop.isOpaque == 0 {
-                // SAFETY: Non-opaque `colr` initializes `prop.u.colr`.
-                let colr = unsafe { &prop.u.colr };
-                if colr.hasICC == 0 && colr.hasNCLX == 0 {
-                    unknown_non_hdr = true;
-                }
-            }
-        }
-    }
-    (has_mdcv, unknown_non_hdr)
 }
 
 /// Build a safe borrowed plane view from a decoded `avifImage` plane pointer.
@@ -2169,12 +2022,13 @@ mod tests {
             // to tile 0, matching the exact post-failure state of `dav1d_open`.
             unsafe {
                 let raw = decoder.raw.as_ptr();
-                let data = (*raw).data;
-                let tile = (*data).tiles.tile;
-                assert!((*tile).codec.is_null());
                 let codec = codec_dav1d::avifCodecCreateDav1d();
                 assert!(!codec.is_null());
-                (*tile).codec = codec;
+                assert!(read_sample_access::avif_decoder_attach_codec(
+                    raw,
+                    types::AVIF_ITEM_COLOR,
+                    codec
+                ));
                 set_diag(raw, b"tile->codec->getNextImage() failed");
 
                 (*codec).maxThreads = 1;
@@ -2205,13 +2059,13 @@ mod tests {
             // SAFETY: Attach a freshly created dav1d codec to the first alpha tile.
             unsafe {
                 let raw = decoder.raw.as_ptr();
-                let data = (*raw).data;
-                let alpha_idx = (*data).tileInfos[types::AVIF_ITEM_ALPHA as usize].firstTileIndex;
-                let tile = (*data).tiles.tile.add(alpha_idx as usize);
-                assert!((*tile).codec.is_null());
                 let codec = codec_dav1d::avifCodecCreateDav1d();
                 assert!(!codec.is_null());
-                (*tile).codec = codec;
+                assert!(read_sample_access::avif_decoder_attach_codec(
+                    raw,
+                    types::AVIF_ITEM_ALPHA,
+                    codec
+                ));
                 set_diag(raw, b"tile->codec->getNextImage() failed");
 
                 (*codec).maxThreads = 4;
@@ -2267,11 +2121,13 @@ mod tests {
             // both `diag` and `aom_internal.decoder.err`.
             unsafe {
                 let raw = decoder.raw.as_ptr();
-                let data = (*raw).data;
-                let tile = (*data).tiles.tile;
                 let codec = codec_aom::avifCodecCreateAOM();
                 assert!(!codec.is_null());
-                (*tile).codec = codec;
+                assert!(read_sample_access::avif_decoder_attach_codec(
+                    raw,
+                    types::AVIF_ITEM_COLOR,
+                    codec
+                ));
 
                 set_diag(
                     raw,
