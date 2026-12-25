@@ -86,11 +86,41 @@ The 400 px cases pass `400 400`, and the 10-bit AVIF cases add
 `--avif-depth=10 --avif-chroma=444`. The output of every run was compared with
 the base by SHA-256.
 
-## Not measured
+## Hosted runners
 
-There are no timings on native x86-64 or on hosted runners. On x86-64 only
-correctness was checked, under Rosetta 2 and QEMU, whose timings say nothing
-about real hardware.
+One run each on `ubuntu-24.04` (Xeon 6975P-C) and `ubuntu-24.04-arm`
+(Neoverse-N2), for commit `89be54e2`. User and system CPU seconds of the whole
+process, the median of 11 interleaved runs. A copy of the
+base binary in the same run was within 0.9%, so changes below 1% say nothing.
+
+The photo is `photo12` of `scripts/bench/ci-perf/make_masters.sh` (4032×3024),
+encoded with `cjpeg -quality 92` for the JPEG cases. The base binary made the
+JPEG XL and AVIF inputs with its default quality, except the effort 7 file, from
+CJXL. Options and builds are those of the M1 runs.
+
+| Case | Xeon before | After | Change | N2 before | After | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| JPEG XL distance 1 → JPEG, 1600 px | 0.451 | 0.401 | −11.2% | 0.535 | 0.503 | −5.9% |
+| JPEG XL lossless, effort 2 → JPEG, 1600 px | 0.760 | 0.527 | −30.6% | 0.886 | 0.595 | −32.8% |
+| JPEG XL lossless, effort 7 → JPEG, 1600 px | 2.640 | 2.209 | −16.3% | 2.739 | 2.169 | −20.8% |
+| AVIF 4:2:0, 8 bits → JPEG, 1600 px | 0.251 | 0.243 | −3.0% | 0.332 | 0.320 | −3.8% |
+| AVIF 4:4:4, 10 bits → JPEG, 1600 px | 0.354 | 0.312 | −11.9% | 0.442 | 0.427 | −3.3% |
+| JPEG → JPEG XL, 1600 px | 0.749 | 0.514 | −31.3% | 1.243 | 0.786 | −36.8% |
+| JPEG → JPEG XL, 400 px | 0.113 | 0.095 | −15.3% | 0.166 | 0.132 | −20.7% |
+| JPEG → JPEG XL lossless, 1600 px | 0.234 | 0.232 | −0.8% | 0.262 | 0.263 | +0.1% |
+| JPEG → AVIF 4:2:0, 8 bits, 1600 px | 0.786 | 0.754 | −4.2% | 0.887 | 0.883 | −0.5% |
+| JPEG → AVIF 4:4:4, 10 bits, 1600 px | 1.004 | 0.972 | −3.2% | 1.132 | 1.129 | −0.2% |
+| JPEG → AVIF, 400 px | 0.148 | 0.146 | −1.4% | 0.173 | 0.174 | +0.5% |
+| JPEG XL distance 1 → AVIF, 1600 px | 1.116 | 1.037 | −7.1% | 1.279 | 1.240 | −3.0% |
+| AVIF 4:2:0 → JPEG XL, 1600 px | 0.884 | 0.651 | −26.3% | 1.427 | 0.962 | −32.6% |
+| JPEG XL distance 1 → JPEG, 4 threads | 0.688 | 0.634 | −7.9% | 0.570 | 0.533 | −6.3% |
+| JPEG → JPEG XL, 4 threads | 1.248 | 0.872 | −30.1% | 1.324 | 0.862 | −34.9% |
+| JPEG → AVIF, 4 threads | 1.229 | 1.185 | −3.6% | 0.917 | 0.914 | −0.3% |
+
+On the N2 the AVIF encoder does not gain. An earlier run, before the review
+fixes, had an EPYC 9V74 as its x86-64 machine. It gained less in most cases, for
+example 4.1% instead of 11.2% in the first row, so the x86-64 column depends on
+the processor.
 
 ## Tried and not kept
 
