@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::av1::common::av1_common_int::is_valid_seq_level_idx;
 use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::encoder::av1_get_compression_ratio;
 use crate::av1::encoder::types::*;
@@ -43,26 +44,7 @@ pub const LUMA_PIC_V_SIZE_TOO_LARGE: TARGET_LEVEL_FAIL_ID = 2;
 pub const LUMA_PIC_H_SIZE_TOO_LARGE: TARGET_LEVEL_FAIL_ID = 1;
 pub const LUMA_PIC_SIZE_TOO_LARGE: TARGET_LEVEL_FAIL_ID = 0;
 #[inline]
-extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
-    return (seq_level_idx as i32 == SEQ_LEVEL_MAX as i32
-        || (seq_level_idx as i32) < SEQ_LEVELS as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_3 as i32) as i32;
-}
-#[inline]
-extern "C-unwind" fn is_in_operating_point(
+pub(crate) extern "C-unwind" fn is_in_operating_point(
     operating_point: i32,
     temporal_layer_id: i32,
     spatial_layer_id: i32,

@@ -341,3 +341,9 @@ pub extern "C-unwind" fn aom_obu_type_to_string(type_0: OBU_TYPE) -> *const core
     }
     return b"<Invalid OBU Type>\0" as *const u8 as *const core::ffi::c_char;
 }
+
+pub(crate) unsafe extern "C-unwind" fn get_alg_priv(
+    ctx: *mut aom_codec_ctx_t,
+) -> *mut aom_codec_alg_priv_t {
+    return (*ctx).priv_0 as *mut aom_codec_alg_priv_t;
+}

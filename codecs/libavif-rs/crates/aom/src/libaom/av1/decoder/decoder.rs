@@ -15,14 +15,16 @@
 use crate::aom::aom_codec::{aom_internal_error, aom_set_error};
 use crate::aom::aom_image::aom_img_metadata_array_free;
 use crate::aom_dsp::aom_dsp_rtcd::aom_dsp_rtcd;
-use crate::aom_dsp::flow_estimation::corner_detect::av1_invalidate_corner_list;
-use crate::aom_dsp::pyramid::aom_invalidate_pyramid;
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
 use crate::aom_scale::aom_scale_rtcd::aom_scale_rtcd;
 use crate::aom_scale::generic::yv12config::aom_free_frame_buffer;
 use crate::aom_scale::generic::yv12extend::aom_yv12_copy_frame_c;
 use crate::aom_util::aom_thread::aom_get_worker_interface;
 use crate::av1::common::alloccommon::av1_remove_common;
+use crate::av1::common::av1_common_int::{
+    assign_cur_frame_new_fb, av1_num_planes, calc_mi_size, get_ref_frame, get_ref_frame_buf,
+    lock_buffer_pool, unlock_buffer_pool,
+};
 use crate::av1::common::av1_loopfilter::av1_loop_filter_init;
 use crate::av1::common::av1_rtcd::av1_rtcd;
 use crate::av1::common::blockd::is_inter_block;
@@ -35,133 +37,10 @@ use crate::av1::common::thread_common::{av1_loop_filter_dealloc, av1_loop_restor
 use crate::av1::decoder::decodeframe::{av1_dec_row_mt_dealloc, av1_free_mc_tmp_buf};
 use crate::av1::decoder::obu::aom_decode_frame_from_obus;
 use crate::av1::decoder::types::*;
+use crate::av1::encoder::encoder_utils::equal_dimensions_and_border;
 use crate::types::*;
 use libc::memset;
 
-unsafe extern "C-unwind" fn lock_buffer_pool(pool: *mut BufferPool) {
-    crate::platform::sync_op(crate::platform::SyncOp::MutexLock(
-        &raw mut (*pool).pool_mutex,
-    ));
-}
-unsafe extern "C-unwind" fn unlock_buffer_pool(pool: *mut BufferPool) {
-    crate::platform::sync_op(crate::platform::SyncOp::MutexUnlock(
-        &raw mut (*pool).pool_mutex,
-    ));
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame(
-    cm: *mut AV1_COMMON,
-    index: i32,
-) -> *mut YV12_BUFFER_CONFIG {
-    if index < 0 || index >= REF_FRAMES as i32 {
-        return 0 as *mut YV12_BUFFER_CONFIG;
-    }
-    if ((*cm).ref_frame_map[index as usize]).is_null() {
-        return 0 as *mut YV12_BUFFER_CONFIG;
-    }
-    return &raw mut (**((*cm).ref_frame_map).as_mut_ptr().offset(index as isize)).buf;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_free_fb(cm: *mut AV1_COMMON) -> i32 {
-    let frame_bufs: *mut RefCntBuffer = (*(*cm).buffer_pool).frame_bufs;
-    let mut i: i32 = 0;
-    lock_buffer_pool((*cm).buffer_pool);
-    let num_frame_bufs: i32 = (*(*cm).buffer_pool).num_frame_bufs as i32;
-    i = 0;
-    while i < num_frame_bufs {
-        if (*frame_bufs.offset(i as isize)).ref_count == 0 {
-            break;
-        }
-        i += 1;
-    }
-    if i != num_frame_bufs {
-        if (*frame_bufs.offset(i as isize))
-            .buf
-            .use_external_reference_buffers
-            != 0
-        {
-            let ybf: *mut YV12_BUFFER_CONFIG = &raw mut (*frame_bufs.offset(i as isize)).buf;
-            (*ybf).c2rust_unnamed_4.c2rust_unnamed.y_buffer = (*ybf).store_buf_adr[0];
-            (*ybf).c2rust_unnamed_4.c2rust_unnamed.u_buffer = (*ybf).store_buf_adr[1];
-            (*ybf).c2rust_unnamed_4.c2rust_unnamed.v_buffer = (*ybf).store_buf_adr[2];
-            (*ybf).use_external_reference_buffers = 0;
-        }
-        (*frame_bufs.offset(i as isize)).ref_count = 1;
-    } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Ran out of free frame buffers. Likely a reference leak.\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                1131 as u32,
-                (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_free_fb\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        i = INVALID_IDX;
-    }
-    unlock_buffer_pool((*cm).buffer_pool);
-    return i;
-}
-#[inline]
-unsafe extern "C-unwind" fn assign_cur_frame_new_fb(cm: *mut AV1_COMMON) -> *mut RefCntBuffer {
-    if !((*cm).cur_frame).is_null() {
-        (*(*cm).cur_frame).ref_count -= 1;
-        (*cm).cur_frame = 0 as *mut RefCntBuffer;
-    }
-    let new_fb_idx: i32 = get_free_fb(cm) as i32;
-    if new_fb_idx == INVALID_IDX {
-        return 0 as *mut RefCntBuffer;
-    }
-    (*cm).cur_frame = &raw mut *((*(*cm).buffer_pool).frame_bufs).offset(new_fb_idx as isize)
-        as *mut RefCntBuffer;
-    aom_invalidate_pyramid((*(*cm).cur_frame).buf.y_pyramid as *mut ImagePyramid);
-    av1_invalidate_corner_list((*(*cm).cur_frame).buf.corners as *mut CornerList);
-    memset(
-        &raw mut (*(*cm).cur_frame).interp_filter_selected as *mut [i32; 4]
-            as *mut core::ffi::c_void,
-        0,
-        ::core::mem::size_of::<[i32; 4]>() as usize,
-    );
-    return (*cm).cur_frame;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-extern "C-unwind" fn calc_mi_size(len: i32) -> i32 {
-    return len + ((1 << 7 - 2) - 1) & !((1 << 7 - 2) - 1);
-}
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn decrease_ref_count(
     buf: *mut RefCntBuffer,
@@ -560,25 +439,6 @@ pub unsafe extern "C-unwind" fn av1_copy_reference_dec(
         num_planes,
     );
     return AOM_CODEC_OK;
-}
-unsafe extern "C-unwind" fn equal_dimensions_and_border(
-    a: *const YV12_BUFFER_CONFIG,
-    b: *const YV12_BUFFER_CONFIG,
-) -> i32 {
-    return ((*a).c2rust_unnamed_0.c2rust_unnamed.y_height
-        == (*b).c2rust_unnamed_0.c2rust_unnamed.y_height
-        && (*a).c2rust_unnamed.c2rust_unnamed.y_width == (*b).c2rust_unnamed.c2rust_unnamed.y_width
-        && (*a).c2rust_unnamed_0.c2rust_unnamed.uv_height
-            == (*b).c2rust_unnamed_0.c2rust_unnamed.uv_height
-        && (*a).c2rust_unnamed.c2rust_unnamed.uv_width
-            == (*b).c2rust_unnamed.c2rust_unnamed.uv_width
-        && (*a).c2rust_unnamed_3.c2rust_unnamed.y_stride
-            == (*b).c2rust_unnamed_3.c2rust_unnamed.y_stride
-        && (*a).c2rust_unnamed_3.c2rust_unnamed.uv_stride
-            == (*b).c2rust_unnamed_3.c2rust_unnamed.uv_stride
-        && (*a).border == (*b).border
-        && (*a).flags & YV12_FLAG_HIGHBITDEPTH == (*b).flags & YV12_FLAG_HIGHBITDEPTH)
-        as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_set_reference_dec")]

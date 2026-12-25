@@ -9,7 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-// Ported from upstream/aom/av1/common/filter.h: the tables that more than one module uses.
+// Ported from upstream/aom/av1/common/filter.h: the functions and tables that more than one module uses.
 
 use crate::types::*;
 
@@ -158,3 +158,165 @@ pub(crate) static av1_sub_pel_filters_8smooth: crate::platform::Aligned256<[Inte
         [0, 0, 4, 36, 62, 26, 0, 0],
         [0, 0, 2, 34, 62, 28, 2, 0],
     ]);
+
+#[inline]
+pub(crate) extern "C-unwind" fn av1_broadcast_interp_filter(
+    filter: InterpFilter,
+) -> int_interpfilters {
+    let mut filters: int_interpfilters = int_interpfilters { as_int: 0 };
+    filters.as_filters.x_filter = filter as u16;
+    filters.as_filters.y_filter = filter as u16;
+    return filters;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_extract_interp_filter(
+    filters: int_interpfilters,
+    dir: i32,
+) -> InterpFilter {
+    return (if dir != 0 {
+        filters.as_filters.x_filter as i32
+    } else {
+        filters.as_filters.y_filter as i32
+    }) as InterpFilter;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_get_interp_filter_params_with_block_size(
+    interp_filter: InterpFilter,
+    w: i32,
+) -> *const InterpFilterParams {
+    if w <= 4 && interp_filter as i32 != MULTITAP_SHARP2 as i32 {
+        return &*core::ptr::addr_of!(av1_interp_4tap)
+            .cast::<InterpFilterParams>()
+            .offset(interp_filter as isize) as *const InterpFilterParams;
+    }
+    return &*core::ptr::addr_of!(av1_interp_filter_params_list)
+        .cast::<InterpFilterParams>()
+        .offset(interp_filter as isize) as *const InterpFilterParams;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn av1_get_interp_filter_subpel_kernel(
+    filter_params: *const InterpFilterParams,
+    subpel: i32,
+) -> *const i16 {
+    return ((*filter_params).filter_ptr).offset(((*filter_params).taps as i32 * subpel) as isize);
+}
+
+pub(crate) static mut av1_interp_4tap: [InterpFilterParams; 4] = [
+    {
+        let init = InterpFilterParams {
+            filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_4.0).cast::<InterpKernel>()
+                as *const i16,
+            taps: SUBPEL_TAPS as u16,
+            interp_filter: EIGHTTAP_REGULAR,
+        };
+        init
+    },
+    {
+        let init = InterpFilterParams {
+            filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_4smooth.0).cast::<InterpKernel>()
+                as *const i16,
+            taps: SUBPEL_TAPS as u16,
+            interp_filter: EIGHTTAP_SMOOTH,
+        };
+        init
+    },
+    {
+        let init = InterpFilterParams {
+            filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_4.0).cast::<InterpKernel>()
+                as *const i16,
+            taps: SUBPEL_TAPS as u16,
+            interp_filter: EIGHTTAP_REGULAR,
+        };
+        init
+    },
+    {
+        let init = InterpFilterParams {
+            filter_ptr: core::ptr::addr_of!(av1_bilinear_filters.0).cast::<InterpKernel>()
+                as *const i16,
+            taps: SUBPEL_TAPS as u16,
+            interp_filter: BILINEAR,
+        };
+        init
+    },
+];
+
+pub(crate) static mut av1_interp_filter_params_list: [InterpFilterParams; 5] = {
+    [
+        {
+            let init = InterpFilterParams {
+                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8.0).cast::<InterpKernel>()
+                    as *const i16,
+                taps: SUBPEL_TAPS as u16,
+                interp_filter: EIGHTTAP_REGULAR,
+            };
+            init
+        },
+        {
+            let init = InterpFilterParams {
+                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8smooth.0)
+                    .cast::<InterpKernel>() as *const i16,
+                taps: SUBPEL_TAPS as u16,
+                interp_filter: EIGHTTAP_SMOOTH,
+            };
+            init
+        },
+        {
+            let init = InterpFilterParams {
+                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_8sharp.0).cast::<InterpKernel>()
+                    as *const i16,
+                taps: SUBPEL_TAPS as u16,
+                interp_filter: MULTITAP_SHARP,
+            };
+            init
+        },
+        {
+            let init = InterpFilterParams {
+                filter_ptr: core::ptr::addr_of!(av1_bilinear_filters.0).cast::<InterpKernel>()
+                    as *const i16,
+                taps: SUBPEL_TAPS as u16,
+                interp_filter: BILINEAR,
+            };
+            init
+        },
+        {
+            let init = InterpFilterParams {
+                filter_ptr: core::ptr::addr_of!(av1_sub_pel_filters_12sharp.0).cast::<[i16; 12]>()
+                    as *const i16,
+                taps: 12,
+                interp_filter: MULTITAP_SHARP2,
+            };
+            init
+        },
+    ]
+};
+
+pub(crate) static mut av1_intrabc_filter_params: InterpFilterParams = {
+    let init = InterpFilterParams {
+        filter_ptr: core::ptr::addr_of!(av1_intrabc_bilinear_filter.0).cast::<i16>(),
+        taps: 2,
+        interp_filter: BILINEAR,
+    };
+    init
+};
+
+#[inline]
+pub(crate) extern "C-unwind" fn av1_unswitchable_filter(filter: InterpFilter) -> InterpFilter {
+    return (if filter as i32 == SWITCHABLE as i32 {
+        EIGHTTAP_REGULAR as i32
+    } else {
+        filter as i32
+    }) as InterpFilter;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn reset_interp_filter_allowed_mask(
+    allow_interp_mask: *mut u16,
+    filt_type: DUAL_FILTER_TYPE,
+) {
+    let tmp: u16 = (!(1 << filt_type as i32) & 0xffff) as u16;
+    *allow_interp_mask =
+        (*allow_interp_mask as i32 & (tmp as i32 & ALLOW_ALL_INTERP_FILT_MASK)) as u16;
+}

@@ -142,3 +142,67 @@ pub unsafe extern "C-unwind" fn av1_set_segdata(
     }
     (*seg).feature_data[segment_id as usize][feature_id as usize] = seg_data as i16;
 }
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_segdata(
+    seg: *const segmentation,
+    segment_id: i32,
+    feature_id: SEG_LVL_FEATURES,
+) -> i32 {
+    return (*seg).feature_data[segment_id as usize][feature_id as usize] as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn segfeature_active(
+    seg: *const segmentation,
+    segment_id: u8,
+    feature_id: SEG_LVL_FEATURES,
+) -> i32 {
+    return ((*seg).enabled as i32 != 0
+        && (*seg).feature_mask[segment_id as usize] & (1 << feature_id as i32) as u32 != 0)
+        as i32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn segfeatures_copy(
+    dst: *mut segmentation,
+    src: *const segmentation,
+) {
+    let mut i: i32 = 0;
+    let mut j: i32 = 0;
+    i = 0;
+    while i < MAX_SEGMENTS {
+        (*dst).feature_mask[i as usize] = (*src).feature_mask[i as usize];
+        j = 0;
+        while j < SEG_LVL_MAX as i32 {
+            (*dst).feature_data[i as usize][j as usize] =
+                (*src).feature_data[i as usize][j as usize];
+            j += 1;
+        }
+        i += 1;
+    }
+    (*dst).segid_preskip = (*src).segid_preskip;
+    (*dst).last_active_segid = (*src).last_active_segid;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn set_segment_id(
+    mut segment_ids: *mut u8,
+    mi_offset: i32,
+    x_mis: i32,
+    y_mis: i32,
+    mi_stride: i32,
+    segment_id: u8,
+) {
+    segment_ids = segment_ids.offset(mi_offset as isize);
+    let mut y: i32 = 0;
+    while y < y_mis {
+        memset(
+            &raw mut *segment_ids.offset((y * mi_stride) as isize) as *mut u8
+                as *mut core::ffi::c_void,
+            segment_id as i32,
+            (x_mis as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
+        );
+        y += 1;
+    }
+}

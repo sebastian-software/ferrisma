@@ -12,42 +12,10 @@
 // Ported from upstream/aom/aom_dsp/bitwriter_buffer.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::recenter::recenter_finite_nonneg;
+use crate::aom_ports::bitops::get_msb;
 use crate::types::*;
 
-#[inline]
-extern "C-unwind" fn recenter_nonneg(r: u16, v: u16) -> u16 {
-    if v as i32 > (r as i32) << 1 {
-        return v;
-    } else if v as i32 >= r as i32 {
-        return ((v as i32 - r as i32) << 1) as u16;
-    } else {
-        return (((r as i32 - v as i32) << 1) - 1) as u16;
-    };
-}
-#[inline]
-extern "C-unwind" fn recenter_finite_nonneg(n: u16, r: u16, v: u16) -> u16 {
-    if (r as i32) << 1 <= n as i32 {
-        return recenter_nonneg(r, v);
-    } else {
-        return recenter_nonneg(
-            (n as i32 - 1 - r as i32) as u16,
-            (n as i32 - 1 - v as i32) as u16,
-        );
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

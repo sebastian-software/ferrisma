@@ -41,7 +41,9 @@ the tools that made it are no longer in the repository. Target differences are
 The modules are nested like the C directories. They share the C-ABI types,
 constants and macros in `src/libaom/types.rs`, ordered by C header; what only the
 encoder or the decoder uses is in `av1/encoder/types.rs` or
-`av1/decoder/types.rs`. Do not redeclare them in a unit.
+`av1/decoder/types.rs`. The inline functions and tables of a header stand once
+in the module with the header's name (`av1/common/av1_common_int.rs` for
+`av1_common_int.h`). Do not redeclare any of them in a unit.
 `TRANSLATION.json` records the origin of every unit and both targets'
 dispatch; `tools/aom_manifest.py` reads it.
 
@@ -49,13 +51,20 @@ dispatch; `tools/aom_manifest.py` reads it.
 
 [UNSAFE.md](UNSAFE.md) reports the safe share of the function-body lines of
 `src` and the `unsafe` regions of each module; `unsafe-baseline.txt` holds the
-numbers no change may make worse (ADR 0059, amendment of 2026-12-03). Both are
-generated:
+numbers no change may make worse (ADR 0059, amendment of 2026-12-03), and the
+functions and tables that still stand identically in more than one place. Both
+are generated:
 
 ```sh
 cargo xtask aom-unsafe          # measure and compare with both files
 cargo xtask aom-unsafe --write  # record progress; refuses a regression
+
+# After merging identical copies of a function into one module:
+cargo xtask aom-unsafe --write --base origin/main
 ```
+
+No change may add an identical copy of a function or table. Put what more than
+one module needs into the module named after its C header and import it.
 
 ## SIMD dispatch
 

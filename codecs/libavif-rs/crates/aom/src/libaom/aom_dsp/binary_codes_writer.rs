@@ -12,61 +12,13 @@
 // Ported from upstream/aom/aom_dsp/binary_codes_writer.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom_dsp::entenc::od_ec_encode_bool_q15;
+#[cfg(feature = "port-test-bridges")]
+use crate::aom_dsp::bitwriter::aom_write;
+use crate::aom_dsp::bitwriter::{aom_write_bit, aom_write_literal};
+use crate::aom_dsp::recenter::recenter_finite_nonneg;
+use crate::aom_ports::bitops::get_msb;
 use crate::types::*;
 
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn aom_write(w: *mut aom_writer, bit: i32, probability: i32) {
-    let p: i32 = 0x7fffff - (probability << 15) + probability >> 8;
-    od_ec_encode_bool_q15(&raw mut (*w).ec, bit, p as u32);
-}
-#[inline]
-unsafe extern "C-unwind" fn aom_write_bit(w: *mut aom_writer, bit: i32) {
-    aom_write(w, bit, 128);
-}
-#[inline]
-unsafe extern "C-unwind" fn aom_write_literal(w: *mut aom_writer, data: i32, bits: i32) {
-    let mut bit: i32 = 0;
-    bit = bits - 1;
-    while bit >= 0 {
-        aom_write_bit(w, 1 & data >> bit);
-        bit -= 1;
-    }
-}
-#[inline]
-extern "C-unwind" fn recenter_nonneg(r: u16, v: u16) -> u16 {
-    if v as i32 > (r as i32) << 1 {
-        return v;
-    } else if v as i32 >= r as i32 {
-        return ((v as i32 - r as i32) << 1) as u16;
-    } else {
-        return (((r as i32 - v as i32) << 1) - 1) as u16;
-    };
-}
-#[inline]
-extern "C-unwind" fn recenter_finite_nonneg(n: u16, r: u16, v: u16) -> u16 {
-    if (r as i32) << 1 <= n as i32 {
-        return recenter_nonneg(r, v);
-    } else {
-        return recenter_nonneg(
-            (n as i32 - 1 - r as i32) as u16,
-            (n as i32 - 1 - v as i32) as u16,
-        );
-    };
-}
 unsafe extern "C-unwind" fn write_primitive_quniform(w: *mut aom_writer, n: u16, v: u16) {
     if n as i32 <= 1 {
         return;

@@ -14,25 +14,27 @@
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::grain_table::aom_film_grain_table_lookup;
-use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
 use crate::aom_scale::generic::yv12config::{
     aom_copy_metadata_to_frame_buffer, aom_realloc_frame_buffer,
 };
 use crate::aom_scale::generic::yv12extend::{
     aom_extend_frame_borders_c, aom_yv12_copy_u_c, aom_yv12_copy_v_c, aom_yv12_copy_y_c,
 };
-use crate::av1::common::alloccommon::av1_alloc_context_buffers;
-use crate::av1::common::common_data::mi_size_wide;
+use crate::av1::common::av1_common_int::{
+    av1_num_planes, frame_is_intra_only, frame_is_sframe, get_ref_frame_buf, get_ref_frame_map_idx,
+};
 use crate::av1::common::entropymode::av1_setup_past_independence;
 use crate::av1::common::resize::av1_realloc_and_scale_if_required;
 use crate::av1::encoder::aq_cyclicrefresh::av1_cyclic_refresh_update_parameters;
 use crate::av1::encoder::encoder::{
     av1_apply_encoding_flags, av1_encode, av1_new_framerate, av1_set_frame_size,
     av1_set_mv_search_params, av1_set_screen_content_options, encode_show_existing_frame,
-    has_no_stats_stage, init_ref_map_pair, is_lossless_requested, is_one_pass_rt_params,
-    is_psnr_calc_enabled, is_stat_generation_stage, ref_frame_priority_order,
+    get_frame_update_type, get_ref_frame_flags, has_no_stats_stage, init_ref_map_pair,
+    is_lossless_requested, is_one_pass_rt_lag_params, is_one_pass_rt_params, is_psnr_calc_enabled,
+    is_stat_generation_stage, ref_frame_priority_order, ticks_to_timebase_units,
     use_rtc_reference_structure_one_layer,
 };
+use crate::av1::encoder::encoder_alloc::alloc_mb_mode_info_buffers;
 use crate::av1::encoder::firstpass::av1_end_first_pass;
 use crate::av1::encoder::gop_structure::av1_gop_is_second_arf;
 use crate::av1::encoder::lookahead::{
@@ -67,103 +69,6 @@ pub struct RefBufMapData {
     pub used: i32,
 }
 #[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_sframe(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == S_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn ticks_to_timebase_units(
-    timestamp_ratio: *const aom_rational64_t,
-    n: i64,
-) -> i64 {
-    let mut round: i64 = (*timestamp_ratio).num / 2 as i64;
-    if round > 0 as i64 {
-        round -= 1;
-    }
-    return (n * (*timestamp_ratio).den as i64 + round) / (*timestamp_ratio).num;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
-        && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_flags(
-    sf: *const SPEED_FEATURES,
-    use_one_pass_rt_params: i32,
-    ref_frames: *mut *const YV12_BUFFER_CONFIG,
-    ext_ref_frame_flags: i32,
-) -> i32 {
-    let mut flags: i32 = ext_ref_frame_flags;
-    let mut i: i32 = 1;
-    while i < INTER_REFS_PER_FRAME as i32 {
-        let this_ref: *const YV12_BUFFER_CONFIG = *ref_frames.offset(i as isize);
-        let index: i32 = if use_one_pass_rt_params != 0
-            && ref_frame_priority_order[i as usize] as i32 == GOLDEN_FRAME as i32
-        {
-            1 + (*sf).rt_sf.use_nonrd_altref_frame
-        } else {
-            i
-        };
-        let mut j: i32 = 0;
-        while j < index {
-            if this_ref == *ref_frames.offset(j as isize)
-                && flags & 1 << ref_frame_priority_order[j as usize] as i32 - 1 != 0
-            {
-                flags &= !(1 << ref_frame_priority_order[i as usize] as i32 - 1);
-                break;
-            } else {
-                j += 1;
-            }
-        }
-        i += 1;
-    }
-    return flags;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_frame_update_type(
-    gf_group: *const GF_GROUP,
-    gf_frame_index: i32,
-) -> FRAME_UPDATE_TYPE {
-    return (*gf_group).update_type[gf_frame_index as usize];
-}
-#[inline]
 pub(crate) unsafe extern "C-unwind" fn is_frame_droppable(
     rtc_ref: *const RTC_REF,
     ext_refresh_frame_flags: *const ExtRefreshFrameFlagsInfo,
@@ -188,87 +93,6 @@ pub(crate) unsafe extern "C-unwind" fn get_current_frame_ref_type(cpi: *const AV
         MAX_ARF_LAYERS | 7 => return 4,
         _ => return 7,
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn dealloc_context_buffers_ext(
-    mbmi_ext_info: *mut MBMIExtFrameBufferInfo,
-) {
-    aom_free((*mbmi_ext_info).frame_base as *mut core::ffi::c_void);
-    (*mbmi_ext_info).frame_base = 0 as *mut MB_MODE_INFO_EXT_FRAME;
-    (*mbmi_ext_info).alloc_size = 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn alloc_context_buffers_ext(
-    cm: *mut AV1_COMMON,
-    mbmi_ext_info: *mut MBMIExtFrameBufferInfo,
-) {
-    let mi_params: *const CommonModeInfoParams = &raw mut (*cm).mi_params;
-    let mi_alloc_size_1d: i32 = mi_size_wide[(*mi_params).mi_alloc_bsize as usize] as i32;
-    let mi_alloc_rows: i32 = ((*mi_params).mi_rows + mi_alloc_size_1d - 1) / mi_alloc_size_1d;
-    let mi_alloc_cols: i32 = ((*mi_params).mi_cols + mi_alloc_size_1d - 1) / mi_alloc_size_1d;
-    let new_ext_mi_size: i32 = mi_alloc_rows * mi_alloc_cols;
-    if new_ext_mi_size > (*mbmi_ext_info).alloc_size {
-        dealloc_context_buffers_ext(mbmi_ext_info);
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                51 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"alloc_context_buffers_ext\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        (*mbmi_ext_info).frame_base = aom_malloc(
-            (new_ext_mi_size as usize)
-                .wrapping_mul(::core::mem::size_of::<MB_MODE_INFO_EXT_FRAME>() as usize),
-        ) as *mut MB_MODE_INFO_EXT_FRAME;
-        if ((*mbmi_ext_info).frame_base).is_null() {
-            if cfg!(debug_assertions) {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate mbmi_ext_info->frame_base at %s:%d\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encoder_alloc.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    51,
-                );
-            } else {
-                aom_internal_error(
-                    (*cm).error,
-                    AOM_CODEC_MEM_ERROR,
-                    b"Failed to allocate mbmi_ext_info->frame_base\0" as *const u8
-                        as *const core::ffi::c_char,
-                );
-            }
-        }
-        (*mbmi_ext_info).alloc_size = new_ext_mi_size;
-    }
-    (*mbmi_ext_info).stride = mi_alloc_cols;
-}
-#[inline]
-unsafe extern "C-unwind" fn alloc_mb_mode_info_buffers(cpi: *mut AV1_COMP) {
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    if av1_alloc_context_buffers(
-        cm as *mut AV1Common,
-        (*cm).width,
-        (*cm).height,
-        (*cpi).sf.part_sf.default_min_partition_size,
-    ) != 0
-    {
-        aom_internal_error(
-            (*cm).error,
-            AOM_CODEC_MEM_ERROR,
-            b"Failed to allocate context buffers\0" as *const u8 as *const core::ffi::c_char,
-        );
-    }
-    if is_stat_generation_stage(cpi) == 0 {
-        alloc_context_buffers_ext(cm, &raw mut (*cpi).mbmi_ext_info);
-    }
 }
 #[inline]
 unsafe extern "C-unwind" fn set_refresh_frame_flags(

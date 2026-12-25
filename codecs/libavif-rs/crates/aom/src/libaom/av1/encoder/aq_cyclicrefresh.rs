@@ -12,13 +12,18 @@
 // Ported from upstream/aom/av1/encoder/aq_cyclicrefresh.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
-use crate::av1::common::blockd::is_inter_block;
+use crate::av1::common::av1_common_int::frame_is_intra_only;
+use crate::av1::common::blockd::{has_second_ref, is_inter_block};
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
+use crate::av1::common::pred_common::av1_get_spatial_seg_pred;
 use crate::av1::common::seg_common::{
-    av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata,
+    av1_clearall_segfeatures, av1_enable_segfeature, av1_set_segdata, set_segment_id,
 };
-use crate::av1::encoder::encoder::{is_lossless_requested, is_stat_consumption_stage};
+use crate::av1::encoder::encoder::{
+    is_lossless_requested, is_one_pass_rt_lag_params, is_stat_consumption_stage,
+};
 use crate::av1::encoder::ratectrl::{
     av1_compute_qdelta_by_rate, av1_convert_qindex_to_q, av1_estimate_bits_at_q, av1_rc_bits_per_mb,
 };
@@ -32,182 +37,7 @@ use crate::types::*;
 use libc::memset;
 
 #[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn set_segment_id(
-    mut segment_ids: *mut u8,
-    mi_offset: i32,
-    x_mis: i32,
-    y_mis: i32,
-    mi_stride: i32,
-    segment_id: u8,
-) {
-    segment_ids = segment_ids.offset(mi_offset as isize);
-    let mut y: i32 = 0;
-    while y < y_mis {
-        memset(
-            &raw mut *segment_ids.offset((y * mi_stride) as isize) as *mut u8
-                as *mut core::ffi::c_void,
-            segment_id as i32,
-            (x_mis as usize).wrapping_mul(::core::mem::size_of::<u8>() as usize),
-        );
-        y += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn has_second_ref(mbmi: *const MB_MODE_INFO) -> i32 {
-    return ((*mbmi).ref_frame[1] as i32 > INTRA_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_segment_id(
-    mi_params: *const CommonModeInfoParams,
-    segment_ids: *const u8,
-    bsize: BLOCK_SIZE,
-    mi_row: i32,
-    mi_col: i32,
-) -> u8 {
-    let mi_offset: i32 = mi_row * (*mi_params).mi_cols + mi_col;
-    let bw: i32 = mi_size_wide[bsize as usize] as i32;
-    let bh: i32 = mi_size_high[bsize as usize] as i32;
-    let xmis: i32 = if (*mi_params).mi_cols - mi_col < bw {
-        (*mi_params).mi_cols - mi_col
-    } else {
-        bw
-    };
-    let ymis: i32 = if (*mi_params).mi_rows - mi_row < bh {
-        (*mi_params).mi_rows - mi_row
-    } else {
-        bh
-    };
-    let seg_stride: i32 = (*mi_params).mi_cols;
-    let mut segment_id: u8 = MAX_SEGMENTS as u8;
-    let mut y: i32 = 0;
-    while y < ymis {
-        let mut x: i32 = 0;
-        while x < xmis {
-            segment_id = (if (segment_id as i32)
-                < *segment_ids.offset((mi_offset + y * seg_stride + x) as isize) as i32
-            {
-                segment_id as i32
-            } else {
-                *segment_ids.offset((mi_offset + y * seg_stride + x) as isize) as i32
-            }) as u8;
-            x += 1;
-        }
-        y += 1;
-    }
-    if cfg!(debug_assertions) as i32 != 0 && !((segment_id as i32) < 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"segment_id < MAX_SEGMENTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.h\0" as *const u8 as *const core::ffi::c_char,
-            44 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"get_segment_id\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    return segment_id;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_spatial_seg_pred(
-    cm: *const AV1_COMMON,
-    xd: *const MACROBLOCKD,
-    cdf_index: *mut i32,
-    skip_over4x4: i32,
-) -> u8 {
-    let step_size: i32 = if skip_over4x4 != 0 { 2 } else { 1 };
-    let mut prev_ul: u8 = (u8::MAX as i32) as u8;
-    let mut prev_l: u8 = (u8::MAX as i32) as u8;
-    let mut prev_u: u8 = (u8::MAX as i32) as u8;
-    let mi_row: i32 = (*xd).mi_row;
-    let mi_col: i32 = (*xd).mi_col;
-    let mi_params: *const CommonModeInfoParams = &(*cm).mi_params;
-    let seg_map: *const u8 = (*(*cm).cur_frame).seg_map;
-    if (*xd).up_available as i32 != 0 && (*xd).left_available as i32 != 0 {
-        prev_ul = get_segment_id(
-            mi_params,
-            seg_map,
-            BLOCK_4X4,
-            mi_row - step_size,
-            mi_col - step_size,
-        );
-    }
-    if (*xd).up_available {
-        prev_u = get_segment_id(
-            mi_params,
-            seg_map,
-            BLOCK_4X4,
-            mi_row - step_size,
-            mi_col - 0,
-        );
-    }
-    if (*xd).left_available {
-        prev_l = get_segment_id(
-            mi_params,
-            seg_map,
-            BLOCK_4X4,
-            mi_row - 0,
-            mi_col - step_size,
-        );
-    }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(prev_ul as i32 != 255) || prev_u as i32 != 255 && prev_l as i32 != 255)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(prev_ul != UINT8_MAX, prev_u != UINT8_MAX && prev_l != UINT8_MAX)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.h\0" as *const u8 as *const core::ffi::c_char,
-            73 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_spatial_seg_pred\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if prev_ul as i32 == (u8::MAX as i32) {
-        *cdf_index = 0;
-    } else if prev_ul as i32 == prev_u as i32 && prev_ul as i32 == prev_l as i32 {
-        *cdf_index = 2;
-    } else if prev_ul as i32 == prev_u as i32
-        || prev_ul as i32 == prev_l as i32
-        || prev_u as i32 == prev_l as i32
-    {
-        *cdf_index = 1;
-    } else {
-        *cdf_index = 0;
-    }
-    if prev_u as i32 == (u8::MAX as i32) {
-        return (if prev_l as i32 == (u8::MAX as i32) {
-            0
-        } else {
-            prev_l as i32
-        }) as u8;
-    }
-    if prev_l as i32 == (u8::MAX as i32) {
-        return prev_u;
-    }
-    return (if prev_ul as i32 == prev_u as i32 {
-        prev_u as i32
-    } else {
-        prev_l as i32
-    }) as u8;
-}
-#[inline]
-extern "C-unwind" fn cyclic_refresh_segment_id_boosted(segment_id: i32) -> i32 {
+pub(crate) extern "C-unwind" fn cyclic_refresh_segment_id_boosted(segment_id: i32) -> i32 {
     return (segment_id == CR_SEGMENT_ID_BOOST1 || segment_id == CR_SEGMENT_ID_BOOST2) as i32;
 }
 #[inline]
@@ -219,12 +49,6 @@ extern "C-unwind" fn cyclic_refresh_segment_id(segment_id: i32) -> i32 {
     } else {
         return CR_SEGMENT_ID_BASE;
     };
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
-        && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(

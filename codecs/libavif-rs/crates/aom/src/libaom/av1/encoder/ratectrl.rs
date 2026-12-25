@@ -13,9 +13,11 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::aom_dsp_common::{clamp, fclamp, saturate_cast_double_to_int};
 use crate::aom_dsp::avg::{aom_avg_4x4_c, aom_int_pro_col_c, aom_int_pro_row_c};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::common::alloccommon::av1_get_MBs;
+use crate::av1::common::av1_common_int::{frame_is_intra_only, frame_is_sframe};
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high_log2, mi_size_wide_log2,
 };
@@ -24,11 +26,13 @@ use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::aq_cyclicrefresh::{
     av1_cyclic_refresh_estimate_bits_at_q, av1_cyclic_refresh_rc_bits_per_mb,
 };
+use crate::av1::encoder::encodeframe::AV1_VAR_OFFS;
 use crate::av1::encoder::encoder::{
-    av1_ref_frame_flag_list, frame_is_kf_gf_arf, get_ref_frame_yv12_buf, has_no_stats_stage,
-    is_frame_resize_pending, is_stat_consumption_stage, is_stat_consumption_stage_twopass,
+    av1_ref_frame_flag_list, av1_resize_scaled, frame_is_kf_gf_arf, get_ref_frame_yv12_buf,
+    has_no_stats_stage, is_altref_enabled, is_frame_resize_pending, is_one_pass_rt_lag_params,
+    is_stat_consumption_stage, is_stat_consumption_stage_twopass,
 };
-use crate::av1::encoder::encoder_utils::release_scaled_references;
+use crate::av1::encoder::encoder_utils::{restore_all_coding_context, size_in_mi};
 use crate::av1::encoder::mcomp::av1_vector_match;
 use crate::av1::encoder::svc_layercontext::{
     av1_check_ref_is_low_spatial_res_super_frame, av1_restore_layer_context,
@@ -37,35 +41,8 @@ use crate::av1::encoder::svc_layercontext::{
 use crate::av1::encoder::types::*;
 use crate::platform::libm::{ceil, fabs, llabs, log10, round, sqrt, tanh};
 use crate::types::*;
-use libc::{abs, memcpy};
+use libc::abs;
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn fclamp(value: f64, low: f64, high: f64) -> f64 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn saturate_cast_double_to_int(d: f64) -> i32 {
-    if d > i32::MAX as f64 {
-        return i32::MAX;
-    }
-    return d as i32;
-}
 unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() -> ()>) {
     static LOCK: std::sync::Once = std::sync::Once::new();
     LOCK.call_once(|| {
@@ -75,71 +52,8 @@ unsafe extern "C-unwind" fn aom_once(func: Option<unsafe extern "C-unwind" fn() 
     });
 }
 #[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_sframe(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == S_FRAME as i32) as i32;
-}
-#[inline]
-extern "C-unwind" fn is_altref_enabled(lag_in_frames: i32, enable_auto_arf: bool) -> i32 {
-    return (lag_in_frames >= ALT_MIN_LAG && enable_auto_arf as i32 != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
-        && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_resize_scaled(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).superres_upscaled_width != (*cm).render_width
-        || (*cm).superres_upscaled_height != (*cm).render_height) as i32;
-}
-#[inline]
 unsafe extern "C-unwind" fn av1_frame_scaled(cm: *const AV1_COMMON) -> i32 {
     return (av1_superres_scaled(cm) != 0 || av1_resize_scaled(cm) != 0) as i32;
-}
-#[inline]
-extern "C-unwind" fn size_in_mi(size: i32) -> i32 {
-    let aligned_size: i32 = size + ((1 << 3) - 1) & !((1 << 3) - 1);
-    return aligned_size >> MI_SIZE_LOG2;
-}
-#[inline]
-unsafe extern "C-unwind" fn restore_cdef_coding_context(dst: *mut CdefInfo, src: *const CdefInfo) {
-    (*dst).cdef_bits = (*src).cdef_bits;
-    (*dst).cdef_damping = (*src).cdef_damping;
-    memcpy(
-        ((*dst).cdef_strengths).as_mut_ptr() as *mut core::ffi::c_void,
-        ((*src).cdef_strengths).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[i32; 16]>() as usize,
-    );
-    memcpy(
-        ((*dst).cdef_uv_strengths).as_mut_ptr() as *mut core::ffi::c_void,
-        ((*src).cdef_uv_strengths).as_ptr() as *const core::ffi::c_void,
-        ::core::mem::size_of::<[i32; 16]>() as usize,
-    );
-    (*dst).nb_cdef_strengths = (*src).nb_cdef_strengths;
-}
-#[inline]
-unsafe extern "C-unwind" fn restore_extra_coding_context(cpi: *mut AV1_COMP) {
-    let cc: *mut CODING_CONTEXT = &raw mut (*cpi).coding_context;
-    let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    (*cm).lf = (*cc).lf;
-    restore_cdef_coding_context(&raw mut (*cm).cdef_info, &raw mut (*cc).cdef_info);
-    (*cpi).rc = (*cc).rc;
-    (*(*cpi).ppi).mv_stats = (*cc).mv_stats;
-    (*cpi).common.current_frame.frame_number = (*cc).frame_number;
-    (*cpi).frame_index_set = (*cc).frame_index_set;
-}
-#[inline]
-unsafe extern "C-unwind" fn restore_all_coding_context(cpi: *mut AV1_COMP) {
-    restore_extra_coding_context(cpi);
-    if frame_is_intra_only(&raw mut (*cpi).common) == 0 {
-        release_scaled_references(cpi);
-    }
 }
 pub const RES_NUM: i32 = 2;
 pub const MODE_NUM: i32 = 2;
@@ -4919,15 +4833,6 @@ pub unsafe extern "C-unwind" fn av1_rc_scene_detection_onepass_rt(
         }
     }
 }
-static AV1_VAR_OFFS: [u8; 128] = [
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
-];
 unsafe extern "C-unwind" fn rc_spatial_act_onepass_rt(
     cpi: *mut AV1_COMP,
     mut src_y: *mut u8,

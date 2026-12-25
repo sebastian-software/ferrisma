@@ -17,13 +17,10 @@
 // Ported from upstream/aom/aom/src/aom_decoder.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::aom::aom_codec::aom_codec_destroy;
+use crate::aom::aom_codec::{aom_codec_destroy, get_alg_priv};
 use crate::types::*;
 use libc::memset;
 
-unsafe extern "C-unwind" fn get_alg_priv(ctx: *mut aom_codec_ctx_t) -> *mut aom_codec_alg_priv_t {
-    return (*ctx).priv_0 as *mut aom_codec_alg_priv_t;
-}
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
     not(feature = "c-abi"),

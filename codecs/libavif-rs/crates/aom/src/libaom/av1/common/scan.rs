@@ -3399,3 +3399,23 @@ pub static mut av1_scan_orders: [[SCAN_ORDER; 16]; 19] = [
         },
     ],
 ];
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_default_scan(
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+) -> *const SCAN_ORDER {
+    return &*(*(&raw const av1_scan_orders)
+        .cast::<[SCAN_ORDER; 16]>()
+        .offset(tx_size as isize))
+    .as_ptr()
+    .offset(tx_type as isize) as *const SCAN_ORDER;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_scan(
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+) -> *const SCAN_ORDER {
+    return get_default_scan(tx_size, tx_type);
+}

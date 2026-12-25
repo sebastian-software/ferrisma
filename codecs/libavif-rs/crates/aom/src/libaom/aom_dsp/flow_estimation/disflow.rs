@@ -15,6 +15,7 @@
 // Ported from upstream/aom/aom_dsp/flow_estimation/disflow.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
 use crate::aom_dsp::flow_estimation::corner_detect::av1_compute_corner_list;
 use crate::aom_dsp::flow_estimation::ransac::ransac;
 use crate::aom_dsp::pyramid::aom_compute_pyramid;
@@ -23,26 +24,6 @@ use crate::platform::libm::{fabs, floor, rint};
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn fclamp(value: f64, low: f64, high: f64) -> f64 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
 pub const DOWNSAMPLE_SHIFT: i32 = 3;
 pub const DOWNSAMPLE_FACTOR: i32 = 1 << DOWNSAMPLE_SHIFT;
 pub const FLOW_UPSCALE_TAPS: i32 = 4;

@@ -24,7 +24,7 @@ use crate::types::*;
 use libc::memset;
 
 #[inline]
-extern "C-unwind" fn aom_calc_y_stride(aligned_width: i32, border: i32) -> i32 {
+pub(crate) extern "C-unwind" fn aom_calc_y_stride(aligned_width: i32, border: i32) -> i32 {
     return aligned_width + 2 * border + 31 & !(31);
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

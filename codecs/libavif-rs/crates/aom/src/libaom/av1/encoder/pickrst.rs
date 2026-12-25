@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_dsp::binary_codes_writer::aom_count_primitive_refsubexpfin;
 use crate::aom_dsp::psnr::{
     aom_get_u_sse_part, aom_get_u_var, aom_get_v_sse_part, aom_get_v_var, aom_get_y_sse_part,
@@ -21,13 +22,14 @@ use crate::aom_dsp::psnr::{
 };
 use crate::aom_mem::aom_mem::{aom_free, aom_memalign};
 use crate::aom_scale::generic::yv12config::aom_realloc_frame_buffer;
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::av1::common::av1_rtcd::av1_selfguided_restoration;
 use crate::av1::common::common_data::block_size_wide;
 use crate::av1::common::quant_common::av1_dc_quant_QTX;
 use crate::av1::common::restoration::{
     av1_decode_xq, av1_extend_frame, av1_get_upsampled_plane_size,
     av1_loop_restoration_corners_in_sb, av1_loop_restoration_filter_unit, av1_lr_count_units,
-    av1_sgr_params,
+    av1_sgr_params, set_default_sgrproj, set_default_wiener,
 };
 use crate::av1::encoder::rd::av1_fill_lr_rates;
 use crate::av1::encoder::types::*;
@@ -74,48 +76,6 @@ pub type sse_part_extractor_type = Option<
 >;
 pub type var_part_extractor_type =
     Option<unsafe extern "C-unwind" fn(*const YV12_BUFFER_CONFIG, i32, i32, i32, i32) -> u64>;
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn set_default_sgrproj(sgrproj_info: *mut SgrprojInfo) {
-    (*sgrproj_info).xqd[0] = (SGRPROJ_PRJ_MIN0 + SGRPROJ_PRJ_MAX0) / 2;
-    (*sgrproj_info).xqd[1] = (SGRPROJ_PRJ_MIN1 + SGRPROJ_PRJ_MAX1) / 2;
-}
-#[inline]
-unsafe extern "C-unwind" fn set_default_wiener(wiener_info: *mut WienerInfo) {
-    (*wiener_info).hfilter[0] = WIENER_FILT_TAP0_MIDV as i16;
-    (*wiener_info).vfilter[0] = (*wiener_info).hfilter[0];
-    (*wiener_info).hfilter[1] = WIENER_FILT_TAP1_MIDV as i16;
-    (*wiener_info).vfilter[1] = (*wiener_info).hfilter[1];
-    (*wiener_info).hfilter[2] = WIENER_FILT_TAP2_MIDV as i16;
-    (*wiener_info).vfilter[2] = (*wiener_info).hfilter[2];
-    (*wiener_info).hfilter[WIENER_HALFWIN as usize] =
-        (-2 * (WIENER_FILT_TAP2_MIDV + WIENER_FILT_TAP1_MIDV + WIENER_FILT_TAP0_MIDV)) as i16;
-    (*wiener_info).vfilter[WIENER_HALFWIN as usize] =
-        (*wiener_info).hfilter[WIENER_HALFWIN as usize];
-    (*wiener_info).hfilter[4] = WIENER_FILT_TAP2_MIDV as i16;
-    (*wiener_info).vfilter[4] = (*wiener_info).hfilter[4];
-    (*wiener_info).hfilter[5] = WIENER_FILT_TAP1_MIDV as i16;
-    (*wiener_info).vfilter[5] = (*wiener_info).hfilter[5];
-    (*wiener_info).hfilter[6] = WIENER_FILT_TAP0_MIDV as i16;
-    (*wiener_info).vfilter[6] = (*wiener_info).hfilter[6];
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
 #[inline]
 unsafe extern "C-unwind" fn find_average(
     src: *const u8,

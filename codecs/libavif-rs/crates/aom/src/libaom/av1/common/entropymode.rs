@@ -12,35 +12,13 @@
 // Ported from upstream/aom/av1/common/entropymode.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::av1_common_int::get_ref_frame_buf;
 use crate::av1::common::entropy::av1_default_coef_probs;
 use crate::av1::common::entropymv::av1_init_mv_probs;
 use crate::av1::common::seg_common::av1_clearall_segfeatures;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
 static default_kf_y_mode_cdf: [[[aom_cdf_prob; 14]; 5]; 5] = [
     [
         [

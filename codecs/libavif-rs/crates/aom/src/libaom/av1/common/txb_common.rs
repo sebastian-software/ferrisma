@@ -12,6 +12,12 @@
 // Ported from upstream/aom/av1/common/txb_common.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::av1::common::blockd::av1_get_adjusted_tx_size;
+use crate::av1::common::common_data::{
+    num_pels_log2_lookup, tx_size_high, tx_size_high_log2, tx_size_high_unit, tx_size_wide,
+    tx_size_wide_unit, txsize_to_bsize,
+};
+use crate::av1::common::entropy::get_entropy_context;
 use crate::types::*;
 
 static av1_nz_map_ctx_offset_4x4: [i8; 16] = [0, 1, 6, 6, 1, 6, 6, 21, 6, 6, 21, 21, 6, 21, 21, 21];
@@ -374,3 +380,708 @@ pub(crate) static tx_type_to_class: [TX_CLASS; 16] = [
     TX_CLASS_VERT as i32 as TX_CLASS,
     TX_CLASS_HORIZ as i32 as TX_CLASS,
 ];
+
+#[inline(always)]
+pub(crate) unsafe extern "C-unwind" fn get_br_ctx(
+    levels: *const u8,
+    c: i32,
+    bhl: i32,
+    tx_class: TX_CLASS,
+) -> i32 {
+    let col: i32 = c >> bhl;
+    let row: i32 = c - (col << bhl);
+    let stride: i32 = (1 << bhl) + TX_PAD_HOR;
+    let pos: i32 = col * stride + row;
+    let mut mag: i32 = *levels.offset((pos + 1) as isize) as i32;
+    mag += *levels.offset((pos + stride) as isize) as i32;
+    match tx_class as i32 {
+        0 => {
+            mag += *levels.offset((pos + stride + 1) as isize) as i32;
+            mag = if (mag + 1 >> 1) < 6 { mag + 1 >> 1 } else { 6 };
+            if c == 0 {
+                return mag;
+            }
+            if row < 2 && col < 2 {
+                return mag + 7;
+            }
+        }
+        1 => {
+            mag += *levels.offset((pos + (stride << 1)) as isize) as i32;
+            mag = if (mag + 1 >> 1) < 6 { mag + 1 >> 1 } else { 6 };
+            if c == 0 {
+                return mag;
+            }
+            if col == 0 {
+                return mag + 7;
+            }
+        }
+        2 => {
+            mag += *levels.offset((pos + 2) as isize) as i32;
+            mag = if (mag + 1 >> 1) < 6 { mag + 1 >> 1 } else { 6 };
+            if c == 0 {
+                return mag;
+            }
+            if row == 0 {
+                return mag + 7;
+            }
+        }
+        _ => {}
+    }
+    return mag + 14;
+}
+
+#[inline(always)]
+pub(crate) extern "C-unwind" fn get_br_ctx_eob(c: i32, bhl: i32, tx_class: TX_CLASS) -> i32 {
+    let col: i32 = c >> bhl;
+    let row: i32 = c - (col << bhl);
+    if c == 0 {
+        return 0;
+    }
+    if tx_class as i32 == TX_CLASS_2D as i32 && row < 2 && col < 2
+        || tx_class as i32 == TX_CLASS_HORIZ as i32 && col == 0
+        || tx_class as i32 == TX_CLASS_VERT as i32 && row == 0
+    {
+        return 7;
+    }
+    return 14;
+}
+
+#[inline(always)]
+pub(crate) unsafe extern "C-unwind" fn get_lower_levels_ctx(
+    levels: *const u8,
+    coeff_idx: i32,
+    bhl: i32,
+    tx_size: TX_SIZE,
+    tx_class: TX_CLASS,
+) -> i32 {
+    let stats: i32 = get_nz_mag(
+        levels.offset(get_padded_idx(coeff_idx, bhl) as isize),
+        bhl,
+        tx_class,
+    ) as i32;
+    return get_nz_map_ctx_from_stats(stats, coeff_idx, bhl, tx_size, tx_class);
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn get_lower_levels_ctx_eob(
+    bhl: i32,
+    width: i32,
+    scan_idx: i32,
+) -> i32 {
+    if scan_idx == 0 {
+        return 0;
+    }
+    if scan_idx <= (width << bhl) / 8 {
+        return 1;
+    }
+    if scan_idx <= (width << bhl) / 4 {
+        return 2;
+    }
+    return 3;
+}
+
+#[inline(always)]
+pub(crate) unsafe extern "C-unwind" fn get_nz_mag(
+    levels: *const u8,
+    bhl: i32,
+    tx_class: TX_CLASS,
+) -> i32 {
+    let mut mag: i32 = 0;
+    mag = clip_max3[*levels.offset(((1 << bhl) + TX_PAD_HOR) as isize) as usize] as i32;
+    mag += clip_max3[*levels.offset(1) as usize] as i32;
+    if tx_class as i32 == TX_CLASS_2D as i32 {
+        mag += clip_max3[*levels.offset(((1 << bhl) + TX_PAD_HOR + 1) as isize) as usize] as i32;
+        mag += clip_max3[*levels.offset(((2 << bhl) + (2 << TX_PAD_HOR_LOG2)) as isize) as usize]
+            as i32;
+        mag += clip_max3[*levels.offset(2) as usize] as i32;
+    } else if tx_class as i32 == TX_CLASS_VERT as i32 {
+        mag += clip_max3[*levels.offset(2) as usize] as i32;
+        mag += clip_max3[*levels.offset(3) as usize] as i32;
+        mag += clip_max3[*levels.offset(4) as usize] as i32;
+    } else {
+        mag += clip_max3[*levels.offset(((2 << bhl) + (2 << TX_PAD_HOR_LOG2)) as isize) as usize]
+            as i32;
+        mag += clip_max3[*levels.offset(((3 << bhl) + (3 << TX_PAD_HOR_LOG2)) as isize) as usize]
+            as i32;
+        mag += clip_max3[*levels.offset(((4 << bhl) + (4 << TX_PAD_HOR_LOG2)) as isize) as usize]
+            as i32;
+    }
+    return mag;
+}
+
+#[inline(always)]
+pub(crate) unsafe extern "C-unwind" fn get_nz_map_ctx_from_stats(
+    stats: i32,
+    coeff_idx: i32,
+    bhl: i32,
+    tx_size: TX_SIZE,
+    tx_class: TX_CLASS,
+) -> i32 {
+    if tx_class as i32 | coeff_idx == 0 {
+        return 0;
+    }
+    let mut ctx: i32 = stats + 1 >> 1;
+    ctx = if ctx < 4 { ctx } else { 4 };
+    match tx_class as i32 {
+        0 => {
+            return ctx
+                + *(av1_nz_map_ctx_offset[tx_size as usize]).offset(coeff_idx as isize) as i32;
+        }
+        1 => {
+            let col: i32 = coeff_idx >> bhl;
+            return ctx + nz_map_ctx_offset_1d[col as usize];
+        }
+        2 => {
+            let col_0: i32 = coeff_idx >> bhl;
+            let row: i32 = coeff_idx - (col_0 << bhl);
+            return ctx + nz_map_ctx_offset_1d[row as usize];
+        }
+        _ => {}
+    }
+    return 0;
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn get_padded_idx(idx: i32, bhl: i32) -> i32 {
+    return idx + (idx >> bhl << TX_PAD_HOR_LOG2);
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn get_txb_bhl(mut tx_size: TX_SIZE) -> i32 {
+    tx_size = av1_get_adjusted_tx_size(tx_size);
+    return tx_size_high_log2[tx_size as usize];
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn get_txb_ctx(
+    plane_bsize: BLOCK_SIZE,
+    tx_size: TX_SIZE,
+    plane: i32,
+    a: *const ENTROPY_CONTEXT,
+    l: *const ENTROPY_CONTEXT,
+    txb_ctx: *mut TXB_CTX,
+) {
+    match tx_size as i32 {
+        0 => {
+            get_txb_ctx_4x4(plane_bsize, plane, a, l, txb_ctx);
+        }
+        1 => {
+            get_txb_ctx_8x8(plane_bsize, plane, a, l, txb_ctx);
+        }
+        2 => {
+            get_txb_ctx_16x16(plane_bsize, plane, a, l, txb_ctx);
+        }
+        3 => {
+            get_txb_ctx_32x32(plane_bsize, plane, a, l, txb_ctx);
+        }
+        _ => {
+            get_txb_ctx_general(plane_bsize, tx_size, plane, a, l, txb_ctx);
+        }
+    };
+}
+
+pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_16x16(
+    plane_bsize: BLOCK_SIZE,
+    plane: i32,
+    a: *const ENTROPY_CONTEXT,
+    l: *const ENTROPY_CONTEXT,
+    txb_ctx: *mut TXB_CTX,
+) {
+    let tx_size: TX_SIZE = TX_16X16 as i32 as TX_SIZE;
+    let txb_w_unit: i32 = tx_size_wide_unit[tx_size as usize];
+    let txb_h_unit: i32 = tx_size_high_unit[tx_size as usize];
+    let mut dc_sign: i32 = 0;
+    let mut k: i32 = 0;
+    loop {
+        let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                433 as u32,
+                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
+                    *b"get_txb_ctx_16x16\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign as usize] as i32;
+        k += 1;
+        if !(k < txb_w_unit) {
+            break;
+        }
+    }
+    k = 0;
+    loop {
+        let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                433 as u32,
+                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
+                    *b"get_txb_ctx_16x16\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
+        k += 1;
+        if !(k < txb_h_unit) {
+            break;
+        }
+    }
+    (*txb_ctx).dc_sign_ctx =
+        kTxbCtxDcSignContexts[(dc_sign + 2 * MAX_TX_SIZE_UNIT) as usize] as i32;
+    if plane == 0 {
+        if plane_bsize as i32 == txsize_to_bsize[tx_size as usize] as i32 {
+            (*txb_ctx).txb_skip_ctx = 0;
+        } else {
+            let mut top: i32 = 0;
+            let mut left: i32 = 0;
+            k = 0;
+            loop {
+                top |= *a.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_w_unit) {
+                    break;
+                }
+            }
+            top &= COEFF_CONTEXT_MASK;
+            top = if top < 4 { top } else { 4 };
+            k = 0;
+            loop {
+                left |= *l.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_h_unit) {
+                    break;
+                }
+            }
+            left &= COEFF_CONTEXT_MASK;
+            left = if left < 4 { left } else { 4 };
+            (*txb_ctx).txb_skip_ctx = kTxbCtxSkipContexts[top as usize][left as usize] as i32;
+        }
+    } else {
+        let ctx_base: i32 = get_entropy_context(tx_size, a, l) as i32;
+        let ctx_offset: i32 = if num_pels_log2_lookup[plane_bsize as usize] as i32
+            > num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32
+        {
+            10
+        } else {
+            7
+        };
+        (*txb_ctx).txb_skip_ctx = ctx_base + ctx_offset;
+    };
+}
+
+pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_32x32(
+    plane_bsize: BLOCK_SIZE,
+    plane: i32,
+    a: *const ENTROPY_CONTEXT,
+    l: *const ENTROPY_CONTEXT,
+    txb_ctx: *mut TXB_CTX,
+) {
+    let tx_size: TX_SIZE = TX_32X32 as i32 as TX_SIZE;
+    let txb_w_unit: i32 = tx_size_wide_unit[tx_size as usize];
+    let txb_h_unit: i32 = tx_size_high_unit[tx_size as usize];
+    let mut dc_sign: i32 = 0;
+    let mut k: i32 = 0;
+    loop {
+        let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                434 as u32,
+                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
+                    *b"get_txb_ctx_32x32\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign as usize] as i32;
+        k += 1;
+        if !(k < txb_w_unit) {
+            break;
+        }
+    }
+    k = 0;
+    loop {
+        let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                434 as u32,
+                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
+                    *b"get_txb_ctx_32x32\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
+        k += 1;
+        if !(k < txb_h_unit) {
+            break;
+        }
+    }
+    (*txb_ctx).dc_sign_ctx =
+        kTxbCtxDcSignContexts[(dc_sign + 2 * MAX_TX_SIZE_UNIT) as usize] as i32;
+    if plane == 0 {
+        if plane_bsize as i32 == txsize_to_bsize[tx_size as usize] as i32 {
+            (*txb_ctx).txb_skip_ctx = 0;
+        } else {
+            let mut top: i32 = 0;
+            let mut left: i32 = 0;
+            k = 0;
+            loop {
+                top |= *a.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_w_unit) {
+                    break;
+                }
+            }
+            top &= COEFF_CONTEXT_MASK;
+            top = if top < 4 { top } else { 4 };
+            k = 0;
+            loop {
+                left |= *l.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_h_unit) {
+                    break;
+                }
+            }
+            left &= COEFF_CONTEXT_MASK;
+            left = if left < 4 { left } else { 4 };
+            (*txb_ctx).txb_skip_ctx = kTxbCtxSkipContexts[top as usize][left as usize] as i32;
+        }
+    } else {
+        let ctx_base: i32 = get_entropy_context(tx_size, a, l) as i32;
+        let ctx_offset: i32 = if num_pels_log2_lookup[plane_bsize as usize] as i32
+            > num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32
+        {
+            10
+        } else {
+            7
+        };
+        (*txb_ctx).txb_skip_ctx = ctx_base + ctx_offset;
+    };
+}
+
+pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_4x4(
+    plane_bsize: BLOCK_SIZE,
+    plane: i32,
+    a: *const ENTROPY_CONTEXT,
+    l: *const ENTROPY_CONTEXT,
+    txb_ctx: *mut TXB_CTX,
+) {
+    let tx_size: TX_SIZE = TX_4X4 as i32 as TX_SIZE;
+    let txb_w_unit: i32 = tx_size_wide_unit[tx_size as usize];
+    let txb_h_unit: i32 = tx_size_high_unit[tx_size as usize];
+    let mut dc_sign: i32 = 0;
+    let mut k: i32 = 0;
+    loop {
+        let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                431 as u32,
+                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
+                    *b"get_txb_ctx_4x4\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign as usize] as i32;
+        k += 1;
+        if !(k < txb_w_unit) {
+            break;
+        }
+    }
+    k = 0;
+    loop {
+        let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                431 as u32,
+                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
+                    *b"get_txb_ctx_4x4\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
+        k += 1;
+        if !(k < txb_h_unit) {
+            break;
+        }
+    }
+    (*txb_ctx).dc_sign_ctx =
+        kTxbCtxDcSignContexts[(dc_sign + 2 * MAX_TX_SIZE_UNIT) as usize] as i32;
+    if plane == 0 {
+        if plane_bsize as i32 == txsize_to_bsize[tx_size as usize] as i32 {
+            (*txb_ctx).txb_skip_ctx = 0;
+        } else {
+            let mut top: i32 = 0;
+            let mut left: i32 = 0;
+            k = 0;
+            loop {
+                top |= *a.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_w_unit) {
+                    break;
+                }
+            }
+            top &= COEFF_CONTEXT_MASK;
+            top = if top < 4 { top } else { 4 };
+            k = 0;
+            loop {
+                left |= *l.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_h_unit) {
+                    break;
+                }
+            }
+            left &= COEFF_CONTEXT_MASK;
+            left = if left < 4 { left } else { 4 };
+            (*txb_ctx).txb_skip_ctx = kTxbCtxSkipContexts[top as usize][left as usize] as i32;
+        }
+    } else {
+        let ctx_base: i32 = get_entropy_context(tx_size, a, l) as i32;
+        let ctx_offset: i32 = if num_pels_log2_lookup[plane_bsize as usize] as i32
+            > num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32
+        {
+            10
+        } else {
+            7
+        };
+        (*txb_ctx).txb_skip_ctx = ctx_base + ctx_offset;
+    };
+}
+
+pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_8x8(
+    plane_bsize: BLOCK_SIZE,
+    plane: i32,
+    a: *const ENTROPY_CONTEXT,
+    l: *const ENTROPY_CONTEXT,
+    txb_ctx: *mut TXB_CTX,
+) {
+    let tx_size: TX_SIZE = TX_8X8 as i32 as TX_SIZE;
+    let txb_w_unit: i32 = tx_size_wide_unit[tx_size as usize];
+    let txb_h_unit: i32 = tx_size_high_unit[tx_size as usize];
+    let mut dc_sign: i32 = 0;
+    let mut k: i32 = 0;
+    loop {
+        let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                432 as u32,
+                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
+                    *b"get_txb_ctx_8x8\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign as usize] as i32;
+        k += 1;
+        if !(k < txb_w_unit) {
+            break;
+        }
+    }
+    k = 0;
+    loop {
+        let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                432 as u32,
+                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
+                    *b"get_txb_ctx_8x8\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
+        k += 1;
+        if !(k < txb_h_unit) {
+            break;
+        }
+    }
+    (*txb_ctx).dc_sign_ctx =
+        kTxbCtxDcSignContexts[(dc_sign + 2 * MAX_TX_SIZE_UNIT) as usize] as i32;
+    if plane == 0 {
+        if plane_bsize as i32 == txsize_to_bsize[tx_size as usize] as i32 {
+            (*txb_ctx).txb_skip_ctx = 0;
+        } else {
+            let mut top: i32 = 0;
+            let mut left: i32 = 0;
+            k = 0;
+            loop {
+                top |= *a.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_w_unit) {
+                    break;
+                }
+            }
+            top &= COEFF_CONTEXT_MASK;
+            top = if top < 4 { top } else { 4 };
+            k = 0;
+            loop {
+                left |= *l.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_h_unit) {
+                    break;
+                }
+            }
+            left &= COEFF_CONTEXT_MASK;
+            left = if left < 4 { left } else { 4 };
+            (*txb_ctx).txb_skip_ctx = kTxbCtxSkipContexts[top as usize][left as usize] as i32;
+        }
+    } else {
+        let ctx_base: i32 = get_entropy_context(tx_size, a, l) as i32;
+        let ctx_offset: i32 = if num_pels_log2_lookup[plane_bsize as usize] as i32
+            > num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32
+        {
+            10
+        } else {
+            7
+        };
+        (*txb_ctx).txb_skip_ctx = ctx_base + ctx_offset;
+    };
+}
+
+pub(crate) unsafe extern "C-unwind" fn get_txb_ctx_general(
+    plane_bsize: BLOCK_SIZE,
+    tx_size: TX_SIZE,
+    plane: i32,
+    a: *const ENTROPY_CONTEXT,
+    l: *const ENTROPY_CONTEXT,
+    txb_ctx: *mut TXB_CTX,
+) {
+    let txb_w_unit: i32 = tx_size_wide_unit[tx_size as usize];
+    let txb_h_unit: i32 = tx_size_high_unit[tx_size as usize];
+    let mut dc_sign: i32 = 0;
+    let mut k: i32 = 0;
+    loop {
+        let sign: u32 = (*a.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                320 as u32,
+                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
+                    *b"get_txb_ctx_general\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign as usize] as i32;
+        k += 1;
+        if !(k < txb_w_unit) {
+            break;
+        }
+    }
+    k = 0;
+    loop {
+        let sign_0: u32 = (*l.offset(k as isize) as u8 as i32 >> COEFF_CONTEXT_BITS) as u32;
+        if cfg!(debug_assertions) as i32 != 0 && !(sign_0 <= 2 as u32) {
+            crate::platform::ferrisma_assert_fail(
+                b"sign <= 2\0" as *const u8 as *const core::ffi::c_char,
+                b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
+                327 as u32,
+                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
+                    *b"get_txb_ctx_general\0",
+                ))
+                .as_ptr(),
+            );
+        } else {
+        };
+        dc_sign += kTxbCtxSigns[sign_0 as usize] as i32;
+        k += 1;
+        if !(k < txb_h_unit) {
+            break;
+        }
+    }
+    (*txb_ctx).dc_sign_ctx =
+        kTxbCtxDcSignContexts[(dc_sign + 2 * MAX_TX_SIZE_UNIT) as usize] as i32;
+    if plane == 0 {
+        if plane_bsize as i32 == txsize_to_bsize[tx_size as usize] as i32 {
+            (*txb_ctx).txb_skip_ctx = 0;
+        } else {
+            let mut top: i32 = 0;
+            let mut left: i32 = 0;
+            k = 0;
+            loop {
+                top |= *a.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_w_unit) {
+                    break;
+                }
+            }
+            top &= COEFF_CONTEXT_MASK;
+            top = if top < 4 { top } else { 4 };
+            k = 0;
+            loop {
+                left |= *l.offset(k as isize) as i32;
+                k += 1;
+                if !(k < txb_h_unit) {
+                    break;
+                }
+            }
+            left &= COEFF_CONTEXT_MASK;
+            left = if left < 4 { left } else { 4 };
+            (*txb_ctx).txb_skip_ctx = kTxbCtxSkipContexts[top as usize][left as usize] as i32;
+        }
+    } else {
+        let ctx_base: i32 = get_entropy_context(tx_size, a, l) as i32;
+        let ctx_offset: i32 = if num_pels_log2_lookup[plane_bsize as usize] as i32
+            > num_pels_log2_lookup[txsize_to_bsize[tx_size as usize] as usize] as i32
+        {
+            10
+        } else {
+            7
+        };
+        (*txb_ctx).txb_skip_ctx = ctx_base + ctx_offset;
+    };
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn get_txb_high(mut tx_size: TX_SIZE) -> i32 {
+    tx_size = av1_get_adjusted_tx_size(tx_size);
+    return tx_size_high[tx_size as usize];
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn get_txb_wide(mut tx_size: TX_SIZE) -> i32 {
+    tx_size = av1_get_adjusted_tx_size(tx_size);
+    return tx_size_wide[tx_size as usize];
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn set_dc_sign(cul_level: *mut i32, dc_val: i32) {
+    if dc_val < 0 {
+        *cul_level |= 1 << COEFF_CONTEXT_BITS;
+    } else if dc_val > 0 {
+        *cul_level += 2 << COEFF_CONTEXT_BITS;
+    }
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn set_levels(levels_buf: *mut u8, height: i32) -> *mut u8 {
+    return levels_buf.offset((TX_PAD_TOP * (height + TX_PAD_HOR)) as isize);
+}

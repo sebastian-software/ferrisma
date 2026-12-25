@@ -12,6 +12,7 @@
 // Ported from upstream/aom/av1/encoder/av1_quantize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_dsp::aom_dsp_common::{clamp, clamp64};
 use crate::aom_dsp::aom_dsp_rtcd::{
     aom_highbd_quantize_b, aom_highbd_quantize_b_32x32, aom_highbd_quantize_b_32x32_adaptive,
     aom_highbd_quantize_b_64x64, aom_highbd_quantize_b_64x64_adaptive,
@@ -22,61 +23,20 @@ use crate::aom_dsp::quantize::{
     aom_quantize_b_32x32_adaptive_c, aom_quantize_b_64x64_adaptive_c, aom_quantize_b_adaptive_c,
     aom_quantize_b_adaptive_helper_c, aom_quantize_b_helper_c,
 };
+use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::av1_rtcd::{
     av1_highbd_quantize_fp, av1_quantize_fp, av1_quantize_fp_32x32, av1_quantize_fp_64x64,
 };
 use crate::av1::common::quant_common::{
     av1_ac_quant_QTX, av1_dc_quant_QTX, av1_get_qindex, av1_use_qmatrix,
 };
+use crate::av1::common::seg_common::segfeature_active;
 use crate::av1::encoder::encoder::is_stat_consumption_stage;
 use crate::av1::encoder::rd::{av1_compute_rd_mult, av1_set_error_per_bit, av1_set_sad_per_bit};
 use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn clamp64(value: i64, low: i64, high: i64) -> i64 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn segfeature_active(
-    seg: *const segmentation,
-    segment_id: u8,
-    feature_id: SEG_LVL_FEATURES,
-) -> i32 {
-    return ((*seg).enabled as i32 != 0
-        && (*seg).feature_mask[segment_id as usize] & (1 << feature_id as i32) as u32 != 0)
-        as i32;
-}
 #[inline]
 extern "C-unwind" fn aom_get_qmlevel(qindex: i32, first: i32, last: i32) -> i32 {
     return first + qindex * (last + 1 - first) / QINDEX_RANGE;

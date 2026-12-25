@@ -262,3 +262,15 @@ pub unsafe extern "C-unwind" fn av1_init_mv_probs(cm: *mut AV1_COMMON) {
     (*(*cm).fc).nmvc = default_nmv_context;
     (*(*cm).fc).ndvc = default_nmv_context;
 }
+
+#[inline]
+pub(crate) extern "C-unwind" fn mv_joint_horizontal(type_0: MV_JOINT_TYPE) -> i32 {
+    return (type_0 as i32 == MV_JOINT_HNZVZ as i32 || type_0 as i32 == MV_JOINT_HNZVNZ as i32)
+        as i32;
+}
+
+#[inline]
+pub(crate) extern "C-unwind" fn mv_joint_vertical(type_0: MV_JOINT_TYPE) -> i32 {
+    return (type_0 as i32 == MV_JOINT_HZVNZ as i32 || type_0 as i32 == MV_JOINT_HNZVNZ as i32)
+        as i32;
+}

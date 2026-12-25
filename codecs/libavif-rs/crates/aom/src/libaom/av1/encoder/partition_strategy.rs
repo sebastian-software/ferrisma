@@ -14,12 +14,15 @@
 
 use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free};
+use crate::av1::common::av1_common_int::{av1_num_planes, frame_is_intra_only, set_plane_n4};
 use crate::av1::common::av1_rtcd::av1_nn_predict;
+use crate::av1::common::blockd::get_partition_subsize;
+use crate::av1::common::common::get_unsigned_bits;
 use crate::av1::common::common_data::{
     block_size_high, block_size_wide, mi_size_high, mi_size_high_log2, mi_size_wide,
-    mi_size_wide_log2, num_pels_log2_lookup, subsize_lookup,
+    mi_size_wide_log2, num_pels_log2_lookup,
 };
-use crate::av1::common::mv::kZeroFullMv;
+use crate::av1::common::mv::{get_fullmv_from_mv, kZeroFullMv};
 use crate::av1::common::mvref_common::av1_find_mv_refs;
 use crate::av1::common::quant_common::av1_dc_quant_QTX;
 use crate::av1::common::reconinter::av1_setup_dst_planes;
@@ -27,13 +30,18 @@ use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::cnn::{
     av1_cnn_predict_img_multi_out, av1_cnn_predict_img_multi_out_highbd,
 };
-use crate::av1::encoder::context_tree::square;
+use crate::av1::encoder::context_tree::{av1_get_pc_tree_nodes, square};
 use crate::av1::encoder::encodeframe::{av1_get_perpixel_variance_facade, av1_setup_src_planes};
-use crate::av1::encoder::encodeframe_utils::av1_reset_simple_motion_tree_partition;
-use crate::av1::encoder::encoder::{av1_ref_frame_flag_list, is_stat_generation_stage};
+use crate::av1::encoder::encodeframe_utils::{
+    av1_blk_has_rows_and_cols, av1_is_whole_blk_in_frame, av1_reset_simple_motion_tree_partition,
+};
+use crate::av1::encoder::encoder::{
+    av1_ref_frame_flag_list, is_stat_generation_stage, set_mode_info_offsets,
+};
 use crate::av1::encoder::external_partition::{
     av1_ext_part_get_partition_decision, av1_ext_part_send_features,
 };
+use crate::av1::encoder::mcomp::av1_set_mv_limits;
 use crate::av1::encoder::ml::av1_nn_softmax;
 use crate::av1::encoder::motion_search_facade::av1_simple_motion_search_sse_var;
 use crate::av1::encoder::partition_search::av1_set_offsets_without_segment_id;
@@ -42,135 +50,6 @@ use crate::platform::libm::{log, log1pf};
 use crate::types::*;
 use libc::{fclose, fopen, fprintf, memcpy, memset, snprintf};
 
-#[inline]
-unsafe extern "C-unwind" fn get_msb(n: u32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(n != 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"n != 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_ports/bitops.h\0" as *const u8 as *const core::ffi::c_char,
-            43 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"get_msb\0")).as_ptr(),
-        );
-    } else {
-    };
-    return 31 ^ n.leading_zeros() as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_unsigned_bits(num_values: u32) -> i32 {
-    return if num_values > 0 as u32 {
-        get_msb(num_values) + 1
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_fullmv_from_mv(subpel_mv: *const MV) -> FULLPEL_MV {
-    let full_mv: FULLPEL_MV = {
-        let init = fullpel_mv {
-            row: ((*subpel_mv).row as i32 + 3 + ((*subpel_mv).row as i32 >= 0) as i32 >> 3) as i16,
-            col: ((*subpel_mv).col as i32 + 3 + ((*subpel_mv).col as i32 >= 0) as i32 >> 3) as i16,
-        };
-        init
-    };
-    return full_mv;
-}
-#[inline]
-extern "C-unwind" fn get_sqr_bsize_idx(bsize: BLOCK_SIZE) -> i32 {
-    match bsize as i32 {
-        0 => return 0,
-        3 => return 1,
-        6 => return 2,
-        9 => return 3,
-        12 => return 4,
-        15 => return 5,
-        _ => return SQR_BLOCK_SIZES,
-    };
-}
-#[inline]
-extern "C-unwind" fn get_partition_subsize(
-    bsize: BLOCK_SIZE,
-    partition: PARTITION_TYPE,
-) -> BLOCK_SIZE {
-    if partition as i32 == PARTITION_INVALID as i32 {
-        return BLOCK_INVALID;
-    } else {
-        let sqr_bsize_idx: i32 = get_sqr_bsize_idx(bsize) as i32;
-        return (if sqr_bsize_idx >= SQR_BLOCK_SIZES {
-            BLOCK_INVALID as i32
-        } else {
-            subsize_lookup[partition as usize][sqr_bsize_idx as usize] as i32
-        }) as BLOCK_SIZE;
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn set_plane_n4(xd: *mut MACROBLOCKD, bw: i32, bh: i32, num_planes: i32) {
-    let mut i: i32 = 0;
-    i = 0;
-    while i < num_planes {
-        (*xd).plane[i as usize].width =
-            (bw * MI_SIZE >> (*xd).plane[i as usize].subsampling_x) as u8;
-        (*xd).plane[i as usize].height =
-            (bh * MI_SIZE >> (*xd).plane[i as usize].subsampling_y) as u8;
-        (*xd).plane[i as usize].width = (if (*xd).plane[i as usize].width as i32 > 4 {
-            (*xd).plane[i as usize].width as i32
-        } else {
-            4
-        }) as u8;
-        (*xd).plane[i as usize].height = (if (*xd).plane[i as usize].height as i32 > 4 {
-            (*xd).plane[i as usize].height as i32
-        } else {
-            4
-        }) as u8;
-        i += 1;
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn get_mi_grid_idx(
-    mi_params: *const CommonModeInfoParams,
-    mi_row: i32,
-    mi_col: i32,
-) -> i32 {
-    return mi_row * (*mi_params).mi_stride + mi_col;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_alloc_mi_idx(
-    mi_params: *const CommonModeInfoParams,
-    mi_row: i32,
-    mi_col: i32,
-) -> i32 {
-    let mi_alloc_size_1d: i32 = mi_size_wide[(*mi_params).mi_alloc_bsize as usize] as i32;
-    let mi_alloc_row: i32 = mi_row / mi_alloc_size_1d;
-    let mi_alloc_col: i32 = mi_col / mi_alloc_size_1d;
-    return mi_alloc_row * (*mi_params).mi_alloc_stride + mi_alloc_col;
-}
-#[inline]
-unsafe extern "C-unwind" fn set_mi_offsets(
-    mi_params: *const CommonModeInfoParams,
-    xd: *mut MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-) {
-    let mi_grid_idx: i32 = get_mi_grid_idx(mi_params, mi_row, mi_col) as i32;
-    let mi_alloc_idx: i32 = get_alloc_mi_idx(mi_params, mi_row, mi_col) as i32;
-    let fresh0 = &raw mut *((*mi_params).mi_grid_base).offset(mi_grid_idx as isize);
-    *fresh0 = &raw mut *((*mi_params).mi_alloc).offset(mi_alloc_idx as isize) as *mut MB_MODE_INFO;
-    (*xd).mi = ((*mi_params).mi_grid_base).offset(mi_grid_idx as isize);
-    (*xd).tx_type_map = ((*mi_params).tx_type_map).offset(mi_grid_idx as isize) as *mut u8;
-    (*xd).tx_type_map_stride = (*mi_params).mi_stride;
-}
 static av1_intra_mode_cnn_partition_cnn_layer_0_kernel: [f32; 500] = [
     0.131894f32,
     -0.593536f32,
@@ -10699,91 +10578,6 @@ static quad_to_linear_3: [i32; 64] = [
     44, 45, 38, 39, 46, 47, 52, 53, 60, 61, 54, 55, 62, 63,
 ];
 #[inline]
-unsafe extern "C-unwind" fn av1_set_mv_row_limits(
-    mi_params: *const CommonModeInfoParams,
-    mv_limits: *mut FullMvLimits,
-    mi_row: i32,
-    mi_height: i32,
-    border: i32,
-) {
-    let min1: i32 = -(mi_row * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
-    let min2: i32 = -((mi_row + mi_height) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
-    (*mv_limits).row_min = if min1 > min2 { min1 } else { min2 };
-    let max1: i32 =
-        ((*mi_params).mi_rows - mi_row - mi_height) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
-    let max2: i32 = ((*mi_params).mi_rows - mi_row) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
-    (*mv_limits).row_max = if max1 < max2 { max1 } else { max2 };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_set_mv_col_limits(
-    mi_params: *const CommonModeInfoParams,
-    mv_limits: *mut FullMvLimits,
-    mi_col: i32,
-    mi_width: i32,
-    border: i32,
-) {
-    let min1: i32 = -(mi_col * MI_SIZE + border - 2 * AOM_INTERP_EXTEND);
-    let min2: i32 = -((mi_col + mi_width) * MI_SIZE + 2 * AOM_INTERP_EXTEND);
-    (*mv_limits).col_min = if min1 > min2 { min1 } else { min2 };
-    let max1: i32 =
-        ((*mi_params).mi_cols - mi_col - mi_width) * MI_SIZE + border - 2 * AOM_INTERP_EXTEND;
-    let max2: i32 = ((*mi_params).mi_cols - mi_col) * MI_SIZE + 2 * AOM_INTERP_EXTEND;
-    (*mv_limits).col_max = if max1 < max2 { max1 } else { max2 };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_set_mv_limits(
-    mi_params: *const CommonModeInfoParams,
-    mv_limits: *mut FullMvLimits,
-    mi_row: i32,
-    mi_col: i32,
-    mi_height: i32,
-    mi_width: i32,
-    border: i32,
-) {
-    av1_set_mv_row_limits(mi_params, mv_limits, mi_row, mi_height, border);
-    av1_set_mv_col_limits(mi_params, mv_limits, mi_col, mi_width, border);
-}
-#[inline]
-extern "C-unwind" fn av1_get_pc_tree_nodes(is_sb_size_128: i32, stat_generation_stage: i32) -> i32 {
-    let tree_nodes_inc: i32 = if is_sb_size_128 != 0 { 1024 } else { 0 };
-    let tree_nodes: i32 = if stat_generation_stage != 0 {
-        1
-    } else {
-        tree_nodes_inc + 256 + 64 + 16 + 4 + 1
-    };
-    return tree_nodes;
-}
-#[inline]
-extern "C-unwind" fn get_mi_ext_idx(
-    mi_row: i32,
-    mi_col: i32,
-    mi_alloc_bsize: BLOCK_SIZE,
-    mbmi_ext_stride: i32,
-) -> i32 {
-    let mi_ext_size_1d: i32 = mi_size_wide[mi_alloc_bsize as usize] as i32;
-    let mi_ext_row: i32 = mi_row / mi_ext_size_1d;
-    let mi_ext_col: i32 = mi_col / mi_ext_size_1d;
-    return mi_ext_row * mbmi_ext_stride + mi_ext_col;
-}
-#[inline]
-unsafe extern "C-unwind" fn set_mode_info_offsets(
-    mi_params: *const CommonModeInfoParams,
-    mbmi_ext_info: *const MBMIExtFrameBufferInfo,
-    x: *mut MACROBLOCK,
-    xd: *mut MACROBLOCKD,
-    mi_row: i32,
-    mi_col: i32,
-) {
-    set_mi_offsets(mi_params, xd, mi_row, mi_col);
-    let ext_idx: i32 = get_mi_ext_idx(
-        mi_row,
-        mi_col,
-        (*mi_params).mi_alloc_bsize,
-        (*mbmi_ext_info).stride,
-    ) as i32;
-    (*x).mbmi_ext_frame = ((*mbmi_ext_info).frame_base).offset(ext_idx as isize);
-}
-#[inline]
 unsafe extern "C-unwind" fn av1_disable_square_split_partition(
     part_state: *mut PartitionSearchState,
 ) {
@@ -10805,23 +10599,6 @@ unsafe extern "C-unwind" fn av1_set_square_split_only(part_state: *mut Partition
     (*part_state).partition_none_allowed = 0;
     (*part_state).do_square_split = 1;
     av1_disable_rect_partitions(part_state);
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_blk_has_rows_and_cols(
-    blk_params: *const PartitionBlkParams,
-) -> bool {
-    return (*blk_params).has_rows != 0 && (*blk_params).has_cols != 0;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_is_whole_blk_in_frame(
-    blk_params: *const PartitionBlkParams,
-    mi_params: *const CommonModeInfoParams,
-) -> bool {
-    let mi_row: i32 = (*blk_params).mi_row;
-    let mi_col: i32 = (*blk_params).mi_col;
-    let bsize: BLOCK_SIZE = (*blk_params).bsize;
-    return mi_row + mi_size_high[bsize as usize] as i32 <= (*mi_params).mi_rows
-        && mi_col + mi_size_wide[bsize as usize] as i32 <= (*mi_params).mi_cols;
 }
 static av1_ab_partition_nn_weights_128_layer0: [f32; 640] = [
     -0.715251f32,
@@ -41641,7 +41418,7 @@ static mut av1_early_term_after_split_nnconfig_8: NN_CONFIG = {
     init
 };
 #[inline]
-unsafe extern "C-unwind" fn set_offsets_for_motion_search(
+pub(crate) unsafe extern "C-unwind" fn set_offsets_for_motion_search(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     mi_row: i32,

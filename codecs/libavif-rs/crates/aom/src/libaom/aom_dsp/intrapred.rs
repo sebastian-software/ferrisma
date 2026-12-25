@@ -12,26 +12,10 @@
 // Ported from upstream/aom/aom_dsp/intrapred.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::aom_mem::aom_mem::aom_memset16;
 use crate::types::*;
 use libc::{memcpy, memset};
 
-#[inline]
-unsafe extern "C-unwind" fn aom_memset16(
-    dest: *mut core::ffi::c_void,
-    val: i32,
-    length: usize,
-) -> *mut core::ffi::c_void {
-    let mut i: usize = 0;
-    let mut dest16: *mut u16 = dest as *mut u16;
-    i = 0 as usize;
-    while i < length {
-        let fresh0 = dest16;
-        dest16 = dest16.offset(1);
-        *fresh0 = val as u16;
-        i = i.wrapping_add(1);
-    }
-    return dest;
-}
 static smooth_weights: crate::platform::Aligned8<[u8; 124]> = crate::platform::Aligned8([
     255, 149, 85, 64, 255, 197, 146, 105, 73, 50, 37, 32, 255, 225, 196, 170, 145, 123, 102, 84,
     68, 54, 43, 33, 26, 20, 17, 16, 255, 240, 225, 210, 196, 182, 169, 157, 145, 133, 122, 111,

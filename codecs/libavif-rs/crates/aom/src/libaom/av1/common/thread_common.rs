@@ -19,6 +19,7 @@ use crate::aom_scale::generic::yv12extend::{
     aom_yv12_partial_coloc_copy_v_c, aom_yv12_partial_coloc_copy_y_c,
 };
 use crate::aom_util::aom_thread::aom_get_worker_interface;
+use crate::av1::common::av1_common_int::av1_num_planes;
 use crate::av1::common::av1_loopfilter::{
     av1_filter_block_plane_horz, av1_filter_block_plane_horz_opt,
     av1_filter_block_plane_horz_opt_chroma, av1_filter_block_plane_vert,
@@ -27,6 +28,7 @@ use crate::av1::common::av1_loopfilter::{
 };
 use crate::av1::common::cdef::{av1_cdef_copy_sb8_16, av1_cdef_fb_row};
 use crate::av1::common::reconinter::av1_setup_dst_planes;
+use crate::av1::common::reconintra::av1_allow_intrabc;
 use crate::av1::common::restoration::{
     av1_foreach_rest_unit_in_row, av1_loop_restoration_filter_frame_init, av1_lr_count_units,
     av1_lr_sync_read_dummy, av1_lr_sync_write_dummy,
@@ -45,19 +47,6 @@ pub type copy_fun = Option<
         i32,
     ) -> (),
 >;
-#[inline]
-unsafe extern "C-unwind" fn frame_is_intra_only(cm: *const AV1_COMMON) -> i32 {
-    return ((*cm).current_frame.frame_type as i32 == KEY_FRAME as i32
-        || (*cm).current_frame.frame_type as i32 == INTRA_ONLY_FRAME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
 #[inline(always)]
 pub(crate) unsafe extern "C-unwind" fn skip_loop_filter_plane(
     planes_to_lf: *const i32,
@@ -230,12 +219,6 @@ unsafe extern "C-unwind" fn check_planes_to_loop_filter(
         return 0;
     }
     return 1;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_allow_intrabc(cm: *const AV1_COMMON) -> i32 {
-    return (frame_is_intra_only(cm) != 0
-        && (*cm).features.allow_screen_content_tools as i32 != 0
-        && (*cm).features.allow_intrabc as i32 != 0) as i32;
 }
 #[inline]
 extern "C-unwind" fn get_sync_range(width: i32) -> i32 {

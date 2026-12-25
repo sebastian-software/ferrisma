@@ -16,9 +16,11 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::aom_dsp::binary_codes_writer::aom_count_signed_primitive_refsubexpfin;
 use crate::aom_dsp::flow_estimation::flow_estimation::aom_compute_global_motion;
 use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
+use crate::av1::common::av1_common_int::get_ref_frame_buf;
+use crate::av1::common::blockd::is_cur_buf_hbd;
 use crate::av1::common::mv::default_warp_params;
 use crate::av1::common::warped_motion::av1_get_shear_params;
-use crate::av1::encoder::encoder::av1_ref_frame_flag_list;
+use crate::av1::encoder::encoder::{av1_ref_frame_flag_list, is_frame_eligible_for_ref_pruning};
 use crate::av1::encoder::ethread::av1_global_motion_estimation_mt;
 use crate::av1::encoder::global_motion::{
     av1_compute_feature_segmentation_map, av1_convert_model_to_params,
@@ -31,56 +33,7 @@ use crate::types::*;
 use libc::{abs, memcpy, memset};
 
 static default_global_motion_method: GlobalMotionMethod = GLOBAL_MOTION_METHOD_DISFLOW;
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_map_idx(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> i32 {
-    return if ref_frame as i32 >= LAST_FRAME as i32 && ref_frame as i32 <= EXTREF_FRAME as i32 {
-        (*cm).remapped_ref_idx[(ref_frame as i32 - LAST_FRAME as i32) as usize]
-    } else {
-        INVALID_IDX
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn get_ref_frame_buf(
-    cm: *const AV1_COMMON,
-    ref_frame: MV_REFERENCE_FRAME,
-) -> *mut RefCntBuffer {
-    let map_idx: i32 = get_ref_frame_map_idx(cm, ref_frame) as i32;
-    return if map_idx != INVALID_IDX {
-        (*cm).ref_frame_map[map_idx as usize]
-    } else {
-        0 as *mut RefCntBuffer
-    };
-}
 static erroradv_tr: [f64; 3] = [0.65f64, 0.3f64, 0.2f64];
-#[inline]
-unsafe extern "C-unwind" fn is_frame_tpl_eligible(gf_group: *const GF_GROUP, index: u8) -> i32 {
-    let update_type: FRAME_UPDATE_TYPE = (*gf_group).update_type[index as usize];
-    return (update_type as i32 == ARF_UPDATE as i32
-        || update_type as i32 == GF_UPDATE as i32
-        || update_type as i32 == KF_UPDATE as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_frame_eligible_for_ref_pruning(
-    gf_group: *const GF_GROUP,
-    selective_ref_frame: i32,
-    prune_ref_frames: i32,
-    gf_index: i32,
-) -> i32 {
-    return (selective_ref_frame > 0
-        && prune_ref_frames > 0
-        && is_frame_tpl_eligible(gf_group, gf_index as u8) == 0) as i32;
-}
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn gm_alloc_data(
     cpi: *mut AV1_COMP,

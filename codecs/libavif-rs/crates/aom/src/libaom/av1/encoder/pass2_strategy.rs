@@ -21,20 +21,24 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom::aom_codec::aom_internal_error;
+use crate::aom_dsp::aom_dsp_common::{clamp, fclamp};
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::av1::common::av1_common_int::is_valid_seq_level_idx;
 use crate::av1::encoder::av1_ext_ratectrl::{
     av1_extrc_get_key_frame_decision, av1_extrc_send_firstpass_stats,
 };
 use crate::av1::encoder::encode_strategy::is_forced_keyframe_pending;
 use crate::av1::encoder::encoder::{
-    av1_encode_for_extrc, av1_new_framerate, frame_is_kf_gf_arf, has_no_stats_stage,
-    is_lossless_requested, is_stat_consumption_stage, is_stat_consumption_stage_twopass,
+    av1_encode_for_extrc, av1_new_framerate, frame_is_kf_gf_arf, get_frame_update_type,
+    has_no_stats_stage, is_altref_enabled, is_lossless_requested, is_one_pass_rt_lag_params,
+    is_stat_consumption_stage, is_stat_consumption_stage_twopass,
 };
 use crate::av1::encoder::firstpass::{
     av1_accumulate_stats, av1_firstpass_info_future_count, av1_firstpass_info_peek,
+    is_fp_wavelet_energy_invalid,
 };
 use crate::av1::encoder::gop_structure::av1_gop_setup_structure;
-use crate::av1::encoder::level::av1_get_max_bitrate_for_level;
+use crate::av1::encoder::level::{av1_get_max_bitrate_for_level, is_in_operating_point};
 use crate::av1::encoder::lookahead::{
     av1_lookahead_depth, av1_lookahead_peek, av1_lookahead_pop_sz,
 };
@@ -43,6 +47,7 @@ use crate::av1::encoder::ratectrl::{
     av1_calc_pframe_target_size_one_pass_cbr, av1_calc_pframe_target_size_one_pass_vbr,
     av1_convert_qindex_to_q, av1_rc_scene_detection_onepass_rt, av1_rc_set_frame_target,
 };
+use crate::av1::encoder::rc_utils::av1_get_gfu_boost_projection_factor;
 use crate::av1::encoder::temporal_filter::{av1_tf_info_filtering, av1_tf_info_reset};
 use crate::av1::encoder::tpl_model::{
     av1_tpl_preload_rc_estimate, av1_tpl_setup_stats, av1_use_tpl_for_extrc,
@@ -52,110 +57,6 @@ use crate::platform::libm::{fabs, log1p, pow, rint, sqrt};
 use crate::types::*;
 use libc::{memmove, memset};
 
-#[inline]
-extern "C-unwind" fn clamp(value: i32, low: i32, high: i32) -> i32 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn fclamp(value: f64, low: f64, high: f64) -> f64 {
-    return if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
-    };
-}
-#[inline]
-extern "C-unwind" fn is_valid_seq_level_idx(seq_level_idx: AV1_LEVEL) -> i32 {
-    return (seq_level_idx as i32 == SEQ_LEVEL_MAX as i32
-        || (seq_level_idx as i32) < SEQ_LEVELS as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_2_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_3_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_4_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_7_3 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_0 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_1 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_2 as i32
-            && seq_level_idx as i32 != SEQ_LEVEL_8_3 as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_fp_wavelet_energy_invalid(fp_stats: *const FIRSTPASS_STATS) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && fp_stats.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"fp_stats != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.h\0" as *const u8 as *const core::ffi::c_char,
-            550 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"is_fp_wavelet_energy_invalid\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return ((*fp_stats).frame_avg_wavelet_energy < 0 as f64) as i32;
-}
-#[inline]
-extern "C-unwind" fn is_in_operating_point(
-    operating_point: i32,
-    temporal_layer_id: i32,
-    spatial_layer_id: i32,
-) -> i32 {
-    if operating_point == 0 {
-        return 1;
-    }
-    return (operating_point >> temporal_layer_id & 1 != 0
-        && operating_point >> spatial_layer_id + 8 & 1 != 0) as i32;
-}
-#[inline]
-extern "C-unwind" fn is_altref_enabled(lag_in_frames: i32, enable_auto_arf: bool) -> i32 {
-    return (lag_in_frames >= ALT_MIN_LAG && enable_auto_arf as i32 != 0) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn is_one_pass_rt_lag_params(cpi: *const AV1_COMP) -> i32 {
-    return ((*cpi).oxcf.pass as u32 == AOM_RC_ONE_PASS as i32 as u32
-        && (*cpi).oxcf.gf_cfg.lag_in_frames > 0
-        && (*cpi).oxcf.mode as i32 == REALTIME as i32) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn get_frame_update_type(
-    gf_group: *const GF_GROUP,
-    gf_frame_index: i32,
-) -> FRAME_UPDATE_TYPE {
-    return (*gf_group).update_type[gf_frame_index as usize];
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_gfu_boost_projection_factor(
-    min_factor: f64,
-    max_factor: f64,
-    frame_count: i32,
-) -> f64 {
-    let mut factor: f64 = sqrt(frame_count as f64);
-    factor = if factor < max_factor {
-        factor
-    } else {
-        max_factor
-    };
-    factor = if factor > min_factor {
-        factor
-    } else {
-        min_factor
-    };
-    factor = 200.0f64 + 10.0f64 * factor;
-    return factor;
-}
 #[inline]
 unsafe extern "C-unwind" fn av1_get_kf_boost_projection_factor(frame_count: i32) -> f64 {
     let mut factor: f64 = sqrt(frame_count as f64);

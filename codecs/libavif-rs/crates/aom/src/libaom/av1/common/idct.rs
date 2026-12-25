@@ -22,61 +22,12 @@ use crate::av1::common::av1_inv_txfm2d::{
     av1_inv_txfm2d_add_8x32_c, av1_inv_txfm2d_add_8x4_c, av1_inv_txfm2d_add_8x8_c,
 };
 use crate::av1::common::av1_rtcd::{av1_highbd_inv_txfm_add, av1_inv_txfm_add};
-use crate::av1::common::blockd::{av1_ext_tx_set_lookup, av1_ext_tx_used, is_inter_block};
-use crate::av1::common::common_data::{
-    tx_size_2d, tx_size_high, tx_size_wide, txsize_sqr_map, txsize_sqr_up_map,
+use crate::av1::common::blockd::{
+    av1_ext_tx_used, av1_get_ext_tx_set_type, av1_get_max_eob, is_cur_buf_hbd, is_inter_block,
 };
+use crate::av1::common::common_data::{tx_size_2d, tx_size_high, tx_size_wide};
 use crate::types::*;
 
-#[inline]
-unsafe extern "C-unwind" fn is_cur_buf_hbd(xd: *const MACROBLOCKD) -> i32 {
-    return if (*(*xd).cur_buf).flags & YV12_FLAG_HIGHBITDEPTH != 0 {
-        1
-    } else {
-        0
-    };
-}
-#[inline]
-extern "C-unwind" fn av1_get_ext_tx_set_type(
-    tx_size: TX_SIZE,
-    is_inter: i32,
-    use_reduced_set: i32,
-) -> TxSetType {
-    let tx_size_sqr_up: TX_SIZE = txsize_sqr_up_map[tx_size as usize];
-    if tx_size_sqr_up as i32 > TX_32X32 as i32 {
-        return EXT_TX_SET_DCTONLY as i32 as TxSetType;
-    }
-    if tx_size_sqr_up as i32 == TX_32X32 as i32 {
-        return (if is_inter != 0 {
-            EXT_TX_SET_DCT_IDTX as i32
-        } else {
-            EXT_TX_SET_DCTONLY as i32
-        }) as TxSetType;
-    }
-    if use_reduced_set != 0 {
-        return (if is_inter != 0 {
-            EXT_TX_SET_DCT_IDTX as i32
-        } else {
-            EXT_TX_SET_DTT4_IDTX as i32
-        }) as TxSetType;
-    }
-    let tx_size_sqr: TX_SIZE = txsize_sqr_map[tx_size as usize];
-    return av1_ext_tx_set_lookup[is_inter as usize]
-        [(tx_size_sqr as i32 == TX_16X16 as i32) as i32 as usize];
-}
-#[inline]
-extern "C-unwind" fn av1_get_max_eob(tx_size: TX_SIZE) -> i32 {
-    if tx_size as i32 == TX_64X64 as i32
-        || tx_size as i32 == TX_64X32 as i32
-        || tx_size as i32 == TX_32X64 as i32
-    {
-        return 1024;
-    }
-    if tx_size as i32 == TX_16X64 as i32 || tx_size as i32 == TX_64X16 as i32 {
-        return 512;
-    }
-    return tx_size_2d[tx_size as usize];
-}
 #[inline]
 extern "C-unwind" fn cast_to_int32(input: *const tran_low_t) -> *const i32 {
     return input as *const i32;

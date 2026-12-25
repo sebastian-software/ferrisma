@@ -12,10 +12,16 @@
 // Ported from upstream/aom/av1/encoder/tokenize.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
-use crate::av1::common::blockd::{av1_reset_entropy_context, get_plane_block_size};
+use crate::aom_dsp::prob::update_cdf;
+use crate::aom_mem::aom_mem::aom_free;
+use crate::av1::common::av1_common_int::{av1_num_planes, max_block_high, max_block_wide};
+use crate::av1::common::blockd::{
+    av1_get_block_dimensions, av1_get_max_uv_txsize, av1_get_txb_size_index,
+    av1_reset_entropy_context, get_plane_block_size, get_vartx_max_txsize,
+};
 use crate::av1::common::common_data::{
-    block_size_high, block_size_wide, max_txsize_rect_lookup, mi_size_high, mi_size_wide,
-    sub_tx_size_map, tx_size_high_unit, tx_size_wide_unit, txsize_to_bsize,
+    mi_size_high, mi_size_wide, sub_tx_size_map, tx_size_high_unit, tx_size_wide_unit,
+    txsize_to_bsize,
 };
 use crate::av1::common::entropymode::av1_palette_color_index_context_lookup;
 use crate::av1::encoder::encodetxb::{av1_record_txb_context, av1_update_and_record_txb_context};
@@ -23,312 +29,6 @@ use crate::av1::encoder::types::*;
 use crate::types::*;
 use libc::memset;
 
-#[inline]
-unsafe extern "C-unwind" fn update_cdf(cdf: *mut aom_cdf_prob, val: i8, nsymbs: i32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(nsymbs < 17) {
-        crate::platform::ferrisma_assert_fail(
-            b"nsymbs < 17\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/prob.h\0" as *const u8 as *const core::ffi::c_char,
-            111 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"update_cdf\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    let count: i32 = *cdf.offset(nsymbs as isize) as i32;
-    let rate: i32 = 4 + (count >> 4) + (nsymbs > 3) as i32;
-    let mut i: i32 = 0;
-    loop {
-        if i < val as i32 {
-            let fresh0 = &raw mut *cdf.offset(i as isize);
-            *fresh0 = (*fresh0 as i32 + (CDF_PROB_TOP - *cdf.offset(i as isize) as i32 >> rate))
-                as aom_cdf_prob;
-        } else {
-            let fresh1 = &raw mut *cdf.offset(i as isize);
-            *fresh1 = (*fresh1 as i32 - (*cdf.offset(i as isize) as i32 >> rate)) as aom_cdf_prob;
-        }
-        i += 1;
-        if !(i < nsymbs - 1) {
-            break;
-        }
-    }
-    let fresh2 = &raw mut *cdf.offset(nsymbs as isize);
-    *fresh2 = (*fresh2 as i32 + (count < 32) as i32) as aom_cdf_prob;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_txb_size_index(
-    bsize: BLOCK_SIZE,
-    blk_row: i32,
-    blk_col: i32,
-) -> i32 {
-    static tw_w_log2_table: [u8; 22] = [
-        0 as u8, 0 as u8, 0 as u8, 0 as u8, 1 as u8, 1 as u8, 1 as u8, 2 as u8, 2 as u8, 2 as u8,
-        3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 0 as u8, 1 as u8, 1 as u8, 2 as u8,
-        2 as u8, 3 as u8,
-    ];
-    static tw_h_log2_table: [u8; 22] = [
-        0 as u8, 0 as u8, 0 as u8, 0 as u8, 1 as u8, 1 as u8, 1 as u8, 2 as u8, 2 as u8, 2 as u8,
-        3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 3 as u8, 1 as u8, 0 as u8, 2 as u8, 1 as u8,
-        3 as u8, 2 as u8,
-    ];
-    static stride_log2_table: [u8; 22] = [
-        0 as u8, 0 as u8, 1 as u8, 1 as u8, 0 as u8, 1 as u8, 1 as u8, 0 as u8, 1 as u8, 1 as u8,
-        0 as u8, 1 as u8, 1 as u8, 1 as u8, 2 as u8, 2 as u8, 0 as u8, 1 as u8, 0 as u8, 1 as u8,
-        0 as u8, 1 as u8,
-    ];
-    let index: i32 = ((blk_row >> tw_h_log2_table[bsize as usize] as i32)
-        << stride_log2_table[bsize as usize] as i32)
-        + (blk_col >> tw_w_log2_table[bsize as usize] as i32);
-    if cfg!(debug_assertions) as i32 != 0 && !(index < 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"index < INTER_TX_SIZE_BUF_LEN\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1225 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"av1_get_txb_size_index\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    return index;
-}
-#[inline]
-extern "C-unwind" fn av1_get_adjusted_tx_size(tx_size: TX_SIZE) -> TX_SIZE {
-    match tx_size as i32 {
-        4 | 12 | 11 => return TX_32X32 as i32 as TX_SIZE,
-        18 => return TX_32X16 as i32 as TX_SIZE,
-        17 => return TX_16X32 as i32 as TX_SIZE,
-        _ => return tx_size,
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_max_uv_txsize(
-    bsize: BLOCK_SIZE,
-    subsampling_x: i32,
-    subsampling_y: i32,
-) -> TX_SIZE {
-    let plane_bsize: BLOCK_SIZE =
-        get_plane_block_size(bsize, subsampling_x, subsampling_y) as BLOCK_SIZE;
-    if cfg!(debug_assertions) as i32 != 0 && !((plane_bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane_bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1381 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_get_max_uv_txsize\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    let uv_tx: TX_SIZE = max_txsize_rect_lookup[plane_bsize as usize];
-    return av1_get_adjusted_tx_size(uv_tx);
-}
-#[inline]
-unsafe extern "C-unwind" fn get_vartx_max_txsize(
-    xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    plane: i32,
-) -> i32 {
-    if (*xd).lossless[(**((*xd).mi).offset(0)).segment_id() as usize] != 0 {
-        return TX_4X4 as i32;
-    }
-    let max_txsize: TX_SIZE = max_txsize_rect_lookup[bsize as usize];
-    if plane == 0 {
-        return max_txsize as i32;
-    }
-    return av1_get_adjusted_tx_size(max_txsize) as i32;
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_get_block_dimensions(
-    bsize: BLOCK_SIZE,
-    plane: i32,
-    xd: *const MACROBLOCKD,
-    width: *mut i32,
-    height: *mut i32,
-    rows_within_bounds: *mut i32,
-    cols_within_bounds: *mut i32,
-) {
-    let block_height: i32 = block_size_high[bsize as usize] as i32;
-    let block_width: i32 = block_size_wide[bsize as usize] as i32;
-    let block_rows: i32 = if (*xd).mb_to_bottom_edge >= 0 {
-        block_height
-    } else {
-        ((*xd).mb_to_bottom_edge >> 3) + block_height
-    };
-    let block_cols: i32 = if (*xd).mb_to_right_edge >= 0 {
-        block_width
-    } else {
-        ((*xd).mb_to_right_edge >> 3) + block_width
-    };
-    let pd: *const macroblockd_plane =
-        &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(plane == PLANE_TYPE_Y as i32) || (*pd).subsampling_x == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(plane == PLANE_TYPE_Y, pd->subsampling_x == 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1531 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_block_dimensions\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(plane == PLANE_TYPE_Y as i32) || (*pd).subsampling_y == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(plane == PLANE_TYPE_Y, pd->subsampling_y == 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1532 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_block_dimensions\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(block_width >= block_cols) {
-        crate::platform::ferrisma_assert_fail(
-            b"block_width >= block_cols\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1533 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_block_dimensions\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(block_height >= block_rows) {
-        crate::platform::ferrisma_assert_fail(
-            b"block_height >= block_rows\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-            1534 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_block_dimensions\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    let plane_block_width: i32 = block_width >> (*pd).subsampling_x;
-    let plane_block_height: i32 = block_height >> (*pd).subsampling_y;
-    let is_chroma_sub8_x: i32 = (plane > 0 && plane_block_width < 4) as i32;
-    let is_chroma_sub8_y: i32 = (plane > 0 && plane_block_height < 4) as i32;
-    if !width.is_null() {
-        *width = plane_block_width + 2 * is_chroma_sub8_x;
-        if cfg!(debug_assertions) as i32 != 0 && !(*width >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"*width >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-                1542 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_get_block_dimensions\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-    if !height.is_null() {
-        *height = plane_block_height + 2 * is_chroma_sub8_y;
-        if cfg!(debug_assertions) as i32 != 0 && !(*height >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"*height >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-                1546 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_get_block_dimensions\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-    if !rows_within_bounds.is_null() {
-        *rows_within_bounds = (block_rows >> (*pd).subsampling_y) + 2 * is_chroma_sub8_y;
-        if cfg!(debug_assertions) as i32 != 0 && !(*rows_within_bounds >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"*rows_within_bounds >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-                1551 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_get_block_dimensions\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-    if !cols_within_bounds.is_null() {
-        *cols_within_bounds = (block_cols >> (*pd).subsampling_x) + 2 * is_chroma_sub8_x;
-        if cfg!(debug_assertions) as i32 != 0 && !(*cols_within_bounds >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"*cols_within_bounds >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/blockd.h\0" as *const u8 as *const core::ffi::c_char,
-                1556 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_get_block_dimensions\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-    }
-}
-#[inline]
-unsafe extern "C-unwind" fn av1_num_planes(cm: *const AV1_COMMON) -> i32 {
-    return if (*(*cm).seq_params).monochrome as i32 != 0 {
-        1
-    } else {
-        MAX_MB_PLANE
-    };
-}
-#[inline]
-unsafe extern "C-unwind" fn max_block_wide(
-    xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    plane: i32,
-) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1569 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"max_block_wide\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    let mut max_blocks_wide: i32 = block_size_wide[bsize as usize] as i32;
-    if (*xd).mb_to_right_edge < 0 {
-        let pd: *const macroblockd_plane =
-            &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
-        max_blocks_wide += (*xd).mb_to_right_edge >> 3 + (*pd).subsampling_x;
-    }
-    return max_blocks_wide >> MI_SIZE_LOG2;
-}
-#[inline]
-unsafe extern "C-unwind" fn max_block_high(
-    xd: *const MACROBLOCKD,
-    bsize: BLOCK_SIZE,
-    plane: i32,
-) -> i32 {
-    let mut max_blocks_high: i32 = block_size_high[bsize as usize] as i32;
-    if (*xd).mb_to_bottom_edge < 0 {
-        let pd: *const macroblockd_plane =
-            &*((*xd).plane).as_ptr().offset(plane as isize) as *const macroblockd_plane;
-        max_blocks_high += (*xd).mb_to_bottom_edge >> 3 + (*pd).subsampling_y;
-    }
-    return max_blocks_high >> MI_SIZE_LOG2;
-}
 #[inline]
 unsafe extern "C-unwind" fn av1_fast_palette_color_index_context_on_edge(
     color_map: *const u8,
@@ -1039,4 +739,20 @@ pub unsafe extern "C-unwind" fn av1_tokenize_sb_vartx(
     if !rate.is_null() {
         *rate += arg.this_rate;
     }
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn free_token_info(token_info: *mut TokenInfo) {
+    aom_free((*token_info).tile_tok[0][0] as *mut core::ffi::c_void);
+    (*token_info).tile_tok[0][0] = 0 as *mut TokenExtra;
+    aom_free((*token_info).tplist[0][0] as *mut core::ffi::c_void);
+    (*token_info).tplist[0][0] = 0 as *mut TokenList;
+    (*token_info).tokens_allocated = 0 as u32;
+}
+
+#[inline]
+pub(crate) unsafe extern "C-unwind" fn is_token_info_allocated(
+    token_info: *const TokenInfo,
+) -> bool {
+    return !((*token_info).tile_tok[0][0]).is_null() && !((*token_info).tplist[0][0]).is_null();
 }

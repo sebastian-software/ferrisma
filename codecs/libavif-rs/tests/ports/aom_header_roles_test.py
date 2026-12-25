@@ -154,14 +154,14 @@ class AomHeaderRoleAuditContractTest(unittest.TestCase):
 
     def test_indirect_helper_calls_across_libaom(self):
         indirect = self.report['indirect_helper_calls']
-        self.assertEqual(indirect['translated_libaom_units_audited'], 173)
+        self.assertEqual(indirect['translated_libaom_units_audited'], 190)
         self.assertEqual(indirect['rtcd_function_pointers'], 633)
         self.assertEqual(indirect['rtcd_scalar_default_targets_verified'], 633)
         self.assertEqual(indirect['rtcd_aarch64_neon_targets_verified'], 631)
         self.assertEqual(indirect['rtcd_x86_64_simd_targets_verified'], 542)
         self.assertEqual(indirect['non_rtcd_function_pointer_targets_verified'], 1829)
         self.assertEqual(indirect['unresolved_indirect_codec_targets'], 0)
-        self.assertEqual(indirect['rust_indirect_call_sites_total'], 626)
+        self.assertEqual(indirect['rust_indirect_call_sites_total'], 604)
         self.assertEqual(
             indirect['rust_indirect_calls_rtcd_dispatch'] + indirect['rust_indirect_calls_table_or_callback'],
             indirect['rust_indirect_call_sites_total'],
