@@ -952,13 +952,18 @@ pub unsafe extern "C" fn avifDimensionsTooLarge(
     imageSizeLimit: u32,
     imageDimensionLimit: u32,
 ) -> avifBool {
-    if imageSizeLimit != 0 && width > imageSizeLimit.wrapping_div(height) {
-        return AVIF_TRUE;
-    }
-    if imageDimensionLimit != 0 && (width > imageDimensionLimit || height > imageDimensionLimit) {
-        return AVIF_TRUE;
-    }
-    AVIF_FALSE
+    dimensions_too_large(width, height, imageSizeLimit, imageDimensionLimit).into()
+}
+/// Whether an image exceeds one of the limits. A limit of zero is no limit. The height
+/// must not be zero.
+pub(crate) fn dimensions_too_large(
+    width: u32,
+    height: u32,
+    size_limit: u32,
+    dimension_limit: u32,
+) -> bool {
+    size_limit != 0 && width > size_limit / height
+        || dimension_limit != 0 && width.max(height) > dimension_limit
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecDestroy")]
