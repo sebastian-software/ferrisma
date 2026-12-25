@@ -1,7 +1,9 @@
 //! Target runtime for the original source assertion macro and OS sync shims.
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+use core::ffi::c_char;
 #[cfg(any(target_os = "windows", test))]
 use core::ffi::c_void;
-use core::ffi::{c_char, c_int};
+use core::ffi::{c_int, CStr};
 
 // MSVC UCRT defines fprintf/fscanf/snprintf/vsnprintf as inline header wrappers;
 // link legacy_stdio_definitions so translated C extern declarations resolve cleanly.
@@ -48,47 +50,66 @@ pub struct Aligned256<T>(pub T);
 // The prepared C inputs reach the C library only through these shims where
 // Darwin and glibc differ; everything else is the same translated code.
 
-/// C `assert` failure. The translated check runs only with debug assertions,
-/// as the original's `assert` only runs without NDEBUG.
-pub(crate) unsafe fn ferrisma_assert_fail(
-    expression: *const c_char,
-    file: *const c_char,
+/// An `assert` of the original. As there, it only runs in a debug build and a
+/// release build evaluates nothing of it. A failure is reported with the
+/// expression, file, line and function of the C source.
+macro_rules! c_assert {
+    ($condition:expr, $expression:expr, $file:expr, $line:expr, $function:expr $(,)?) => {
+        if cfg!(debug_assertions) && !$condition {
+            $crate::platform::assert_failed($expression, $file, $line, $function);
+        }
+    };
+}
+pub(crate) use c_assert;
+
+/// Reports a failed [`c_assert!`] as the C library does and ends the process.
+#[cold]
+pub(crate) fn assert_failed(
+    expression: &CStr,
+    file: &CStr,
     line: core::ffi::c_uint,
-    function: *const c_char,
+    function: &CStr,
 ) -> ! {
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            fn __assert_rtn(
-                function: *const c_char,
-                file: *const c_char,
-                line: c_int,
-                expression: *const c_char,
-            ) -> !;
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    // SAFETY: the C library only reads the strings, which end with a NUL.
+    unsafe {
+        #[cfg(target_os = "macos")]
+        {
+            extern "C" {
+                fn __assert_rtn(
+                    function: *const c_char,
+                    file: *const c_char,
+                    line: c_int,
+                    expression: *const c_char,
+                ) -> !;
+            }
+            __assert_rtn(
+                function.as_ptr(),
+                file.as_ptr(),
+                line as c_int,
+                expression.as_ptr(),
+            )
         }
-        // SAFETY: the translation passes the original static NUL-terminated strings.
-        __assert_rtn(function, file, line as c_int, expression)
-    }
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        extern "C" {
-            fn __assert_fail(
-                expression: *const c_char,
-                file: *const c_char,
-                line: core::ffi::c_uint,
-                function: *const c_char,
-            ) -> !;
+        #[cfg(target_os = "linux")]
+        {
+            extern "C" {
+                fn __assert_fail(
+                    expression: *const c_char,
+                    file: *const c_char,
+                    line: core::ffi::c_uint,
+                    function: *const c_char,
+                ) -> !;
+            }
+            __assert_fail(expression.as_ptr(), file.as_ptr(), line, function.as_ptr())
         }
-        // SAFETY: as above.
-        __assert_fail(expression, file, line, function)
     }
     #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
     {
-        // SAFETY: the translation passes static NUL-terminated strings.
-        let func = core::ffi::CStr::from_ptr(function).to_string_lossy();
-        let path = core::ffi::CStr::from_ptr(file).to_string_lossy();
-        let expr = core::ffi::CStr::from_ptr(expression).to_string_lossy();
-        eprintln!("Assertion failed: ({expr}), function {func}, file {path}, line {line}.");
+        let [expression, file, function] =
+            [expression, file, function].map(|text| text.to_string_lossy());
+        eprintln!(
+            "Assertion failed: ({expression}), function {function}, file {file}, line {line}."
+        );
         std::process::abort()
     }
 }

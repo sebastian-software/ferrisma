@@ -16,6 +16,7 @@ use crate::aom::aom_codec::aom_internal_error;
 use crate::av1::encoder::av1_ext_ratectrl::av1_extrc_get_gop_decision;
 use crate::av1::encoder::pass2_strategy::av1_calc_arf_boost;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -31,18 +32,13 @@ unsafe extern "C-unwind" fn set_frame_parallel_level(
     parallel_frame_count: *mut i32,
     max_parallel_frames: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(*parallel_frame_count > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"*parallel_frame_count > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8 as *const core::ffi::c_char,
-            35 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"set_frame_parallel_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *parallel_frame_count > 0,
+        c"*parallel_frame_count > 0",
+        c"upstream/aom/av1/encoder/gop_structure.c",
+        35,
+        c"set_frame_parallel_level"
+    );
     *frame_parallel_level = 1 + (*parallel_frame_count > 1) as i32;
     *parallel_frame_count += 1;
     if *parallel_frame_count > max_parallel_frames {
@@ -189,66 +185,37 @@ unsafe extern "C-unwind" fn set_params_for_internal_arfs(
     );
     if do_frame_parallel_encode != 0 {
         if depth_thr != i32::MAX {
-            if cfg!(debug_assertions) as i32 != 0 && !(depth_thr == 3 || depth_thr == 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"depth_thr == 3 || depth_thr == 4\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    138 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"set_params_for_internal_arfs\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !(!(depth_thr == 3) || layer_depth == 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"IMPLIES(depth_thr == 3, layer_depth == 4)\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    139 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"set_params_for_internal_arfs\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !(!(depth_thr == 4) || layer_depth == 5) {
-                crate::platform::ferrisma_assert_fail(
-                    b"IMPLIES(depth_thr == 4, layer_depth == 5)\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    140 as u32,
-                    (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                        *b"set_params_for_internal_arfs\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                depth_thr == 3 || depth_thr == 4,
+                c"depth_thr == 3 || depth_thr == 4",
+                c"upstream/aom/av1/encoder/gop_structure.c",
+                138,
+                c"set_params_for_internal_arfs"
+            );
+            c_assert!(
+                !(depth_thr == 3) || layer_depth == 4,
+                c"IMPLIES(depth_thr == 3, layer_depth == 4)",
+                c"upstream/aom/av1/encoder/gop_structure.c",
+                139,
+                c"set_params_for_internal_arfs"
+            );
+            c_assert!(
+                !(depth_thr == 4) || layer_depth == 5,
+                c"IMPLIES(depth_thr == 4, layer_depth == 5)",
+                c"upstream/aom/av1/encoder/gop_structure.c",
+                140,
+                c"set_params_for_internal_arfs"
+            );
             if (*gf_group).layer_depth[(*frame_ind - 1) as usize] != layer_depth {
                 (*gf_group).frame_parallel_level[*frame_ind as usize] = 1;
             } else {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*gf_group).frame_parallel_level[(*frame_ind - 1) as usize] == 1)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"gf_group->frame_parallel_level[(*frame_ind) - 1] == 1\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        147 as u32,
-                        (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                            *b"set_params_for_internal_arfs\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*gf_group).frame_parallel_level[(*frame_ind - 1) as usize] == 1,
+                    c"gf_group->frame_parallel_level[(*frame_ind) - 1] == 1",
+                    c"upstream/aom/av1/encoder/gop_structure.c",
+                    147,
+                    c"set_params_for_internal_arfs"
+                );
                 (*gf_group).frame_parallel_level[*frame_ind as usize] = 2;
                 (*gf_group).skip_frame_refresh[*frame_ind as usize][0] =
                     (*gf_group).display_idx[(*frame_ind - 1) as usize];
@@ -494,38 +461,23 @@ unsafe extern "C-unwind" fn set_params_for_internal_arfs_in_gf14(
         *cur_disp_idx + (*gf_group).arf_src_offset[*frame_ind as usize] as i32;
     *doh_gf_index_map.offset(index as isize) = *frame_ind;
     if layer_with_parallel_encodes != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(layer_depth == 4) {
-            crate::platform::ferrisma_assert_fail(
-                b"layer_depth == 4\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                314 as u32,
-                (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                    *b"set_params_for_internal_arfs_in_gf14\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            layer_depth == 4,
+            c"layer_depth == 4",
+            c"upstream/aom/av1/encoder/gop_structure.c",
+            314,
+            c"set_params_for_internal_arfs_in_gf14"
+        );
         if (*gf_group).layer_depth[(*frame_ind - 1) as usize] != layer_depth {
             (*gf_group).frame_parallel_level[*frame_ind as usize] = 1;
         } else {
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*gf_group).frame_parallel_level[(*frame_ind - 1) as usize] == 1)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"gf_group->frame_parallel_level[(*frame_ind) - 1] == 1\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    322 as u32,
-                    (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                        *b"set_params_for_internal_arfs_in_gf14\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*gf_group).frame_parallel_level[(*frame_ind - 1) as usize] == 1,
+                c"gf_group->frame_parallel_level[(*frame_ind) - 1] == 1",
+                c"upstream/aom/av1/encoder/gop_structure.c",
+                322,
+                c"set_params_for_internal_arfs_in_gf14"
+            );
             (*gf_group).frame_parallel_level[*frame_ind as usize] = 2;
             (*gf_group).skip_frame_as_ref[*frame_ind as usize] =
                 (*gf_group).display_idx[(*frame_ind - 1) as usize];
@@ -549,18 +501,13 @@ unsafe extern "C-unwind" fn set_params_for_cur_layer_frames(
     node_end: i32,
     layer_depth: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(num_dir < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_dir < 3\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8 as *const core::ffi::c_char,
-            344 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"set_params_for_cur_layer_frames\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_dir < 3,
+        c"num_dir < 3",
+        c"upstream/aom/av1/encoder/gop_structure.c",
+        344,
+        c"set_params_for_cur_layer_frames"
+    );
     let mut start: i32 = 0;
     let mut end: i32 = 0;
     let mut i: i32 = node_start;
@@ -616,30 +563,20 @@ unsafe extern "C-unwind" fn set_multi_layer_params_for_gf14(
     max_parallel_frames: i32,
     scale_max_boost: bool,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(layer_depth == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"layer_depth == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8 as *const core::ffi::c_char,
-            387 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"set_multi_layer_params_for_gf14\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*gf_group).max_layer_depth_allowed >= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"gf_group->max_layer_depth_allowed >= 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8 as *const core::ffi::c_char,
-            388 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"set_multi_layer_params_for_gf14\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        layer_depth == 2,
+        c"layer_depth == 2",
+        c"upstream/aom/av1/encoder/gop_structure.c",
+        387,
+        c"set_multi_layer_params_for_gf14"
+    );
+    c_assert!(
+        (*gf_group).max_layer_depth_allowed >= 4,
+        c"gf_group->max_layer_depth_allowed >= 4",
+        c"upstream/aom/av1/encoder/gop_structure.c",
+        388,
+        c"set_multi_layer_params_for_gf14"
+    );
     let mut layer: i32 = 0;
     let mut node_start: i32 = 0;
     let mut node_end: i32 = 0;
@@ -1173,22 +1110,13 @@ unsafe extern "C-unwind" fn construct_multi_layer_gf_structure(
             frame_idx += 1;
         }
         if (*gf_group).frame_parallel_level[(frame_index - 2) as usize] == 1 {
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*gf_group).update_type[(frame_index - 2) as usize] as i32 == LF_UPDATE as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"gf_group->update_type[frame_index - 2] == LF_UPDATE\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/gop_structure.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    812 as u32,
-                    (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                        *b"construct_multi_layer_gf_structure\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*gf_group).update_type[(frame_index - 2) as usize] as i32 == LF_UPDATE as i32,
+                c"gf_group->update_type[frame_index - 2] == LF_UPDATE",
+                c"upstream/aom/av1/encoder/gop_structure.c",
+                812,
+                c"construct_multi_layer_gf_structure"
+            );
             (*gf_group).frame_parallel_level[(frame_index - 2) as usize] = 0;
         }
     }

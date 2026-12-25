@@ -14,7 +14,7 @@
 use crate::aom_ports::bitops::get_msb;
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_unsigned_bits(num_values: u32) -> i32 {
+pub(crate) extern "C-unwind" fn get_unsigned_bits(num_values: u32) -> i32 {
     return if num_values > 0 as u32 {
         get_msb(num_values) + 1
     } else {

@@ -25,11 +25,12 @@ use crate::av1::common::common_data::{
     block_size_high, block_size_wide, tx_size_high, tx_size_high_log2, tx_size_wide,
     tx_size_wide_log2,
 };
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
 #[inline]
-unsafe extern "C-unwind" fn get_tx_size(width: i32, height: i32) -> TX_SIZE {
+extern "C-unwind" fn get_tx_size(width: i32, height: i32) -> TX_SIZE {
     if width == height {
         return get_sqr_tx_size(width);
     }
@@ -66,32 +67,26 @@ unsafe extern "C-unwind" fn get_tx_size(width: i32, height: i32) -> TX_SIZE {
             _ => {}
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/av1_common_int.h\0" as *const u8 as *const core::ffi::c_char,
-            1745 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_tx_size\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        false,
+        c"0",
+        c"upstream/aom/av1/common/av1_common_int.h",
+        1745,
+        c"get_tx_size"
+    );
     return TX_4X4 as i32 as TX_SIZE;
 }
 #[inline]
 pub(crate) unsafe extern "C-unwind" fn is_cfl_allowed(xd: *const MACROBLOCKD) -> CFL_ALLOWED_TYPE {
     let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
     let bsize: BLOCK_SIZE = (*mbmi).bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.h\0" as *const u8 as *const core::ffi::c_char,
-            22 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"is_cfl_allowed\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/common/cfl.h",
+        22,
+        c"is_cfl_allowed"
+    );
     if (*xd).lossless[(*mbmi).segment_id() as usize] != 0 {
         let ssx: i32 = (*xd).plane[AOM_PLANE_U as usize].subsampling_x;
         let ssy: i32 = (*xd).plane[AOM_PLANE_U as usize].subsampling_y;
@@ -119,30 +114,20 @@ pub(crate) unsafe extern "C-unwind" fn clear_cfl_dc_pred_cache_flags(cfl: *mut C
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cfl_init")]
 pub unsafe extern "C-unwind" fn cfl_init(cfl: *mut CFL_CTX, seq_params: *const SequenceHeader) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(block_size_wide[BLOCK_32X32 as i32 as usize] as i32 == 32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"block_size_wide[CFL_MAX_BLOCK_SIZE] == CFL_BUF_LINE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            19 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"cfl_init\0")).as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(block_size_high[BLOCK_32X32 as i32 as usize] as i32 == 32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"block_size_high[CFL_MAX_BLOCK_SIZE] == CFL_BUF_LINE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            20 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"cfl_init\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        block_size_wide[BLOCK_32X32 as i32 as usize] as i32 == 32,
+        c"block_size_wide[CFL_MAX_BLOCK_SIZE] == CFL_BUF_LINE",
+        c"upstream/aom/av1/common/cfl.c",
+        19,
+        c"cfl_init"
+    );
+    c_assert!(
+        block_size_high[BLOCK_32X32 as i32 as usize] as i32 == 32,
+        c"block_size_high[CFL_MAX_BLOCK_SIZE] == CFL_BUF_LINE",
+        c"upstream/aom/av1/common/cfl.c",
+        20,
+        c"cfl_init"
+    );
     memset(
         &raw mut (*cfl).recon_buf_q3 as *mut [u16; 1024] as *mut core::ffi::c_void,
         0,
@@ -167,26 +152,20 @@ pub unsafe extern "C-unwind" fn cfl_store_dc_pred(
     pred_plane: CFL_PRED_TYPE,
     width: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((pred_plane as i32) < CFL_PRED_PLANES as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_plane < CFL_PRED_PLANES\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            35 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"cfl_store_dc_pred\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(width <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"width <= CFL_BUF_LINE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            36 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"cfl_store_dc_pred\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (pred_plane as i32) < CFL_PRED_PLANES as i32,
+        c"pred_plane < CFL_PRED_PLANES",
+        c"upstream/aom/av1/common/cfl.c",
+        35,
+        c"cfl_store_dc_pred"
+    );
+    c_assert!(
+        width <= 32,
+        c"width <= CFL_BUF_LINE",
+        c"upstream/aom/av1/common/cfl.c",
+        36,
+        c"cfl_store_dc_pred"
+    );
     if is_cur_buf_hbd(xd) != 0 {
         let input_16: *mut u16 = ((input as usize) << 1) as *mut u16;
         memcpy(
@@ -250,36 +229,27 @@ pub unsafe extern "C-unwind" fn cfl_load_dc_pred(
 ) {
     let width: i32 = tx_size_wide[tx_size as usize];
     let height: i32 = tx_size_high[tx_size as usize];
-    if cfg!(debug_assertions) as i32 != 0 && !((pred_plane as i32) < CFL_PRED_PLANES as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_plane < CFL_PRED_PLANES\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            67 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"cfl_load_dc_pred\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(width <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"width <= CFL_BUF_LINE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            68 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"cfl_load_dc_pred\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"height <= CFL_BUF_LINE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            69 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"cfl_load_dc_pred\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (pred_plane as i32) < CFL_PRED_PLANES as i32,
+        c"pred_plane < CFL_PRED_PLANES",
+        c"upstream/aom/av1/common/cfl.c",
+        67,
+        c"cfl_load_dc_pred"
+    );
+    c_assert!(
+        width <= 32,
+        c"width <= CFL_BUF_LINE",
+        c"upstream/aom/av1/common/cfl.c",
+        68,
+        c"cfl_load_dc_pred"
+    );
+    c_assert!(
+        height <= 32,
+        c"height <= CFL_BUF_LINE",
+        c"upstream/aom/av1/common/cfl.c",
+        69,
+        c"cfl_load_dc_pred"
+    );
     if is_cur_buf_hbd(xd) != 0 {
         let dst_16: *mut u16 = ((dst as usize) << 1) as *mut u16;
         cfl_load_dc_pred_hbd(
@@ -311,22 +281,16 @@ unsafe extern "C-unwind" fn cfl_pad(cfl: *mut CFL_CTX, width: i32, height: i32) 
         let mut j: i32 = 0;
         while j < min_height {
             let last_pixel: u16 = *recon_buf_q3.offset(-1 as isize);
-            if cfg!(debug_assertions) as i32 != 0
-                && !(recon_buf_q3.offset(diff_width as isize)
+            c_assert!(
+                recon_buf_q3.offset(diff_width as isize)
                     <= ((*cfl).recon_buf_q3)
                         .as_mut_ptr()
-                        .offset((32 * 32) as isize))
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"recon_buf_q3 + diff_width <= cfl->recon_buf_q3 + CFL_BUF_SQUARE\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-                    92 as u32,
-                    (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"cfl_pad\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+                        .offset((32 * 32) as isize),
+                c"recon_buf_q3 + diff_width <= cfl->recon_buf_q3 + CFL_BUF_SQUARE",
+                c"upstream/aom/av1/common/cfl.c",
+                92,
+                c"cfl_pad"
+            );
             let mut i: i32 = 0;
             while i < diff_width {
                 *recon_buf_q3.offset(i as isize) = last_pixel;
@@ -344,22 +308,16 @@ unsafe extern "C-unwind" fn cfl_pad(cfl: *mut CFL_CTX, width: i32, height: i32) 
         let mut j_0: i32 = 0;
         while j_0 < diff_height {
             let last_row_q3: *const u16 = recon_buf_q3_0.offset(-(CFL_BUF_LINE as isize));
-            if cfg!(debug_assertions) as i32 != 0
-                && !(recon_buf_q3_0.offset(width as isize)
+            c_assert!(
+                recon_buf_q3_0.offset(width as isize)
                     <= ((*cfl).recon_buf_q3)
                         .as_mut_ptr()
-                        .offset((32 * 32) as isize))
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"recon_buf_q3 + width <= cfl->recon_buf_q3 + CFL_BUF_SQUARE\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-                    105 as u32,
-                    (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"cfl_pad\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+                        .offset((32 * 32) as isize),
+                c"recon_buf_q3 + width <= cfl->recon_buf_q3 + CFL_BUF_SQUARE",
+                c"upstream/aom/av1/common/cfl.c",
+                105,
+                c"cfl_pad"
+            );
             let mut i_0: i32 = 0;
             while i_0 < width {
                 *recon_buf_q3_0.offset(i_0 as isize) = *last_row_q3.offset(i_0 as isize);
@@ -1036,18 +994,13 @@ pub unsafe extern "C-unwind" fn cfl_predict_hbd_16x32_c(
 }
 unsafe extern "C-unwind" fn cfl_compute_parameters(xd: *mut MACROBLOCKD, tx_size: TX_SIZE) {
     let cfl: *mut CFL_CTX = &raw mut (*xd).cfl;
-    if cfg!(debug_assertions) as i32 != 0 && !((*cfl).are_parameters_computed == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"cfl->are_parameters_computed == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            181 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"cfl_compute_parameters\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cfl).are_parameters_computed == 0,
+        c"cfl->are_parameters_computed == 0",
+        c"upstream/aom/av1/common/cfl.c",
+        181,
+        c"cfl_compute_parameters"
+    );
     cfl_pad(
         cfl,
         tx_size_wide[tx_size as usize],
@@ -1071,18 +1024,13 @@ pub unsafe extern "C-unwind" fn av1_cfl_predict_block(
 ) {
     let cfl: *mut CFL_CTX = &raw mut (*xd).cfl;
     let mbmi: *mut MB_MODE_INFO = *((*xd).mi).offset(0);
-    if cfg!(debug_assertions) as i32 != 0 && is_cfl_allowed(xd) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_cfl_allowed(xd)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            192 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_cfl_predict_block\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_cfl_allowed(xd) != 0,
+        c"is_cfl_allowed(xd)",
+        c"upstream/aom/av1/common/cfl.c",
+        192,
+        c"av1_cfl_predict_block"
+    );
     if (*cfl).are_parameters_computed == 0 {
         cfl_compute_parameters(xd, tx_size);
     }
@@ -1091,22 +1039,13 @@ pub unsafe extern "C-unwind" fn av1_cfl_predict_block(
         (*mbmi).cfl_alpha_signs,
         (plane - 1) as CFL_PRED_TYPE,
     ) as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((tx_size_high[tx_size as usize] - 1) * 32 + tx_size_wide[tx_size as usize] <= 32 * 32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(tx_size_high[tx_size] - 1) * CFL_BUF_LINE + tx_size_wide[tx_size] <= CFL_BUF_SQUARE\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            199 as u32,
-            (::core::mem::transmute::<
-                [u8; 22],
-                [core::ffi::c_char; 22],
-            >(*b"av1_cfl_predict_block\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (tx_size_high[tx_size as usize] - 1) * 32 + tx_size_wide[tx_size as usize] <= 32 * 32,
+        c"(tx_size_high[tx_size] - 1) * CFL_BUF_LINE + tx_size_wide[tx_size] <= CFL_BUF_SQUARE",
+        c"upstream/aom/av1/common/cfl.c",
+        199,
+        c"av1_cfl_predict_block"
+    );
     if is_cur_buf_hbd(xd) != 0 {
         let dst_16: *mut u16 = ((dst as usize) << 1) as *mut u16;
         (cfl_get_predict_hbd_fn.expect("non-null function pointer")(tx_size))
@@ -1158,19 +1097,13 @@ unsafe extern "C-unwind" fn cfl_luma_subsampling_422_lbd_c(
     width: i32,
     height: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((height - 1) * 32 + width <= 32 * 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            230 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"cfl_luma_subsampling_422_lbd_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (height - 1) * 32 + width <= 32 * 32,
+        c"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE",
+        c"upstream/aom/av1/common/cfl.c",
+        230,
+        c"cfl_luma_subsampling_422_lbd_c"
+    );
     let mut j: i32 = 0;
     while j < height {
         let mut i: i32 = 0;
@@ -1192,19 +1125,13 @@ unsafe extern "C-unwind" fn cfl_luma_subsampling_444_lbd_c(
     width: i32,
     height: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((height - 1) * 32 + width <= 32 * 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            244 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"cfl_luma_subsampling_444_lbd_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (height - 1) * 32 + width <= 32 * 32,
+        c"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE",
+        c"upstream/aom/av1/common/cfl.c",
+        244,
+        c"cfl_luma_subsampling_444_lbd_c"
+    );
     let mut j: i32 = 0;
     while j < height {
         let mut i: i32 = 0;
@@ -1248,19 +1175,13 @@ unsafe extern "C-unwind" fn cfl_luma_subsampling_422_hbd_c(
     width: i32,
     height: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((height - 1) * 32 + width <= 32 * 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            274 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"cfl_luma_subsampling_422_hbd_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (height - 1) * 32 + width <= 32 * 32,
+        c"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE",
+        c"upstream/aom/av1/common/cfl.c",
+        274,
+        c"cfl_luma_subsampling_422_hbd_c"
+    );
     let mut j: i32 = 0;
     while j < height {
         let mut i: i32 = 0;
@@ -1282,19 +1203,13 @@ unsafe extern "C-unwind" fn cfl_luma_subsampling_444_hbd_c(
     width: i32,
     height: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((height - 1) * 32 + width <= 32 * 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            288 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"cfl_luma_subsampling_444_hbd_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (height - 1) * 32 + width <= 32 * 32,
+        c"(height - 1) * CFL_BUF_LINE + width <= CFL_BUF_SQUARE",
+        c"upstream/aom/av1/common/cfl.c",
+        288,
+        c"cfl_luma_subsampling_444_hbd_c"
+    );
     let mut j: i32 = 0;
     while j < height {
         let mut i: i32 = 0;
@@ -2563,24 +2478,20 @@ unsafe extern "C-unwind" fn cfl_store(
             (*cfl).buf_height
         };
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(store_row + store_height <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"store_row + store_height <= CFL_BUF_LINE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            352 as u32,
-            (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"cfl_store\0")).as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(store_col + store_width <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"store_col + store_width <= CFL_BUF_LINE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-            353 as u32,
-            (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"cfl_store\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        store_row + store_height <= 32,
+        c"store_row + store_height <= CFL_BUF_LINE",
+        c"upstream/aom/av1/common/cfl.c",
+        352,
+        c"cfl_store"
+    );
+    c_assert!(
+        store_col + store_width <= 32,
+        c"store_col + store_width <= CFL_BUF_LINE",
+        c"upstream/aom/av1/common/cfl.c",
+        353,
+        c"cfl_store"
+    );
     let recon_buf_q3: *mut u16 = ((*cfl).recon_buf_q3)
         .as_mut_ptr()
         .offset((store_row * CFL_BUF_LINE + store_col) as isize);
@@ -2607,33 +2518,23 @@ unsafe extern "C-unwind" fn sub8x8_adjust_offset(
     col_out: *mut i32,
 ) {
     if mi_row & 0x1 != 0 && (*cfl).subsampling_y != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(*row_out == 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"*row_out == 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-                379 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"sub8x8_adjust_offset\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            *row_out == 0,
+            c"*row_out == 0",
+            c"upstream/aom/av1/common/cfl.c",
+            379,
+            c"sub8x8_adjust_offset"
+        );
         *row_out += 1;
     }
     if mi_col & 0x1 != 0 && (*cfl).subsampling_x != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(*col_out == 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"*col_out == 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-                385 as u32,
-                (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                    *b"sub8x8_adjust_offset\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            *col_out == 0,
+            c"*col_out == 0",
+            c"upstream/aom/av1/common/cfl.c",
+            385,
+            c"sub8x8_adjust_offset"
+        );
         *col_out += 1;
     }
 }
@@ -2653,32 +2554,20 @@ pub unsafe extern "C-unwind" fn cfl_store_tx(
         .offset((row * (*pd).dst.stride + col << MI_SIZE_LOG2) as isize)
         as *mut u8;
     if block_size_high[bsize as usize] as i32 == 4 || block_size_wide[bsize as usize] as i32 == 4 {
-        if cfg!(debug_assertions) as i32 != 0
-            && (col & 1 != 0 && tx_size_wide[tx_size as usize] != 4)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"!((col & 1) && tx_size_wide[tx_size] != 4)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-                398 as u32,
-                (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"cfl_store_tx\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && (row & 1 != 0 && tx_size_high[tx_size as usize] != 4)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"!((row & 1) && tx_size_high[tx_size] != 4)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/cfl.c\0" as *const u8 as *const core::ffi::c_char,
-                399 as u32,
-                (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"cfl_store_tx\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !(col & 1 != 0 && tx_size_wide[tx_size as usize] != 4),
+            c"!((col & 1) && tx_size_wide[tx_size] != 4)",
+            c"upstream/aom/av1/common/cfl.c",
+            398,
+            c"cfl_store_tx"
+        );
+        c_assert!(
+            !(row & 1 != 0 && tx_size_high[tx_size as usize] != 4),
+            c"!((row & 1) && tx_size_high[tx_size] != 4)",
+            c"upstream/aom/av1/common/cfl.c",
+            399,
+            c"cfl_store_tx"
+        );
         sub8x8_adjust_offset(cfl, (*xd).mi_row, (*xd).mi_col, &raw mut row, &raw mut col);
     }
     cfl_store(
@@ -2753,17 +2642,14 @@ pub unsafe extern "C-unwind" fn port_aom_inline_get_tx_size(width: i32, height: 
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_cfl_pred_type(plane: i32) -> CFL_PRED_TYPE {
-    if cfg!(debug_assertions) as i32 != 0 && !(plane > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/cfl.h\0" as *const u8 as *const core::ffi::c_char,
-            65 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"get_cfl_pred_type\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+pub(crate) extern "C-unwind" fn get_cfl_pred_type(plane: i32) -> CFL_PRED_TYPE {
+    c_assert!(
+        plane > 0,
+        c"plane > 0",
+        c"upstream/aom/av1/common/cfl.h",
+        65,
+        c"get_cfl_pred_type"
+    );
     return (plane - 1) as CFL_PRED_TYPE;
 }
 

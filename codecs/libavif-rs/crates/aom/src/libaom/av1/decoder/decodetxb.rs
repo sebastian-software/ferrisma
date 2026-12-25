@@ -33,6 +33,7 @@ use crate::av1::common::txb_common::{
 use crate::av1::decoder::decodemv::av1_read_tx_type;
 use crate::av1::decoder::types::*;
 use crate::av1::encoder::txb_rdopt_utils::get_dqv;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -40,16 +41,13 @@ pub type br_cdf_arr = *mut [aom_cdf_prob; 5];
 pub type base_cdf_arr = *mut [aom_cdf_prob; 5];
 #[inline]
 unsafe extern "C-unwind" fn get_br_ctx_2d(levels: *const u8, c: i32, bhl: i32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(c > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"c > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-            76 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"get_br_ctx_2d\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        c > 0,
+        c"c > 0",
+        c"upstream/aom/av1/common/txb_common.h",
+        76,
+        c"get_br_ctx_2d"
+    );
     let col: i32 = c >> bhl;
     let row: i32 = c - (col << bhl);
     let stride: i32 = (1 << bhl) + TX_PAD_HOR;
@@ -81,18 +79,13 @@ unsafe extern "C-unwind" fn get_lower_levels_ctx_2d(
     bhl: i32,
     tx_size: TX_SIZE,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(coeff_idx > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"coeff_idx > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/txb_common.h\0" as *const u8 as *const core::ffi::c_char,
-            238 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"get_lower_levels_ctx_2d\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        coeff_idx > 0,
+        c"coeff_idx > 0",
+        c"upstream/aom/av1/common/txb_common.h",
+        238,
+        c"get_lower_levels_ctx_2d"
+    );
     let mut mag: i32 = 0;
     levels = levels.offset(get_padded_idx(coeff_idx, bhl) as isize);
     mag = if (*levels.offset(((1 << bhl) + 4) as isize) as i32) < 3 {
@@ -528,18 +521,13 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
     let pd: *mut macroblockd_plane =
         &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
     let bsize: BLOCK_SIZE = (*mbmi).bsize;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/decodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            336 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_read_coeffs_txb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/decoder/decodetxb.c",
+        336,
+        c"av1_read_coeffs_txb"
+    );
     let plane_bsize: BLOCK_SIZE =
         get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y) as BLOCK_SIZE;
     let mut txb_ctx: TXB_CTX = txb_ctx {
@@ -554,18 +542,13 @@ pub unsafe extern "C-unwind" fn av1_read_coeffs_txb(
         ((*pd).left_entropy_context).offset(row as isize),
         &raw mut txb_ctx,
     );
-    if cfg!(debug_assertions) as i32 != 0 && (*(*dcb).xd.error_info).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"dcb->xd.error_info->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/decodetxb.c\0" as *const u8 as *const core::ffi::c_char,
-            344 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_read_coeffs_txb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*dcb).xd.error_info).setjmp != 0,
+        c"dcb->xd.error_info->setjmp",
+        c"upstream/aom/av1/decoder/decodetxb.c",
+        344,
+        c"av1_read_coeffs_txb"
+    );
     let cul_level: u8 =
         read_coeffs_txb(cm, dcb, r, row, col, plane, &raw mut txb_ctx, tx_size) as u8;
     av1_set_entropy_contexts(

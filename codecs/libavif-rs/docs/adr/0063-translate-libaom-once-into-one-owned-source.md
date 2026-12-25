@@ -16,6 +16,8 @@
   Number 0061 is used by the unmerged branch `v1/avif-drop-dav1d`.
 - **Amended 2026-12-24:** `tools/aom_one_source.py`, `tools/merge_aom_platforms.py`, and the other tools that made the tree are removed; they remain in the Git history, see
   [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md)
+- **Amended 2026-12-25:** the asserts are written with the macro `c_assert!`,
+  see "Forced include" below
 
 ## Context
 
@@ -53,6 +55,11 @@ profile and host flags removed (`-g`, `-O*`, `-DNDEBUG`, `-fPIC`, `-arch`):
   `if cfg!(debug_assertions) && !(e) { crate::platform::ferrisma_assert_fail(..) }`.
   Like C's `assert` under `NDEBUG`, the expression is not evaluated in Release.
   The message names the file as `upstream/aom/<path>` on both targets.
+  Since 2026-12-25 the source writes this as
+  `c_assert!(e, c"e", c"upstream/aom/<path>", line, c"function")`, a macro of
+  `platform.rs` with the same expansion rule. It calls `assert_failed`, which is
+  a safe function because it takes `&CStr`, so an assert alone no longer makes a
+  function `unsafe`.
 - **No `NDEBUG`, `CONFIG_DEBUG 1`** for every profile. The C statement blocks
   that the original compiles only in Debug are listed in
   `tools/aom_one_source/debug_blocks.json` with their reason. Each is

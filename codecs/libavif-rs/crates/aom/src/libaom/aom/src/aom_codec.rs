@@ -17,6 +17,7 @@
 // Ported from upstream/aom/aom/src/aom_codec.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::platform::libm::vsnprintf;
 use crate::types::*;
 
@@ -242,16 +243,13 @@ pub unsafe extern "C-unwind" fn aom_set_error(
 ) {
     let ap: core::ffi::VaList<'_> = args.clone();
     set_error(info, error, fmt, ap);
-    if cfg!(debug_assertions) as i32 != 0 && (*info).setjmp != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!info->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom/src/aom_codec.c\0" as *const u8 as *const core::ffi::c_char,
-            156 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"aom_set_error\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*info).setjmp == 0,
+        c"!info->setjmp",
+        c"upstream/aom/aom/src/aom_codec.c",
+        156,
+        c"aom_set_error"
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_internal_error")]
@@ -276,30 +274,20 @@ pub unsafe extern "C-unwind" fn aom_internal_error_copy(
     info: *mut aom_internal_error_info,
     src: *const aom_internal_error_info,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(info != src as *mut aom_internal_error_info) {
-        crate::platform::ferrisma_assert_fail(
-            b"info != src\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom/src/aom_codec.c\0" as *const u8 as *const core::ffi::c_char,
-            172 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"aom_internal_error_copy\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && (*src).setjmp != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!src->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom/src/aom_codec.c\0" as *const u8 as *const core::ffi::c_char,
-            173 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"aom_internal_error_copy\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        info != src as *mut aom_internal_error_info,
+        c"info != src",
+        c"upstream/aom/aom/src/aom_codec.c",
+        172,
+        c"aom_internal_error_copy"
+    );
+    c_assert!(
+        (*src).setjmp == 0,
+        c"!src->setjmp",
+        c"upstream/aom/aom/src/aom_codec.c",
+        173,
+        c"aom_internal_error_copy"
+    );
     if (*src).has_detail == 0 {
         aom_internal_error(info, (*src).error_code, 0 as *const core::ffi::c_char);
     } else {

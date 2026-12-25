@@ -83,6 +83,7 @@ use crate::av1::encoder::types::*;
 use crate::av1::encoder::var_based_part::{
     av1_get_force_skip_low_temp_var, av1_get_force_skip_low_temp_var_small_sb,
 };
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
 
@@ -678,7 +679,7 @@ unsafe extern "C-unwind" fn store_coding_context_nonrd(
     );
 }
 #[inline]
-unsafe extern "C-unwind" fn early_term_inter_search_with_sse(
+extern "C-unwind" fn early_term_inter_search_with_sse(
     early_term_idx: i32,
     bsize: BLOCK_SIZE,
     this_sse: i64,
@@ -693,33 +694,20 @@ unsafe extern "C-unwind" fn early_term_inter_search_with_sse(
     ];
     static early_term_thresh_newmv_nearestmv: [f64; 4] = [0.3f64, 0.3f64, 0.3f64, 0.3f64];
     let size_group: i32 = size_group_lookup[bsize as usize] as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(size_group < 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"size_group < 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            48 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"early_term_inter_search_with_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(early_term_idx > 0 && early_term_idx < EARLY_TERM_INDICES as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(early_term_idx > 0) && (early_term_idx < EARLY_TERM_INDICES)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            49 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"early_term_inter_search_with_sse\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        size_group < 4,
+        c"size_group < 4",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        48,
+        c"early_term_inter_search_with_sse"
+    );
+    c_assert!(
+        early_term_idx > 0 && early_term_idx < EARLY_TERM_INDICES as i32,
+        c"(early_term_idx > 0) && (early_term_idx < EARLY_TERM_INDICES)",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        49,
+        c"early_term_inter_search_with_sse"
+    );
     let threshold: f64 = if early_term_idx == EARLY_TERM_IDX_4 as i32
         && (this_mode as i32 == NEWMV as i32 || this_mode as i32 == NEARESTMV as i32)
     {
@@ -821,17 +809,13 @@ unsafe extern "C-unwind" fn subpel_select(
         let mut mv_thresh_0: i32 = 0;
         let th_vals: [[i32; 3]; 2] = [[4, 8, 10], [4, 6, 8]];
         let th_idx: i32 = reduce_mv_pel_precision_highmotion - 1;
-        if cfg!(debug_assertions) as i32 != 0 && !(th_idx >= 0 && th_idx < 2) {
-            crate::platform::ferrisma_assert_fail(
-                b"th_idx >= 0 && th_idx < 2\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                124 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"subpel_select\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            th_idx >= 0 && th_idx < 2,
+            c"th_idx >= 0 && th_idx < 2",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            124,
+            c"subpel_select"
+        );
         if frame_lowmotion > 0 && frame_lowmotion < 40 {
             mv_thresh_0 = 12;
         } else {
@@ -855,17 +839,13 @@ unsafe extern "C-unwind" fn subpel_select(
     }
     if (*cpi).sf.rt_sf.reduce_mv_pel_precision_lowcomplex >= 2 {
         let qband: i32 = (*x).qindex >> QINDEX_BITS - 2;
-        if cfg!(debug_assertions) as i32 != 0 && !(qband < 4) {
-            crate::platform::ferrisma_assert_fail(
-                b"qband < 4\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                142 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"subpel_select\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            qband < 4,
+            c"qband < 4",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            142,
+            c"subpel_select"
+        );
         if (*x).content_state_sb.source_sad_nonrd as u32 <= kVeryLowSad as i32 as u32
             && bsize as i32 > BLOCK_16X16 as i32
             && qband != 0
@@ -897,18 +877,13 @@ unsafe extern "C-unwind" fn use_aggressive_subpel_search_method(
         return 0 != 0;
     }
     let qband: i32 = (*x).qindex >> QINDEX_BITS - 2;
-    if cfg!(debug_assertions) as i32 != 0 && !(qband < 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"qband < 4\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            163 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"use_aggressive_subpel_search_method\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        qband < 4,
+        c"qband < 4",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        163,
+        c"use_aggressive_subpel_search_method"
+    );
     if qband > 0
         && (fullpel_performed_well as i32 != 0
             || (*x).content_state_sb.source_sad_nonrd as u32 <= kLowSad as i32 as u32
@@ -946,37 +921,21 @@ unsafe extern "C-unwind" fn combined_motion_search(
     let search_subpel: i32 = 1;
     if av1_is_scaled(get_ref_scale_factors_const(cm, ref_0 as MV_REFERENCE_FRAME)) != 0 {
         let scaled_ref: *const YV12_BUFFER_CONFIG = av1_get_scaled_ref_frame(cpi, ref_0);
-        if cfg!(debug_assertions) as i32 != 0 && scaled_ref.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"scaled_ref != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                216 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"combined_motion_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*scaled_ref).c2rust_unnamed_1.c2rust_unnamed.y_crop_width == (*cm).width
-                && (*scaled_ref).c2rust_unnamed_2.c2rust_unnamed.y_crop_height == (*cm).height)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"scaled_ref->y_crop_width == cm->width && scaled_ref->y_crop_height == cm->height\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                218 as u32,
-                (::core::mem::transmute::<
-                    [u8; 23],
-                    [core::ffi::c_char; 23],
-                >(*b"combined_motion_search\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !scaled_ref.is_null(),
+            c"scaled_ref != NULL",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            216,
+            c"combined_motion_search"
+        );
+        c_assert!(
+            (*scaled_ref).c2rust_unnamed_1.c2rust_unnamed.y_crop_width == (*cm).width
+                && (*scaled_ref).c2rust_unnamed_2.c2rust_unnamed.y_crop_height == (*cm).height,
+            c"scaled_ref->y_crop_width == cm->width && scaled_ref->y_crop_height == cm->height",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            218,
+            c"combined_motion_search"
+        );
     }
     start_mv = get_fullmv_from_mv(&ref_mv);
     if use_base_mv == 0 {
@@ -1132,22 +1091,13 @@ unsafe extern "C-unwind" fn combined_motion_search(
             ) as SUBPEL_FORCE_STOP;
         }
         let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut (*tmp_mv).as_fullmv);
-        if cfg!(debug_assertions) as i32 != 0
-            && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) == 0
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                265 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"combined_motion_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) != 0,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            265,
+            c"combined_motion_search"
+        );
         if use_aggressive_subpel_search_method(
             x,
             (*sf).rt_sf.use_adaptive_subpel_search,
@@ -1304,20 +1254,13 @@ unsafe extern "C-unwind" fn search_new_mv(
                     as SUBPEL_FORCE_STOP;
         }
         let start_mv_0: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-        if cfg!(debug_assertions) as i32 != 0
-            && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, start_mv_0) == 0
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                357 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"search_new_mv\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, start_mv_0) != 0,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, start_mv)",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            357,
+            c"search_new_mv"
+        );
         ((*cpi).mv_search_params.find_fractional_mv_step).expect("non-null function pointer")(
             xd,
             cm,
@@ -1465,19 +1408,13 @@ unsafe extern "C-unwind" fn calculate_tx_size(
         if (*cpi).sf.rt_sf.tx_size_level_based_on_qstep != 0 {
             let qband: i32 = (*x).qindex >> QINDEX_BITS - 2;
             let mult: [i32; 4] = [8, 7, 6, 5];
-            if cfg!(debug_assertions) as i32 != 0 && !(qband < 4) {
-                crate::platform::ferrisma_assert_fail(
-                    b"qband < 4\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    464 as u32,
-                    (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                        *b"calculate_tx_size\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                qband < 4,
+                c"qband < 4",
+                c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+                464,
+                c"calculate_tx_size"
+            );
             multiplier = mult[qband as usize];
             let qstep: i32 =
                 *((*x).plane[AOM_PLANE_Y as usize].dequant_QTX).offset(1) as i32 >> (*xd).bd - 5;
@@ -1555,26 +1492,20 @@ unsafe extern "C-unwind" fn block_variance(
     let mut k: i32 = 0;
     *sse = 0 as u32;
     *sum = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            522 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"block_variance\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            523 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"block_variance\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w >= 32,
+        c"w >= 32",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        522,
+        c"block_variance"
+    );
+    c_assert!(
+        h >= 8,
+        c"h >= 8",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        523,
+        c"block_variance"
+    );
     let mut row: i32 = 0;
     while row < h {
         let mut col: i32 = 0;
@@ -1614,30 +1545,20 @@ unsafe extern "C-unwind" fn block_variance_16x16_dual(
     let mut k: i32 = 0;
     *sse = 0 as u32;
     *sum = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(w >= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"w >= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            547 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"block_variance_16x16_dual\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(h >= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"h >= 16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            548 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"block_variance_16x16_dual\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        w >= 32,
+        c"w >= 32",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        547,
+        c"block_variance_16x16_dual"
+    );
+    c_assert!(
+        h >= 16,
+        c"h >= 16",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        548,
+        c"block_variance_16x16_dual"
+    );
     let mut row: i32 = 0;
     while row < h {
         let mut col: i32 = 0;
@@ -1899,32 +1820,20 @@ unsafe extern "C-unwind" fn model_skip_for_sb_y_large_64(
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0,
     ];
-    if cfg!(debug_assertions) as i32 != 0
-        && !((**((*xd).mi).offset(0)).tx_size as i32 == TX_16X16 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"xd->mi[0]->tx_size == TX_16X16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            729 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"model_skip_for_sb_y_large_64\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bsize as i32 > BLOCK_32X32 as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize > BLOCK_32X32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            730 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"model_skip_for_sb_y_large_64\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (**((*xd).mi).offset(0)).tx_size as i32 == TX_16X16 as i32,
+        c"xd->mi[0]->tx_size == TX_16X16",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        729,
+        c"model_skip_for_sb_y_large_64"
+    );
+    c_assert!(
+        bsize as i32 > BLOCK_32X32 as i32,
+        c"bsize > BLOCK_32X32",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        730,
+        c"model_skip_for_sb_y_large_64"
+    );
     block_variance_16x16_dual(
         (*p).src.buf,
         (*p).src.stride,
@@ -2091,18 +2000,13 @@ unsafe extern "C-unwind" fn model_skip_for_sb_y_large(
     (*rd_stats).sse = sse as i64;
     *early_term = 0;
     tx_size = calculate_tx_size(cpi, bsize, x, var, sse, early_term);
-    if cfg!(debug_assertions) as i32 != 0 && !(tx_size as i32 <= TX_16X16 as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"tx_size <= TX_16X16\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            835 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"model_skip_for_sb_y_large\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        tx_size as i32 <= TX_16X16 as i32,
+        c"tx_size <= TX_16X16",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        835,
+        c"model_skip_for_sb_y_large"
+    );
     if (tx_size as i32) < TX_8X8 as i32 {
         tx_size = TX_8X8 as i32 as TX_SIZE;
     }
@@ -2188,16 +2092,13 @@ unsafe extern "C-unwind" fn model_rd_for_sb_y(
         (*rd_stats).sse = 0 as i64;
     }
     let ref_0: i32 = (**((*xd).mi).offset(0)).ref_frame[0] as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            890 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"model_rd_for_sb_y\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        890,
+        c"model_rd_for_sb_y"
+    );
     let p: *mut macroblock_plane =
         &raw mut *((*x).plane).as_mut_ptr().offset(AOM_PLANE_Y as isize) as *mut macroblock_plane;
     let pd: *mut macroblockd_plane =
@@ -2251,16 +2152,13 @@ unsafe extern "C-unwind" fn model_rd_for_sb_y(
         rate = 0;
         dist = (sse as i64) << 4;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(rate >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"rate >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            923 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"model_rd_for_sb_y\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rate >= 0,
+        c"rate >= 0",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        923,
+        c"model_rd_for_sb_y"
+    );
     (*rd_stats).skip_txfm = (rate == 0) as i32 as u8;
     rate = if rate < 2147483647 { rate } else { 2147483647 };
     (*rd_stats).rate = rate;
@@ -2322,16 +2220,13 @@ unsafe extern "C-unwind" fn cost_mv_ref(
     }
     let mut mode_cost: i32 = 0;
     let mut mode_ctx: i16 = (mode_context as i32 & NEWMV_CTX_MASK) as i16;
-    if cfg!(debug_assertions) as i32 != 0 && is_inter_mode(mode) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_inter_mode(mode)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            970 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"cost_mv_ref\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_inter_mode(mode) != 0,
+        c"is_inter_mode(mode)",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        970,
+        c"cost_mv_ref"
+    );
     if mode as i32 == NEWMV as i32 {
         mode_cost = (*mode_costs).newmv_mode_cost[mode_ctx as usize][0];
         return mode_cost;
@@ -2634,19 +2529,13 @@ unsafe extern "C-unwind" fn search_filter_ref(
         }
         filter_idx += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(best_filter_index >= 0 && best_filter_index < dim_factor * 2)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"best_filter_index >= 0 && best_filter_index < dim_factor * FILTER_SEARCH_SIZE\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            1272 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"search_filter_ref\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_filter_index >= 0 && best_filter_index < dim_factor * 2,
+        c"best_filter_index >= 0 && best_filter_index < dim_factor * FILTER_SEARCH_SIZE",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        1272,
+        c"search_filter_ref"
+    );
     if reuse_inter_pred != 0 && *this_mode_pred != current_pred {
         free_pred_buffer(current_pred);
     }
@@ -3095,17 +2984,13 @@ unsafe extern "C-unwind" fn search_motion_mode(
         }
         mode_index += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(best_mode_index >= 0 && best_mode_index < 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"best_mode_index >= 0 && best_mode_index < FILTER_SEARCH_SIZE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            1483 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"search_motion_mode\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        best_mode_index >= 0 && best_mode_index < 2,
+        c"best_mode_index >= 0 && best_mode_index < FILTER_SEARCH_SIZE",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        1483,
+        c"search_motion_mode"
+    );
     *mi = best_mbmi;
     (*this_rdc).rate = pf_rd_stats[best_mode_index as usize].rate;
     (*this_rdc).dist = pf_rd_stats[best_mode_index as usize].dist;
@@ -3233,30 +3118,20 @@ unsafe extern "C-unwind" fn av1_search_intrabc_nonrd(
             mi_row,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(dv_ref.as_mv.col as i32 & 7 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(dv_ref.as_mv.col & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            1629 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_search_intrabc_nonrd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(dv_ref.as_mv.row as i32 & 7 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"(dv_ref.as_mv.row & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            1630 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_search_intrabc_nonrd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dv_ref.as_mv.col as i32 & 7 == 0,
+        c"(dv_ref.as_mv.col & 7) == 0",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        1629,
+        c"av1_search_intrabc_nonrd"
+    );
+    c_assert!(
+        dv_ref.as_mv.row as i32 & 7 == 0,
+        c"(dv_ref.as_mv.row & 7) == 0",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        1630,
+        c"av1_search_intrabc_nonrd"
+    );
     (*mbmi_ext).ref_mv_stack[INTRA_FRAME as i32 as usize][0].this_mv = dv_ref;
     let mut fullms_params: FULLPEL_MOTION_SEARCH_PARAMS = FULLPEL_MOTION_SEARCH_PARAMS {
         bsize: BLOCK_4X4,
@@ -3604,22 +3479,13 @@ pub unsafe extern "C-unwind" fn av1_nonrd_pick_intra_mode(
     {
         (*mi).tx_size = TX_16X16 as i32 as TX_SIZE;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*xd).lossless[(*mi).segment_id() as usize] == 0
-            || (*mi).tx_size as i32 == TX_4X4 as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(xd->lossless[mi->segment_id], mi->tx_size == TX_4X4)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            1796 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_nonrd_pick_intra_mode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*xd).lossless[(*mi).segment_id() as usize] == 0 || (*mi).tx_size as i32 == TX_4X4 as i32,
+        c"IMPLIES(xd->lossless[mi->segment_id], mi->tx_size == TX_4X4)",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        1796,
+        c"av1_nonrd_pick_intra_mode"
+    );
     let tx_bsize: BLOCK_SIZE = txsize_to_bsize[(*mi).tx_size as usize];
     if (*cpi).sf.rt_sf.prune_intra_mode_using_best_sad_so_far as i32 != 0
         && bsize as i32 == tx_bsize as i32
@@ -4002,21 +3868,13 @@ unsafe extern "C-unwind" fn get_ref_frame_use_mask(
     *use_ref_frame.offset(ALTREF_FRAME as i32 as isize) = use_alt_ref_frame;
     *use_ref_frame.offset(GOLDEN_FRAME as i32 as isize) = use_golden_ref_frame;
     *use_ref_frame.offset(LAST_FRAME as i32 as isize) = use_last_ref_frame;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(use_last_ref_frame != 0 || use_golden_ref_frame != 0 || use_alt_ref_frame != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"use_last_ref_frame || use_golden_ref_frame || use_alt_ref_frame\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            2113 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"get_ref_frame_use_mask\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        use_last_ref_frame != 0 || use_golden_ref_frame != 0 || use_alt_ref_frame != 0,
+        c"use_last_ref_frame || use_golden_ref_frame || use_alt_ref_frame",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        2113,
+        c"get_ref_frame_use_mask"
+    );
 }
 #[inline]
 unsafe extern "C-unwind" fn is_filter_search_enabled_blk(
@@ -4561,24 +4419,16 @@ unsafe extern "C-unwind" fn previous_mode_performed_poorly(
         };
         midx += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(best_var
+    c_assert!(
+        best_var
             != (2147483647 as u32)
                 .wrapping_mul(2 as u32)
-                .wrapping_add(1 as u32))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"best_var != UINT_MAX && \"Invalid variance data.\"\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8 as *const core::ffi::c_char,
-            2521 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"previous_mode_performed_poorly\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+                .wrapping_add(1 as u32),
+        c"best_var != UINT_MAX && \"Invalid variance data.\"",
+        c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+        2521,
+        c"previous_mode_performed_poorly"
+    );
     let mult: f32 = 1.125f32;
     let mut var_bad: bool = (mult * best_var as f32)
         < (*vars.offset((mode as i32 - NEARESTMV as i32) as isize))[ref_frame as usize] as f32;
@@ -4796,36 +4646,21 @@ unsafe extern "C-unwind" fn skip_inter_mode_nonrd(
         *this_mode = (*comp_modes.offset(comp_index as isize)).pred_mode;
         *ref_frame = *rf.offset(0);
         *ref_frame2 = *rf.offset(1);
-        if cfg!(debug_assertions) as i32 != 0 && !(*ref_frame as i32 == LAST_FRAME as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"*ref_frame == LAST_FRAME\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2695 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"skip_inter_mode_nonrd\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(*this_mode as i32 == GLOBAL_GLOBALMV as i32
-                || *this_mode as i32 == NEAREST_NEARESTMV as i32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"*this_mode == GLOBAL_GLOBALMV || *this_mode == NEAREST_NEARESTMV\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_pickmode.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                2696 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"skip_inter_mode_nonrd\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            *ref_frame as i32 == LAST_FRAME as i32,
+            c"*ref_frame == LAST_FRAME",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            2695,
+            c"skip_inter_mode_nonrd"
+        );
+        c_assert!(
+            *this_mode as i32 == GLOBAL_GLOBALMV as i32
+                || *this_mode as i32 == NEAREST_NEARESTMV as i32,
+            c"*this_mode == GLOBAL_GLOBALMV || *this_mode == NEAREST_NEARESTMV",
+            c"upstream/aom/av1/encoder/nonrd_pickmode.c",
+            2696,
+            c"skip_inter_mode_nonrd"
+        );
         if setup_compound_params_from_comp_idx(
             cpi,
             x,

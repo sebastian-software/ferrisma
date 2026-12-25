@@ -49,6 +49,7 @@ use crate::av1::encoder::rd::{
 };
 use crate::av1::encoder::rdopt_utils::av1_copy_usable_ref_mv_stack_and_weight;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::abs;
 
@@ -407,16 +408,13 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
         &raw mut *((*xd).plane).as_mut_ptr().offset(AOM_PLANE_Y as isize) as *mut macroblockd_plane;
     let p: *mut macroblock_plane =
         &raw mut *((*x).plane).as_mut_ptr().offset(AOM_PLANE_Y as isize) as *mut macroblock_plane;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8 as *const core::ffi::c_char,
-            131 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"av1_block_yrd\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/nonrd_opt.c",
+        131,
+        c"av1_block_yrd"
+    );
     let num_4x4_w: i32 = mi_size_wide[bsize as usize] as i32;
     let num_4x4_h: i32 = mi_size_high[bsize as usize] as i32;
     let step: i32 = 1 << ((tx_size as i32) << 1);
@@ -600,19 +598,13 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
                     }
                 }
                 _ => {
-                    if cfg!(debug_assertions) as i32 != 0 && !(tx_size as i32 == TX_4X4 as i32) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"tx_size == TX_4X4\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            250 as u32,
-                            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                                *b"av1_block_yrd\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        tx_size as i32 == TX_4X4 as i32,
+                        c"tx_size == TX_4X4",
+                        c"upstream/aom/av1/encoder/nonrd_opt.c",
+                        250,
+                        c"av1_block_yrd"
+                    );
                     if use_hbd != 0 {
                         aom_fdct4x4_c(src_diff, coeff, diff_stride);
                         av1_quantize_fp.expect("non-null function pointer")(
@@ -646,19 +638,13 @@ pub unsafe extern "C-unwind" fn av1_block_yrd(
                     }
                 }
             }
-            if cfg!(debug_assertions) as i32 != 0 && !(*eob.as_mut_ptr() as i32 <= 1024) {
-                crate::platform::ferrisma_assert_fail(
-                    b"*eob <= 1024\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    297 as u32,
-                    (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                        *b"av1_block_yrd\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                *eob.as_mut_ptr() as i32 <= 1024,
+                c"*eob <= 1024",
+                c"upstream/aom/av1/encoder/nonrd_opt.c",
+                297,
+                c"av1_block_yrd"
+            );
             if use_hbd != 0 {
                 update_yrd_loop_vars_hbd(
                     x,
@@ -746,18 +732,13 @@ unsafe extern "C-unwind" fn scale_square_buf_vals(
             idy_1 += 1;
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8 as *const core::ffi::c_char,
-                352 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"scale_square_buf_vals\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0",
+            c"upstream/aom/av1/encoder/nonrd_opt.c",
+            352,
+            c"scale_square_buf_vals"
+        );
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -774,16 +755,13 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
     let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
     let p: *mut macroblock_plane =
         &raw mut *((*x).plane).as_mut_ptr().offset(AOM_PLANE_Y as isize) as *mut macroblock_plane;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8 as *const core::ffi::c_char,
-            385 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_block_yrd_idtx\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/nonrd_opt.c",
+        385,
+        c"av1_block_yrd_idtx"
+    );
     let num_4x4_w: i32 = mi_size_wide[bsize as usize] as i32;
     let num_4x4_h: i32 = mi_size_high[bsize as usize] as i32;
     let step: i32 = 1 << ((tx_size as i32) << 1);
@@ -809,34 +787,22 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
     let mut scan_order: *const SCAN_ORDER = 0 as *const SCAN_ORDER;
     match tx_size as i32 {
         4 => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    406 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_block_yrd_idtx\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/nonrd_opt.c",
+                406,
+                c"av1_block_yrd_idtx"
+            );
         }
         3 => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    409 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_block_yrd_idtx\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/nonrd_opt.c",
+                409,
+                c"av1_block_yrd_idtx"
+            );
         }
         2 => {
             scan_order = &raw const av1_fast_idtx_scan_order_16x16;
@@ -847,33 +813,24 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
             tx_wd = 8;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(tx_size as i32 == TX_4X4 as i32) {
-                crate::platform::ferrisma_assert_fail(
-                    b"tx_size == TX_4X4\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    420 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_block_yrd_idtx\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                tx_size as i32 == TX_4X4 as i32,
+                c"tx_size == TX_4X4",
+                c"upstream/aom/av1/encoder/nonrd_opt.c",
+                420,
+                c"av1_block_yrd_idtx"
+            );
             scan_order = &raw const av1_fast_idtx_scan_order_4x4;
             tx_wd = 4;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && scan_order.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"scan_order != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8 as *const core::ffi::c_char,
-            425 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_block_yrd_idtx\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !scan_order.is_null(),
+        c"scan_order != NULL",
+        c"upstream/aom/av1/encoder/nonrd_opt.c",
+        425,
+        c"av1_block_yrd_idtx"
+    );
     (*this_rdc).dist = 0 as i64;
     (*this_rdc).rate = 0;
     aom_subtract_block.expect("non-null function pointer")(
@@ -916,19 +873,13 @@ pub unsafe extern "C-unwind" fn av1_block_yrd_idtx(
                 (*scan_order).scan,
                 (*scan_order).iscan,
             );
-            if cfg!(debug_assertions) as i32 != 0 && !(*eob.as_mut_ptr() as i32 <= 1024) {
-                crate::platform::ferrisma_assert_fail(
-                    b"*eob <= 1024\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    442 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_block_yrd_idtx\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                *eob.as_mut_ptr() as i32 <= 1024,
+                c"*eob <= 1024",
+                c"upstream/aom/av1/encoder/nonrd_opt.c",
+                442,
+                c"av1_block_yrd_idtx"
+            );
             update_yrd_loop_vars(
                 x,
                 &raw mut temp_skippable,
@@ -998,19 +949,13 @@ pub unsafe extern "C-unwind" fn av1_model_rd_for_sb_uv(
                 (*pd).dst.stride,
                 &raw mut sse,
             );
-            if cfg!(debug_assertions) as i32 != 0 && !(sse >= var) {
-                crate::platform::ferrisma_assert_fail(
-                    b"sse >= var\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    490 as u32,
-                    (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                        *b"av1_model_rd_for_sb_uv\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                sse >= var,
+                c"sse >= var",
+                c"upstream/aom/av1/encoder/nonrd_opt.c",
+                490,
+                c"av1_model_rd_for_sb_uv"
+            );
             tot_sse += sse as i64;
             av1_model_rd_from_var_lapndz(
                 sse.wrapping_sub(var) as i64,
@@ -1225,21 +1170,13 @@ pub unsafe extern "C-unwind" fn av1_estimate_block_intra(
     }
     (*p).src.buf = src_buf_base;
     (*pd).dst.buf = dst_buf_base;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*args).rdc).rate != 2147483647 && (*(*args).rdc).dist != 9223372036854775807 as i64)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"args->rdc->rate != INT_MAX && args->rdc->dist != INT64_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_opt.c\0" as *const u8 as *const core::ffi::c_char,
-            666 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_estimate_block_intra\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*args).rdc).rate != 2147483647 && (*(*args).rdc).dist != 9223372036854775807 as i64,
+        c"args->rdc->rate != INT_MAX && args->rdc->dist != INT64_MAX",
+        c"upstream/aom/av1/encoder/nonrd_opt.c",
+        666,
+        c"av1_estimate_block_intra"
+    );
     (*(*args).rdc).rate += this_rdc.rate;
     (*(*args).rdc).dist += this_rdc.dist;
 }
@@ -1610,16 +1547,13 @@ pub(crate) unsafe extern "C-unwind" fn find_predictors(
     (*x).pred_mv0_sad[ref_frame as usize] = i32::MAX;
     (*x).pred_mv1_sad[ref_frame as usize] = i32::MAX;
     (*frame_mv.offset(NEWMV as i32 as isize))[ref_frame as usize].as_int = INVALID_MV as u32;
-    if cfg!(debug_assertions) as i32 != 0 && yv12.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"yv12 != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/nonrd_opt.h\0" as *const u8 as *const core::ffi::c_char,
-            486 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_predictors\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !yv12.is_null(),
+        c"yv12 != NULL",
+        c"upstream/aom/av1/encoder/nonrd_opt.h",
+        486,
+        c"find_predictors"
+    );
     if !yv12.is_null() {
         let sf: *mut scale_factors = if !scaled_ref.is_null() {
             0 as *mut scale_factors

@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::av1::common::common_data::{txsize_sqr_map, txsize_sqr_up_map};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memcpy;
 
@@ -24668,18 +24669,13 @@ pub(crate) unsafe extern "C-unwind" fn get_entropy_context(
             left_ec = (*(l as *const u32) != 0) as i32 as ENTROPY_CONTEXT;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Invalid transform size.\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/entropy.h\0" as *const u8 as *const core::ffi::c_char,
-                    168 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"get_entropy_context\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Invalid transform size.\"",
+                c"upstream/aom/av1/common/entropy.h",
+                168,
+                c"get_entropy_context"
+            );
         }
     }
     return combine_entropy_contexts(above_ec, left_ec);

@@ -17,6 +17,7 @@ use crate::av1::common::av1_common_int::is_valid_seq_level_idx;
 use crate::av1::common::resize::av1_superres_scaled;
 use crate::av1::encoder::encoder::av1_get_compression_ratio;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -644,18 +645,13 @@ pub unsafe extern "C-unwind" fn av1_get_max_bitrate_for_level(
     tier: i32,
     profile: BITSTREAM_PROFILE,
 ) -> f64 {
-    if cfg!(debug_assertions) as i32 != 0 && is_valid_seq_level_idx(level_index) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_valid_seq_level_idx(level_index)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-            397 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"av1_get_max_bitrate_for_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_valid_seq_level_idx(level_index) != 0,
+        c"is_valid_seq_level_idx(level_index)",
+        c"upstream/aom/av1/encoder/level.c",
+        397,
+        c"av1_get_max_bitrate_for_level"
+    );
     return get_max_bitrate(
         &*core::ptr::addr_of!(av1_level_defs)
             .cast::<AV1LevelSpec>()
@@ -674,18 +670,13 @@ pub unsafe extern "C-unwind" fn av1_get_max_tiles_for_level(
     max_tiles: *mut i32,
     max_tile_cols: *mut i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && is_valid_seq_level_idx(level_index) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_valid_seq_level_idx(level_index)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-            403 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_get_max_tiles_for_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_valid_seq_level_idx(level_index) != 0,
+        c"is_valid_seq_level_idx(level_index)",
+        c"upstream/aom/av1/encoder/level.c",
+        403,
+        c"av1_get_max_tiles_for_level"
+    );
     let level_spec: *const AV1LevelSpec = &*core::ptr::addr_of!(av1_level_defs)
         .cast::<AV1LevelSpec>()
         .offset(level_index as isize)
@@ -695,16 +686,13 @@ pub unsafe extern "C-unwind" fn av1_get_max_tiles_for_level(
 }
 pub const INVALID_TIME: f64 = -1.0f64;
 unsafe extern "C-unwind" fn release_buffer(decoder_model: *mut DECODER_MODEL, idx: i32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(idx >= 0 && idx < 10) {
-        crate::platform::ferrisma_assert_fail(
-            b"idx >= 0 && idx < BUFFER_POOL_MAX_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-            415 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"release_buffer\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        idx >= 0 && idx < 10,
+        c"idx >= 0 && idx < BUFFER_POOL_MAX_SIZE",
+        c"upstream/aom/av1/encoder/level.c",
+        415,
+        c"release_buffer"
+    );
     let this_buffer: *mut FRAME_BUFFER = &raw mut *((*decoder_model).frame_buffer_pool)
         .as_mut_ptr()
         .offset(idx as isize) as *mut FRAME_BUFFER;
@@ -773,19 +761,13 @@ unsafe extern "C-unwind" fn time_to_decode_frame(
     } else {
         let spatial_layer_dimensions_present_flag: i32 = 0;
         if spatial_layer_dimensions_present_flag != 0 {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Spatial layer dimensions not supported yet.\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                    470 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"time_to_decode_frame\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Spatial layer dimensions not supported yet.\"",
+                c"upstream/aom/av1/encoder/level.c",
+                470,
+                c"time_to_decode_frame"
+            );
         } else {
             let seq_params: *const SequenceHeader = (*cm).seq_params;
             let max_frame_width: i32 = (*seq_params).max_frame_width;
@@ -837,18 +819,13 @@ unsafe extern "C-unwind" fn get_presentation_time(
     display_index: i32,
 ) -> f64 {
     if (*decoder_model).mode as i32 == SCHEDULE_MODE as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"SCHEDULE_MODE NOT SUPPORTED\"\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                516 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"get_presentation_time\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"SCHEDULE_MODE NOT SUPPORTED\"",
+            c"upstream/aom/av1/encoder/level.c",
+            516,
+            c"get_presentation_time"
+        );
         return INVALID_TIME;
     } else {
         let initial_presentation_delay: f64 = (*decoder_model).initial_presentation_delay;
@@ -900,19 +877,13 @@ unsafe extern "C-unwind" fn get_removal_time(
     current_time: f64,
 ) -> f64 {
     if mode == SCHEDULE_MODE as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"SCHEDULE_MODE IS NOT SUPPORTED YET\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                562 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"get_removal_time\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"SCHEDULE_MODE IS NOT SUPPORTED YET\"",
+            c"upstream/aom/av1/encoder/level.c",
+            562,
+            c"get_removal_time"
+        );
         return INVALID_TIME;
     } else {
         return time_next_buffer_is_free(
@@ -1030,18 +1001,13 @@ pub unsafe extern "C-unwind" fn av1_decoder_model_try_smooth_buf(
         }
         let queue: *const DFG_INTERVAL_QUEUE = &(*decoder_model).dfg_interval_queue;
         if (*queue).size >= DFG_INTERVAL_QUEUE_SIZE {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                    701 as u32,
-                    (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                        *b"av1_decoder_model_try_smooth_buf\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/level.c",
+                701,
+                c"av1_decoder_model_try_smooth_buf"
+            );
         }
         let mut total_interval: f64 = (*queue).total_interval;
         let mut qhead: i32 = (*queue).head;
@@ -1113,18 +1079,13 @@ unsafe extern "C-unwind" fn decoder_model_process_frame(
         }
         let previous_decode_samples: i32 = (*decoder_model).decode_samples;
         let previous_removal_time: f64 = (*decoder_model).removal_time;
-        if cfg!(debug_assertions) as i32 != 0 && !(previous_removal_time < removal_time) {
-            crate::platform::ferrisma_assert_fail(
-                b"previous_removal_time < removal_time\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                769 as u32,
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"decoder_model_process_frame\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            previous_removal_time < removal_time,
+            c"previous_removal_time < removal_time",
+            c"upstream/aom/av1/encoder/level.c",
+            769,
+            c"decoder_model_process_frame"
+        );
         (*decoder_model).removal_time = removal_time;
         (*decoder_model).decode_samples = luma_pic_size;
         let this_decode_rate: f64 =
@@ -1155,18 +1116,13 @@ unsafe extern "C-unwind" fn decoder_model_process_frame(
         (*decoder_model).coded_bits = 0 as usize;
         let queue: *mut DFG_INTERVAL_QUEUE = &raw mut (*decoder_model).dfg_interval_queue;
         if (*queue).size >= DFG_INTERVAL_QUEUE_SIZE {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                    801 as u32,
-                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                        *b"decoder_model_process_frame\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/level.c",
+                801,
+                c"decoder_model_process_frame"
+            );
         }
         let first_bit_arrival_time: f64 = (*decoder_model).first_bit_arrival_time;
         let last_bit_arrival_time: f64 = (*decoder_model).last_bit_arrival_time;
@@ -1219,22 +1175,13 @@ unsafe extern "C-unwind" fn decoder_model_process_frame(
                             .as_mut_ptr()
                             .offset(i as isize) as *mut FRAME_BUFFER;
                     if !((*this_buffer).player_ref_count == 0) {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !((*this_buffer).display_index >= 0)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"this_buffer->display_index >= 0\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/level.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                858 as u32,
-                                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                                    *b"decoder_model_process_frame\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            (*this_buffer).display_index >= 0,
+                            c"this_buffer->display_index >= 0",
+                            c"upstream/aom/av1/encoder/level.c",
+                            858,
+                            c"decoder_model_process_frame"
+                        );
                         (*this_buffer).presentation_time =
                             get_presentation_time(decoder_model, (*this_buffer).display_index);
                     }
@@ -1244,19 +1191,13 @@ unsafe extern "C-unwind" fn decoder_model_process_frame(
         }
     }
     if show_frame != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(display_idx >= 0 && display_idx < 10) {
-            crate::platform::ferrisma_assert_fail(
-                b"display_idx >= 0 && display_idx < BUFFER_POOL_MAX_SIZE\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                868 as u32,
-                (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                    *b"decoder_model_process_frame\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            display_idx >= 0 && display_idx < 10,
+            c"display_idx >= 0 && display_idx < BUFFER_POOL_MAX_SIZE",
+            c"upstream/aom/av1/encoder/level.c",
+            868,
+            c"decoder_model_process_frame"
+        );
         let this_buffer_0: *mut FRAME_BUFFER = &raw mut *((*decoder_model).frame_buffer_pool)
             .as_mut_ptr()
             .offset(display_idx as isize)
@@ -1275,21 +1216,13 @@ unsafe extern "C-unwind" fn decoder_model_process_frame(
         (*decoder_model).display_samples = luma_pic_size;
         (*decoder_model).presentation_time = presentation_time;
         if presentation_time >= 0.0f64 && previous_presentation_time >= 0.0f64 {
-            if cfg!(debug_assertions) as i32 != 0
-                && !(previous_presentation_time < presentation_time)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"previous_presentation_time < presentation_time\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                    887 as u32,
-                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                        *b"decoder_model_process_frame\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                previous_presentation_time < presentation_time,
+                c"previous_presentation_time < presentation_time",
+                c"upstream/aom/av1/encoder/level.c",
+                887,
+                c"decoder_model_process_frame"
+            );
             let this_display_rate: f64 =
                 previous_display_samples as f64 / (presentation_time - previous_presentation_time);
             (*decoder_model).max_display_rate =
@@ -1389,18 +1322,13 @@ pub unsafe extern "C-unwind" fn av1_get_min_cr_for_level(
     tier: i32,
     is_still_picture: i32,
 ) -> f64 {
-    if cfg!(debug_assertions) as i32 != 0 && is_valid_seq_level_idx(level_index) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_valid_seq_level_idx(level_index)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-            949 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_min_cr_for_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_valid_seq_level_idx(level_index) != 0,
+        c"is_valid_seq_level_idx(level_index)",
+        c"upstream/aom/av1/encoder/level.c",
+        949,
+        c"av1_get_min_cr_for_level"
+    );
     let level_spec: *const AV1LevelSpec = &*core::ptr::addr_of!(av1_level_defs)
         .cast::<AV1LevelSpec>()
         .offset(level_index as isize)
@@ -1630,16 +1558,13 @@ unsafe extern "C-unwind" fn store_frame_record(
 }
 unsafe extern "C-unwind" fn count_frames(buffer: *const FrameWindowBuffer, duration: i64) -> i32 {
     let current_idx: i32 = ((*buffer).start + (*buffer).num - 1) % FRAME_WINDOW_SIZE;
-    if cfg!(debug_assertions) as i32 != 0 && (*buffer).buf[current_idx as usize].show_frame == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"buffer->buf[current_idx].show_frame\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-            1197 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"count_frames\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*buffer).buf[current_idx as usize].show_frame != 0,
+        c"buffer->buf[current_idx].show_frame",
+        c"upstream/aom/av1/encoder/level.c",
+        1197,
+        c"count_frames"
+    );
     let current_time: i64 = (*buffer).buf[current_idx as usize].ts_end;
     let time_limit: i64 = if current_time - duration > 0 as i64 {
         current_time - duration
@@ -1791,18 +1716,13 @@ pub unsafe extern "C-unwind" fn av1_update_level_info(
             || (*level_params).keep_level_stats >> i & 1 as u32 == 0)
         {
             let level_info: *mut AV1LevelInfo = (*level_params).level_info[i as usize];
-            if cfg!(debug_assertions) as i32 != 0 && level_info.is_null() {
-                crate::platform::ferrisma_assert_fail(
-                    b"level_info != NULL\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                    1297 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"av1_update_level_info\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                !level_info.is_null(),
+                c"level_info != NULL",
+                c"upstream/aom/av1/encoder/level.c",
+                1297,
+                c"av1_update_level_info"
+            );
             let level_stats: *mut AV1LevelStats = &raw mut (*level_info).level_stats;
             (*level_stats).max_tile_size = if (*level_stats).max_tile_size > max_tile_size {
                 (*level_stats).max_tile_size
@@ -1912,20 +1832,13 @@ pub unsafe extern "C-unwind" fn av1_update_level_info(
             if (target_level as i32) < SEQ_LEVELS as i32
                 && (*cpi).oxcf.strict_level_conformance != 0
             {
-                if cfg!(debug_assertions) as i32 != 0 && is_valid_seq_level_idx(target_level) == 0 {
-                    crate::platform::ferrisma_assert_fail(
-                        b"is_valid_seq_level_idx(target_level)\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/level.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        1350 as u32,
-                        (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                            *b"av1_update_level_info\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    is_valid_seq_level_idx(target_level) != 0,
+                    c"is_valid_seq_level_idx(target_level)",
+                    c"upstream/aom/av1/encoder/level.c",
+                    1350,
+                    c"av1_update_level_info"
+                );
                 let tier: i32 = (*seq_params).tier[i as usize] as i32;
                 let fail_id: TARGET_LEVEL_FAIL_ID = check_level_constraints(
                     level_info,
@@ -1968,18 +1881,13 @@ pub unsafe extern "C-unwind" fn av1_get_seq_level_idx(
         if !((*level_params).keep_level_stats >> op & 1 as u32 == 0) {
             let tier: i32 = (*seq_params).tier[op as usize] as i32;
             let level_info: *const AV1LevelInfo = (*level_params).level_info[op as usize];
-            if cfg!(debug_assertions) as i32 != 0 && level_info.is_null() {
-                crate::platform::ferrisma_assert_fail(
-                    b"level_info != NULL\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/level.c\0" as *const u8 as *const core::ffi::c_char,
-                    1376 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"av1_get_seq_level_idx\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                !level_info.is_null(),
+                c"level_info != NULL",
+                c"upstream/aom/av1/encoder/level.c",
+                1376,
+                c"av1_get_seq_level_idx"
+            );
             let mut level: i32 = 0;
             while level < SEQ_LEVELS as i32 {
                 if !(is_valid_seq_level_idx(level as AV1_LEVEL) == 0) {

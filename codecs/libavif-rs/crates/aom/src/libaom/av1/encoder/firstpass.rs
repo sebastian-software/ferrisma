@@ -82,6 +82,7 @@ use crate::av1::encoder::reconinter_enc::av1_enc_build_inter_predictor;
 use crate::av1::encoder::speed_features::av1_set_speed_features_framesize_independent;
 use crate::av1::encoder::superres_scale::av1_setup_frame_size;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{log1p, sqrt};
 use crate::types::*;
 use libc::{abort, abs, fclose, fopen, fprintf, fwrite, memmove, memset, snprintf};
@@ -227,21 +228,18 @@ extern "C-unwind" fn get_unit_cols(fp_block_size: BLOCK_SIZE, mb_cols: i32) -> i
     }
     return mb_cols << mb_width_mi_log2 - width_mi_log2;
 }
-unsafe extern "C-unwind" fn get_num_mbs(fp_block_size: BLOCK_SIZE, num_mbs_16X16: i32) -> i32 {
+extern "C-unwind" fn get_num_mbs(fp_block_size: BLOCK_SIZE, num_mbs_16X16: i32) -> i32 {
     let width_mi_log2: i32 = mi_size_wide_log2[fp_block_size as usize] as i32;
     let height_mi_log2: i32 = mi_size_high_log2[fp_block_size as usize] as i32;
     let mb_width_mi_log2: i32 = mi_size_wide_log2[BLOCK_16X16 as i32 as usize] as i32;
     let mb_height_mi_log2: i32 = mi_size_high_log2[BLOCK_16X16 as i32 as usize] as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(width_mi_log2 == height_mi_log2) {
-        crate::platform::ferrisma_assert_fail(
-            b"width_mi_log2 == height_mi_log2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-            183 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"get_num_mbs\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        width_mi_log2 == height_mi_log2,
+        c"width_mi_log2 == height_mi_log2",
+        c"upstream/aom/av1/encoder/firstpass.c",
+        183,
+        c"get_num_mbs"
+    );
     if width_mi_log2 > mb_width_mi_log2 {
         return num_mbs_16X16
             >> width_mi_log2 - mb_width_mi_log2 + (height_mi_log2 - mb_height_mi_log2);
@@ -399,23 +397,7 @@ unsafe extern "C-unwind" fn av1_get_first_pass_search_site_config(
         return ((*mv_search_params).search_site_cfg[SS_CFG_FPF as i32 as usize]).as_ptr();
     }
     search_method = search_method_lookup[search_method as usize];
-    if cfg!(debug_assertions) as i32 != 0
-        && !(search_method_lookup[search_method as usize] as i32 == search_method as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"search_method_lookup[search_method] == search_method && \"The search_method_lookup table should be idempotent.\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8
-                as *const core::ffi::c_char,
-            286 as u32,
-            (::core::mem::transmute::<
-                [u8; 38],
-                [core::ffi::c_char; 38],
-            >(*b"av1_get_first_pass_search_site_config\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(search_method_lookup[search_method as usize] as i32 == search_method as i32, c"search_method_lookup[search_method] == search_method && \"The search_method_lookup table should be idempotent.\"", c"upstream/aom/av1/encoder/firstpass.c", 286, c"av1_get_first_pass_search_site_config");
     if ref_stride != (*x).search_site_cfg_buf[search_method as usize].stride {
         av1_refresh_search_site_config(
             ((*x).search_site_cfg_buf).as_mut_ptr(),
@@ -569,18 +551,13 @@ unsafe extern "C-unwind" fn get_bsize(
             square_block_size = 5;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"First pass block size is not supported!\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    356 as u32,
-                    (::core::mem::transmute::<[u8; 10], [core::ffi::c_char; 10]>(*b"get_bsize\0"))
-                        .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"First pass block size is not supported!\"",
+                c"upstream/aom/av1/encoder/firstpass.c",
+                356,
+                c"get_bsize"
+            );
         }
     }
     if is_half_width != 0 && is_half_height != 0 {
@@ -711,18 +688,13 @@ unsafe extern "C-unwind" fn first_pass_predict_intra_block_for_luma_plane(
     bsize: BLOCK_SIZE,
     do_border_pad: bool,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-            449 as u32,
-            (::core::mem::transmute::<[u8; 46], [core::ffi::c_char; 46]>(
-                *b"first_pass_predict_intra_block_for_luma_plane\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/firstpass.c",
+        449,
+        c"first_pass_predict_intra_block_for_luma_plane"
+    );
     let xd: *const MACROBLOCKD = &raw mut (*x).e_mbd;
     let plane: i32 = AOM_PLANE_Y;
     let pd: *const MACROBLOCKD_PLANE =
@@ -853,21 +825,7 @@ unsafe extern "C-unwind" fn firstpass_intra_prediction(
                 this_intra_error >>= 8;
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"seq_params->bit_depth should be AOM_BITS_8, \" \"AOM_BITS_10 or AOM_BITS_12\"\0"
-                            as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        552 as u32,
-                        (::core::mem::transmute::<
-                            [u8; 27],
-                            [core::ffi::c_char; 27],
-                        >(*b"firstpass_intra_prediction\0"))
-                            .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(false, c"0 && \"seq_params->bit_depth should be AOM_BITS_8, \" \"AOM_BITS_10 or AOM_BITS_12\"", c"upstream/aom/av1/encoder/firstpass.c", 552, c"firstpass_intra_prediction");
                 return -1;
             }
         }
@@ -899,21 +857,7 @@ unsafe extern "C-unwind" fn firstpass_intra_prediction(
                 level_sample >>= 4;
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"seq_params->bit_depth should be AOM_BITS_8, \" \"AOM_BITS_10 or AOM_BITS_12\"\0"
-                            as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        585 as u32,
-                        (::core::mem::transmute::<
-                            [u8; 27],
-                            [core::ffi::c_char; 27],
-                        >(*b"firstpass_intra_prediction\0"))
-                            .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(false, c"0 && \"seq_params->bit_depth should be AOM_BITS_8, \" \"AOM_BITS_10 or AOM_BITS_12\"", c"upstream/aom/av1/encoder/firstpass.c", 585, c"firstpass_intra_prediction");
                 return -1;
             }
         }
@@ -1503,18 +1447,13 @@ unsafe extern "C-unwind" fn setup_firstpass_data(
     unit_rows: i32,
     unit_cols: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-            1102 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"setup_firstpass_data\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/firstpass.c",
+        1102,
+        c"setup_firstpass_data"
+    );
     (*firstpass_data).raw_motion_err_list = aom_calloc(
         (unit_rows * unit_cols) as usize,
         ::core::mem::size_of::<i32>() as usize,
@@ -1538,18 +1477,13 @@ unsafe extern "C-unwind" fn setup_firstpass_data(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-            1105 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"setup_firstpass_data\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/firstpass.c",
+        1105,
+        c"setup_firstpass_data"
+    );
     (*firstpass_data).mb_stats = aom_calloc(
         (unit_rows * unit_cols) as usize,
         ::core::mem::size_of::<FRAME_STATS>() as usize,
@@ -1895,16 +1829,13 @@ pub unsafe extern "C-unwind" fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: 
         | av1_ref_frame_flag_list[LAST2_FRAME as i32 as usize] as i32;
     if frame_is_intra_only(cm) != 0 {
         let features: *mut FeatureFlags = &raw mut (*cm).features;
-        if cfg!(debug_assertions) as i32 != 0 && ((*cpi).source).is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->source != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-                1354 as u32,
-                (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"av1_first_pass\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !((*cpi).source).is_null(),
+            c"cpi->source != NULL",
+            c"upstream/aom/av1/encoder/firstpass.c",
+            1354,
+            c"av1_first_pass"
+        );
         (*xd).cur_buf = (*cpi).source;
         av1_set_screen_content_options(cpi as *mut AV1_COMP, features);
     }
@@ -1968,29 +1899,20 @@ pub unsafe extern "C-unwind" fn av1_first_pass(cpi: *mut AV1_COMP, ts_duration: 
         };
     }
     let this_frame: *mut YV12_BUFFER_CONFIG = &raw mut (*(*cm).cur_frame).buf;
-    if cfg!(debug_assertions) as i32 != 0 && this_frame.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"this_frame != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-            1420 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"av1_first_pass\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(frame_is_intra_only(cm) != 0 || !last_frame.is_null())
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"frame_is_intra_only(cm) || (last_frame != NULL)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-            1421 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"av1_first_pass\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !this_frame.is_null(),
+        c"this_frame != NULL",
+        c"upstream/aom/av1/encoder/firstpass.c",
+        1420,
+        c"av1_first_pass"
+    );
+    c_assert!(
+        frame_is_intra_only(cm) != 0 || !last_frame.is_null(),
+        c"frame_is_intra_only(cm) || (last_frame != NULL)",
+        c"upstream/aom/av1/encoder/firstpass.c",
+        1421,
+        c"av1_first_pass"
+    );
     av1_setup_frame_size(cpi);
     av1_set_mv_search_params(cpi);
     set_mi_offsets(mi_params, xd, 0, 0);
@@ -2196,20 +2118,13 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
     ext_stats_buf: *mut FIRSTPASS_STATS,
     ext_stats_buf_size: i32,
 ) -> aom_codec_err_t {
-    if cfg!(debug_assertions) as i32 != 0 && !(!ext_stats_buf.is_null() || ext_stats_buf_size == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(ext_stats_buf == NULL, ext_stats_buf_size == 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8 as *const core::ffi::c_char,
-            1563 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"av1_firstpass_info_init\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !ext_stats_buf.is_null() || ext_stats_buf_size == 0,
+        c"IMPLIES(ext_stats_buf == NULL, ext_stats_buf_size == 0)",
+        c"upstream/aom/av1/encoder/firstpass.c",
+        1563,
+        c"av1_firstpass_info_init"
+    );
     if ext_stats_buf.is_null() {
         (*firstpass_info).stats_buf = ((*firstpass_info).static_stats_buf).as_mut_ptr();
         (*firstpass_info).stats_buf_size = (::core::mem::size_of::<[FIRSTPASS_STATS; 49]>()
@@ -2265,24 +2180,8 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_init(
 pub unsafe extern "C-unwind" fn av1_firstpass_info_move_cur_index(
     firstpass_info: *mut FIRSTPASS_INFO,
 ) -> aom_codec_err_t {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*firstpass_info).future_stats_count + (*firstpass_info).past_stats_count
-            == (*firstpass_info).stats_count)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"firstpass_info->future_stats_count + firstpass_info->past_stats_count == firstpass_info->stats_count\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1601 as u32,
-            (::core::mem::transmute::<
-                [u8; 34],
-                [core::ffi::c_char; 34],
-            >(*b"av1_firstpass_info_move_cur_index\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*firstpass_info).future_stats_count + (*firstpass_info).past_stats_count
+            == (*firstpass_info).stats_count, c"firstpass_info->future_stats_count + firstpass_info->past_stats_count == firstpass_info->stats_count", c"upstream/aom/av1/encoder/firstpass.c", 1601, c"av1_firstpass_info_move_cur_index");
     if (*firstpass_info).future_stats_count > 1 {
         (*firstpass_info).cur_index =
             ((*firstpass_info).cur_index + 1) % (*firstpass_info).stats_buf_size;
@@ -2387,17 +2286,12 @@ pub unsafe extern "C-unwind" fn av1_firstpass_info_future_count(
 pub(crate) unsafe extern "C-unwind" fn is_fp_wavelet_energy_invalid(
     fp_stats: *const FIRSTPASS_STATS,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && fp_stats.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"fp_stats != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/firstpass.h\0" as *const u8 as *const core::ffi::c_char,
-            550 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"is_fp_wavelet_energy_invalid\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !fp_stats.is_null(),
+        c"fp_stats != NULL",
+        c"upstream/aom/av1/encoder/firstpass.h",
+        550,
+        c"is_fp_wavelet_energy_invalid"
+    );
     return ((*fp_stats).frame_avg_wavelet_energy < 0 as f64) as i32;
 }

@@ -14,6 +14,7 @@
 
 use crate::aom_dsp::recenter::recenter_finite_nonneg;
 use crate::aom_ports::bitops::get_msb;
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -64,18 +65,13 @@ pub unsafe extern "C-unwind" fn aom_wb_write_literal(
     data: i32,
     bits: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(bits <= 31) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits <= 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitwriter_buffer.c\0" as *const u8 as *const core::ffi::c_char,
-            55 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"aom_wb_write_literal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits <= 31,
+        c"bits <= 31",
+        c"upstream/aom/aom_dsp/bitwriter_buffer.c",
+        55,
+        c"aom_wb_write_literal"
+    );
     let mut bit: i32 = 0;
     bit = bits - 1;
     while bit >= 0 {
@@ -93,18 +89,13 @@ pub unsafe extern "C-unwind" fn aom_wb_write_unsigned_literal(
     data: u32,
     bits: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(bits <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bits <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitwriter_buffer.c\0" as *const u8 as *const core::ffi::c_char,
-            62 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"aom_wb_write_unsigned_literal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bits <= 32,
+        c"bits <= 32",
+        c"upstream/aom/aom_dsp/bitwriter_buffer.c",
+        62,
+        c"aom_wb_write_unsigned_literal"
+    );
     let mut bit: i32 = 0;
     bit = bits - 1;
     while bit >= 0 {
@@ -144,16 +135,13 @@ pub unsafe extern "C-unwind" fn aom_wb_write_inv_signed_literal(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_aom_wb_write_uvlc")]
 pub unsafe extern "C-unwind" fn aom_wb_write_uvlc(wb: *mut aom_write_bit_buffer, mut v: u32) {
-    if cfg!(debug_assertions) as i32 != 0 && !(v != 4294967295 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"v != UINT32_MAX\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/bitwriter_buffer.c\0" as *const u8 as *const core::ffi::c_char,
-            79 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"aom_wb_write_uvlc\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        v != 4294967295 as u32,
+        c"v != UINT32_MAX",
+        c"upstream/aom/aom_dsp/bitwriter_buffer.c",
+        79,
+        c"aom_wb_write_uvlc"
+    );
     v = v.wrapping_add(1);
     let leading_zeroes: i32 = get_msb(v as u32) as i32;
     aom_wb_write_literal(wb, 0, leading_zeroes);

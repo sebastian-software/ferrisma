@@ -44,6 +44,7 @@ use crate::av1::decoder::decoder::{
 use crate::av1::decoder::grain_synthesis::av1_add_film_grain;
 use crate::av1::decoder::obu::aom_get_num_layers_from_operating_point_idc;
 use crate::av1::decoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::pthread_mutexattr_t;
 use crate::types::*;
 use libc::{memset, snprintf};
@@ -155,16 +156,13 @@ unsafe extern "C-unwind" fn decoder_destroy(ctx: *mut aom_codec_alg_priv_t) -> a
     }
     aom_free((*ctx).frame_worker as *mut core::ffi::c_void);
     aom_free((*ctx).buffer_pool as *mut core::ffi::c_void);
-    if cfg!(debug_assertions) as i32 != 0 && (*ctx).img.self_allocd != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!ctx->img.self_allocd\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/av1_dx_iface.c\0" as *const u8 as *const core::ffi::c_char,
-            155 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"decoder_destroy\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*ctx).img.self_allocd == 0,
+        c"!ctx->img.self_allocd",
+        c"upstream/aom/av1/av1_dx_iface.c",
+        155,
+        c"decoder_destroy"
+    );
     aom_img_free(&raw mut (*ctx).img);
     aom_free(ctx as *mut core::ffi::c_void);
     return AOM_CODEC_OK;
@@ -927,18 +925,13 @@ unsafe extern "C-unwind" fn move_decoder_metadata_to_img(
     img: *mut aom_image_t,
 ) {
     if !((*pbi).metadata).is_null() && !img.is_null() {
-        if cfg!(debug_assertions) as i32 != 0 && !((*img).metadata).is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"!img->metadata\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/av1_dx_iface.c\0" as *const u8 as *const core::ffi::c_char,
-                802 as u32,
-                (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                    *b"move_decoder_metadata_to_img\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            ((*img).metadata).is_null(),
+            c"!img->metadata",
+            c"upstream/aom/av1/av1_dx_iface.c",
+            802,
+            c"move_decoder_metadata_to_img"
+        );
         (*img).metadata = (*pbi).metadata;
         (*pbi).metadata = 0 as *mut aom_metadata_array_t;
     }

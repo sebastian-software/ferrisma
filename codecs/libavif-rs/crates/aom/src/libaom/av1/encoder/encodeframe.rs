@@ -104,6 +104,7 @@ use crate::av1::encoder::tpl_model::{
 };
 use crate::av1::encoder::types::*;
 use crate::av1::encoder::var_based_part::av1_choose_var_based_partitioning;
+use crate::platform::c_assert;
 use crate::platform::libm::{llabs, qsort, sqrt};
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -138,16 +139,13 @@ unsafe extern "C-unwind" fn alloc_token_info(
     let sb_rows: i32 = (*cm).mi_params.mi_rows + (1 << (*(*cm).seq_params).mib_size_log2) - 1
         >> (*(*cm).seq_params).mib_size_log2;
     (*token_info).tokens_allocated = tokens_required;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.h\0" as *const u8 as *const core::ffi::c_char,
-            130 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"alloc_token_info\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/tokenize.h",
+        130,
+        c"alloc_token_info"
+    );
     (*token_info).tile_tok[0][0] = aom_calloc(
         tokens_required as usize,
         ::core::mem::size_of::<TokenExtra>() as usize,
@@ -171,16 +169,13 @@ unsafe extern "C-unwind" fn alloc_token_info(
             );
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/tokenize.h\0" as *const u8 as *const core::ffi::c_char,
-            135 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"alloc_token_info\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/tokenize.h",
+        135,
+        c"alloc_token_info"
+    );
     (*token_info).tplist[0][0] = aom_calloc(
         (sb_rows * 64 * 64) as usize,
         ::core::mem::size_of::<TokenList>() as usize,
@@ -452,23 +447,14 @@ unsafe extern "C-unwind" fn use_auto_max_partition(
     mi_row: i32,
     mi_col: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*(*cpi).ppi).gf_group.size > 0)
-            || ((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/partition_strategy.h\0" as *const u8
-                as *const core::ffi::c_char,
-            189 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"use_auto_max_partition\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*(*cpi).ppi).gf_group.size > 0)
+            || ((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size,
+        c"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)",
+        c"upstream/aom/av1/encoder/partition_strategy.h",
+        189,
+        c"use_auto_max_partition"
+    );
     let cm: *const AV1_COMMON = &(*cpi).common;
     return (frame_is_intra_only(cm) == 0
         && (*cpi).use_screen_content_tools == 0
@@ -480,7 +466,7 @@ unsafe extern "C-unwind" fn use_auto_max_partition(
         && (*(*cpi).ppi).gf_group.update_type[(*cpi).gf_frame_index as usize] as i32
             != INTNL_OVERLAY_UPDATE as i32) as i32;
 }
-unsafe extern "C-unwind" fn dim_to_size(dim: i32) -> BLOCK_SIZE {
+extern "C-unwind" fn dim_to_size(dim: i32) -> BLOCK_SIZE {
     match dim {
         4 => return BLOCK_4X4,
         8 => return BLOCK_8X8,
@@ -489,19 +475,13 @@ unsafe extern "C-unwind" fn dim_to_size(dim: i32) -> BLOCK_SIZE {
         64 => return BLOCK_64X64,
         128 => return BLOCK_128X128,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/partition_strategy.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    210 as u32,
-                    (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                        *b"dim_to_size\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/partition_strategy.h",
+                210,
+                c"dim_to_size"
+            );
             return BLOCK_4X4;
         }
     };
@@ -847,17 +827,13 @@ static AV1_HIGH_VAR_OFFS_12: [u16; 128] = [
 ];
 unsafe extern "C-unwind" fn get_var_offs(use_hbd: i32, bd: i32) -> *const u8 {
     if use_hbd != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(bd == 8 || bd == 10 || bd == 12) {
-            crate::platform::ferrisma_assert_fail(
-                b"bd == 8 || bd == 10 || bd == 12\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                159 as u32,
-                (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"get_var_offs\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            bd == 8 || bd == 10 || bd == 12,
+            c"bd == 8 || bd == 10 || bd == 12",
+            c"upstream/aom/av1/encoder/encodeframe.c",
+            159,
+            c"get_var_offs"
+        );
         let off_index: i32 = bd - 8 >> 1;
         static mut high_var_offs: [*const u16; 3] = [
             core::ptr::addr_of!(AV1_HIGH_VAR_OFFS_8).cast::<u16>(),
@@ -866,16 +842,13 @@ unsafe extern "C-unwind" fn get_var_offs(use_hbd: i32, bd: i32) -> *const u8 {
         ];
         return (high_var_offs[off_index as usize] as usize >> 1) as *mut u8;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(bd == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"bd == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            171 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"get_var_offs\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bd == 8,
+        c"bd == 8",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        171,
+        c"get_var_offs"
+    );
     return core::ptr::addr_of!(AV1_VAR_OFFS).cast::<u8>();
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -988,18 +961,13 @@ unsafe extern "C-unwind" fn setup_delta_q_nonrd(
 ) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let delta_q_info: *const DeltaQInfo = &raw mut (*cm).delta_q_info;
-    if cfg!(debug_assertions) as i32 != 0 && (*delta_q_info).delta_q_present_flag == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"delta_q_info->delta_q_present_flag\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            252 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"setup_delta_q_nonrd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*delta_q_info).delta_q_present_flag != 0,
+        c"delta_q_info->delta_q_present_flag",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        252,
+        c"setup_delta_q_nonrd"
+    );
     let sb_size: BLOCK_SIZE = (*(*cm).seq_params).sb_size;
     av1_setup_src_planes(x, (*cpi).source, mi_row, mi_col, num_planes, sb_size);
     let delta_q_res: i32 = (*delta_q_info).delta_q_res;
@@ -1092,17 +1060,13 @@ unsafe extern "C-unwind" fn setup_delta_q(
         av1_adjust_q_from_delta_q_res(delta_q_res, (*xd).current_base_qindex, current_qindex)
             as i32;
     if (*cpi).use_ducky_encode != 0 {
-        if cfg!(debug_assertions) as i32 != 0 && !(adjusted_qindex == current_qindex) {
-            crate::platform::ferrisma_assert_fail(
-                b"adjusted_qindex == current_qindex\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                366 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"setup_delta_q\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            adjusted_qindex == current_qindex,
+            c"adjusted_qindex == current_qindex",
+            c"upstream/aom/av1/encoder/encodeframe.c",
+            366,
+            c"setup_delta_q"
+        );
     }
     current_qindex = adjusted_qindex;
     (*x).delta_qindex = if (*cm).delta_q_info.delta_q_present_flag != 0 {
@@ -1314,22 +1278,14 @@ unsafe extern "C-unwind" fn adjust_rdmult_tpl_model(
 ) {
     let sb_size: BLOCK_SIZE = (*(*cpi).common.seq_params).sb_size;
     let orig_rdmult: i32 = (*cpi).rd.RDMULT;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*(*cpi).ppi).gf_group.size > 0)
-            || ((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            517 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"adjust_rdmult_tpl_model\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*(*cpi).ppi).gf_group.size > 0)
+            || ((*cpi).gf_frame_index as i32) < (*(*cpi).ppi).gf_group.size,
+        c"IMPLIES(cpi->ppi->gf_group.size > 0, cpi->gf_frame_index < cpi->ppi->gf_group.size)",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        517,
+        c"adjust_rdmult_tpl_model"
+    );
     let gf_group_index: i32 = (*cpi).gf_frame_index as i32;
     if (*cpi).oxcf.algo_cfg.enable_tpl_model as i32 != 0
         && (*cpi).oxcf.q_cfg.aq_mode as i32 == NO_AQ as i32
@@ -1405,25 +1361,9 @@ unsafe extern "C-unwind" fn encode_nonrd_sb(
         av1_set_offsets(cpi, tile_info, x, mi_row, mi_col, sb_size);
         av1_choose_var_based_partitioning(cpi, tile_info, td, x, mi_row, mi_col);
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*sf).part_sf.partition_search_type as i32 == FIXED_PARTITION as i32
+    c_assert!((*sf).part_sf.partition_search_type as i32 == FIXED_PARTITION as i32
             || seg_skip != 0
-            || (*sf).part_sf.partition_search_type as i32 == VAR_BASED_PARTITION as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"sf->part_sf.partition_search_type == FIXED_PARTITION || seg_skip || sf->part_sf.partition_search_type == VAR_BASED_PARTITION\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                as *const core::ffi::c_char,
-            646 as u32,
-            (::core::mem::transmute::<
-                [u8; 16],
-                [core::ffi::c_char; 16],
-            >(*b"encode_nonrd_sb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            || (*sf).part_sf.partition_search_type as i32 == VAR_BASED_PARTITION as i32, c"sf->part_sf.partition_search_type == FIXED_PARTITION || seg_skip || sf->part_sf.partition_search_type == VAR_BASED_PARTITION", c"upstream/aom/av1/encoder/encodeframe.c", 646, c"encode_nonrd_sb");
     set_cb_offsets(((*td).mb.cb_offset).as_mut_ptr(), 0 as u16, 0 as u16);
     if (*sf).rt_sf.skip_cdef_sb != 0 {
         let block64_in_sb: i32 = if sb_size as i32 == BLOCK_128X128 as i32 {
@@ -1516,18 +1456,13 @@ unsafe extern "C-unwind" fn sb_qp_sweep_init_quantizers(
     let tile_info: *const TileInfo = &(*tile_data).tile_info;
     let mi_params: *const CommonModeInfoParams = &raw mut (*cm).mi_params;
     let delta_q_info: *const DeltaQInfo = &raw mut (*cm).delta_q_info;
-    if cfg!(debug_assertions) as i32 != 0 && (*delta_q_info).delta_q_present_flag == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"delta_q_info->delta_q_present_flag\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            741 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"sb_qp_sweep_init_quantizers\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*delta_q_info).delta_q_present_flag != 0,
+        c"delta_q_info->delta_q_present_flag",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        741,
+        c"sb_qp_sweep_init_quantizers"
+    );
     let delta_q_res: i32 = (*delta_q_info).delta_q_res;
     let sf: *const SPEED_FEATURES = &raw mut (*cpi).sf;
     let use_simple_motion_search: i32 = (((*sf).part_sf.simple_motion_search_split != 0
@@ -1824,19 +1759,13 @@ unsafe extern "C-unwind" fn encode_rd_sb(
                 && (*cpi).oxcf.gf_cfg.lag_in_frames == 0)
             && (*cm).delta_q_info.delta_q_present_flag != 0
         {
-            if cfg!(debug_assertions) as i32 != 0 && (*(*x).e_mbd.error_info).setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"(x->e_mbd.error_info)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    948 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"encode_rd_sb\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*x).e_mbd.error_info).setjmp != 0,
+                c"(x->e_mbd.error_info)->setjmp",
+                c"upstream/aom/av1/encoder/encodeframe.c",
+                948,
+                c"encode_rd_sb"
+            );
             (*td).mb.sb_stats_cache =
                 aom_malloc(::core::mem::size_of::<SB_FIRST_PASS_STATS>() as usize)
                     as *mut SB_FIRST_PASS_STATS as *mut SB_FIRST_PASS_STATS;
@@ -1868,22 +1797,13 @@ unsafe extern "C-unwind" fn encode_rd_sb(
                 mi_row,
                 mi_col,
             );
-            if cfg!(debug_assertions) as i32 != 0
-                && !((*x).rdmult_delta_qindex == (*x).delta_qindex)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"x->rdmult_delta_qindex == x->delta_qindex\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    951 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"encode_rd_sb\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*x).rdmult_delta_qindex == (*x).delta_qindex,
+                c"x->rdmult_delta_qindex == x->delta_qindex",
+                c"upstream/aom/av1/encoder/encodeframe.c",
+                951,
+                c"encode_rd_sb"
+            );
             let best_qp_diff: i32 = sb_qp_sweep(
                 cpi,
                 td,
@@ -1943,19 +1863,13 @@ unsafe extern "C-unwind" fn encode_rd_sb(
                 0 as *mut RD_RECT_PART_WIN_INFO,
             );
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && (*(*x).e_mbd.error_info).setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"(x->e_mbd.error_info)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1004 as u32,
-                    (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(
-                        *b"encode_rd_sb\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*x).e_mbd.error_info).setjmp != 0,
+                c"(x->e_mbd.error_info)->setjmp",
+                c"upstream/aom/av1/encoder/encodeframe.c",
+                1004,
+                c"encode_rd_sb"
+            );
             (*td).mb.sb_fp_stats = aom_malloc(::core::mem::size_of::<SB_FIRST_PASS_STATS>() as usize)
                 as *mut SB_FIRST_PASS_STATS
                 as *mut SB_FIRST_PASS_STATS;
@@ -2186,38 +2100,20 @@ unsafe extern "C-unwind" fn grade_source_content_sb(
                 .is_key_frame
                 != 0
     {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*x).content_state_sb.source_sad_nonrd as u32 == kMedSad as i32 as u32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"x->content_state_sb.source_sad_nonrd == kMedSad\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1184 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"grade_source_content_sb\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*x).content_state_sb.source_sad_rd as u32 == kMedSad as i32 as u32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"x->content_state_sb.source_sad_rd == kMedSad\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1185 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"grade_source_content_sb\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*x).content_state_sb.source_sad_nonrd as u32 == kMedSad as i32 as u32,
+            c"x->content_state_sb.source_sad_nonrd == kMedSad",
+            c"upstream/aom/av1/encoder/encodeframe.c",
+            1184,
+            c"grade_source_content_sb"
+        );
+        c_assert!(
+            (*x).content_state_sb.source_sad_rd as u32 == kMedSad as i32 as u32,
+            c"x->content_state_sb.source_sad_rd == kMedSad",
+            c"upstream/aom/av1/encoder/encodeframe.c",
+            1185,
+            c"grade_source_content_sb"
+        );
         return;
     }
     let mut calc_src_content: bool = 0 != 0;
@@ -2425,18 +2321,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_tile_data(cpi: *mut AV1_COMP) {
     av1_row_mt_mem_dealloc(cpi);
     aom_free((*cpi).tile_data as *mut core::ffi::c_void);
     (*cpi).allocated_tiles = 0;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            1388 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_alloc_tile_data\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        1388,
+        c"av1_alloc_tile_data"
+    );
     (*cpi).tile_data = aom_memalign(
         32 as usize,
         ((tile_cols * tile_rows) as usize)
@@ -2573,16 +2464,13 @@ unsafe extern "C-unwind" fn get_token_start(
         (*(*cm).seq_params).mib_size_log2 + MI_SIZE_LOG2,
         num_planes,
     );
-    if cfg!(debug_assertions) as i32 != 0 && tplist.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"tplist != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            1476 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"get_token_start\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !tplist.is_null(),
+        c"tplist != NULL",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        1476,
+        c"get_token_start"
+    );
     let fresh2 = &raw mut (*tplist.offset(sb_row_in_tile as isize)).start;
     *fresh2 = *tp;
 }
@@ -2609,30 +2497,14 @@ unsafe extern "C-unwind" fn populate_token_count(
     (*tplist.offset(sb_row_in_tile as isize)).count = tok
         .offset_from((*tplist.offset(sb_row_in_tile as isize)).start)
         as core::ffi::c_long as u32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(tok.offset_from((*tplist.offset(sb_row_in_tile as isize)).start) as core::ffi::c_long
+    c_assert!(tok.offset_from((*tplist.offset(sb_row_in_tile as isize)).start) as core::ffi::c_long
             as u32
             <= get_token_alloc(
                 num_mb_rows_in_sb,
                 tile_mb_cols,
                 (*(*cm).seq_params).mib_size_log2 + 2,
                 num_planes,
-            ))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(unsigned int)(tok - tplist[sb_row_in_tile].start) <= get_token_alloc(num_mb_rows_in_sb, tile_mb_cols, cm->seq_params->mib_size_log2 + MI_SIZE_LOG2, num_planes)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1503 as u32,
-            (::core::mem::transmute::<
-                [u8; 21],
-                [core::ffi::c_char; 21],
-            >(*b"populate_token_count\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+            ), c"(unsigned int)(tok - tplist[sb_row_in_tile].start) <= get_token_alloc(num_mb_rows_in_sb, tile_mb_cols, cm->seq_params->mib_size_log2 + MI_SIZE_LOG2, num_planes)", c"upstream/aom/av1/encoder/encodeframe.c", 1503, c"populate_token_count");
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_encode_sb_row")]
@@ -2706,19 +2578,13 @@ unsafe extern "C-unwind" fn encode_tiles(cpi: *mut AV1_COMP) {
     let mut tile_col: i32 = 0;
     let mut tile_row: i32 = 0;
     let mb: *mut MACROBLOCK = &raw mut (*cpi).td.mb;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            1577 as u32,
-            (::core::mem::transmute::<[u8; 13], [core::ffi::c_char; 13]>(*b"encode_tiles\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*cpi).tile_data).is_null() || (*cpi).allocated_tiles == 0,
+        c"IMPLIES(cpi->tile_data == NULL, cpi->allocated_tiles == 0)",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        1577,
+        c"encode_tiles"
+    );
     if (*cpi).allocated_tiles != tile_cols * tile_rows {
         av1_alloc_tile_data(cpi);
     }
@@ -2790,16 +2656,13 @@ unsafe extern "C-unwind" fn set_rel_frame_dist(
 }
 #[inline]
 unsafe extern "C-unwind" fn refs_are_one_sided(cm: *const AV1_COMMON) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && frame_is_intra_only(cm) != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!frame_is_intra_only(cm)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            1638 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"refs_are_one_sided\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        frame_is_intra_only(cm) == 0,
+        c"!frame_is_intra_only(cm)",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        1638,
+        c"refs_are_one_sided"
+    );
     let mut one_sided_refs: i32 = 1;
     let cur_display_order_hint: i32 = (*cm).current_frame.display_order_hint as i32;
     let mut ref_0: i32 = LAST_FRAME as i32;
@@ -2839,18 +2702,13 @@ unsafe extern "C-unwind" fn get_skip_mode_ref_offsets(
         cm,
         (LAST_FRAME as i32 + (*skip_mode_info).ref_frame_idx_1) as MV_REFERENCE_FRAME,
     );
-    if cfg!(debug_assertions) as i32 != 0 && !(!buf_0.is_null() && !buf_1.is_null()) {
-        crate::platform::ferrisma_assert_fail(
-            b"buf_0 != NULL && buf_1 != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            1664 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"get_skip_mode_ref_offsets\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !buf_0.is_null() && !buf_1.is_null(),
+        c"buf_0 != NULL && buf_1 != NULL",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        1664,
+        c"get_skip_mode_ref_offsets"
+    );
     *ref_order_hint.offset(0) = (*buf_0).order_hint as i32;
     *ref_order_hint.offset(1) = (*buf_1).order_hint as i32;
 }
@@ -2951,19 +2809,13 @@ unsafe extern "C-unwind" fn setup_keep_ref_frame_mask(cpi: *mut AV1_COMP) {
         Some(compare_score_data_asc),
     );
     static num_single_ref_to_keep_lookup: [i32; 5] = [INTER_REFS_PER_FRAME as i32, 5, 3, 0, 0];
-    if cfg!(debug_assertions) as i32 != 0 && !(prune_single_ref >= 0 && prune_single_ref <= 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"prune_single_ref >= 0 && prune_single_ref <= 4\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            1774 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"setup_keep_ref_frame_mask\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        prune_single_ref >= 0 && prune_single_ref <= 4,
+        c"prune_single_ref >= 0 && prune_single_ref <= 4",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        1774,
+        c"setup_keep_ref_frame_mask"
+    );
     let num_single_ref_to_keep: i32 = num_single_ref_to_keep_lookup[prune_single_ref as usize];
     let mut i_0: i32 = 0;
     while i_0 < num_single_ref_to_keep {
@@ -2972,21 +2824,13 @@ unsafe extern "C-unwind" fn setup_keep_ref_frame_mask(cpi: *mut AV1_COMP) {
         i_0 += 1;
     }
     static num_comp_ref_to_keep_lookup: [i32; 4] = [INTER_REFS_PER_FRAME as i32, 3, 0, 0];
-    if cfg!(debug_assertions) as i32 != 0
-        && !(prune_comp_ref_frames >= 0 && prune_comp_ref_frames <= 3)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"prune_comp_ref_frames >= 0 && prune_comp_ref_frames <= 3\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            1794 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"setup_keep_ref_frame_mask\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        prune_comp_ref_frames >= 0 && prune_comp_ref_frames <= 3,
+        c"prune_comp_ref_frames >= 0 && prune_comp_ref_frames <= 3",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        1794,
+        c"setup_keep_ref_frame_mask"
+    );
     let num_comp_ref_to_keep: i32 = num_comp_ref_to_keep_lookup[prune_comp_ref_frames as usize];
     let mut i_1: i32 = 0;
     while i_1 < num_comp_ref_to_keep {
@@ -3782,22 +3626,13 @@ unsafe extern "C-unwind" fn encode_frame_internal(cpi: *mut AV1_COMP) {
         }) as MODE_EVAL_TYPE;
     let tx_search_type: TX_SIZE_SEARCH_METHOD =
         (*cpi).winner_mode_params.tx_size_search_methods[eval_type as usize];
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*oxcf).txfm_cfg.enable_tx64 as i32 != 0
-            || tx_search_type as i32 != USE_LARGESTALL as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"oxcf->txfm_cfg.enable_tx64 || tx_search_type != USE_LARGESTALL\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8 as *const core::ffi::c_char,
-            2496 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"encode_frame_internal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*oxcf).txfm_cfg.enable_tx64 as i32 != 0 || tx_search_type as i32 != USE_LARGESTALL as i32,
+        c"oxcf->txfm_cfg.enable_tx64 || tx_search_type != USE_LARGESTALL",
+        c"upstream/aom/av1/encoder/encodeframe.c",
+        2496,
+        c"encode_frame_internal"
+    );
     (*features).tx_mode = select_tx_mode(cm, tx_search_type);
     if (*(*cpi).ppi).gf_group.frame_parallel_level[(*cpi).gf_frame_index as usize] > 0 {
         (*cpi).do_update_frame_probs_txtype[(*cpi).num_frame_recode as usize] =
@@ -4048,37 +3883,25 @@ pub unsafe extern "C-unwind" fn av1_encode_frame(cpi: *mut AV1_COMP) {
     #[cfg(debug_assertions)]
     {
         if (*cpi).alloc_pyramid {
-            if cfg!(debug_assertions) as i32 != 0 && ((*(*cpi).source).y_pyramid).is_null() {
-                crate::platform::ferrisma_assert_fail(
-                    b"cpi->source->y_pyramid\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    2776 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"av1_encode_frame\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                !((*(*cpi).source).y_pyramid).is_null(),
+                c"cpi->source->y_pyramid",
+                c"upstream/aom/av1/encoder/encodeframe.c",
+                2776,
+                c"av1_encode_frame"
+            );
             let mut ref_frame: i32 = LAST_FRAME as i32;
             while ref_frame <= ALTREF_FRAME as i32 {
                 let buf: *const RefCntBuffer =
                     get_ref_frame_buf(cm, ref_frame as MV_REFERENCE_FRAME);
                 if !buf.is_null() {
-                    if cfg!(debug_assertions) as i32 != 0 && ((*buf).buf.y_pyramid).is_null() {
-                        crate::platform::ferrisma_assert_fail(
-                            b"buf->buf.y_pyramid\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/encodeframe.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            2780 as u32,
-                            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                                *b"av1_encode_frame\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        !((*buf).buf.y_pyramid).is_null(),
+                        c"buf->buf.y_pyramid",
+                        c"upstream/aom/av1/encoder/encodeframe.c",
+                        2780,
+                        c"av1_encode_frame"
+                    );
                 }
                 ref_frame += 1;
             }

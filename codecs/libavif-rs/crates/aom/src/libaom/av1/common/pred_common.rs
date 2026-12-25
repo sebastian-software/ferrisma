@@ -20,6 +20,7 @@ use crate::av1::common::common_data::{
 };
 use crate::av1::common::filter::av1_extract_interp_filter;
 use crate::av1::common::mvref_common::get_relative_dist;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::abs;
 
@@ -49,18 +50,13 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_switchable_interp(
     let mbmi: *const MB_MODE_INFO = *((*xd).mi).offset(0);
     let ctx_offset: i32 = ((*mbmi).ref_frame[1] as i32 > INTRA_FRAME as i32) as i32
         * (SWITCHABLE_FILTERS as i32 as i32 + 1);
-    if cfg!(debug_assertions) as i32 != 0 && !(dir == 0 || dir == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"dir == 0 || dir == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            34 as u32,
-            (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                *b"av1_get_pred_context_switchable_interp\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        dir == 0 || dir == 1,
+        c"dir == 0 || dir == 1",
+        c"upstream/aom/av1/common/pred_common.c",
+        34,
+        c"av1_get_pred_context_switchable_interp"
+    );
     let ref_frame: MV_REFERENCE_FRAME = (*mbmi).ref_frame[0];
     let mut filter_type_ctx: i32 = ctx_offset + (dir & 0x1) * ((SWITCHABLE_FILTERS as i32 + 1) * 2);
     let mut left_type: i32 = SWITCHABLE_FILTERS as i32;
@@ -79,32 +75,22 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_switchable_interp(
     if left_type == above_type {
         filter_type_ctx += left_type;
     } else if left_type == SWITCHABLE_FILTERS as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(above_type != SWITCHABLE_FILTERS as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"above_type != SWITCHABLE_FILTERS\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-                54 as u32,
-                (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                    *b"av1_get_pred_context_switchable_interp\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            above_type != SWITCHABLE_FILTERS as i32,
+            c"above_type != SWITCHABLE_FILTERS",
+            c"upstream/aom/av1/common/pred_common.c",
+            54,
+            c"av1_get_pred_context_switchable_interp"
+        );
         filter_type_ctx += above_type;
     } else if above_type == SWITCHABLE_FILTERS as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(left_type != SWITCHABLE_FILTERS as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"left_type != SWITCHABLE_FILTERS\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-                57 as u32,
-                (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                    *b"av1_get_pred_context_switchable_interp\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            left_type != SWITCHABLE_FILTERS as i32,
+            c"left_type != SWITCHABLE_FILTERS",
+            c"upstream/aom/av1/common/pred_common.c",
+            57,
+            c"av1_get_pred_context_switchable_interp"
+        );
         filter_type_ctx += left_type;
     } else {
         filter_type_ctx += SWITCHABLE_FILTERS as i32;
@@ -196,18 +182,13 @@ pub unsafe extern "C-unwind" fn av1_get_palette_cache(
         let val_0: u16 = *left_colors.offset(fresh3 as isize);
         palette_add_to_cache(cache, &raw mut n, val_0);
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(n <= 2 * 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"n <= 2 * PALETTE_MAX_SIZE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            113 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_get_palette_cache\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        n <= 2 * 8,
+        c"n <= 2 * PALETTE_MAX_SIZE",
+        c"upstream/aom/av1/common/pred_common.c",
+        113,
+        c"av1_get_palette_cache"
+    );
     return n;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -287,18 +268,13 @@ pub unsafe extern "C-unwind" fn av1_get_reference_mode_context(xd: *const MACROB
     } else {
         ctx = 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(ctx >= 0 && ctx < 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"ctx >= 0 && ctx < COMP_INTER_CONTEXTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            183 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_get_reference_mode_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ctx >= 0 && ctx < 5,
+        c"ctx >= 0 && ctx < COMP_INTER_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        183,
+        c"av1_get_reference_mode_context"
+    );
     return ctx;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -389,19 +365,13 @@ pub unsafe extern "C-unwind" fn av1_get_comp_reference_type_context(xd: *const M
     } else {
         pred_context = 2;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 5) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < COMP_REF_TYPE_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            253 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_comp_reference_type_context\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 5,
+        c"pred_context >= 0 && pred_context < COMP_REF_TYPE_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        253,
+        c"av1_get_comp_reference_type_context"
+    );
     return pred_context;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -425,19 +395,13 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p(xd: *const M
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            278 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"av1_get_pred_context_uni_comp_ref_p\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        278,
+        c"av1_get_pred_context_uni_comp_ref_p"
+    );
     return pred_context;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -459,19 +423,13 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p1(
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            303 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_get_pred_context_uni_comp_ref_p1\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        303,
+        c"av1_get_pred_context_uni_comp_ref_p1"
+    );
     return pred_context;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -492,19 +450,13 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_uni_comp_ref_p2(
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            326 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_get_pred_context_uni_comp_ref_p2\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        326,
+        c"av1_get_pred_context_uni_comp_ref_p2"
+    );
     return pred_context;
 }
 unsafe extern "C-unwind" fn get_pred_context_ll2_or_l3gld(xd: *const MACROBLOCKD) -> i32 {
@@ -520,19 +472,13 @@ unsafe extern "C-unwind" fn get_pred_context_ll2_or_l3gld(xd: *const MACROBLOCKD
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            347 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"get_pred_context_ll2_or_l3gld\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        347,
+        c"get_pred_context_ll2_or_l3gld"
+    );
     return pred_context;
 }
 unsafe extern "C-unwind" fn get_pred_context_last_or_last2(xd: *const MACROBLOCKD) -> i32 {
@@ -546,19 +492,13 @@ unsafe extern "C-unwind" fn get_pred_context_last_or_last2(xd: *const MACROBLOCK
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            363 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"get_pred_context_last_or_last2\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        363,
+        c"get_pred_context_last_or_last2"
+    );
     return pred_context;
 }
 unsafe extern "C-unwind" fn get_pred_context_last3_or_gld(xd: *const MACROBLOCKD) -> i32 {
@@ -572,19 +512,13 @@ unsafe extern "C-unwind" fn get_pred_context_last3_or_gld(xd: *const MACROBLOCKD
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            379 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"get_pred_context_last3_or_gld\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        379,
+        c"get_pred_context_last3_or_gld"
+    );
     return pred_context;
 }
 unsafe extern "C-unwind" fn get_pred_context_brfarf2_or_arf(xd: *const MACROBLOCKD) -> i32 {
@@ -599,19 +533,13 @@ unsafe extern "C-unwind" fn get_pred_context_brfarf2_or_arf(xd: *const MACROBLOC
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            396 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"get_pred_context_brfarf2_or_arf\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        396,
+        c"get_pred_context_brfarf2_or_arf"
+    );
     return pred_context;
 }
 unsafe extern "C-unwind" fn get_pred_context_brf_or_arf2(xd: *const MACROBLOCKD) -> i32 {
@@ -625,19 +553,13 @@ unsafe extern "C-unwind" fn get_pred_context_brf_or_arf2(xd: *const MACROBLOCKD)
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            412 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"get_pred_context_brf_or_arf2\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        412,
+        c"get_pred_context_brf_or_arf2"
+    );
     return pred_context;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -701,19 +623,13 @@ pub unsafe extern "C-unwind" fn av1_get_pred_context_single_ref_p1(xd: *const MA
     } else {
         2
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(pred_context >= 0 && pred_context < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"pred_context >= 0 && pred_context < REF_CONTEXTS\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.c\0" as *const u8 as *const core::ffi::c_char,
-            468 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_get_pred_context_single_ref_p1\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        pred_context >= 0 && pred_context < 3,
+        c"pred_context >= 0 && pred_context < REF_CONTEXTS",
+        c"upstream/aom/av1/common/pred_common.c",
+        468,
+        c"av1_get_pred_context_single_ref_p1"
+    );
     return pred_context;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -766,19 +682,14 @@ pub(crate) unsafe extern "C-unwind" fn av1_get_comp_reference_type_cdf(
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn av1_get_palette_bsize_ctx(bsize: BLOCK_SIZE) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.h\0" as *const u8 as *const core::ffi::c_char,
-            193 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"av1_get_palette_bsize_ctx\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+pub(crate) extern "C-unwind" fn av1_get_palette_bsize_ctx(bsize: BLOCK_SIZE) -> i32 {
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/common/pred_common.h",
+        193,
+        c"av1_get_palette_bsize_ctx"
+    );
     return num_pels_log2_lookup[bsize as usize] as i32
         - num_pels_log2_lookup[BLOCK_8X8 as i32 as usize] as i32;
 }
@@ -1010,21 +921,13 @@ pub(crate) unsafe extern "C-unwind" fn av1_get_spatial_seg_pred(
             mi_col - step_size,
         );
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!(prev_ul as i32 != 255) || prev_u as i32 != 255 && prev_l as i32 != 255)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(prev_ul != UINT8_MAX, prev_u != UINT8_MAX && prev_l != UINT8_MAX)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.h\0" as *const u8 as *const core::ffi::c_char,
-            73 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_spatial_seg_pred\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(prev_ul as i32 != 255) || prev_u as i32 != 255 && prev_l as i32 != 255,
+        c"IMPLIES(prev_ul != UINT8_MAX, prev_u != UINT8_MAX && prev_l != UINT8_MAX)",
+        c"upstream/aom/av1/common/pred_common.h",
+        73,
+        c"av1_get_spatial_seg_pred"
+    );
     if prev_ul as i32 == (u8::MAX as i32) {
         *cdf_index = 0;
     } else if prev_ul as i32 == prev_u as i32 && prev_ul as i32 == prev_l as i32 {
@@ -1168,16 +1071,13 @@ pub(crate) unsafe extern "C-unwind" fn get_segment_id(
         }
         y += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !((segment_id as i32) < 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"segment_id < MAX_SEGMENTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/pred_common.h\0" as *const u8 as *const core::ffi::c_char,
-            44 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"get_segment_id\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (segment_id as i32) < 8,
+        c"segment_id < MAX_SEGMENTS",
+        c"upstream/aom/av1/common/pred_common.h",
+        44,
+        c"get_segment_id"
+    );
     return segment_id;
 }
 

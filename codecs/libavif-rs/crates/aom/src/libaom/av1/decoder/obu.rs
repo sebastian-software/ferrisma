@@ -34,6 +34,7 @@ use crate::av1::decoder::decodeframe::{
 };
 use crate::av1::decoder::decoder::av1_set_reference_dec;
 use crate::av1::decoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcmp, memset, realloc};
 
@@ -130,18 +131,13 @@ unsafe extern "C-unwind" fn read_sequence_header_obu(
 ) -> u32 {
     let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
     let saved_bit_offset: u32 = (*rb).bit_offset;
-    if cfg!(debug_assertions) as i32 != 0 && ((*rb).error_handler).is_none() {
-        crate::platform::ferrisma_assert_fail(
-            b"rb->error_handler\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            110 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"read_sequence_header_obu\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(((*rb).error_handler).is_none()),
+        c"rb->error_handler",
+        c"upstream/aom/av1/decoder/obu.c",
+        110,
+        c"read_sequence_header_obu"
+    );
     let mut sh: SequenceHeader = *(*cm).seq_params;
     let seq_params: *mut SequenceHeader = &raw mut sh;
     (*seq_params).profile = av1_read_profile(rb);
@@ -442,33 +438,20 @@ unsafe extern "C-unwind" fn read_one_tile_group_obu(
     let cm: *mut AV1_COMMON = &raw mut (*pbi).common;
     let mut start_tile: i32 = 0;
     let mut end_tile: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !((*rb).bit_offset & 7 as u32 == 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"(rb->bit_offset & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            357 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"read_one_tile_group_obu\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(((*rb).bit_buffer).offset(aom_rb_bytes_read(rb) as isize) == data)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"rb->bit_buffer + aom_rb_bytes_read(rb) == data\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            358 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"read_one_tile_group_obu\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*rb).bit_offset & 7 as u32 == 0 as u32,
+        c"(rb->bit_offset & 7) == 0",
+        c"upstream/aom/av1/decoder/obu.c",
+        357,
+        c"read_one_tile_group_obu"
+    );
+    c_assert!(
+        ((*rb).bit_buffer).offset(aom_rb_bytes_read(rb) as isize) == data,
+        c"rb->bit_buffer + aom_rb_bytes_read(rb) == data",
+        c"upstream/aom/av1/decoder/obu.c",
+        358,
+        c"read_one_tile_group_obu"
+    );
     let header_size: u32 = read_tile_group_header(
         pbi,
         rb,
@@ -501,24 +484,9 @@ unsafe extern "C-unwind" fn alloc_tile_list_buffer(
         ((*pbi).output_frame_width_in_tiles_minus_1 + 1) * tile_width_in_pixels;
     let output_frame_height: i32 =
         ((*pbi).output_frame_height_in_tiles_minus_1 + 1) * tile_height_in_pixels;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*pbi).tile_count_minus_1 + 1
+    c_assert!((*pbi).tile_count_minus_1 + 1
             <= ((*pbi).output_frame_width_in_tiles_minus_1 + 1)
-                * ((*pbi).output_frame_height_in_tiles_minus_1 + 1))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(pbi->tile_count_minus_1 + 1) <= (pbi->output_frame_width_in_tiles_minus_1 + 1) * (pbi->output_frame_height_in_tiles_minus_1 + 1)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            388 as u32,
-            (::core::mem::transmute::<
-                [u8; 23],
-                [core::ffi::c_char; 23],
-            >(*b"alloc_tile_list_buffer\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+                * ((*pbi).output_frame_height_in_tiles_minus_1 + 1), c"(pbi->tile_count_minus_1 + 1) <= (pbi->output_frame_width_in_tiles_minus_1 + 1) * (pbi->output_frame_height_in_tiles_minus_1 + 1)", c"upstream/aom/av1/decoder/obu.c", 388, c"alloc_tile_list_buffer");
     if aom_alloc_frame_buffer(
         &raw mut (*pbi).tile_list_outbuf,
         output_frame_width,
@@ -564,26 +532,20 @@ unsafe extern "C-unwind" fn yv12_tile_copy(
     };
     let mut row: i32 = 0;
     let mut col: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && (*src).flags & 8 == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"src->flags & YV12_FLAG_HIGHBITDEPTH\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            412 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"yv12_tile_copy\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && (*dst).flags & 8 != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!(dst->flags & YV12_FLAG_HIGHBITDEPTH)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            413 as u32,
-            (::core::mem::transmute::<[u8; 15], [core::ffi::c_char; 15]>(*b"yv12_tile_copy\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*src).flags & 8 != 0,
+        c"src->flags & YV12_FLAG_HIGHBITDEPTH",
+        c"upstream/aom/av1/decoder/obu.c",
+        412,
+        c"yv12_tile_copy"
+    );
+    c_assert!(
+        (*dst).flags & 8 == 0,
+        c"!(dst->flags & YV12_FLAG_HIGHBITDEPTH)",
+        c"upstream/aom/av1/decoder/obu.c",
+        413,
+        c"yv12_tile_copy"
+    );
     let mut src16: *const u16 = ((((*src).c2rust_unnamed_4.buffers[plane as usize])
         .offset((vstart1 * src_stride) as isize)
         .offset(hstart1 as isize) as usize)
@@ -686,19 +648,13 @@ unsafe extern "C-unwind" fn copy_decoded_tile_to_tile_list_buffer(
                     );
                 }
                 _ => {
-                    if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/decoder/obu.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            474 as u32,
-                            (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                                *b"copy_decoded_tile_to_tile_list_buffer\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        false,
+                        c"0",
+                        c"upstream/aom/av1/decoder/obu.c",
+                        474,
+                        c"copy_decoded_tile_to_tile_list_buffer"
+                    );
                 }
             }
         }
@@ -791,18 +747,13 @@ unsafe extern "C-unwind" fn read_and_decode_one_tile_list(
         tile_list_payload_size =
             tile_list_payload_size.wrapping_add(tile_info_bytes.wrapping_add(tile_payload_size));
         data = *p_data_end;
-        if cfg!(debug_assertions) as i32 != 0 && !(data <= data_end) {
-            crate::platform::ferrisma_assert_fail(
-                b"data <= data_end\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-                573 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"read_and_decode_one_tile_list\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            data <= data_end,
+            c"data <= data_end",
+            c"upstream/aom/av1/decoder/obu.c",
+            573,
+            c"read_and_decode_one_tile_list"
+        );
         copy_decoded_tile_to_tile_list_buffer(
             pbi,
             tile_idx,
@@ -1132,34 +1083,25 @@ unsafe extern "C-unwind" fn read_metadata(
     if metadata_type as u32 == OBU_METADATA_TYPE_SCALABILITY as i32 as u32 {
         read_metadata_scalability(&raw mut rb);
     } else {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(metadata_type as u32 == OBU_METADATA_TYPE_TIMECODE as i32 as u32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"metadata_type == OBU_METADATA_TYPE_TIMECODE\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-                835 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"read_metadata\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            metadata_type as u32 == OBU_METADATA_TYPE_TIMECODE as i32 as u32,
+            c"metadata_type == OBU_METADATA_TYPE_TIMECODE",
+            c"upstream/aom/av1/decoder/obu.c",
+            835,
+            c"read_metadata"
+        );
         read_metadata_timecode(&raw mut rb);
     }
     if av1_check_trailing_bits(pbi as *mut AV1Decoder, &raw mut rb) != 0 {
         return 0 as usize;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(rb.bit_offset & 7 as u32 == 0 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"(rb.bit_offset & 7) == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            842 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"read_metadata\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rb.bit_offset & 7 as u32 == 0 as u32,
+        c"(rb.bit_offset & 7) == 0",
+        c"upstream/aom/av1/decoder/obu.c",
+        842,
+        c"read_metadata"
+    );
     return type_length.wrapping_add((rb.bit_offset >> 3) as usize);
 }
 unsafe extern "C-unwind" fn read_padding(
@@ -1200,18 +1142,13 @@ pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
         temporal_layer_id: 0,
         spatial_layer_id: 0,
     };
-    if cfg!(debug_assertions) as i32 != 0 && (*pbi).error.setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"pbi->error.setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/obu.c\0" as *const u8 as *const core::ffi::c_char,
-            889 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"aom_decode_frame_from_obus\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*pbi).error.setjmp != 0,
+        c"pbi->error.setjmp",
+        c"upstream/aom/av1/decoder/obu.c",
+        889,
+        c"aom_decode_frame_from_obus"
+    );
     memset(
         &raw mut obu_header as *mut ObuHeader as *mut core::ffi::c_void,
         0,
@@ -1339,19 +1276,13 @@ pub unsafe extern "C-unwind" fn aom_decode_frame_from_obus(
                             (*pbi).error.error_code = AOM_CODEC_CORRUPT_FRAME;
                             return -1;
                         }
-                        if cfg!(debug_assertions) as i32 != 0 && !(rb.bit_offset == 0 as u32) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"rb.bit_offset == 0\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/av1/decoder/obu.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1007 as u32,
-                                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                                    *b"aom_decode_frame_from_obus\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            rb.bit_offset == 0 as u32,
+                            c"rb.bit_offset == 0",
+                            c"upstream/aom/av1/decoder/obu.c",
+                            1007,
+                            c"aom_decode_frame_from_obus"
+                        );
                         rb.bit_offset = (8 as u32).wrapping_mul(frame_header_size);
                     }
                     decoded_payload_size = frame_header_size as usize;

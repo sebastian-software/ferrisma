@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_mem::aom_mem::aom_memset16;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -132,63 +133,41 @@ unsafe extern "C-unwind" fn smooth_predictor(
         .offset(-(4 as isize));
     let log2_scale: i32 = 1 + SMOOTH_WEIGHT_LOG2_SCALE;
     let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_w.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights_w[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            95 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_h.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights_h[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            95 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights_w.offset((bw - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_w[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            95 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights_h.offset((bh - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_h[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            95 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize)
-            < 31 as usize)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            95 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"smooth_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*sm_weights_w.offset(0) as i32) < scale as i32,
+        c"sm_weights_w[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        95,
+        c"smooth_predictor"
+    );
+    c_assert!(
+        (*sm_weights_h.offset(0) as i32) < scale as i32,
+        c"sm_weights_h[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        95,
+        c"smooth_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights_w.offset((bw - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights_w[bw - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        95,
+        c"smooth_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights_h.offset((bh - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights_h[bh - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        95,
+        c"smooth_predictor"
+    );
+    c_assert!(
+        (log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize) < 31 as usize,
+        c"log2_scale + sizeof(*dst) < 31",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        95,
+        c"smooth_predictor"
+    );
     let mut r: i32 = 0;
     r = 0;
     while r < bh {
@@ -209,22 +188,14 @@ unsafe extern "C-unwind" fn smooth_predictor(
             ];
             let mut this_pred: u32 = 0 as u32;
             let mut i: i32 = 0;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(scale as i32 >= *sm_weights_h.offset(r as isize) as i32
-                    && scale as i32 >= *sm_weights_w.offset(c as isize) as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-                    105 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"smooth_predictor\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                scale as i32 >= *sm_weights_h.offset(r as isize) as i32
+                    && scale as i32 >= *sm_weights_w.offset(c as isize) as i32,
+                c"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]",
+                c"upstream/aom/aom_dsp/intrapred.c",
+                105,
+                c"smooth_predictor"
+            );
             i = 0;
             while i < 4 {
                 this_pred = this_pred
@@ -255,63 +226,41 @@ unsafe extern "C-unwind" fn smooth_v_predictor(
         .offset(-(4 as isize));
     let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
     let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            124 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            124 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            124 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            124 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize)
-            < 31 as usize)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            124 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_v_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        124,
+        c"smooth_v_predictor"
+    );
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        124,
+        c"smooth_v_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bw - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        124,
+        c"smooth_v_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bh - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        124,
+        c"smooth_v_predictor"
+    );
+    c_assert!(
+        (log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize) < 31 as usize,
+        c"log2_scale + sizeof(*dst) < 31",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        124,
+        c"smooth_v_predictor"
+    );
     let mut r: i32 = 0;
     r = 0;
     while r < bh {
@@ -324,20 +273,13 @@ unsafe extern "C-unwind" fn smooth_v_predictor(
                 (scale as i32 - *sm_weights.offset(r as isize) as i32) as u8,
             ];
             let mut this_pred: u32 = 0 as u32;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(scale as i32 >= *sm_weights.offset(r as isize) as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights[r]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-                    133 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"smooth_v_predictor\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                scale as i32 >= *sm_weights.offset(r as isize) as i32,
+                c"scale >= sm_weights[r]",
+                c"upstream/aom/aom_dsp/intrapred.c",
+                133,
+                c"smooth_v_predictor"
+            );
             let mut i: i32 = 0;
             i = 0;
             while i < 2 {
@@ -369,63 +311,41 @@ unsafe extern "C-unwind" fn smooth_h_predictor(
         .offset(-(4 as isize));
     let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
     let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            153 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            153 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            153 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            153 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize)
-            < 31 as usize)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            153 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"smooth_h_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        153,
+        c"smooth_h_predictor"
+    );
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        153,
+        c"smooth_h_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bw - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        153,
+        c"smooth_h_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bh - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        153,
+        c"smooth_h_predictor"
+    );
+    c_assert!(
+        (log2_scale as usize).wrapping_add(::core::mem::size_of::<u8>() as usize) < 31 as usize,
+        c"log2_scale + sizeof(*dst) < 31",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        153,
+        c"smooth_h_predictor"
+    );
     let mut r: i32 = 0;
     r = 0;
     while r < bh {
@@ -438,20 +358,13 @@ unsafe extern "C-unwind" fn smooth_h_predictor(
                 (scale as i32 - *sm_weights.offset(c as isize) as i32) as u8,
             ];
             let mut this_pred: u32 = 0 as u32;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(scale as i32 >= *sm_weights.offset(c as isize) as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights[c]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-                    162 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"smooth_h_predictor\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                scale as i32 >= *sm_weights.offset(c as isize) as i32,
+                c"scale >= sm_weights[c]",
+                c"upstream/aom/aom_dsp/intrapred.c",
+                162,
+                c"smooth_h_predictor"
+            );
             let mut i: i32 = 0;
             i = 0;
             while i < 2 {
@@ -605,16 +518,13 @@ unsafe extern "C-unwind" fn dc_predictor_rect(
     }
     let expected_dc: i32 =
         divide_using_multiply_shift(sum + (bw + bh >> 1), shift1, multiplier, DC_SHIFT2) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(expected_dc < 1 << 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"expected_dc < (1 << 8)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            280 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"dc_predictor_rect\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        expected_dc < 1 << 8,
+        c"expected_dc < (1 << 8)",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        280,
+        c"dc_predictor_rect"
+    );
     let mut r: i32 = 0;
     while r < bh {
         memset(dst as *mut core::ffi::c_void, expected_dc, bw as usize);
@@ -898,73 +808,41 @@ unsafe extern "C-unwind" fn highbd_smooth_predictor(
         .offset(-(4 as isize));
     let log2_scale: i32 = 1 + SMOOTH_WEIGHT_LOG2_SCALE;
     let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_w.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights_w[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            422 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"highbd_smooth_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights_h.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights_h[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            422 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"highbd_smooth_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights_w.offset((bw - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_w[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            422 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"highbd_smooth_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights_h.offset((bh - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights_h[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            422 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"highbd_smooth_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize)
-            < 31 as usize)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            422 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"highbd_smooth_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*sm_weights_w.offset(0) as i32) < scale as i32,
+        c"sm_weights_w[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        422,
+        c"highbd_smooth_predictor"
+    );
+    c_assert!(
+        (*sm_weights_h.offset(0) as i32) < scale as i32,
+        c"sm_weights_h[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        422,
+        c"highbd_smooth_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights_w.offset((bw - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights_w[bw - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        422,
+        c"highbd_smooth_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights_h.offset((bh - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights_h[bh - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        422,
+        c"highbd_smooth_predictor"
+    );
+    c_assert!(
+        (log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize) < 31 as usize,
+        c"log2_scale + sizeof(*dst) < 31",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        422,
+        c"highbd_smooth_predictor"
+    );
     let mut r: i32 = 0;
     r = 0;
     while r < bh {
@@ -985,22 +863,14 @@ unsafe extern "C-unwind" fn highbd_smooth_predictor(
             ];
             let mut this_pred: u32 = 0 as u32;
             let mut i: i32 = 0;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(scale as i32 >= *sm_weights_h.offset(r as isize) as i32
-                    && scale as i32 >= *sm_weights_w.offset(c as isize) as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-                    432 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"highbd_smooth_predictor\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                scale as i32 >= *sm_weights_h.offset(r as isize) as i32
+                    && scale as i32 >= *sm_weights_w.offset(c as isize) as i32,
+                c"scale >= sm_weights_h[r] && scale >= sm_weights_w[c]",
+                c"upstream/aom/aom_dsp/intrapred.c",
+                432,
+                c"highbd_smooth_predictor"
+            );
             i = 0;
             while i < 4 {
                 this_pred = this_pred
@@ -1032,73 +902,41 @@ unsafe extern "C-unwind" fn highbd_smooth_v_predictor(
         .offset(-(4 as isize));
     let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
     let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            453 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_v_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            453 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_v_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            453 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_v_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            453 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_v_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize)
-            < 31 as usize)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            453 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_v_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        453,
+        c"highbd_smooth_v_predictor"
+    );
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        453,
+        c"highbd_smooth_v_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bw - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        453,
+        c"highbd_smooth_v_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bh - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        453,
+        c"highbd_smooth_v_predictor"
+    );
+    c_assert!(
+        (log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize) < 31 as usize,
+        c"log2_scale + sizeof(*dst) < 31",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        453,
+        c"highbd_smooth_v_predictor"
+    );
     let mut r: i32 = 0;
     r = 0;
     while r < bh {
@@ -1111,20 +949,13 @@ unsafe extern "C-unwind" fn highbd_smooth_v_predictor(
                 (scale as i32 - *sm_weights.offset(r as isize) as i32) as u8,
             ];
             let mut this_pred: u32 = 0 as u32;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(scale as i32 >= *sm_weights.offset(r as isize) as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights[r]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-                    462 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"highbd_smooth_v_predictor\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                scale as i32 >= *sm_weights.offset(r as isize) as i32,
+                c"scale >= sm_weights[r]",
+                c"upstream/aom/aom_dsp/intrapred.c",
+                462,
+                c"highbd_smooth_v_predictor"
+            );
             let mut i: i32 = 0;
             i = 0;
             while i < 2 {
@@ -1157,73 +988,41 @@ unsafe extern "C-unwind" fn highbd_smooth_h_predictor(
         .offset(-(4 as isize));
     let log2_scale: i32 = SMOOTH_WEIGHT_LOG2_SCALE;
     let scale: u16 = (1 << SMOOTH_WEIGHT_LOG2_SCALE) as u16;
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            484 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_h_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sm_weights.offset(0) as i32) < scale as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"sm_weights[0] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            484 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_h_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bw - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            484 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_h_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"scale - sm_weights[bh - 1] < scale\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            484 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_h_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize)
-            < 31 as usize)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"log2_scale + sizeof(*dst) < 31\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            484 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"highbd_smooth_h_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        484,
+        c"highbd_smooth_h_predictor"
+    );
+    c_assert!(
+        (*sm_weights.offset(0) as i32) < scale as i32,
+        c"sm_weights[0] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        484,
+        c"highbd_smooth_h_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bw - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bw - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        484,
+        c"highbd_smooth_h_predictor"
+    );
+    c_assert!(
+        (scale as i32 - *sm_weights.offset((bh - 1) as isize) as i32) < scale as i32,
+        c"scale - sm_weights[bh - 1] < scale",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        484,
+        c"highbd_smooth_h_predictor"
+    );
+    c_assert!(
+        (log2_scale as usize).wrapping_add(::core::mem::size_of::<u16>() as usize) < 31 as usize,
+        c"log2_scale + sizeof(*dst) < 31",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        484,
+        c"highbd_smooth_h_predictor"
+    );
     let mut r: i32 = 0;
     r = 0;
     while r < bh {
@@ -1236,20 +1035,13 @@ unsafe extern "C-unwind" fn highbd_smooth_h_predictor(
                 (scale as i32 - *sm_weights.offset(c as isize) as i32) as u8,
             ];
             let mut this_pred: u32 = 0 as u32;
-            if cfg!(debug_assertions) as i32 != 0
-                && !(scale as i32 >= *sm_weights.offset(c as isize) as i32)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"scale >= sm_weights[c]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-                    493 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"highbd_smooth_h_predictor\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                scale as i32 >= *sm_weights.offset(c as isize) as i32,
+                c"scale >= sm_weights[c]",
+                c"upstream/aom/aom_dsp/intrapred.c",
+                493,
+                c"highbd_smooth_h_predictor"
+            );
             let mut i: i32 = 0;
             i = 0;
             while i < 2 {
@@ -1402,18 +1194,13 @@ unsafe extern "C-unwind" fn highbd_dc_predictor_rect(
         multiplier as i32,
         HIGHBD_DC_SHIFT2,
     ) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(expected_dc < 1 << bd) {
-        crate::platform::ferrisma_assert_fail(
-            b"expected_dc < (1 << bd)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/intrapred.c\0" as *const u8 as *const core::ffi::c_char,
-            605 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"highbd_dc_predictor_rect\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        expected_dc < 1 << bd,
+        c"expected_dc < (1 << bd)",
+        c"upstream/aom/aom_dsp/intrapred.c",
+        605,
+        c"highbd_dc_predictor_rect"
+    );
     let mut r: i32 = 0;
     while r < bh {
         aom_memset16(dst as *mut core::ffi::c_void, expected_dc, bw as usize);

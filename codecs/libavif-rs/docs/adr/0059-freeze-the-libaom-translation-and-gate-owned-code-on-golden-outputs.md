@@ -1124,6 +1124,16 @@ Resolved:
 
 ## Amendment log
 
+- 2026-12-25 — The 2,208 asserts that C2Rust had written out are the macro
+  `c_assert!` now, and the function that reports a failure is safe Rust. The
+  condition, the message and the C source line of each assert are the same. 54
+  functions of `src/libaom` were `unsafe` only because of such an assert, or
+  for no reason; they are safe functions now. The compiler decided which: they
+  are the ones without any operation that `unsafe_op_in_unsafe_fn` reports, on
+  every target and with debug assertions on and off. Exported functions keep
+  their signature. The crate has 13,757 function-body lines less, the safe
+  share is 1.38 % (1.05 % before), and 8,689 `unsafe` regions are left (8,743
+  before).
 - 2026-12-24 — Owner decision: the ratchet lets a change merge identical copies
   of a function although the module that takes it gains regions and the safe
   share falls, and it lets no new identical copy in (section "Merging identical

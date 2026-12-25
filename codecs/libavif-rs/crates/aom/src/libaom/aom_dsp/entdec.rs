@@ -14,6 +14,7 @@
 
 use crate::aom_dsp::entcode::od_ec_tell_frac;
 use crate::aom_ports::bitops::get_msb;
+use crate::platform::c_assert;
 use crate::types::*;
 
 pub const OD_EC_LOTS_OF_BITS: i32 = 0x4000;
@@ -29,20 +30,13 @@ unsafe extern "C-unwind" fn od_ec_dec_refill(dec: *mut od_ec_dec) {
     end = (*dec).end;
     s = OD_EC_WINDOW_SIZE - 9 - (cnt as i32 + 15);
     while s >= 0 && bptr < end {
-        if cfg!(debug_assertions) as i32 != 0
-            && !(s <= ::core::mem::size_of::<od_ec_window>() as i32 * 8 - 8)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"s <= OD_EC_WINDOW_SIZE - 8\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-                93 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"od_ec_dec_refill\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            s <= ::core::mem::size_of::<od_ec_window>() as i32 * 8 - 8,
+            c"s <= OD_EC_WINDOW_SIZE - 8",
+            c"upstream/aom/aom_dsp/entdec.c",
+            93,
+            c"od_ec_dec_refill"
+        );
         dif ^= (*bptr.offset(0) as od_ec_window) << s;
         cnt = (cnt as i32 + 8) as i16;
         s -= 8;
@@ -63,18 +57,13 @@ unsafe extern "C-unwind" fn od_ec_dec_normalize(
     ret: i32,
 ) -> i32 {
     let mut d: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(rng <= 65535 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"rng <= 65535U\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            128 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"od_ec_dec_normalize\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        rng <= 65535 as u32,
+        c"rng <= 65535U",
+        c"upstream/aom/aom_dsp/entdec.c",
+        128,
+        c"od_ec_dec_normalize"
+    );
     d = 16 - (1 + get_msb(rng));
     (*dec).cnt = ((*dec).cnt as i32 - d) as i16;
     (*dec).dif = (dif.wrapping_add(1 as od_ec_window) << d).wrapping_sub(1 as od_ec_window);
@@ -106,58 +95,36 @@ pub unsafe extern "C-unwind" fn od_ec_decode_bool_q15(dec: *mut od_ec_dec, f: u3
     let mut r_new: u32 = 0;
     let mut v: u32 = 0;
     let mut ret: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !((0 as u32) < f) {
-        crate::platform::ferrisma_assert_fail(
-            b"0 < f\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            165 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"od_ec_decode_bool_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(f < 32768 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"f < 32768U\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            166 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"od_ec_decode_bool_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (0 as u32) < f,
+        c"0 < f",
+        c"upstream/aom/aom_dsp/entdec.c",
+        165,
+        c"od_ec_decode_bool_q15"
+    );
+    c_assert!(
+        f < 32768 as u32,
+        c"f < 32768U",
+        c"upstream/aom/aom_dsp/entdec.c",
+        166,
+        c"od_ec_decode_bool_q15"
+    );
     dif = (*dec).dif;
     r = (*dec).rng as u32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((dif >> ::core::mem::size_of::<od_ec_window>() as i32 * 8 - 16) < r as od_ec_window)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"dif >> (OD_EC_WINDOW_SIZE - 16) < r\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            169 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"od_ec_decode_bool_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(32768 as u32 <= r) {
-        crate::platform::ferrisma_assert_fail(
-            b"32768U <= r\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            170 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"od_ec_decode_bool_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (dif >> ::core::mem::size_of::<od_ec_window>() as i32 * 8 - 16) < r as od_ec_window,
+        c"dif >> (OD_EC_WINDOW_SIZE - 16) < r",
+        c"upstream/aom/aom_dsp/entdec.c",
+        169,
+        c"od_ec_decode_bool_q15"
+    );
+    c_assert!(
+        32768 as u32 <= r,
+        c"32768U <= r",
+        c"upstream/aom/aom_dsp/entdec.c",
+        170,
+        c"od_ec_decode_bool_q15"
+    );
     v = ((r as u32 >> 8 as i32).wrapping_mul((f >> EC_PROB_SHIFT) as u32) >> 7 - EC_PROB_SHIFT)
         as u32;
     v = v.wrapping_add(EC_MIN_PROB as u32);
@@ -187,58 +154,34 @@ pub unsafe extern "C-unwind" fn od_ec_decode_cdf_q15(
     dif = (*dec).dif;
     r = (*dec).rng as u32;
     let N: i32 = nsyms - 1;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((dif >> ::core::mem::size_of::<od_ec_window>() as i32 * 8 - 16) < r as od_ec_window)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"dif >> (OD_EC_WINDOW_SIZE - 16) < r\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            205 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_decode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*icdf.offset((nsyms - 1) as isize) as i32 == (1 << 15) - (1 << 15))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"icdf[nsyms - 1] == OD_ICDF(CDF_PROB_TOP)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            206 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_decode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(32768 as u32 <= r) {
-        crate::platform::ferrisma_assert_fail(
-            b"32768U <= r\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            207 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_decode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(7 - 6 >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"7 - EC_PROB_SHIFT >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            208 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_decode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (dif >> ::core::mem::size_of::<od_ec_window>() as i32 * 8 - 16) < r as od_ec_window,
+        c"dif >> (OD_EC_WINDOW_SIZE - 16) < r",
+        c"upstream/aom/aom_dsp/entdec.c",
+        205,
+        c"od_ec_decode_cdf_q15"
+    );
+    c_assert!(
+        *icdf.offset((nsyms - 1) as isize) as i32 == (1 << 15) - (1 << 15),
+        c"icdf[nsyms - 1] == OD_ICDF(CDF_PROB_TOP)",
+        c"upstream/aom/aom_dsp/entdec.c",
+        206,
+        c"od_ec_decode_cdf_q15"
+    );
+    c_assert!(
+        32768 as u32 <= r,
+        c"32768U <= r",
+        c"upstream/aom/aom_dsp/entdec.c",
+        207,
+        c"od_ec_decode_cdf_q15"
+    );
+    c_assert!(
+        7 - 6 >= 0,
+        c"7 - EC_PROB_SHIFT >= 0",
+        c"upstream/aom/aom_dsp/entdec.c",
+        208,
+        c"od_ec_decode_cdf_q15"
+    );
     c = (dif >> OD_EC_WINDOW_SIZE - 16) as u32;
     v = r;
     ret = -1;
@@ -253,30 +196,20 @@ pub unsafe extern "C-unwind" fn od_ec_decode_cdf_q15(
             break;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(v < u) {
-        crate::platform::ferrisma_assert_fail(
-            b"v < u\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            218 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_decode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(u <= r) {
-        crate::platform::ferrisma_assert_fail(
-            b"u <= r\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/entdec.c\0" as *const u8 as *const core::ffi::c_char,
-            219 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"od_ec_decode_cdf_q15\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        v < u,
+        c"v < u",
+        c"upstream/aom/aom_dsp/entdec.c",
+        218,
+        c"od_ec_decode_cdf_q15"
+    );
+    c_assert!(
+        u <= r,
+        c"u <= r",
+        c"upstream/aom/aom_dsp/entdec.c",
+        219,
+        c"od_ec_decode_cdf_q15"
+    );
     r = u.wrapping_sub(v);
     dif = dif.wrapping_sub((v as od_ec_window) << OD_EC_WINDOW_SIZE - 16);
     return od_ec_dec_normalize(dec, dif, r, ret);

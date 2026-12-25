@@ -23,10 +23,11 @@ use crate::av1::common::reconintra::{
 use crate::av1::encoder::palette::{av1_palette_color_cost_uv, av1_palette_color_cost_y};
 use crate::av1::encoder::tokenize::av1_cost_color_map;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn get_hist_bin_idx(dx: i32, dy: i32) -> i32 {
+pub(crate) extern "C-unwind" fn get_hist_bin_idx(dx: i32, dy: i32) -> i32 {
     let ratio: i32 = dy as i32 * (1 << FIX_PREC_BITS) / dx as i32;
     static thresholds: [i32; 32] = [
         -1334015,
@@ -84,17 +85,13 @@ pub(crate) unsafe extern "C-unwind" fn get_hist_bin_idx(dx: i32, dy: i32) -> i32
         }
         idx += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"0 && \"No valid histogram bin found!\"\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            139 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"get_hist_bin_idx\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        false,
+        c"0 && \"No valid histogram bin found!\"",
+        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+        139,
+        c"get_hist_bin_idx"
+    );
     return BINS - 1;
 }
 
@@ -110,25 +107,14 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_uv(
     let mode_costs: *const ModeCosts = &(*x).mode_costs;
     let use_palette: i32 = ((*mbmi).palette_mode_info.palette_size[1] as i32 > 0) as i32;
     let uv_mode: UV_PREDICTION_MODE = (*mbmi).uv_mode;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((uv_mode as i32 != UV_DC_PRED as i32) as i32
-            + use_palette
-            + (*mbmi).use_intrabc() as i32
-            <= 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"((uv_mode != UV_DC_PRED) + use_palette + mbmi->use_intrabc) <= 1\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            581 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"intra_mode_info_cost_uv\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (uv_mode as i32 != UV_DC_PRED as i32) as i32 + use_palette + (*mbmi).use_intrabc() as i32
+            <= 1,
+        c"((uv_mode != UV_DC_PRED) + use_palette + mbmi->use_intrabc) <= 1",
+        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+        581,
+        c"intra_mode_info_cost_uv"
+    );
     let try_palette: i32 = av1_allow_palette(
         (*cpi).common.features.allow_screen_content_tools as i32,
         (*mbmi).bsize,
@@ -189,26 +175,17 @@ pub(crate) unsafe extern "C-unwind" fn intra_mode_info_cost_y(
     let use_palette: i32 = ((*mbmi).palette_mode_info.palette_size[0] as i32 > 0) as i32;
     let use_filter_intra: i32 = (*mbmi).filter_intra_mode_info.use_filter_intra as i32;
     let use_intrabc: i32 = (*mbmi).use_intrabc() as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(((*mbmi).mode as i32 != DC_PRED as i32) as i32
+    c_assert!(
+        ((*mbmi).mode as i32 != DC_PRED as i32) as i32
             + use_palette
             + use_intrabc
             + use_filter_intra
-            <= 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"((mbmi->mode != DC_PRED) + use_palette + use_intrabc + use_filter_intra) <= 1\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/intra_mode_search_utils.h\0" as *const u8
-                as *const core::ffi::c_char,
-            516 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"intra_mode_info_cost_y\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            <= 1,
+        c"((mbmi->mode != DC_PRED) + use_palette + use_intrabc + use_filter_intra) <= 1",
+        c"upstream/aom/av1/encoder/intra_mode_search_utils.h",
+        516,
+        c"intra_mode_info_cost_y"
+    );
     let try_palette: i32 = av1_allow_palette(
         (*cpi).common.features.allow_screen_content_tools as i32,
         (*mbmi).bsize,
@@ -312,7 +289,7 @@ pub(crate) unsafe extern "C-unwind" fn is_src_var_for_4x4_sub_blocks_caching_ena
 }
 
 #[inline]
-pub(crate) unsafe extern "C-unwind" fn write_uniform_cost(n: i32, v: i32) -> i32 {
+pub(crate) extern "C-unwind" fn write_uniform_cost(n: i32, v: i32) -> i32 {
     let l: i32 = get_unsigned_bits(n as u32) as i32;
     let m: i32 = (1 << l) - n;
     if l == 0 {

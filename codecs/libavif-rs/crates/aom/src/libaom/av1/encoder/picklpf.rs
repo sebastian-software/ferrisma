@@ -27,6 +27,7 @@ use crate::av1::encoder::encoder::{
     is_inter_tx_size_search_level_one, is_stat_consumption_stage_twopass,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -58,19 +59,13 @@ unsafe extern "C-unwind" fn yv12_copy_plane(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(plane >= 0 && plane <= 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"plane >= 0 && plane <= 2\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/picklpf.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    49 as u32,
-                    (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                        *b"yv12_copy_plane\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                plane >= 0 && plane <= 2,
+                c"plane >= 0 && plane <= 2",
+                c"upstream/aom/av1/encoder/picklpf.c",
+                49,
+                c"yv12_copy_plane"
+            );
         }
     };
 }
@@ -97,16 +92,13 @@ unsafe extern "C-unwind" fn try_filter_frame(
     let num_workers: i32 = (*mt_info).num_mod_workers[MOD_LPF as i32 as usize];
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let mut filt_err: i64 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(plane >= 0 && plane <= 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"plane >= 0 && plane <= 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/picklpf.c\0" as *const u8 as *const core::ffi::c_char,
-            70 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"try_filter_frame\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        plane >= 0 && plane <= 2,
+        c"plane >= 0 && plane <= 2",
+        c"upstream/aom/av1/encoder/picklpf.c",
+        70,
+        c"try_filter_frame"
+    );
     let mut filter_level: [i32; 2] = [filt_level, filt_level];
     if plane == 0 && dir == 0 {
         filter_level[1] = (*cm).lf.filter_level[1];
@@ -179,19 +171,13 @@ unsafe extern "C-unwind" fn search_filter_level(
                 lvl = *last_frame_filter_level.offset(dir as isize);
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(dir >= 0 && dir <= 2) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"dir >= 0 && dir <= 2\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/picklpf.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        125 as u32,
-                        (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                            *b"search_filter_level\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    dir >= 0 && dir <= 2,
+                    c"dir >= 0 && dir <= 2",
+                    c"upstream/aom/av1/encoder/picklpf.c",
+                    125,
+                    c"search_filter_level"
+                );
                 return 0;
             }
         },
@@ -202,19 +188,13 @@ unsafe extern "C-unwind" fn search_filter_level(
             lvl = *last_frame_filter_level.offset(3);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(plane >= 0 && plane <= 2) {
-                crate::platform::ferrisma_assert_fail(
-                    b"plane >= 0 && plane <= 2\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/picklpf.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    130 as u32,
-                    (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                        *b"search_filter_level\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                plane >= 0 && plane <= 2,
+                c"plane >= 0 && plane <= 2",
+                c"upstream/aom/av1/encoder/picklpf.c",
+                130,
+                c"search_filter_level"
+            );
             return 0;
         }
     }
@@ -222,18 +202,13 @@ unsafe extern "C-unwind" fn search_filter_level(
     let mut filter_step: i32 = if filt_mid < 16 { 4 } else { filt_mid / 4 };
     let mut ss_err: [i64; 64] = [0; 64];
     let use_coarse_search: i32 = (*cpi).sf.lpf_sf.use_coarse_filter_level_search;
-    if cfg!(debug_assertions) as i32 != 0 && !(use_coarse_search <= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"use_coarse_search <= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/picklpf.c\0" as *const u8 as *const core::ffi::c_char,
-            138 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"search_filter_level\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        use_coarse_search <= 1,
+        c"use_coarse_search <= 1",
+        c"upstream/aom/av1/encoder/picklpf.c",
+        138,
+        c"search_filter_level"
+    );
     static min_filter_step_lookup: [i32; 2] = [0, 2];
     let min_filter_step_thesh: i32 = min_filter_step_lookup[use_coarse_search as usize];
     memset(
@@ -398,21 +373,13 @@ pub unsafe extern "C-unwind" fn av1_pick_filter_level(
                 filt_guess = q * 20723 + 16242526 + (1 << 22 >> 1) >> 22;
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 \" \"or AOM_BITS_12\"\0"
-                            as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/picklpf.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        320 as u32,
-                        (::core::mem::transmute::<
-                            [u8; 22],
-                            [core::ffi::c_char; 22],
-                        >(*b"av1_pick_filter_level\0"))
-                            .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 \" \"or AOM_BITS_12\"",
+                    c"upstream/aom/av1/encoder/picklpf.c",
+                    320,
+                    c"av1_pick_filter_level"
+                );
                 return;
             }
         }

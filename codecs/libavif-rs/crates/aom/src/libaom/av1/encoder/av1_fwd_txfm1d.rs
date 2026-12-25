@@ -15,6 +15,7 @@
 use crate::av1::common::av1_txfm::{
     av1_range_check_buf, cospi_arr, half_btf, range_check_value, round_shift, sinpi_arr, NewSqrt2,
 };
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1410,16 +1411,13 @@ pub unsafe extern "C-unwind" fn av1_fadst8(
         *stage_range.offset(stage as isize),
     );
     stage += 1;
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_fwd_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            749 as u32,
-            (::core::mem::transmute::<[u8; 11], [core::ffi::c_char; 11]>(*b"av1_fadst8\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/encoder/av1_fwd_txfm1d.c",
+        749,
+        c"av1_fadst8"
+    );
     bf1 = output;
     *bf1.offset(0) = *input.offset(0);
     *bf1.offset(1) = -*input.offset(7);
@@ -1624,16 +1622,13 @@ pub unsafe extern "C-unwind" fn av1_fadst16(
         *stage_range.offset(stage as isize),
     );
     stage += 1;
-    if cfg!(debug_assertions) as i32 != 0 && !(output != input as *mut i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"output != input\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_fwd_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            863 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"av1_fadst16\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        output != input as *mut i32,
+        c"output != input",
+        c"upstream/aom/av1/encoder/av1_fwd_txfm1d.c",
+        863,
+        c"av1_fadst16"
+    );
     bf1 = output;
     *bf1.offset(0) = *input.offset(0);
     *bf1.offset(1) = -*input.offset(15);
@@ -2073,16 +2068,13 @@ pub unsafe extern "C-unwind" fn av1_fidentity4_c(
         );
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(*stage_range.offset(0) as i32 + 12 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"stage_range[0] + NewSqrt2Bits <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_fwd_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            1069 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_fidentity4_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *stage_range.offset(0) as i32 + 12 <= 32,
+        c"stage_range[0] + NewSqrt2Bits <= 32",
+        c"upstream/aom/av1/encoder/av1_fwd_txfm1d.c",
+        1069,
+        c"av1_fidentity4_c"
+    );
     av1_range_check_buf(0, input, output, 4, *stage_range.offset(0));
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -2116,16 +2108,13 @@ pub unsafe extern "C-unwind" fn av1_fidentity16_c(
         );
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(*stage_range.offset(0) as i32 + 12 <= 32) {
-        crate::platform::ferrisma_assert_fail(
-            b"stage_range[0] + NewSqrt2Bits <= 32\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/av1_fwd_txfm1d.c\0" as *const u8 as *const core::ffi::c_char,
-            1085 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_fidentity16_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *stage_range.offset(0) as i32 + 12 <= 32,
+        c"stage_range[0] + NewSqrt2Bits <= 32",
+        c"upstream/aom/av1/encoder/av1_fwd_txfm1d.c",
+        1085,
+        c"av1_fidentity16_c"
+    );
     av1_range_check_buf(0, input, output, 16, *stage_range.offset(0));
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]

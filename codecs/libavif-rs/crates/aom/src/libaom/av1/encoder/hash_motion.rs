@@ -15,6 +15,7 @@
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
 use crate::av1::encoder::hash::{av1_crc32c_calculator_init, av1_get_crc32c_value_c};
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::third_party::vector::vector::{
     aom_vector_begin, aom_vector_byte_size, aom_vector_destroy, aom_vector_push_back,
     aom_vector_setup,
@@ -198,19 +199,13 @@ pub unsafe extern "C-unwind" fn av1_hash_get_first_iterator(
     p_hash_table: *mut hash_table,
     hash_value: u32,
 ) -> VectorIterator {
-    if cfg!(debug_assertions) as i32 != 0 && !(av1_hash_table_count(p_hash_table, hash_value) > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_hash_table_count(p_hash_table, hash_value) > 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            165 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_hash_get_first_iterator\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_hash_table_count(p_hash_table, hash_value) > 0,
+        c"av1_hash_table_count(p_hash_table, hash_value) > 0",
+        c"upstream/aom/av1/encoder/hash_motion.c",
+        165,
+        c"av1_hash_get_first_iterator"
+    );
     return aom_vector_begin(*((*p_hash_table).p_lookup_table).offset(hash_value as isize));
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -333,18 +328,13 @@ pub unsafe extern "C-unwind" fn av1_add_to_hash_map_by_row_with_precal_data(
     let x_end: i32 = pic_width - block_size + 1;
     let y_end: i32 = pic_height - block_size + 1;
     let mut add_value: i32 = hash_block_size_to_index(block_size);
-    if cfg!(debug_assertions) as i32 != 0 && !(add_value >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"add_value >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            257 as u32,
-            (::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
-                *b"av1_add_to_hash_map_by_row_with_precal_data\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        add_value >= 0,
+        c"add_value >= 0",
+        c"upstream/aom/av1/encoder/hash_motion.c",
+        257,
+        c"av1_add_to_hash_map_by_row_with_precal_data"
+    );
     add_value <<= kSrcBits;
     let crc_mask: i32 = (1 << kSrcBits) - 1;
     let mut step: i32 = block_size;
@@ -381,21 +371,13 @@ pub unsafe extern "C-unwind" fn av1_add_to_hash_map_by_row_with_precal_data(
         } else if x_offset == 0 && y_offset == step / 2 {
             x_offset = step / 2;
         } else {
-            if cfg!(debug_assertions) as i32 != 0 && !(x_offset == step / 2 && y_offset == step / 2)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"x_offset == step / 2 && y_offset == step / 2\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    331 as u32,
-                    (::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
-                        *b"av1_add_to_hash_map_by_row_with_precal_data\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                x_offset == step / 2 && y_offset == step / 2,
+                c"x_offset == step / 2 && y_offset == step / 2",
+                c"upstream/aom/av1/encoder/hash_motion.c",
+                331,
+                c"av1_add_to_hash_map_by_row_with_precal_data"
+            );
             step /= 2;
             x_offset = step / 2;
             y_offset = 0;
@@ -507,18 +489,13 @@ pub unsafe extern "C-unwind" fn av1_get_block_hash_value(
     use_highbitdepth: i32,
 ) {
     let mut add_value: i32 = hash_block_size_to_index(block_size);
-    if cfg!(debug_assertions) as i32 != 0 && !(add_value >= 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"add_value >= 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            403 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_get_block_hash_value\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        add_value >= 0,
+        c"add_value >= 0",
+        c"upstream/aom/av1/encoder/hash_motion.c",
+        403,
+        c"av1_get_block_hash_value"
+    );
     add_value <<= kSrcBits;
     let crc_mask: i32 = (1 << kSrcBits) - 1;
     let calc: *mut CRC32C = &raw mut (*intra_bc_hash_info).crc_calculator;
@@ -539,20 +516,13 @@ pub unsafe extern "C-unwind" fn av1_get_block_hash_value(
                     stride,
                     pixel_to_hash.as_mut_ptr(),
                 );
-                if cfg!(debug_assertions) as i32 != 0 && !(pos < 4096) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        420 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"av1_get_block_hash_value\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    pos < 4096,
+                    c"pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
+                    c"upstream/aom/av1/encoder/hash_motion.c",
+                    420,
+                    c"av1_get_block_hash_value"
+                );
                 *(*buf.offset(0)).offset(pos as isize) = get_xor_hash_value_hbd(
                     pixel_to_hash[0],
                     pixel_to_hash[1],
@@ -577,20 +547,13 @@ pub unsafe extern "C-unwind" fn av1_get_block_hash_value(
                     stride,
                     pixel_to_hash_0.as_mut_ptr(),
                 );
-                if cfg!(debug_assertions) as i32 != 0 && !(pos_0 < 4096) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        436 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"av1_get_block_hash_value\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    pos_0 < 4096,
+                    c"pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
+                    c"upstream/aom/av1/encoder/hash_motion.c",
+                    436,
+                    c"av1_get_block_hash_value"
+                );
                 *(*buf.offset(0)).offset(pos_0 as isize) = get_identity_hash_value(
                     pixel_to_hash_0[0],
                     pixel_to_hash_0[1],
@@ -616,50 +579,27 @@ pub unsafe extern "C-unwind" fn av1_get_block_hash_value(
             let mut x_pos_1: i32 = 0;
             while x_pos_1 < sub_block_in_width {
                 let srcPos: i32 = (y_pos_1 << 1) * src_sub_block_in_width + (x_pos_1 << 1);
-                if cfg!(debug_assertions) as i32 != 0 && !((srcPos + 1) < 4096) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"srcPos + 1 < AOM_BUFFER_SIZE_FOR_BLOCK_HASH\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        465 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"av1_get_block_hash_value\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((srcPos + src_sub_block_in_width + 1) < 4096)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"srcPos + src_sub_block_in_width + 1 < AOM_BUFFER_SIZE_FOR_BLOCK_HASH\0"
-                            as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        467 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"av1_get_block_hash_value\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
-                if cfg!(debug_assertions) as i32 != 0 && !(dst_pos < 4096) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"dst_pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/hash_motion.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        468 as u32,
-                        (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                            *b"av1_get_block_hash_value\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (srcPos + 1) < 4096,
+                    c"srcPos + 1 < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
+                    c"upstream/aom/av1/encoder/hash_motion.c",
+                    465,
+                    c"av1_get_block_hash_value"
+                );
+                c_assert!(
+                    (srcPos + src_sub_block_in_width + 1) < 4096,
+                    c"srcPos + src_sub_block_in_width + 1 < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
+                    c"upstream/aom/av1/encoder/hash_motion.c",
+                    467,
+                    c"av1_get_block_hash_value"
+                );
+                c_assert!(
+                    dst_pos < 4096,
+                    c"dst_pos < AOM_BUFFER_SIZE_FOR_BLOCK_HASH",
+                    c"upstream/aom/av1/encoder/hash_motion.c",
+                    468,
+                    c"av1_get_block_hash_value"
+                );
                 to_hash[0] = *(*buf.offset(src_idx as isize)).offset(srcPos as isize);
                 to_hash[1] = *(*buf.offset(src_idx as isize)).offset((srcPos + 1) as isize);
                 to_hash[2] = *(*buf.offset(src_idx as isize))

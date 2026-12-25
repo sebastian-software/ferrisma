@@ -12,6 +12,7 @@
 // Ported from upstream/aom/aom_dsp/fwd_txfm.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 
 static cospi_8_64: tran_high_t = 15137 as tran_high_t;
@@ -49,19 +50,13 @@ pub unsafe extern "C-unwind" fn aom_fdct4x4_c(
                 }
                 input = input.offset(1);
             } else {
-                if cfg!(debug_assertions) as i32 != 0 && in_low.is_null() {
-                    crate::platform::ferrisma_assert_fail(
-                        b"in_low != NULL\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/aom_dsp/fwd_txfm.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        41 as u32,
-                        (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(
-                            *b"aom_fdct4x4_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    !in_low.is_null(),
+                    c"in_low != NULL",
+                    c"upstream/aom/aom_dsp/fwd_txfm.c",
+                    41,
+                    c"aom_fdct4x4_c"
+                );
                 in_high[0] = *in_low.offset((0 * 4) as isize) as tran_high_t;
                 in_high[1] = *in_low.offset((1 * 4) as isize) as tran_high_t;
                 in_high[2] = *in_low.offset((2 * 4) as isize) as tran_high_t;
@@ -133,19 +128,13 @@ pub unsafe extern "C-unwind" fn aom_fdct4x4_lp_c(
                     in_high[0] += 1;
                 }
             } else {
-                if cfg!(debug_assertions) as i32 != 0 && in_low.is_null() {
-                    crate::platform::ferrisma_assert_fail(
-                        b"in_low != NULL\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/aom_dsp/fwd_txfm.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        110 as u32,
-                        (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                            *b"aom_fdct4x4_lp_c\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    !in_low.is_null(),
+                    c"in_low != NULL",
+                    c"upstream/aom/aom_dsp/fwd_txfm.c",
+                    110,
+                    c"aom_fdct4x4_lp_c"
+                );
                 in_high[0] = *in_low.offset((0 * 4) as isize) as i32;
                 in_high[1] = *in_low.offset((1 * 4) as isize) as i32;
                 in_high[2] = *in_low.offset((2 * 4) as isize) as i32;

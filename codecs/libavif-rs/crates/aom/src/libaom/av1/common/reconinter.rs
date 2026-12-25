@@ -43,6 +43,7 @@ use crate::av1::common::scale::{
     av1_is_scaled, av1_is_valid_scale, av1_scaled_x, av1_scaled_y, av1_unscaled_value,
 };
 use crate::av1::common::warped_motion::av1_warp_plane;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{abs, memset};
 
@@ -64,54 +65,34 @@ unsafe extern "C-unwind" fn revert_scale_extra_bits(sp: *mut SubpelParams) {
     (*sp).subpel_y >>= SCALE_EXTRA_BITS;
     (*sp).xs >>= SCALE_EXTRA_BITS;
     (*sp).ys >>= SCALE_EXTRA_BITS;
-    if cfg!(debug_assertions) as i32 != 0 && !((*sp).subpel_x < 1 << 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"sp->subpel_x < SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            254 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"revert_scale_extra_bits\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sp).subpel_y < 1 << 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"sp->subpel_y < SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            255 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"revert_scale_extra_bits\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sp).xs <= 1 << 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"sp->xs <= SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            256 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"revert_scale_extra_bits\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*sp).ys <= 1 << 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"sp->ys <= SUBPEL_SHIFTS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            257 as u32,
-            (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                *b"revert_scale_extra_bits\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*sp).subpel_x < 1 << 4,
+        c"sp->subpel_x < SUBPEL_SHIFTS",
+        c"upstream/aom/av1/common/reconinter.h",
+        254,
+        c"revert_scale_extra_bits"
+    );
+    c_assert!(
+        (*sp).subpel_y < 1 << 4,
+        c"sp->subpel_y < SUBPEL_SHIFTS",
+        c"upstream/aom/av1/common/reconinter.h",
+        255,
+        c"revert_scale_extra_bits"
+    );
+    c_assert!(
+        (*sp).xs <= 1 << 4,
+        c"sp->xs <= SUBPEL_SHIFTS",
+        c"upstream/aom/av1/common/reconinter.h",
+        256,
+        c"revert_scale_extra_bits"
+    );
+    c_assert!(
+        (*sp).ys <= 1 << 4,
+        c"sp->ys <= SUBPEL_SHIFTS",
+        c"upstream/aom/av1/common/reconinter.h",
+        257,
+        c"revert_scale_extra_bits"
+    );
 }
 #[inline]
 unsafe extern "C-unwind" fn inter_predictor(
@@ -125,19 +106,13 @@ unsafe extern "C-unwind" fn inter_predictor(
     conv_params: *mut ConvolveParams,
     interp_filters: *mut *const InterpFilterParams,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).do_average == 0 || (*conv_params).do_average == 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"conv_params->do_average == 0 || conv_params->do_average == 1\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            264 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"inter_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*conv_params).do_average == 0 || (*conv_params).do_average == 1,
+        c"conv_params->do_average == 0 || conv_params->do_average == 1",
+        c"upstream/aom/av1/common/reconinter.h",
+        264,
+        c"inter_predictor"
+    );
     let is_scaled: i32 = has_scale((*subpel_params).xs, (*subpel_params).ys) as i32;
     if is_scaled != 0 {
         av1_convolve_2d_facade(
@@ -188,21 +163,13 @@ unsafe extern "C-unwind" fn highbd_inter_predictor(
     interp_filters: *mut *const InterpFilterParams,
     bd: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).do_average == 0 || (*conv_params).do_average == 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"conv_params->do_average == 0 || conv_params->do_average == 1\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            285 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"highbd_inter_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*conv_params).do_average == 0 || (*conv_params).do_average == 1,
+        c"conv_params->do_average == 0 || conv_params->do_average == 1",
+        c"upstream/aom/av1/common/reconinter.h",
+        285,
+        c"highbd_inter_predictor"
+    );
     let is_scaled: i32 = has_scale((*subpel_params).xs, (*subpel_params).ys) as i32;
     if is_scaled != 0 {
         av1_highbd_convolve_2d_facade(
@@ -371,24 +338,8 @@ pub unsafe extern "C-unwind" fn av1_make_inter_predictor(
     inter_pred_params: *mut InterPredParams,
     subpel_params: *const SubpelParams,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*inter_pred_params).conv_params.is_compound == 0
-            || !((*inter_pred_params).conv_params.dst).is_null())
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(inter_pred_params->conv_params.is_compound, inter_pred_params->conv_params.dst != NULL)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            81 as u32,
-            (::core::mem::transmute::<
-                [u8; 25],
-                [core::ffi::c_char; 25],
-            >(*b"av1_make_inter_predictor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*inter_pred_params).conv_params.is_compound == 0
+            || !((*inter_pred_params).conv_params.dst).is_null(), c"IMPLIES(inter_pred_params->conv_params.is_compound, inter_pred_params->conv_params.dst != NULL)", c"upstream/aom/av1/common/reconinter.c", 81, c"av1_make_inter_predictor");
     if (*inter_pred_params).mode as u32 == TRANSLATION_PRED as i32 as u32 {
         if (*inter_pred_params).use_hbd_buf != 0 {
             highbd_inter_predictor(
@@ -436,19 +387,13 @@ pub unsafe extern "C-unwind" fn av1_make_inter_predictor(
             &raw mut (*inter_pred_params).conv_params,
         );
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Unsupported inter_pred_params->mode\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-                123 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_make_inter_predictor\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Unsupported inter_pred_params->mode\"",
+            c"upstream/aom/av1/common/reconinter.c",
+            123,
+            c"av1_make_inter_predictor"
+        );
     };
 }
 static wedge_signflip_lookup: crate::platform::Aligned16<[[u8; 16]; 22]> =
@@ -9425,19 +9370,13 @@ pub unsafe extern "C-unwind" fn av1_build_compound_diffwtd_mask_d16_c(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconinter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    281 as u32,
-                    (::core::mem::transmute::<[u8; 38], [core::ffi::c_char; 38]>(
-                        *b"av1_build_compound_diffwtd_mask_d16_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/reconinter.c",
+                281,
+                c"av1_build_compound_diffwtd_mask_d16_c"
+            );
         }
     };
 }
@@ -9497,19 +9436,13 @@ pub unsafe extern "C-unwind" fn av1_build_compound_diffwtd_mask_c(
             diffwtd_mask(mask, 1, 38, src0, src0_stride, src1, src1_stride, h, w);
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconinter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    312 as u32,
-                    (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                        *b"av1_build_compound_diffwtd_mask_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/reconinter.c",
+                312,
+                c"av1_build_compound_diffwtd_mask_c"
+            );
         }
     };
 }
@@ -9526,18 +9459,13 @@ unsafe extern "C-unwind" fn diffwtd_mask_highbd(
     w: i32,
     bd: u32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(bd >= 8 as u32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bd >= 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            321 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"diffwtd_mask_highbd\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bd >= 8 as u32,
+        c"bd >= 8",
+        c"upstream/aom/av1/common/reconinter.c",
+        321,
+        c"diffwtd_mask_highbd"
+    );
     if bd == 8 as u32 {
         if which_inverse != 0 {
             let mut i: i32 = 0;
@@ -9683,19 +9611,13 @@ pub unsafe extern "C-unwind" fn av1_build_compound_diffwtd_mask_highbd_c(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconinter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    393 as u32,
-                    (::core::mem::transmute::<[u8; 41], [core::ffi::c_char; 41]>(
-                        *b"av1_build_compound_diffwtd_mask_highbd_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/reconinter.c",
+                393,
+                c"av1_build_compound_diffwtd_mask_highbd_c"
+            );
         }
     };
 }
@@ -9857,19 +9779,13 @@ pub unsafe extern "C-unwind" fn av1_make_masked_inter_predictor(
     let tmp_buf16: *mut CONV_BUF_TYPE = tmp_buf.0.as_mut_ptr() as *mut CONV_BUF_TYPE;
     (*inter_pred_params).conv_params.dst = tmp_buf16;
     (*inter_pred_params).conv_params.dst_stride = tmp_buf_stride;
-    if cfg!(debug_assertions) as i32 != 0 && !((*inter_pred_params).conv_params.do_average == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"inter_pred_params->conv_params.do_average == 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            516 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"av1_make_masked_inter_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*inter_pred_params).conv_params.do_average == 0,
+        c"inter_pred_params->conv_params.do_average == 0",
+        c"upstream/aom/av1/common/reconinter.c",
+        516,
+        c"av1_make_masked_inter_predictor"
+    );
     av1_make_inter_predictor(
         pre,
         pre_stride,
@@ -9921,18 +9837,13 @@ pub unsafe extern "C-unwind" fn av1_dist_wtd_comp_weight_assign(
     use_dist_wtd_comp_avg: *mut i32,
     is_compound: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(!fwd_offset.is_null() && !bck_offset.is_null()) {
-        crate::platform::ferrisma_assert_fail(
-            b"fwd_offset != NULL && bck_offset != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            541 as u32,
-            (::core::mem::transmute::<[u8; 32], [core::ffi::c_char; 32]>(
-                *b"av1_dist_wtd_comp_weight_assign\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !fwd_offset.is_null() && !bck_offset.is_null(),
+        c"fwd_offset != NULL && bck_offset != NULL",
+        c"upstream/aom/av1/common/reconinter.c",
+        541,
+        c"av1_dist_wtd_comp_weight_assign"
+    );
     if is_compound == 0 || (*mbmi).compound_idx() as i32 != 0 {
         *fwd_offset = 8;
         *bck_offset = 8;
@@ -10085,19 +9996,13 @@ pub unsafe extern "C-unwind" fn av1_get_obmc_mask(length: i32) -> *const u8 {
         32 => return core::ptr::addr_of!(obmc_mask_32).cast::<u8>(),
         64 => return core::ptr::addr_of!(obmc_mask_64).cast::<u8>(),
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconinter.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    650 as u32,
-                    (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                        *b"av1_get_obmc_mask\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/reconinter.c",
+                650,
+                c"av1_get_obmc_mask"
+            );
             return 0 as *const u8;
         }
     };
@@ -10158,18 +10063,13 @@ pub unsafe extern "C-unwind" fn av1_skip_u4x4_pred_in_obmc(
     pd: *const macroblockd_plane,
     dir: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && is_motion_variation_allowed_bsize(bsize) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"is_motion_variation_allowed_bsize(bsize)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            689 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_skip_u4x4_pred_in_obmc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        is_motion_variation_allowed_bsize(bsize) != 0,
+        c"is_motion_variation_allowed_bsize(bsize)",
+        c"upstream/aom/av1/common/reconinter.c",
+        689,
+        c"av1_skip_u4x4_pred_in_obmc"
+    );
     let bsize_plane: BLOCK_SIZE =
         get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y) as BLOCK_SIZE;
     match bsize_plane as i32 {
@@ -10677,65 +10577,37 @@ pub unsafe extern "C-unwind" fn av1_build_intra_predictors_for_interintra(
     let plane_bsize: BLOCK_SIZE = get_plane_block_size(bsize, ssx, ssy);
     let mode: PREDICTION_MODE =
         interintra_to_intra_mode[(**((*xd).mi).offset(0)).interintra_mode as usize];
-    if cfg!(debug_assertions) as i32 != 0
-        && !((**((*xd).mi).offset(0)).angle_delta[PLANE_TYPE_Y as i32 as usize] as i32 == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"xd->mi[0]->angle_delta[PLANE_TYPE_Y] == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            992 as u32,
-            (::core::mem::transmute::<[u8; 42], [core::ffi::c_char; 42]>(
-                *b"av1_build_intra_predictors_for_interintra\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((**((*xd).mi).offset(0)).angle_delta[PLANE_TYPE_UV as i32 as usize] as i32 == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"xd->mi[0]->angle_delta[PLANE_TYPE_UV] == 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            993 as u32,
-            (::core::mem::transmute::<[u8; 42], [core::ffi::c_char; 42]>(
-                *b"av1_build_intra_predictors_for_interintra\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((**((*xd).mi).offset(0))
+    c_assert!(
+        (**((*xd).mi).offset(0)).angle_delta[PLANE_TYPE_Y as i32 as usize] as i32 == 0,
+        c"xd->mi[0]->angle_delta[PLANE_TYPE_Y] == 0",
+        c"upstream/aom/av1/common/reconinter.c",
+        992,
+        c"av1_build_intra_predictors_for_interintra"
+    );
+    c_assert!(
+        (**((*xd).mi).offset(0)).angle_delta[PLANE_TYPE_UV as i32 as usize] as i32 == 0,
+        c"xd->mi[0]->angle_delta[PLANE_TYPE_UV] == 0",
+        c"upstream/aom/av1/common/reconinter.c",
+        993,
+        c"av1_build_intra_predictors_for_interintra"
+    );
+    c_assert!(
+        (**((*xd).mi).offset(0))
             .filter_intra_mode_info
             .use_filter_intra as i32
-            == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"xd->mi[0]->filter_intra_mode_info.use_filter_intra == 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            994 as u32,
-            (::core::mem::transmute::<[u8; 42], [core::ffi::c_char; 42]>(
-                *b"av1_build_intra_predictors_for_interintra\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((**((*xd).mi).offset(0)).use_intrabc() as i32 == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"xd->mi[0]->use_intrabc == 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            995 as u32,
-            (::core::mem::transmute::<[u8; 42], [core::ffi::c_char; 42]>(
-                *b"av1_build_intra_predictors_for_interintra\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+            == 0,
+        c"xd->mi[0]->filter_intra_mode_info.use_filter_intra == 0",
+        c"upstream/aom/av1/common/reconinter.c",
+        994,
+        c"av1_build_intra_predictors_for_interintra"
+    );
+    c_assert!(
+        (**((*xd).mi).offset(0)).use_intrabc() as i32 == 0,
+        c"xd->mi[0]->use_intrabc == 0",
+        c"upstream/aom/av1/common/reconinter.c",
+        995,
+        c"av1_build_intra_predictors_for_interintra"
+    );
     let seq_params: *const SequenceHeader = (*cm).seq_params;
     av1_predict_intra_block(
         xd,
@@ -10821,18 +10693,13 @@ pub unsafe extern "C-unwind" fn av1_build_interintra_predictor(
     plane: i32,
     bsize: BLOCK_SIZE,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.c\0" as *const u8 as *const core::ffi::c_char,
-            1033 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_build_interintra_predictor\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/common/reconinter.c",
+        1033,
+        c"av1_build_interintra_predictor"
+    );
     if is_cur_buf_hbd(xd) != 0 {
         let mut intrapredictor: crate::platform::Aligned16<[u16; 16384]> =
             crate::platform::Aligned16([0; 16384]);
@@ -11165,30 +11032,20 @@ pub(crate) unsafe extern "C-unwind" fn clamp_mv_to_umv_border_sb(
         };
         init
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(ss_x <= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"ss_x <= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            360 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"clamp_mv_to_umv_border_sb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(ss_y <= 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"ss_y <= 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/reconinter.h\0" as *const u8 as *const core::ffi::c_char,
-            361 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"clamp_mv_to_umv_border_sb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        ss_x <= 1,
+        c"ss_x <= 1",
+        c"upstream/aom/av1/common/reconinter.h",
+        360,
+        c"clamp_mv_to_umv_border_sb"
+    );
+    c_assert!(
+        ss_y <= 1,
+        c"ss_y <= 1",
+        c"upstream/aom/av1/common/reconinter.h",
+        361,
+        c"clamp_mv_to_umv_border_sb"
+    );
     let mv_limits: SubpelMvLimits = {
         let init = SubpelMvLimits {
             col_min: (*xd).mb_to_left_edge * (1 << 1 - ss_x) - spel_left,
@@ -11331,19 +11188,13 @@ pub(crate) unsafe extern "C-unwind" fn is_interinter_compound_used(
                 as i32;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/reconinter.h\0" as *const u8
-                        as *const core::ffi::c_char,
-                    313 as u32,
-                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                        *b"is_interinter_compound_used\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/common/reconinter.h",
+                313,
+                c"is_interinter_compound_used"
+            );
             return 0;
         }
     };

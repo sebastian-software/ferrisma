@@ -38,6 +38,7 @@ use crate::av1::decoder::decodeframe::{av1_dec_row_mt_dealloc, av1_free_mc_tmp_b
 use crate::av1::decoder::obu::aom_decode_frame_from_obus;
 use crate::av1::decoder::types::*;
 use crate::av1::encoder::encoder_utils::equal_dimensions_and_border;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -48,18 +49,13 @@ pub(crate) unsafe extern "C-unwind" fn decrease_ref_count(
 ) {
     if !buf.is_null() {
         (*buf).ref_count -= 1;
-        if cfg!(debug_assertions) as i32 != 0 && !((*buf).ref_count >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"buf->ref_count >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/decoder/decoder.h\0" as *const u8 as *const core::ffi::c_char,
-                473 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"decrease_ref_count\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*buf).ref_count >= 0,
+            c"buf->ref_count >= 0",
+            c"upstream/aom/av1/decoder/decoder.h",
+            473,
+            c"decrease_ref_count"
+        );
         if (*buf).ref_count == 0 && !((*buf).raw_frame_buffer.data).is_null() {
             ((*pool).release_fb_cb).expect("non-null function pointer")(
                 (*pool).cb_priv,
@@ -94,20 +90,14 @@ unsafe extern "C-unwind" fn dec_set_mb_mi(
     (*mi_params).MBs = (*mi_params).mb_rows * (*mi_params).mb_cols;
     (*mi_params).mi_alloc_bsize = BLOCK_4X4;
     (*mi_params).mi_alloc_stride = (*mi_params).mi_stride;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(mi_size_wide[(*mi_params).mi_alloc_bsize as usize] as i32
-            == mi_size_high[(*mi_params).mi_alloc_bsize as usize] as i32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"mi_size_wide[mi_params->mi_alloc_bsize] == mi_size_high[mi_params->mi_alloc_bsize]\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/decoder.c\0" as *const u8 as *const core::ffi::c_char,
-            69 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"dec_set_mb_mi\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        mi_size_wide[(*mi_params).mi_alloc_bsize as usize] as i32
+            == mi_size_high[(*mi_params).mi_alloc_bsize as usize] as i32,
+        c"mi_size_wide[mi_params->mi_alloc_bsize] == mi_size_high[mi_params->mi_alloc_bsize]",
+        c"upstream/aom/av1/decoder/decoder.c",
+        69,
+        c"dec_set_mb_mi"
+    );
 }
 unsafe extern "C-unwind" fn dec_setup_mi(mi_params: *mut CommonModeInfoParams) {
     let mi_grid_size: i32 = (*mi_params).mi_stride * calc_mi_size((*mi_params).mi_rows) as i32;
@@ -146,19 +136,13 @@ pub unsafe extern "C-unwind" fn av1_decoder_create(pool: *mut BufferPool) -> *mu
     loop {
         match crate::jump::scope((((*pbi).error.jmp).as_mut_ptr()).cast(), || {
             (*pbi).error.setjmp = 1;
-            if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/decoder/decoder.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    111 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_decoder_create\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*cm).error).setjmp != 0,
+                c"((cm)->error)->setjmp",
+                c"upstream/aom/av1/decoder/decoder.c",
+                111,
+                c"av1_decoder_create"
+            );
             (*cm).fc = aom_memalign(
                 32 as usize,
                 ::core::mem::size_of::<FRAME_CONTEXT>() as usize,
@@ -182,19 +166,13 @@ pub unsafe extern "C-unwind" fn av1_decoder_create(pool: *mut BufferPool) -> *mu
                     );
                 }
             }
-            if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/decoder/decoder.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    114 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"av1_decoder_create\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*cm).error).setjmp != 0,
+                c"((cm)->error)->setjmp",
+                c"upstream/aom/av1/decoder/decoder.c",
+                114,
+                c"av1_decoder_create"
+            );
             (*cm).default_frame_context = aom_memalign(
                 32 as usize,
                 ::core::mem::size_of::<FRAME_CONTEXT>() as usize,
@@ -369,24 +347,14 @@ pub unsafe extern "C-unwind" fn av1_visit_palette(
                     visit.expect("non-null function pointer")(xd, plane, r);
                 }
             } else {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((**((*xd).mi).offset(0)).palette_mode_info.palette_size[plane as usize]
-                        as i32
-                        == 0)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"xd->mi[0]->palette_mode_info.palette_size[plane] == 0\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/decoder/decoder.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        252 as u32,
-                        (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                            *b"av1_visit_palette\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (**((*xd).mi).offset(0)).palette_mode_info.palette_size[plane as usize] as i32
+                        == 0,
+                    c"xd->mi[0]->palette_mode_info.palette_size[plane] == 0",
+                    c"upstream/aom/av1/decoder/decoder.c",
+                    252,
+                    c"av1_visit_palette"
+                );
             }
             plane += 1;
         }
@@ -449,18 +417,13 @@ pub unsafe extern "C-unwind" fn av1_set_reference_dec(
     sd: *mut YV12_BUFFER_CONFIG,
 ) -> aom_codec_err_t {
     let num_planes: i32 = av1_num_planes(cm) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"cm->error->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/decoder.c\0" as *const u8 as *const core::ffi::c_char,
-            299 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_set_reference_dec\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"cm->error->setjmp",
+        c"upstream/aom/av1/decoder/decoder.c",
+        299,
+        c"av1_set_reference_dec"
+    );
     let ref_buf: *mut YV12_BUFFER_CONFIG = get_ref_frame(cm, idx);
     if ref_buf.is_null() {
         aom_internal_error(
@@ -560,23 +523,14 @@ unsafe extern "C-unwind" fn update_frame_buffers(pbi: *mut AV1Decoder, frame_dec
                     (*pbi).num_output_frames = ((*pbi).num_output_frames).wrapping_add(1);
                 }
             } else {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pbi).num_output_frames == 0 as usize
-                        || (*pbi).num_output_frames == 1 as usize)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pbi->num_output_frames == 0 || pbi->num_output_frames == 1\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/decoder/decoder.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        404 as u32,
-                        (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                            *b"update_frame_buffers\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*pbi).num_output_frames == 0 as usize
+                        || (*pbi).num_output_frames == 1 as usize,
+                    c"pbi->num_output_frames == 0 || pbi->num_output_frames == 1",
+                    c"upstream/aom/av1/decoder/decoder.c",
+                    404,
+                    c"update_frame_buffers"
+                );
                 if (*pbi).num_output_frames > 0 as usize {
                     decrease_ref_count((*pbi).output_frames[0], pool);
                 }
@@ -636,22 +590,13 @@ pub unsafe extern "C-unwind" fn av1_receive_compressed_data(
                 psource,
             );
             if frame_decoded < 0 {
-                if cfg!(debug_assertions) as i32 != 0
-                    && !((*pbi).error.error_code as u32 != AOM_CODEC_OK as i32 as u32)
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"pbi->error.error_code != AOM_CODEC_OK\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/decoder/decoder.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        483 as u32,
-                        (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                            *b"av1_receive_compressed_data\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    (*pbi).error.error_code as u32 != AOM_CODEC_OK as i32 as u32,
+                    c"pbi->error.error_code != AOM_CODEC_OK",
+                    c"upstream/aom/av1/decoder/decoder.c",
+                    483,
+                    c"av1_receive_compressed_data"
+                );
                 release_current_frame(pbi);
                 (*pbi).error.setjmp = 0;
                 return 1;

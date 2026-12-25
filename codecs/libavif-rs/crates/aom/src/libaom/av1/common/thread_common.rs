@@ -33,6 +33,7 @@ use crate::av1::common::restoration::{
     av1_foreach_rest_unit_in_row, av1_loop_restoration_filter_frame_init, av1_lr_count_units,
     av1_lr_sync_read_dummy, av1_lr_sync_write_dummy,
 };
+use crate::platform::c_assert;
 use crate::platform::{pthread_cond_t, pthread_condattr_t, pthread_mutex_t, pthread_mutexattr_t};
 use crate::types::*;
 use libc::memset;
@@ -60,19 +61,13 @@ pub(crate) unsafe extern "C-unwind" fn skip_loop_filter_plane(
         if plane == AOM_PLANE_U {
             return *planes_to_lf.offset(1) == 0 && *planes_to_lf.offset(2) == 0;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(plane == 2) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane == AOM_PLANE_V\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                224 as u32,
-                (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                    *b"skip_loop_filter_plane\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            plane == 2,
+            c"plane == AOM_PLANE_V",
+            c"upstream/aom/av1/common/thread_common.h",
+            224,
+            c"skip_loop_filter_plane"
+        );
         if plane == AOM_PLANE_V {
             return 1 != 0;
         }
@@ -250,19 +245,13 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
     let mut j: i32 = 0;
     j = 0;
     while j < MAX_MB_PLANE {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                77 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_loop_filter_alloc\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/thread_common.c",
+            77,
+            c"av1_loop_filter_alloc"
+        );
         (*lf_sync).mutex_[j as usize] = aom_malloc(
             (::core::mem::size_of::<pthread_mutex_t>() as usize).wrapping_mul(rows as usize),
         ) as *mut pthread_mutex_t;
@@ -297,19 +286,13 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
                 i += 1;
             }
         }
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                85 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_loop_filter_alloc\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/thread_common.c",
+            85,
+            c"av1_loop_filter_alloc"
+        );
         (*lf_sync).cond_[j as usize] = aom_malloc(
             (::core::mem::size_of::<pthread_cond_t>() as usize).wrapping_mul(rows as usize),
         ) as *mut pthread_cond_t;
@@ -346,18 +329,13 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
         }
         j += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            94 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_loop_filter_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/thread_common.c",
+        94,
+        c"av1_loop_filter_alloc"
+    );
     (*lf_sync).job_mutex =
         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize) as *mut pthread_mutex_t;
     if ((*lf_sync).job_mutex).is_null() {
@@ -385,18 +363,13 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
             0 as *const pthread_mutexattr_t,
         ));
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            101 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_loop_filter_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/thread_common.c",
+        101,
+        c"av1_loop_filter_alloc"
+    );
     (*lf_sync).lfdata = aom_calloc(
         num_workers as usize,
         ::core::mem::size_of::<LFWorkerData>() as usize,
@@ -423,19 +396,13 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
     (*lf_sync).num_workers = num_workers;
     let mut j_0: i32 = 0;
     while j_0 < MAX_MB_PLANE {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                106 as u32,
-                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                    *b"av1_loop_filter_alloc\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/thread_common.c",
+            106,
+            c"av1_loop_filter_alloc"
+        );
         (*lf_sync).cur_sb_col[j_0 as usize] =
             aom_malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(rows as usize))
                 as *mut i32;
@@ -461,18 +428,13 @@ pub unsafe extern "C-unwind" fn av1_loop_filter_alloc(
         }
         j_0 += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            110 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"av1_loop_filter_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/thread_common.c",
+        110,
+        c"av1_loop_filter_alloc"
+    );
     (*lf_sync).job_queue = aom_malloc(
         (::core::mem::size_of::<AV1LfMTInfo>() as usize)
             .wrapping_mul(rows as usize)
@@ -564,19 +526,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_cdef_sync(
         return;
     }
     if ((*cdef_sync).mutex_).is_null() {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                158 as u32,
-                (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                    *b"av1_alloc_cdef_sync\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/thread_common.c",
+            158,
+            c"av1_alloc_cdef_sync"
+        );
         (*cdef_sync).mutex_ =
             aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize) as *mut pthread_mutex_t;
         if ((*cdef_sync).mutex_).is_null() {
@@ -737,19 +693,13 @@ pub unsafe extern "C-unwind" fn av1_thread_loop_filter_rows(
     } else {
         1
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(!joint_filter_chroma || plane == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(joint_filter_chroma, plane == AOM_PLANE_U)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            284 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_thread_loop_filter_rows\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !joint_filter_chroma || plane == 1,
+        c"IMPLIES(joint_filter_chroma, plane == AOM_PLANE_U)",
+        c"upstream/aom/av1/common/thread_common.c",
+        284,
+        c"av1_thread_loop_filter_rows"
+    );
     if dir == 0 {
         mi_col = 0;
         while mi_col < (*cm).mi_params.mi_cols {
@@ -1231,19 +1181,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
     let mut j: i32 = 0;
     j = 0;
     while j < num_planes {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                600 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"av1_loop_restoration_alloc\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/thread_common.c",
+            600,
+            c"av1_loop_restoration_alloc"
+        );
         (*lr_sync).mutex_[j as usize] = aom_malloc(
             (::core::mem::size_of::<pthread_mutex_t>() as usize).wrapping_mul(num_rows_lr as usize),
         ) as *mut pthread_mutex_t;
@@ -1278,19 +1222,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
                 i += 1;
             }
         }
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                608 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"av1_loop_restoration_alloc\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/thread_common.c",
+            608,
+            c"av1_loop_restoration_alloc"
+        );
         (*lr_sync).cond_[j as usize] = aom_malloc(
             (::core::mem::size_of::<pthread_cond_t>() as usize).wrapping_mul(num_rows_lr as usize),
         ) as *mut pthread_cond_t;
@@ -1327,18 +1265,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
         }
         j += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            617 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_loop_restoration_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/thread_common.c",
+        617,
+        c"av1_loop_restoration_alloc"
+    );
     (*lr_sync).job_mutex =
         aom_malloc(::core::mem::size_of::<pthread_mutex_t>() as usize) as *mut pthread_mutex_t;
     if ((*lr_sync).job_mutex).is_null() {
@@ -1366,18 +1299,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
             0 as *const pthread_mutexattr_t,
         ));
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            624 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_loop_restoration_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/thread_common.c",
+        624,
+        c"av1_loop_restoration_alloc"
+    );
     (*lr_sync).lrworkerdata = aom_calloc(
         num_workers as usize,
         ::core::mem::size_of::<LRWorkerData>() as usize,
@@ -1406,19 +1334,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
     let mut worker_idx: i32 = 0;
     while worker_idx < num_workers {
         if worker_idx < num_workers - 1 {
-            if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    630 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"av1_loop_restoration_alloc\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*cm).error).setjmp != 0,
+                c"((cm)->error)->setjmp",
+                c"upstream/aom/av1/common/thread_common.c",
+                630,
+                c"av1_loop_restoration_alloc"
+            );
             let fresh7 =
                 &raw mut (*((*lr_sync).lrworkerdata).offset(worker_idx as isize)).rst_tmpbuf;
             *fresh7 = aom_memalign(
@@ -1446,19 +1368,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
                     );
                 }
             }
-            if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    632 as u32,
-                    (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                        *b"av1_loop_restoration_alloc\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*(*cm).error).setjmp != 0,
+                c"((cm)->error)->setjmp",
+                c"upstream/aom/av1/common/thread_common.c",
+                632,
+                c"av1_loop_restoration_alloc"
+            );
             let fresh8 = &raw mut (*((*lr_sync).lrworkerdata).offset(worker_idx as isize)).rlbs;
             *fresh8 = aom_malloc(::core::mem::size_of::<RestorationLineBuffers>() as usize);
             if ((*((*lr_sync).lrworkerdata).offset(worker_idx as isize)).rlbs).is_null() {
@@ -1492,19 +1408,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
     }
     let mut j_0: i32 = 0;
     while j_0 < num_planes {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                643 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"av1_loop_restoration_alloc\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/common/thread_common.c",
+            643,
+            c"av1_loop_restoration_alloc"
+        );
         (*lr_sync).cur_sb_col[j_0 as usize] =
             aom_malloc((::core::mem::size_of::<i32>() as usize).wrapping_mul(num_rows_lr as usize))
                 as *mut i32;
@@ -1530,18 +1440,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_alloc(
         }
         j_0 += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            647 as u32,
-            (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                *b"av1_loop_restoration_alloc\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/thread_common.c",
+        647,
+        c"av1_loop_restoration_alloc"
+    );
     (*lr_sync).job_queue = aom_malloc(
         (::core::mem::size_of::<AV1LrMTInfo>() as usize)
             .wrapping_mul(num_rows_lr as usize)
@@ -1682,19 +1587,13 @@ unsafe extern "C-unwind" fn enqueue_lr_jobs(
                 };
                 limits.v_start = y0;
                 limits.v_end = y0 + h;
-                if cfg!(debug_assertions) as i32 != 0 && !(limits.v_end <= plane_h) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"limits.v_end <= plane_h\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        735 as u32,
-                        (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                            *b"enqueue_lr_jobs\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    limits.v_end <= plane_h,
+                    c"limits.v_end <= plane_h",
+                    c"upstream/aom/av1/common/thread_common.c",
+                    735,
+                    c"enqueue_lr_jobs"
+                );
                 let voffset: i32 = RESTORATION_UNIT_OFFSET >> ss_y;
                 limits.v_start = if 0 > limits.v_start - voffset {
                     0
@@ -1704,20 +1603,13 @@ unsafe extern "C-unwind" fn enqueue_lr_jobs(
                 if limits.v_end < plane_h {
                     limits.v_end -= voffset;
                 }
-                if cfg!(debug_assertions) as i32 != 0 && !(lr_job_counter[0] <= num_even_lr_jobs) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"lr_job_counter[0] <= num_even_lr_jobs\0" as *const u8
-                            as *const core::ffi::c_char,
-                        b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        741 as u32,
-                        (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                            *b"enqueue_lr_jobs\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    lr_job_counter[0] <= num_even_lr_jobs,
+                    c"lr_job_counter[0] <= num_even_lr_jobs",
+                    c"upstream/aom/av1/common/thread_common.c",
+                    741,
+                    c"enqueue_lr_jobs"
+                );
                 (*lr_job_queue.offset(lr_job_counter[(i & 1) as usize] as isize)).lr_unit_row = i;
                 (*lr_job_queue.offset(lr_job_counter[(i & 1) as usize] as isize)).plane = plane_0;
                 (*lr_job_queue.offset(lr_job_counter[(i & 1) as usize] as isize)).v_start =
@@ -1731,37 +1623,24 @@ unsafe extern "C-unwind" fn enqueue_lr_jobs(
                     (*lr_job_queue.offset(lr_job_counter[(i & 1) as usize] as isize)).v_copy_end =
                         limits.v_end - RESTORATION_BORDER;
                     if i == 0 {
-                        if cfg!(debug_assertions) as i32 != 0 && !(limits.v_start == 0) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"limits.v_start == 0\0" as *const u8 as *const core::ffi::c_char,
-                                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                754 as u32,
-                                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                                    *b"enqueue_lr_jobs\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            limits.v_start == 0,
+                            c"limits.v_start == 0",
+                            c"upstream/aom/av1/common/thread_common.c",
+                            754,
+                            c"enqueue_lr_jobs"
+                        );
                         (*lr_job_queue.offset(lr_job_counter[(i & 1) as usize] as isize))
                             .v_copy_start = 0;
                     }
                     if i == (*(*ctxt.offset(plane_0 as isize)).rsi).vert_units - 1 {
-                        if cfg!(debug_assertions) as i32 != 0 && !(limits.v_end == plane_h) {
-                            crate::platform::ferrisma_assert_fail(
-                                b"limits.v_end == plane_h\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/common/thread_common.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                758 as u32,
-                                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                                    *b"enqueue_lr_jobs\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            limits.v_end == plane_h,
+                            c"limits.v_end == plane_h",
+                            c"upstream/aom/av1/common/thread_common.c",
+                            758,
+                            c"enqueue_lr_jobs"
+                        );
                         (*lr_job_queue.offset(lr_job_counter[(i & 1) as usize] as isize))
                             .v_copy_end = plane_h;
                     }
@@ -2090,18 +1969,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_frame_mt(
     lr_ctxt: *mut core::ffi::c_void,
     do_extend_border: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && (*cm).features.all_lossless {
-        crate::platform::ferrisma_assert_fail(
-            b"!cm->features.all_lossless\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/thread_common.c\0" as *const u8 as *const core::ffi::c_char,
-            987 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"av1_loop_restoration_filter_frame_mt\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(*cm).features.all_lossless,
+        c"!cm->features.all_lossless",
+        c"upstream/aom/av1/common/thread_common.c",
+        987,
+        c"av1_loop_restoration_filter_frame_mt"
+    );
     let num_planes: i32 = av1_num_planes(cm) as i32;
     let loop_rest_ctxt: *mut AV1LrStruct = lr_ctxt as *mut AV1LrStruct;
     av1_loop_restoration_filter_frame_init(

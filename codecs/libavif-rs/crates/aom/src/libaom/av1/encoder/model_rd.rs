@@ -18,6 +18,7 @@ use crate::av1::common::common_data::{block_size_high, block_size_wide, num_pels
 use crate::av1::encoder::rd::{av1_model_rd_curvfit, av1_model_rd_from_var_lapndz};
 use crate::av1::encoder::rdopt_utils::get_visible_dimensions;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::log2;
 use crate::types::*;
 
@@ -74,16 +75,13 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_for_sb(
     let mut rate_sum: i64 = 0 as i64;
     let mut dist_sum: i64 = 0 as i64;
     let mut total_sse: i64 = 0 as i64;
-    if cfg!(debug_assertions) as i32 != 0 && !((bsize as i32) < BLOCK_SIZES_ALL as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/model_rd.h\0" as *const u8 as *const core::ffi::c_char,
-            219 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"model_rd_for_sb\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (bsize as i32) < BLOCK_SIZES_ALL as i32,
+        c"bsize < BLOCK_SIZES_ALL",
+        c"upstream/aom/av1/encoder/model_rd.h",
+        219,
+        c"model_rd_for_sb"
+    );
     plane = plane_from;
     while plane <= plane_to {
         if plane != 0 && !(*xd).is_chroma_ref {
@@ -95,18 +93,13 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_for_sb(
             &raw mut *((*xd).plane).as_mut_ptr().offset(plane as isize) as *mut macroblockd_plane;
         let plane_bsize: BLOCK_SIZE =
             get_plane_block_size(bsize, (*pd).subsampling_x, (*pd).subsampling_y) as BLOCK_SIZE;
-        if cfg!(debug_assertions) as i32 != 0 && !((plane_bsize as i32) < BLOCK_SIZES_ALL as i32) {
-            crate::platform::ferrisma_assert_fail(
-                b"plane_bsize < BLOCK_SIZES_ALL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/model_rd.h\0" as *const u8 as *const core::ffi::c_char,
-                227 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"model_rd_for_sb\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (plane_bsize as i32) < BLOCK_SIZES_ALL as i32,
+            c"plane_bsize < BLOCK_SIZES_ALL",
+            c"upstream/aom/av1/encoder/model_rd.h",
+            227,
+            c"model_rd_for_sb"
+        );
         let bw: i32 = block_size_wide[plane_bsize as usize] as i32;
         let bh: i32 = block_size_high[plane_bsize as usize] as i32;
         let mut sse: i64 = 0;
@@ -148,18 +141,13 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_for_sb(
         if !plane_dist.is_null() {
             *plane_dist.offset(plane as isize) = dist;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(rate_sum >= 0 as i64) {
-            crate::platform::ferrisma_assert_fail(
-                b"rate_sum >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/model_rd.h\0" as *const u8 as *const core::ffi::c_char,
-                246 as u32,
-                (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(
-                    *b"model_rd_for_sb\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            rate_sum >= 0 as i64,
+            c"rate_sum >= 0",
+            c"upstream/aom/av1/encoder/model_rd.h",
+            246,
+            c"model_rd_for_sb"
+        );
         plane += 1;
     }
     if !skip_txfm_sb.is_null() {
@@ -318,18 +306,13 @@ pub(crate) unsafe extern "C-unwind" fn model_rd_from_sse(
         } else {
             *rate = 0;
         }
-        if cfg!(debug_assertions) as i32 != 0 && !(*rate >= 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"*rate >= 0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/model_rd.h\0" as *const u8 as *const core::ffi::c_char,
-                150 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"model_rd_from_sse\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            *rate >= 0,
+            c"*rate >= 0",
+            c"upstream/aom/av1/encoder/model_rd.h",
+            150,
+            c"model_rd_from_sse"
+        );
         *dist = square_error * quantizer as i64 >> 8;
     } else {
         av1_model_rd_from_var_lapndz(

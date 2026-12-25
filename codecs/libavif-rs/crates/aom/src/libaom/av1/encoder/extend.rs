@@ -13,6 +13,7 @@
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
 use crate::aom_mem::aom_mem::aom_memset16;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -78,18 +79,13 @@ unsafe extern "C-unwind" fn copy_and_extend_plane(
         .offset((dst_pitch * h) as isize)
         .offset(-(extend_left as isize));
     linesize = extend_left + extend_right + w;
-    if cfg!(debug_assertions) as i32 != 0 && !(linesize <= dst_pitch) {
-        crate::platform::ferrisma_assert_fail(
-            b"linesize <= dst_pitch\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/extend.c\0" as *const u8 as *const core::ffi::c_char,
-            56 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"copy_and_extend_plane\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        linesize <= dst_pitch,
+        c"linesize <= dst_pitch",
+        c"upstream/aom/av1/encoder/extend.c",
+        56,
+        c"copy_and_extend_plane"
+    );
     i = 0;
     while i < extend_top {
         memcpy(
@@ -165,18 +161,13 @@ unsafe extern "C-unwind" fn highbd_copy_and_extend_plane(
         .offset((dst_pitch * h) as isize)
         .offset(-(extend_left as isize));
     linesize = extend_left + extend_right + w;
-    if cfg!(debug_assertions) as i32 != 0 && !(linesize <= dst_pitch) {
-        crate::platform::ferrisma_assert_fail(
-            b"linesize <= dst_pitch\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/extend.c\0" as *const u8 as *const core::ffi::c_char,
-            100 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"highbd_copy_and_extend_plane\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        linesize <= dst_pitch,
+        c"linesize <= dst_pitch",
+        c"upstream/aom/av1/encoder/extend.c",
+        100,
+        c"highbd_copy_and_extend_plane"
+    );
     i = 0;
     while i < extend_top {
         memcpy(

@@ -28,6 +28,7 @@ use crate::av1::encoder::ratectrl::{
     av1_convert_qindex_to_q, av1_rc_pick_q_and_bounds, av1_set_target_rate,
 };
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::memset;
 
@@ -79,19 +80,13 @@ unsafe extern "C-unwind" fn analyze_hor_freq(cpi: *const AV1_COMP, energy: *mut 
             i += 4;
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(bd == 8) {
-            crate::platform::ferrisma_assert_fail(
-                b"bd == 8\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                46 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"analyze_hor_freq\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            bd == 8,
+            c"bd == 8",
+            c"upstream/aom/av1/encoder/superres_scale.c",
+            46,
+            c"analyze_hor_freq"
+        );
         let mut src16_0: crate::platform::Aligned16<[i16; 64]> =
             crate::platform::Aligned16([0; 64]);
         let mut i_0: i32 = 0;
@@ -182,19 +177,13 @@ unsafe extern "C-unwind" fn calculate_next_resize_scale(cpi: *const AV1_COMP) ->
                 .wrapping_add(8 as u32) as u8;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    93 as u32,
-                    (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                        *b"calculate_next_resize_scale\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/superres_scale.c",
+                93,
+                c"calculate_next_resize_scale"
+            );
         }
     }
     return new_denom;
@@ -228,19 +217,13 @@ unsafe extern "C-unwind" fn get_energy_by_q2_thresh(
             return SUPERRES_ENERGY_BY_Q2_THRESH_KEYFRAME;
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"0\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                124 as u32,
-                (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                    *b"get_energy_by_q2_thresh\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0",
+            c"upstream/aom/av1/encoder/superres_scale.c",
+            124,
+            c"get_energy_by_q2_thresh"
+        );
     }
     return 0 as f64;
 }
@@ -297,22 +280,13 @@ unsafe extern "C-unwind" fn get_superres_denom_for_qindex(
         SUPERRES_ENERGY_BY_AC_THRESH,
     ) as i32;
     if av1_superres_in_recode_allowed(cpi) != 0 {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*cpi).superres_mode as u32 != AOM_SUPERRES_NONE as i32 as u32)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->superres_mode != AOM_SUPERRES_NONE\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                176 as u32,
-                (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                    *b"get_superres_denom_for_qindex\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*cpi).superres_mode as u32 != AOM_SUPERRES_NONE as i32 as u32,
+            c"cpi->superres_mode != AOM_SUPERRES_NONE",
+            c"upstream/aom/av1/encoder/superres_scale.c",
+            176,
+            c"get_superres_denom_for_qindex"
+        );
         denom = if denom > 8 + 1 { denom } else { 8 + 1 };
     }
     return denom as u8;
@@ -327,60 +301,12 @@ unsafe extern "C-unwind" fn calculate_next_superres_scale(cpi: *mut AV1_COMP) ->
         return SCALE_NUMERATOR as u8;
     }
     let mut new_denom: u8 = SCALE_NUMERATOR as u8;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*superres_cfg).superres_mode as u32 != AOM_SUPERRES_NONE as i32 as u32)
-            || (*(*cpi).common.seq_params).enable_superres as i32 != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(superres_cfg->superres_mode != AOM_SUPERRES_NONE, cpi->common.seq_params->enable_superres)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                as *const core::ffi::c_char,
-            198 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"calculate_next_superres_scale\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).common.seq_params).enable_superres != 0
-            || (*superres_cfg).superres_mode as u32 == AOM_SUPERRES_NONE as i32 as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(!cpi->common.seq_params->enable_superres, superres_cfg->superres_mode == AOM_SUPERRES_NONE)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                as *const core::ffi::c_char,
-            200 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"calculate_next_superres_scale\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!((*superres_cfg).superres_mode as u32 != AOM_SUPERRES_AUTO as i32 as u32)
-            || (*cpi).superres_mode as u32 == (*superres_cfg).superres_mode as u32)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(superres_cfg->superres_mode != AOM_SUPERRES_AUTO, cpi->superres_mode == superres_cfg->superres_mode)\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                as *const core::ffi::c_char,
-            204 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"calculate_next_superres_scale\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(!((*superres_cfg).superres_mode as u32 != AOM_SUPERRES_NONE as i32 as u32)
+            || (*(*cpi).common.seq_params).enable_superres as i32 != 0, c"IMPLIES(superres_cfg->superres_mode != AOM_SUPERRES_NONE, cpi->common.seq_params->enable_superres)", c"upstream/aom/av1/encoder/superres_scale.c", 198, c"calculate_next_superres_scale");
+    c_assert!((*(*cpi).common.seq_params).enable_superres != 0
+            || (*superres_cfg).superres_mode as u32 == AOM_SUPERRES_NONE as i32 as u32, c"IMPLIES(!cpi->common.seq_params->enable_superres, superres_cfg->superres_mode == AOM_SUPERRES_NONE)", c"upstream/aom/av1/encoder/superres_scale.c", 200, c"calculate_next_superres_scale");
+    c_assert!(!((*superres_cfg).superres_mode as u32 != AOM_SUPERRES_AUTO as i32 as u32)
+            || (*cpi).superres_mode as u32 == (*superres_cfg).superres_mode as u32, c"IMPLIES(superres_cfg->superres_mode != AOM_SUPERRES_AUTO, cpi->superres_mode == superres_cfg->superres_mode)", c"upstream/aom/av1/encoder/superres_scale.c", 204, c"calculate_next_superres_scale");
     match (*cpi).superres_mode as u32 {
         0 => {
             new_denom = SCALE_NUMERATOR as u8;
@@ -472,19 +398,13 @@ unsafe extern "C-unwind" fn calculate_next_superres_scale(cpi: *mut AV1_COMP) ->
             }
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    267 as u32,
-                    (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                        *b"calculate_next_superres_scale\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/superres_scale.c",
+                267,
+                c"calculate_next_superres_scale"
+            );
         }
     }
     return new_denom;
@@ -628,19 +548,13 @@ unsafe extern "C-unwind" fn calculate_next_size_params(cpi: *mut AV1_COMP) -> si
         &raw mut rsz,
     ) == 0
     {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Invalid scale parameters\"\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                372 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"calculate_next_size_params\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Invalid scale parameters\"",
+            c"upstream/aom/av1/encoder/superres_scale.c",
+            372,
+            c"calculate_next_size_params"
+        );
     }
     return rsz;
 }
@@ -668,18 +582,13 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_size(cpi: *mut AV1_COMP) {
     (*cm).superres_scale_denominator = SCALE_NUMERATOR as u8;
     let rsz: size_params_type = calculate_next_size_params(cpi) as size_params_type;
     setup_frame_size_from_params(cpi, &rsz);
-    if cfg!(debug_assertions) as i32 != 0 && av1_is_min_tile_width_satisfied(cm) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_is_min_tile_width_satisfied(cm)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8 as *const core::ffi::c_char,
-            397 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_setup_frame_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_is_min_tile_width_satisfied(cm) != 0,
+        c"av1_is_min_tile_width_satisfied(cm)",
+        c"upstream/aom/av1/encoder/superres_scale.c",
+        397,
+        c"av1_setup_frame_size"
+    );
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(
@@ -688,43 +597,27 @@ pub unsafe extern "C-unwind" fn av1_setup_frame_size(cpi: *mut AV1_COMP) {
 )]
 pub unsafe extern "C-unwind" fn av1_superres_post_encode(cpi: *mut AV1_COMP) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
-    if cfg!(debug_assertions) as i32 != 0 && !(*cpi).oxcf.superres_cfg.enable_superres {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->oxcf.superres_cfg.enable_superres\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8 as *const core::ffi::c_char,
-            403 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_superres_post_encode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && is_lossless_requested(&raw mut (*cpi).oxcf.rc_cfg) != 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"!is_lossless_requested(&cpi->oxcf.rc_cfg)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8 as *const core::ffi::c_char,
-            404 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_superres_post_encode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && (*cm).features.all_lossless {
-        crate::platform::ferrisma_assert_fail(
-            b"!cm->features.all_lossless\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8 as *const core::ffi::c_char,
-            405 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_superres_post_encode\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*cpi).oxcf.superres_cfg.enable_superres,
+        c"cpi->oxcf.superres_cfg.enable_superres",
+        c"upstream/aom/av1/encoder/superres_scale.c",
+        403,
+        c"av1_superres_post_encode"
+    );
+    c_assert!(
+        is_lossless_requested(&raw mut (*cpi).oxcf.rc_cfg) == 0,
+        c"!is_lossless_requested(&cpi->oxcf.rc_cfg)",
+        c"upstream/aom/av1/encoder/superres_scale.c",
+        404,
+        c"av1_superres_post_encode"
+    );
+    c_assert!(
+        !(*cm).features.all_lossless,
+        c"!cm->features.all_lossless",
+        c"upstream/aom/av1/encoder/superres_scale.c",
+        405,
+        c"av1_superres_post_encode"
+    );
     av1_superres_upscale(cm, 0 as *mut BufferPool, (*cpi).alloc_pyramid);
     if av1_resize_scaled(cm) == 0 {
         (*cpi).source = (*cpi).unscaled_source;
@@ -732,46 +625,28 @@ pub unsafe extern "C-unwind" fn av1_superres_post_encode(cpi: *mut AV1_COMP) {
             (*cpi).last_source = (*cpi).unscaled_last_source;
         }
     } else {
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*(*cpi).unscaled_source)
+        c_assert!(
+            (*(*cpi).unscaled_source)
                 .c2rust_unnamed_1
                 .c2rust_unnamed
                 .y_crop_width
-                != (*cm).superres_upscaled_width)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->unscaled_source->y_crop_width != cm->superres_upscaled_width\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                416 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_superres_post_encode\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !((*(*cpi).unscaled_source)
+                != (*cm).superres_upscaled_width,
+            c"cpi->unscaled_source->y_crop_width != cm->superres_upscaled_width",
+            c"upstream/aom/av1/encoder/superres_scale.c",
+            416,
+            c"av1_superres_post_encode"
+        );
+        c_assert!(
+            (*(*cpi).unscaled_source)
                 .c2rust_unnamed_2
                 .c2rust_unnamed
                 .y_crop_height
-                != (*cm).superres_upscaled_height)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"cpi->unscaled_source->y_crop_height != cm->superres_upscaled_height\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/superres_scale.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                417 as u32,
-                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                    *b"av1_superres_post_encode\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+                != (*cm).superres_upscaled_height,
+            c"cpi->unscaled_source->y_crop_height != cm->superres_upscaled_height",
+            c"upstream/aom/av1/encoder/superres_scale.c",
+            417,
+            c"av1_superres_post_encode"
+        );
         (*cpi).source = realloc_and_scale_source(
             cpi,
             (*cm).superres_upscaled_width,

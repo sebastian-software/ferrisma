@@ -16,6 +16,7 @@ use crate::aom_mem::aom_mem::{aom_free, aom_malloc};
 use crate::aom_util::aom_thread::aom_get_worker_interface;
 use crate::av1::common::av1_rtcd::av1_cnn_convolve_no_maxpool_padding_valid;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -99,36 +100,27 @@ unsafe extern "C-unwind" fn copy_tensor(
     dst_offset: i32,
     dst: *mut TENSOR,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*src).width == (*dst).width) {
-        crate::platform::ferrisma_assert_fail(
-            b"src->width == dst->width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            76 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"copy_tensor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*src).height == (*dst).height) {
-        crate::platform::ferrisma_assert_fail(
-            b"src->height == dst->height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            77 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"copy_tensor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(copy_channels <= (*src).channels) {
-        crate::platform::ferrisma_assert_fail(
-            b"copy_channels <= src->channels\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            78 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"copy_tensor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*src).width == (*dst).width,
+        c"src->width == dst->width",
+        c"upstream/aom/av1/encoder/cnn.c",
+        76,
+        c"copy_tensor"
+    );
+    c_assert!(
+        (*src).height == (*dst).height,
+        c"src->height == dst->height",
+        c"upstream/aom/av1/encoder/cnn.c",
+        77,
+        c"copy_tensor"
+    );
+    c_assert!(
+        copy_channels <= (*src).channels,
+        c"copy_channels <= src->channels",
+        c"upstream/aom/av1/encoder/cnn.c",
+        78,
+        c"copy_tensor"
+    );
     if (*src).stride == (*dst).width && (*dst).stride == (*dst).width {
         let mut c: i32 = 0;
         while c < copy_channels {
@@ -196,26 +188,20 @@ unsafe extern "C-unwind" fn swap_tensor(t1: *mut TENSOR, t2: *mut TENSOR) {
     *t2 = t;
 }
 unsafe extern "C-unwind" fn concat_tensor(src: *const TENSOR, dst: *mut TENSOR) -> bool {
-    if cfg!(debug_assertions) as i32 != 0 && !((*src).width == (*dst).width) {
-        crate::platform::ferrisma_assert_fail(
-            b"src->width == dst->width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            118 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"concat_tensor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*src).height == (*dst).height) {
-        crate::platform::ferrisma_assert_fail(
-            b"src->height == dst->height\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            119 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"concat_tensor\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*src).width == (*dst).width,
+        c"src->width == dst->width",
+        c"upstream/aom/av1/encoder/cnn.c",
+        118,
+        c"concat_tensor"
+    );
+    c_assert!(
+        (*src).height == (*dst).height,
+        c"src->height == dst->height",
+        c"upstream/aom/av1/encoder/cnn.c",
+        119,
+        c"concat_tensor"
+    );
     let dst_channels: i32 = (*dst).channels;
     let channels: i32 = (*dst).channels + (*src).channels;
     let newallocsize: i32 = channels * (*dst).width * (*dst).height;
@@ -266,30 +252,20 @@ pub unsafe extern "C-unwind" fn av1_find_cnn_layer_output_size(
     out_width: *mut i32,
     out_height: *mut i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !((*layer_config).skip_width > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"layer_config->skip_width > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            155 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_find_cnn_layer_output_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*layer_config).skip_height > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"layer_config->skip_height > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            156 as u32,
-            (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                *b"av1_find_cnn_layer_output_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*layer_config).skip_width > 0,
+        c"layer_config->skip_width > 0",
+        c"upstream/aom/av1/encoder/cnn.c",
+        155,
+        c"av1_find_cnn_layer_output_size"
+    );
+    c_assert!(
+        (*layer_config).skip_height > 0,
+        c"layer_config->skip_height > 0",
+        c"upstream/aom/av1/encoder/cnn.c",
+        156,
+        c"av1_find_cnn_layer_output_size"
+    );
     if (*layer_config).deconvolve == 0 {
         match (*layer_config).pad as i32 {
             0 | 1 => {
@@ -306,19 +282,13 @@ pub unsafe extern "C-unwind" fn av1_find_cnn_layer_output_size(
                     / (*layer_config).skip_height;
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"Unknown padding type\"\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        174 as u32,
-                        (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                            *b"av1_find_cnn_layer_output_size\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0 && \"Unknown padding type\"",
+                    c"upstream/aom/av1/encoder/cnn.c",
+                    174,
+                    c"av1_find_cnn_layer_output_size"
+                );
             }
         }
     } else {
@@ -334,19 +304,13 @@ pub unsafe extern "C-unwind" fn av1_find_cnn_layer_output_size(
                     (in_height - 1) * (*layer_config).skip_height + (*layer_config).filter_height;
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"Unknown padding type\"\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        189 as u32,
-                        (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                            *b"av1_find_cnn_layer_output_size\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0 && \"Unknown padding type\"",
+                    c"upstream/aom/av1/encoder/cnn.c",
+                    189,
+                    c"av1_find_cnn_layer_output_size"
+                );
             }
         }
     };
@@ -369,22 +333,13 @@ unsafe extern "C-unwind" fn find_cnn_out_channels(
                 let mut c: i32 = 0;
                 while c < CNN_MAX_BRANCHES {
                     if (*branch_config).branches_to_combine & 1 << c != 0 && c != branch {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !(*channels_per_branch.offset(c as isize) > 0)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"channels_per_branch[c] > 0\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                208 as u32,
-                                (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                                    *b"find_cnn_out_channels\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            *channels_per_branch.offset(c as isize) > 0,
+                            c"channels_per_branch[c] > 0",
+                            c"upstream/aom/av1/encoder/cnn.c",
+                            208,
+                            c"find_cnn_out_channels"
+                        );
                         *channels_per_branch.offset(b as isize) +=
                             *channels_per_branch.offset(c as isize);
                     }
@@ -398,20 +353,13 @@ unsafe extern "C-unwind" fn find_cnn_out_channels(
     let mut c_0: i32 = 0;
     while c_0 < CNN_MAX_BRANCHES {
         if (*branch_config).branches_to_combine & 1 << c_0 != 0 && c_0 != branch {
-            if cfg!(debug_assertions) as i32 != 0
-                && !(*channels_per_branch.offset(c_0 as isize) > 0)
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"channels_per_branch[c] > 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-                    218 as u32,
-                    (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                        *b"find_cnn_out_channels\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                *channels_per_branch.offset(c_0 as isize) > 0,
+                c"channels_per_branch[c] > 0",
+                c"upstream/aom/av1/encoder/cnn.c",
+                218,
+                c"find_cnn_out_channels"
+            );
             *channels_per_branch.offset(branch as isize) +=
                 *channels_per_branch.offset(c_0 as isize);
         }
@@ -449,18 +397,13 @@ pub unsafe extern "C-unwind" fn av1_find_cnn_output_size(
     let mut i_height: [i32; 4] = [0; 4];
     i_width[0] = in_width + (*cnn_config).ext_width * 2;
     i_height[0] = in_height + (*cnn_config).ext_height * 2;
-    if cfg!(debug_assertions) as i32 != 0 && cnn_has_at_least_one_output(cnn_config) == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"cnn_has_at_least_one_output(cnn_config)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            248 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_find_cnn_output_size\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        cnn_has_at_least_one_output(cnn_config) != 0,
+        c"cnn_has_at_least_one_output(cnn_config)",
+        c"upstream/aom/av1/encoder/cnn.c",
+        248,
+        c"av1_find_cnn_output_size"
+    );
     let mut i: i32 = 0;
     while i < (*cnn_config).num_layers {
         let layer_config: *const CNN_LAYER_CONFIG =
@@ -473,22 +416,13 @@ pub unsafe extern "C-unwind" fn av1_find_cnn_output_size(
             let mut b: i32 = 0;
             while b < CNN_MAX_BRANCHES {
                 if (*branch_config).input_to_branches & 1 << b != 0 && b != branch {
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(i_width[branch as usize] > 0 && i_height[branch as usize] > 0)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"i_width[branch] > 0 && i_height[branch] > 0\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            260 as u32,
-                            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                                *b"av1_find_cnn_output_size\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        i_width[branch as usize] > 0 && i_height[branch as usize] > 0,
+                        c"i_width[branch] > 0 && i_height[branch] > 0",
+                        c"upstream/aom/av1/encoder/cnn.c",
+                        260,
+                        c"av1_find_cnn_output_size"
+                    );
                     i_width[b as usize] = i_width[branch as usize];
                     i_height[b as usize] = i_height[branch as usize];
                 }
@@ -604,32 +538,21 @@ pub unsafe extern "C-unwind" fn av1_cnn_activate_c(
             c_0 += 1;
         }
     } else if layer_activation as i32 == SIGMOID as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Sigmoid has not been supported in CNN.\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-                324 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"av1_cnn_activate_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Sigmoid has not been supported in CNN.\"",
+            c"upstream/aom/av1/encoder/cnn.c",
+            324,
+            c"av1_cnn_activate_c"
+        );
     } else if layer_activation as i32 != NONE as i32 {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Unknown activation type\"\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-                326 as u32,
-                (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                    *b"av1_cnn_activate_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Unknown activation type\"",
+            c"upstream/aom/av1/encoder/cnn.c",
+            326,
+            c"av1_cnn_activate_c"
+        );
     }
 }
 unsafe extern "C-unwind" fn copy_active_tensor_to_branches(
@@ -810,23 +733,13 @@ unsafe extern "C-unwind" fn convolve_maxpool_padding_replicate(
                                     } else {
                                         ww + m - filter_width_half
                                     };
-                                    if cfg!(debug_assertions) as i32 != 0
-                                        && !(ii >= 0 && ii < in_height && jj >= 0 && jj < in_width)
-                                    {
-                                        crate::platform::ferrisma_assert_fail(
-                                            b"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width\0"
-                                                as *const u8 as *const core::ffi::c_char,
-                                            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                                as *const core::ffi::c_char,
-                                            419 as u32,
-                                            (::core::mem::transmute::<
-                                                [u8; 35],
-                                                [core::ffi::c_char; 35],
-                                            >(*b"convolve_maxpool_padding_replicate\0"))
-                                                .as_ptr(),
-                                        );
-                                    } else {
-                                    };
+                                    c_assert!(
+                                        ii >= 0 && ii < in_height && jj >= 0 && jj < in_width,
+                                        c"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width",
+                                        c"upstream/aom/av1/encoder/cnn.c",
+                                        419,
+                                        c"convolve_maxpool_padding_replicate"
+                                    );
                                     sum += *((*layer_config).weights).offset(off as isize)
                                         * *(*input.offset(k as isize))
                                             .offset((ii * in_stride + jj) as isize);
@@ -909,23 +822,13 @@ unsafe extern "C-unwind" fn convolve_maxpool_padding_valid(
                                 let mut m: i32 = 0;
                                 while m < (*layer_config).filter_width {
                                     let jj: i32 = ww + m;
-                                    if cfg!(debug_assertions) as i32 != 0
-                                        && !(ii >= 0 && ii < in_height && jj >= 0 && jj < in_width)
-                                    {
-                                        crate::platform::ferrisma_assert_fail(
-                                            b"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width\0"
-                                                as *const u8 as *const core::ffi::c_char,
-                                            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                                as *const core::ffi::c_char,
-                                            461 as u32,
-                                            (::core::mem::transmute::<
-                                                [u8; 31],
-                                                [core::ffi::c_char; 31],
-                                            >(*b"convolve_maxpool_padding_valid\0"))
-                                                .as_ptr(),
-                                        );
-                                    } else {
-                                    };
+                                    c_assert!(
+                                        ii >= 0 && ii < in_height && jj >= 0 && jj < in_width,
+                                        c"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width",
+                                        c"upstream/aom/av1/encoder/cnn.c",
+                                        461,
+                                        c"convolve_maxpool_padding_valid"
+                                    );
                                     sum += *((*layer_config).weights).offset(off as isize)
                                         * *(*input.offset(k as isize))
                                             .offset((ii * in_stride + jj) as isize);
@@ -1170,26 +1073,10 @@ unsafe extern "C-unwind" fn convolve_no_maxpool_padding_replicate(
                             } else {
                                 jj
                             };
-                            if cfg!(debug_assertions) as i32 != 0
-                                && !(clamped_ii >= 0
+                            c_assert!(clamped_ii >= 0
                                     && clamped_ii < in_height
                                     && clamped_jj >= 0
-                                    && clamped_jj < in_width)
-                            {
-                                crate::platform::ferrisma_assert_fail(
-                                    b"clamped_ii >= 0 && clamped_ii < in_height && clamped_jj >= 0 && clamped_jj < in_width\0"
-                                        as *const u8 as *const core::ffi::c_char,
-                                    b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                        as *const core::ffi::c_char,
-                                    600 as u32,
-                                    (::core::mem::transmute::<
-                                        [u8; 38],
-                                        [core::ffi::c_char; 38],
-                                    >(*b"convolve_no_maxpool_padding_replicate\0"))
-                                        .as_ptr(),
-                                );
-                            } else {
-                            };
+                                    && clamped_jj < in_width, c"clamped_ii >= 0 && clamped_ii < in_height && clamped_jj >= 0 && clamped_jj < in_width", c"upstream/aom/av1/encoder/cnn.c", 600, c"convolve_no_maxpool_padding_replicate");
                             sum += *((*layer_config).weights).offset(off as isize)
                                 * *(*input.offset(k as isize))
                                     .offset((clamped_ii * in_stride + clamped_jj) as isize);
@@ -1227,50 +1114,22 @@ pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_c(
     cstep: i32,
     channel_step: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*layer_config).skip_height == 1 && (*layer_config).skip_width == 1
-            || (*layer_config).maxpool == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"(layer_config->skip_height == 1 && layer_config->skip_width == 1) || !layer_config->maxpool\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            620 as u32,
-            (::core::mem::transmute::<
-                [u8; 44],
-                [core::ffi::c_char; 44],
-            >(*b"av1_cnn_convolve_no_maxpool_padding_valid_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*layer_config).filter_height > 1 || (*layer_config).filter_width > 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"layer_config->filter_height > 1 || layer_config->filter_width > 1\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            621 as u32,
-            (::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
-                *b"av1_cnn_convolve_no_maxpool_padding_valid_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*layer_config).pad as i32 == PADDING_VALID as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"layer_config->pad == PADDING_VALID\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            622 as u32,
-            (::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
-                *b"av1_cnn_convolve_no_maxpool_padding_valid_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!((*layer_config).skip_height == 1 && (*layer_config).skip_width == 1
+            || (*layer_config).maxpool == 0, c"(layer_config->skip_height == 1 && layer_config->skip_width == 1) || !layer_config->maxpool", c"upstream/aom/av1/encoder/cnn.c", 620, c"av1_cnn_convolve_no_maxpool_padding_valid_c");
+    c_assert!(
+        (*layer_config).filter_height > 1 || (*layer_config).filter_width > 1,
+        c"layer_config->filter_height > 1 || layer_config->filter_width > 1",
+        c"upstream/aom/av1/encoder/cnn.c",
+        621,
+        c"av1_cnn_convolve_no_maxpool_padding_valid_c"
+    );
+    c_assert!(
+        (*layer_config).pad as i32 == PADDING_VALID as i32,
+        c"layer_config->pad == PADDING_VALID",
+        c"upstream/aom/av1/encoder/cnn.c",
+        622,
+        c"av1_cnn_convolve_no_maxpool_padding_valid_c"
+    );
     let mut i: i32 = start_idx;
     while i < (*layer_config).out_channels {
         let mut h: i32 = 0;
@@ -1290,23 +1149,13 @@ pub unsafe extern "C-unwind" fn av1_cnn_convolve_no_maxpool_padding_valid_c(
                     while ii < upper_ii_index {
                         let mut jj: i32 = w;
                         while jj < upper_jj_index {
-                            if cfg!(debug_assertions) as i32 != 0
-                                && !(ii >= 0 && ii < in_height && jj >= 0 && jj < in_width)
-                            {
-                                crate::platform::ferrisma_assert_fail(
-                                    b"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width\0"
-                                        as *const u8
-                                        as *const core::ffi::c_char,
-                                    b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                        as *const core::ffi::c_char,
-                                    637 as u32,
-                                    (::core::mem::transmute::<[u8; 44], [core::ffi::c_char; 44]>(
-                                        *b"av1_cnn_convolve_no_maxpool_padding_valid_c\0",
-                                    ))
-                                    .as_ptr(),
-                                );
-                            } else {
-                            };
+                            c_assert!(
+                                ii >= 0 && ii < in_height && jj >= 0 && jj < in_width,
+                                c"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width",
+                                c"upstream/aom/av1/encoder/cnn.c",
+                                637,
+                                c"av1_cnn_convolve_no_maxpool_padding_valid_c"
+                            );
                             sum += *((*layer_config).weights).offset(off as isize)
                                 * *(*input.offset(k as isize))
                                     .offset((ii * in_stride + jj) as isize);
@@ -1338,16 +1187,13 @@ unsafe extern "C-unwind" fn av1_cnn_convolve(
     start_idx: i32,
     step: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && (*layer_config).deconvolve != 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"!layer_config->deconvolve\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            654 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"av1_cnn_convolve\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*layer_config).deconvolve == 0,
+        c"!layer_config->deconvolve",
+        c"upstream/aom/av1/encoder/cnn.c",
+        654,
+        c"av1_cnn_convolve"
+    );
     let cstep: i32 = (*layer_config).in_channels * (*layer_config).out_channels;
     let filter_height_half: i32 = (*layer_config).filter_height >> 1;
     let filter_width_half: i32 = (*layer_config).filter_width >> 1;
@@ -1397,19 +1243,13 @@ unsafe extern "C-unwind" fn av1_cnn_convolve(
                 );
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"Unknown padding type\"\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        677 as u32,
-                        (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                            *b"av1_cnn_convolve\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0 && \"Unknown padding type\"",
+                    c"upstream/aom/av1/encoder/cnn.c",
+                    677,
+                    c"av1_cnn_convolve"
+                );
             }
         }
     } else {
@@ -1479,19 +1319,13 @@ unsafe extern "C-unwind" fn av1_cnn_convolve(
                 );
             }
             _ => {
-                if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                    crate::platform::ferrisma_assert_fail(
-                        b"0 && \"Unknown padding type\"\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        707 as u32,
-                        (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                            *b"av1_cnn_convolve\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    false,
+                    c"0 && \"Unknown padding type\"",
+                    c"upstream/aom/av1/encoder/cnn.c",
+                    707,
+                    c"av1_cnn_convolve"
+                );
             }
         }
     };
@@ -1527,16 +1361,13 @@ unsafe extern "C-unwind" fn convolve_layer_mt(
     let winterface: *const AVxWorkerInterface =
         aom_get_worker_interface() as *const AVxWorkerInterface;
     let num_workers: i32 = (*thread_data).num_workers;
-    if cfg!(debug_assertions) as i32 != 0 && ((*thread_data).workers).is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"thread_data->workers\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            729 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"convolve_layer_mt\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*thread_data).workers).is_null(),
+        c"thread_data->workers",
+        c"upstream/aom/av1/encoder/cnn.c",
+        729,
+        c"convolve_layer_mt"
+    );
     let mut convolve_ops: [CONVOLVE_OPS; 32] = [CONVOLVE_OPS {
         input: 0 as *mut *const f32,
         in_width: 0,
@@ -1609,21 +1440,13 @@ pub unsafe extern "C-unwind" fn av1_cnn_batchnorm_c(
     mean: *const f32,
     std: *const f32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!gamma.is_null() && !beta.is_null() && !beta.is_null() && !std.is_null())
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"gamma && beta && beta && std && \"batchnorm has null parameter!\"\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            766 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_cnn_batchnorm_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !gamma.is_null() && !beta.is_null() && !beta.is_null() && !std.is_null(),
+        c"gamma && beta && beta && std && \"batchnorm has null parameter!\"",
+        c"upstream/aom/av1/encoder/cnn.c",
+        766,
+        c"av1_cnn_batchnorm_c"
+    );
     let mut ch: i32 = 0;
     while ch < channels {
         let ch_gamma: f32 = *gamma.offset(ch as isize);
@@ -1656,18 +1479,13 @@ pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
     output: *mut *mut f32,
     out_stride: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && (*layer_config).deconvolve == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"layer_config->deconvolve\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-            787 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"av1_cnn_deconvolve_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*layer_config).deconvolve != 0,
+        c"layer_config->deconvolve",
+        c"upstream/aom/av1/encoder/cnn.c",
+        787,
+        c"av1_cnn_deconvolve_c"
+    );
     let cstep: i32 = (*layer_config).in_channels * (*layer_config).out_channels;
     let mut out_width: i32 = 0;
     let mut out_height: i32 = 0;
@@ -1773,26 +1591,10 @@ pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
                                         } else {
                                             w_0 / (*layer_config).skip_width
                                         };
-                                        if cfg!(debug_assertions) as i32 != 0
-                                            && !(ii_0 >= 0
+                                        c_assert!(ii_0 >= 0
                                                 && ii_0 < in_height
                                                 && jj_0 >= 0
-                                                && jj_0 < in_width)
-                                        {
-                                            crate::platform::ferrisma_assert_fail(
-                                                b"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width\0"
-                                                    as *const u8 as *const core::ffi::c_char,
-                                                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                                    as *const core::ffi::c_char,
-                                                856 as u32,
-                                                (::core::mem::transmute::<
-                                                    [u8; 21],
-                                                    [core::ffi::c_char; 21],
-                                                >(*b"av1_cnn_deconvolve_c\0"))
-                                                    .as_ptr(),
-                                            );
-                                        } else {
-                                        };
+                                                && jj_0 < in_width, c"ii >= 0 && ii < in_height && jj >= 0 && jj < in_width", c"upstream/aom/av1/encoder/cnn.c", 856, c"av1_cnn_deconvolve_c");
                                         sum_0 += *((*layer_config).weights).offset(off_0 as isize)
                                             * *(*input.offset(k_0 as isize))
                                                 .offset((ii_0 * in_stride + jj_0) as isize);
@@ -1863,18 +1665,13 @@ pub unsafe extern "C-unwind" fn av1_cnn_deconvolve_c(
             }
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Unknown padding type\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-                    896 as u32,
-                    (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                        *b"av1_cnn_deconvolve_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Unknown padding type\"",
+                c"upstream/aom/av1/encoder/cnn.c",
+                896,
+                c"av1_cnn_deconvolve_c"
+            );
         }
     };
 }
@@ -1997,18 +1794,13 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
         let branch: i32 = (*layer_config).branch;
         let branch_config: *const CNN_BRANCH_CONFIG = &(*layer_config).branch_config;
         if layer == 0 {
-            if cfg!(debug_assertions) as i32 != 0 && !(branch == 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"branch == 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-                    931 as u32,
-                    (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                        *b"av1_cnn_predict_c\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                branch == 0,
+                c"branch == 0",
+                c"upstream/aom/av1/encoder/cnn.c",
+                931,
+                c"av1_cnn_predict_c"
+            );
             assign_tensor(
                 &raw mut *tensor1.as_mut_ptr().offset(branch as isize),
                 input as *mut *mut f32,
@@ -2054,24 +1846,8 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
                 *out_stride.offset(output_num as isize),
             );
         }
-        if cfg!(debug_assertions) as i32 != 0
-            && !(!((*layer_config).branch_combine_type as i32 != BRANCH_NOC as i32)
-                || (*branch_config).branches_to_combine & 1 << branch == 0)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"IMPLIES(layer_config->branch_combine_type != BRANCH_NOC, !(branch_config->branches_to_combine & (1 << branch)))\0"
-                    as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                961 as u32,
-                (::core::mem::transmute::<
-                    [u8; 18],
-                    [core::ffi::c_char; 18],
-                >(*b"av1_cnn_predict_c\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(!((*layer_config).branch_combine_type as i32 != BRANCH_NOC as i32)
+                || (*branch_config).branches_to_combine & 1 << branch == 0, c"IMPLIES(layer_config->branch_combine_type != BRANCH_NOC, !(branch_config->branches_to_combine & (1 << branch)))", c"upstream/aom/av1/encoder/cnn.c", 961, c"av1_cnn_predict_c");
         if (*layer_config).branch_copy_type as i32 == BRANCH_INPUT as i32 {
             if !copy_active_tensor_to_branches(
                 &raw mut *tensor1.as_mut_ptr().offset(branch as isize),
@@ -2083,36 +1859,20 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
                 break;
             }
         }
-        if cfg!(debug_assertions) as i32 != 0
-            && !(tensor1[branch as usize].channels == (*layer_config).in_channels)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"tensor1[branch].channels == layer_config->in_channels\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-                970 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"av1_cnn_predict_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
-        if cfg!(debug_assertions) as i32 != 0
-            && !(tensor2[branch as usize].channels == (*layer_config).out_channels)
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"tensor2[branch].channels == layer_config->out_channels\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8 as *const core::ffi::c_char,
-                971 as u32,
-                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                    *b"av1_cnn_predict_c\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            tensor1[branch as usize].channels == (*layer_config).in_channels,
+            c"tensor1[branch].channels == layer_config->in_channels",
+            c"upstream/aom/av1/encoder/cnn.c",
+            970,
+            c"av1_cnn_predict_c"
+        );
+        c_assert!(
+            tensor2[branch as usize].channels == (*layer_config).out_channels,
+            c"tensor2[branch].channels == layer_config->out_channels",
+            c"upstream/aom/av1/encoder/cnn.c",
+            971,
+            c"av1_cnn_predict_c"
+        );
         if (*cnn_config).layer_config[layer as usize].deconvolve == 0 {
             if (*thread_data).num_workers > 1 {
                 convolve_layer_mt(
@@ -2164,25 +1924,16 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
             let mut b_0: i32 = 0;
             while b_0 < CNN_MAX_BRANCHES {
                 if (*branch_config).branches_to_combine & 1 << b_0 != 0 && b_0 != branch {
-                    if cfg!(debug_assertions) as i32 != 0
-                        && check_tensor_equal_size(
+                    c_assert!(
+                        check_tensor_equal_size(
                             &raw mut *tensor2.as_mut_ptr().offset(b_0 as isize),
                             &raw mut *tensor2.as_mut_ptr().offset(branch as isize),
-                        ) == 0
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"check_tensor_equal_size(&tensor2[b], &tensor2[branch])\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            1004 as u32,
-                            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                *b"av1_cnn_predict_c\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                        ) != 0,
+                        c"check_tensor_equal_size(&tensor2[b], &tensor2[branch])",
+                        c"upstream/aom/av1/encoder/cnn.c",
+                        1004,
+                        c"av1_cnn_predict_c"
+                    );
                     av1_cnn_add_c(
                         (tensor2[branch as usize].buf).as_mut_ptr(),
                         tensor2[branch as usize].channels,
@@ -2221,42 +1972,23 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
                 let mut b_1: i32 = 0;
                 while b_1 < CNN_MAX_BRANCHES {
                     if (*branch_config).branches_to_combine & 1 << b_1 != 0 && b_1 != branch {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && check_tensor_equal_dims(
+                        c_assert!(
+                            check_tensor_equal_dims(
                                 &raw mut *tensor2.as_mut_ptr().offset(b_1 as isize),
                                 &raw mut *tensor2.as_mut_ptr().offset(branch as isize),
-                            ) == 0
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])\0"
-                                    as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1030 as u32,
-                                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                    *b"av1_cnn_predict_c\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !(tensor2[b_1 as usize].channels > 0)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"tensor2[b].channels > 0\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1031 as u32,
-                                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                    *b"av1_cnn_predict_c\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                            ) != 0,
+                            c"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])",
+                            c"upstream/aom/av1/encoder/cnn.c",
+                            1030,
+                            c"av1_cnn_predict_c"
+                        );
+                        c_assert!(
+                            tensor2[b_1 as usize].channels > 0,
+                            c"tensor2[b].channels > 0",
+                            c"upstream/aom/av1/encoder/cnn.c",
+                            1031,
+                            c"av1_cnn_predict_c"
+                        );
                         if !concat_tensor(
                             &raw mut *tensor2.as_mut_ptr().offset(b_1 as isize),
                             &raw mut *tensor2.as_mut_ptr().offset(branch as isize),
@@ -2273,26 +2005,16 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
                 let mut b_2: i32 = 0;
                 while b_2 < CNN_MAX_BRANCHES {
                     if (*branch_config).branches_to_combine & 1 << b_2 != 0 && b_2 != branch {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && check_tensor_equal_dims(
+                        c_assert!(
+                            check_tensor_equal_dims(
                                 &raw mut *tensor2.as_mut_ptr().offset(b_2 as isize),
                                 &raw mut *tensor2.as_mut_ptr().offset(branch as isize),
-                            ) == 0
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])\0"
-                                    as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1040 as u32,
-                                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                    *b"av1_cnn_predict_c\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                            ) != 0,
+                            c"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])",
+                            c"upstream/aom/av1/encoder/cnn.c",
+                            1040,
+                            c"av1_cnn_predict_c"
+                        );
                         num_chs += tensor2[b_2 as usize].channels;
                     }
                     b_2 += 1;
@@ -2309,26 +2031,16 @@ pub unsafe extern "C-unwind" fn av1_cnn_predict_c(
                 let mut b_3: i32 = 0;
                 while b_3 < CNN_MAX_BRANCHES {
                     if (*branch_config).branches_to_combine & 1 << b_3 != 0 && b_3 != branch {
-                        if cfg!(debug_assertions) as i32 != 0
-                            && check_tensor_equal_dims(
+                        c_assert!(
+                            check_tensor_equal_dims(
                                 &raw mut *tensor2.as_mut_ptr().offset(b_3 as isize),
                                 &raw mut *tensor2.as_mut_ptr().offset(branch as isize),
-                            ) == 0
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])\0"
-                                    as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/encoder/cnn.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                1051 as u32,
-                                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                    *b"av1_cnn_predict_c\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                            ) != 0,
+                            c"check_tensor_equal_dims(&tensor2[b], &tensor2[branch])",
+                            c"upstream/aom/av1/encoder/cnn.c",
+                            1051,
+                            c"av1_cnn_predict_c"
+                        );
                         copy_tensor(
                             &raw mut *tensor2.as_mut_ptr().offset(b_3 as isize),
                             tensor2[b_3 as usize].channels,

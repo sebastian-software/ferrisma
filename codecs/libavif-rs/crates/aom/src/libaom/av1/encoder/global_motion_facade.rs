@@ -28,6 +28,7 @@ use crate::av1::encoder::global_motion::{
 };
 use crate::av1::encoder::rdopt::{av1_encoder_get_relative_dist, prune_ref_by_selective_ref_frame};
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::qsort;
 use crate::types::*;
 use libc::{abs, memcpy, memset};
@@ -41,17 +42,13 @@ pub(crate) unsafe extern "C-unwind" fn gm_alloc_data(
 ) {
     let cm: *mut AV1_COMMON = &raw mut (*cpi).common;
     let gm_info: *mut GlobalMotionInfo = &raw mut (*cpi).gm_info;
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/global_motion_facade.h\0" as *const u8
-                as *const core::ffi::c_char,
-            28 as u32,
-            (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"gm_alloc_data\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/encoder/global_motion_facade.h",
+        28,
+        c"gm_alloc_data"
+    );
     (*gm_data).segment_map = aom_malloc(
         (::core::mem::size_of::<u8>() as usize)
             .wrapping_mul((*gm_info).segment_map_w as usize)
@@ -84,17 +81,13 @@ pub(crate) unsafe extern "C-unwind" fn gm_alloc_data(
     );
     let mut m: i32 = 0;
     while m < RANSAC_NUM_MOTIONS {
-        if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-            crate::platform::ferrisma_assert_fail(
-                b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/global_motion_facade.h\0" as *const u8
-                    as *const core::ffi::c_char,
-                34 as u32,
-                (::core::mem::transmute::<[u8; 14], [core::ffi::c_char; 14]>(*b"gm_alloc_data\0"))
-                    .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*(*cm).error).setjmp != 0,
+            c"((cm)->error)->setjmp",
+            c"upstream/aom/av1/encoder/global_motion_facade.h",
+            34,
+            c"gm_alloc_data"
+        );
         (*gm_data).motion_models[m as usize].inliers = aom_malloc(
             (::core::mem::size_of::<i32>() as usize)
                 .wrapping_mul(2 as usize)
@@ -180,19 +173,13 @@ unsafe extern "C-unwind" fn gm_get_params_cost(
             current_block_14 = 1;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/global_motion_facade.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    72 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"gm_get_params_cost\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/global_motion_facade.c",
+                72,
+                c"gm_get_params_cost"
+            );
             current_block_14 = 1;
         }
     }
@@ -248,38 +235,26 @@ unsafe extern "C-unwind" fn compute_global_motion_for_ref_frame(
         .c2rust_unnamed
         .y_crop_height;
     let src_stride: i32 = (*(*cpi).source).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    if cfg!(debug_assertions) as i32 != 0 && (*ref_buf.offset(frame as isize)).is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"ref_buf[frame] != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/global_motion_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            89 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"compute_global_motion_for_ref_frame\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(*ref_buf.offset(frame as isize)).is_null(),
+        c"ref_buf[frame] != NULL",
+        c"upstream/aom/av1/encoder/global_motion_facade.c",
+        89,
+        c"compute_global_motion_for_ref_frame"
+    );
     let bit_depth: i32 = (*(*cpi).common.seq_params).bit_depth as i32;
     let global_motion_method: GlobalMotionMethod = default_global_motion_method;
     let downsample_level: i32 = (*cpi).sf.gm_sf.downsample_level;
     let num_refinements: i32 = (*cpi).sf.gm_sf.num_refinement_steps;
     let gm_erroradv_tr_level: i32 = (*cpi).sf.gm_sf.gm_erroradv_tr_level;
     let mut mem_alloc_failed: bool = 0 != 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(gm_erroradv_tr_level < 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"gm_erroradv_tr_level < 3\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/global_motion_facade.c\0" as *const u8
-                as *const core::ffi::c_char,
-            97 as u32,
-            (::core::mem::transmute::<[u8; 36], [core::ffi::c_char; 36]>(
-                *b"compute_global_motion_for_ref_frame\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        gm_erroradv_tr_level < 3,
+        c"gm_erroradv_tr_level < 3",
+        c"upstream/aom/av1/encoder/global_motion_facade.c",
+        97,
+        c"compute_global_motion_for_ref_frame"
+    );
     let mut best_erroradv: f64 = erroradv_tr[gm_erroradv_tr_level as usize];
     let mut model: TransformationType = ROTZOOM as i32 as TransformationType;
     while model as i32 <= ROTZOOM as i32 {
@@ -523,19 +498,13 @@ unsafe extern "C-unwind" fn do_gm_search_logic(sf: *mut SPEED_FEATURES, frame: i
         3 => return 1,
         4 => return 0,
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && 0 == 0 {
-                crate::platform::ferrisma_assert_fail(
-                    b"0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/encoder/global_motion_facade.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    270 as u32,
-                    (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(
-                        *b"do_gm_search_logic\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0",
+                c"upstream/aom/av1/encoder/global_motion_facade.c",
+                270,
+                c"do_gm_search_logic"
+            );
         }
     }
     return 1;
@@ -608,20 +577,13 @@ unsafe extern "C-unwind" fn update_valid_ref_frames_for_gm(
                 && ref_pyr_lvl <= pyr_lvl
                 && cur_frame_gm_disabled == 0
             {
-                if cfg!(debug_assertions) as i32 != 0 && (*ref_buf.offset(frame as isize)).is_null()
-                {
-                    crate::platform::ferrisma_assert_fail(
-                        b"ref_buf[frame] != NULL\0" as *const u8 as *const core::ffi::c_char,
-                        b"upstream/aom/av1/encoder/global_motion_facade.c\0" as *const u8
-                            as *const core::ffi::c_char,
-                        319 as u32,
-                        (::core::mem::transmute::<[u8; 31], [core::ffi::c_char; 31]>(
-                            *b"update_valid_ref_frames_for_gm\0",
-                        ))
-                        .as_ptr(),
-                    );
-                } else {
-                };
+                c_assert!(
+                    !(*ref_buf.offset(frame as isize)).is_null(),
+                    c"ref_buf[frame] != NULL",
+                    c"upstream/aom/av1/encoder/global_motion_facade.c",
+                    319,
+                    c"update_valid_ref_frames_for_gm"
+                );
                 let relative_frame_dist: i32 = av1_encoder_get_relative_dist(
                     (*buf).display_order_hint as i32,
                     (*(*cm).cur_frame).display_order_hint as i32,

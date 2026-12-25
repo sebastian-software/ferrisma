@@ -46,6 +46,7 @@ use crate::av1::encoder::pass2_strategy::av1_calc_arf_boost;
 use crate::av1::encoder::ratectrl::av1_convert_qindex_to_q;
 use crate::av1::encoder::reconinter_enc::av1_enc_build_one_inter_predictor;
 use crate::av1::encoder::types::*;
+use crate::platform::c_assert;
 use crate::platform::libm::{exp, log, log1p, pow, sqrt};
 use crate::types::*;
 use libc::{abs, memset};
@@ -60,16 +61,14 @@ pub union PredictionBuffer {
     pub buf8: [u8; 16384],
 }
 #[inline(always)]
-unsafe extern "C-unwind" fn iroundpf(x: f32) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !(x as f64 >= 0.0f64) {
-        crate::platform::ferrisma_assert_fail(
-            b"x >= 0.0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/mathutils.h\0" as *const u8 as *const core::ffi::c_char,
-            91 as u32,
-            (::core::mem::transmute::<[u8; 9], [core::ffi::c_char; 9]>(*b"iroundpf\0")).as_ptr(),
-        );
-    } else {
-    };
+extern "C-unwind" fn iroundpf(x: f32) -> i32 {
+    c_assert!(
+        x as f64 >= 0.0f64,
+        c"x >= 0.0",
+        c"upstream/aom/aom_dsp/mathutils.h",
+        91,
+        c"iroundpf"
+    );
     return (x + 0.5f32) as i32;
 }
 static SQRT_PI_BY_2: f64 = 1.25331413732f64;
@@ -204,21 +203,13 @@ unsafe extern "C-unwind" fn subblock_motion_search(
     let mi_h: i32 = mi_size_high_log2[tf_block_size as usize] as i32;
     let mi_w: i32 = mi_size_wide_log2[tf_block_size as usize] as i32;
     let y_stride: i32 = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(y_stride == (*ref_frame).c2rust_unnamed_3.c2rust_unnamed.y_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"y_stride == ref_frame->y_stride\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            74 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"subblock_motion_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        y_stride == (*ref_frame).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+        c"y_stride == ref_frame->y_stride",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        74,
+        c"subblock_motion_search"
+    );
     let y_offset: i32 = mb_row * mb_height * y_stride + mb_col * mb_width;
     let subblock_height: i32 = block_size_high[subblock_size as usize] as i32;
     let subblock_width: i32 = block_size_wide[subblock_size as usize] as i32;
@@ -288,22 +279,13 @@ unsafe extern "C-unwind" fn subblock_motion_search(
     (*ms_params).mv_cost_params.mv_cost_type = MV_COST_NONE as i32 as MV_COST_TYPE;
     (*best_mv_stats).err_cost = 0;
     let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-    if cfg!(debug_assertions) as i32 != 0
-        && av1_is_subpelmv_in_range(&raw mut (*ms_params).mv_limits, subpel_start_mv) == 0
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"av1_is_subpelmv_in_range(&ms_params->mv_limits, subpel_start_mv)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            126 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"subblock_motion_search\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        av1_is_subpelmv_in_range(&raw mut (*ms_params).mv_limits, subpel_start_mv) != 0,
+        c"av1_is_subpelmv_in_range(&ms_params->mv_limits, subpel_start_mv)",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        126,
+        c"subblock_motion_search"
+    );
     error = ((*cpi).mv_search_params.find_fractional_mv_step).expect("non-null function pointer")(
         &raw mut (*mb).e_mbd,
         &raw mut (*cpi).common,
@@ -398,30 +380,20 @@ unsafe extern "C-unwind" fn tf_motion_search(
     let y_stride: i32 = (*frame_to_filter).c2rust_unnamed_3.c2rust_unnamed.y_stride;
     let src_width: i32 = (*frame_to_filter).c2rust_unnamed.c2rust_unnamed.y_width;
     let ref_width: i32 = (*ref_frame).c2rust_unnamed.c2rust_unnamed.y_width;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(y_stride == (*ref_frame).c2rust_unnamed_3.c2rust_unnamed.y_stride)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"y_stride == ref_frame->y_stride\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            246 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"tf_motion_search\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(src_width == ref_width) {
-        crate::platform::ferrisma_assert_fail(
-            b"src_width == ref_width\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            247 as u32,
-            (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(*b"tf_motion_search\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        y_stride == (*ref_frame).c2rust_unnamed_3.c2rust_unnamed.y_stride,
+        c"y_stride == ref_frame->y_stride",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        246,
+        c"tf_motion_search"
+    );
+    c_assert!(
+        src_width == ref_width,
+        c"src_width == ref_width",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        247,
+        c"tf_motion_search"
+    );
     let y_offset: i32 = mb_row * mb_height * y_stride + mb_col * mb_width;
     let mbd: *mut MACROBLOCKD = &raw mut (*mb).e_mbd;
     let ori_src_buf: buf_2d = (*mb).plane[0].src;
@@ -677,22 +649,13 @@ unsafe extern "C-unwind" fn tf_motion_search(
         ms_params.mv_cost_params.mv_cost_type = MV_COST_NONE as i32 as MV_COST_TYPE;
         best_mv_stats.err_cost = 0;
         let subpel_start_mv: MV = get_mv_from_fullmv(&raw mut best_mv.as_fullmv);
-        if cfg!(debug_assertions) as i32 != 0
-            && av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) == 0
-        {
-            crate::platform::ferrisma_assert_fail(
-                b"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                375 as u32,
-                (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                    *b"tf_motion_search\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            av1_is_subpelmv_in_range(&raw mut ms_params.mv_limits, subpel_start_mv) != 0,
+            c"av1_is_subpelmv_in_range(&ms_params.mv_limits, subpel_start_mv)",
+            c"upstream/aom/av1/encoder/temporal_filter.c",
+            375,
+            c"tf_motion_search"
+        );
         error = ((*cpi).mv_search_params.find_fractional_mv_step)
             .expect("non-null function pointer")(
             &raw mut (*mb).e_mbd,
@@ -969,26 +932,10 @@ unsafe extern "C-unwind" fn tf_build_predictor(
                     let fresh7 = subblock_idx;
                     subblock_idx = subblock_idx + 1;
                     let mv: MV = *subblock_mvs.offset(fresh7 as isize);
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(mv.row as i32 >= -32768
+                    c_assert!(mv.row as i32 >= -32768
                             && mv.row as i32 <= 32767
                             && mv.col as i32 >= -32768
-                            && mv.col as i32 <= 32767)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"mv.row >= INT16_MIN && mv.row <= INT16_MAX && mv.col >= INT16_MIN && mv.col <= INT16_MAX\0"
-                                as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            612 as u32,
-                            (::core::mem::transmute::<
-                                [u8; 19],
-                                [core::ffi::c_char; 19],
-                            >(*b"tf_build_predictor\0"))
-                                .as_ptr(),
-                        );
-                    } else {
-                    };
+                            && mv.col as i32 <= 32767, c"mv.row >= INT16_MIN && mv.row <= INT16_MAX && mv.col >= INT16_MIN && mv.col <= INT16_MAX", c"upstream/aom/av1/encoder/temporal_filter.c", 612, c"tf_build_predictor");
                     let y: i32 = plane_y + sub_y[idx as usize] + i;
                     let x: i32 = plane_x + sub_x[idx as usize] + j;
                     let mut inter_pred_params: InterPredParams = InterPredParams {
@@ -1339,19 +1286,13 @@ pub unsafe extern "C-unwind" fn av1_apply_temporal_filter_c(
         0,
         (mb_pels as usize).wrapping_mul(::core::mem::size_of::<u32>() as usize),
     );
-    if cfg!(debug_assertions) as i32 != 0 && !(5 % 2 == 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"TF_WINDOW_LENGTH % 2 == 1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            877 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"av1_apply_temporal_filter_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        5 % 2 == 1,
+        c"TF_WINDOW_LENGTH % 2 == 1",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        877,
+        c"av1_apply_temporal_filter_c"
+    );
     let half_window: i32 = TF_WINDOW_LENGTH >> 1;
     let mut plane_offset: i32 = 0;
     let mut plane_0: i32 = 0;
@@ -1882,18 +1823,13 @@ unsafe extern "C-unwind" fn tf_do_filtering(cpi: *mut AV1_COMP) {
     let tf_ctx: *mut TemporalFilterCtx = &raw mut (*cpi).tf_ctx;
     let scale: *const scale_factors = &raw mut (*tf_ctx).sf;
     let num_planes: i32 = av1_num_planes(&raw mut (*cpi).common) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(num_planes >= 1 && num_planes <= 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_planes >= 1 && num_planes <= MAX_MB_PLANE\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1228 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"tf_do_filtering\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_planes >= 1 && num_planes <= 3,
+        c"num_planes >= 1 && num_planes <= MAX_MB_PLANE",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        1228,
+        c"tf_do_filtering"
+    );
     let mbd: *mut MACROBLOCKD = &raw mut (*td).mb.e_mbd;
     let mut input_buffer: [*mut u8; 3] = [0 as *mut u8; 3];
     let mut input_mb_mode_info: *mut *mut MB_MODE_INFO = 0 as *mut *mut MB_MODE_INFO;
@@ -1962,19 +1898,13 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
         filter_frame_lookahead_idx,
         (*cpi).compressor_stage,
     );
-    if cfg!(debug_assertions) as i32 != 0 && to_filter_buf.is_null() {
-        crate::platform::ferrisma_assert_fail(
-            b"to_filter_buf != NULL\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1292 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"tf_setup_filtering_buffer\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !to_filter_buf.is_null(),
+        c"to_filter_buf != NULL",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        1292,
+        c"tf_setup_filtering_buffer"
+    );
     let to_filter_frame: *const YV12_BUFFER_CONFIG = &(*to_filter_buf).img;
     let num_planes: i32 = av1_num_planes(&raw mut (*cpi).common) as i32;
     let noise_levels: *mut f64 = ((*tf_ctx).noise_levels).as_mut_ptr();
@@ -2173,42 +2103,27 @@ unsafe extern "C-unwind" fn tf_setup_filtering_buffer(
             lookahead_idx,
             (*cpi).compressor_stage,
         );
-        if cfg!(debug_assertions) as i32 != 0 && buf.is_null() {
-            crate::platform::ferrisma_assert_fail(
-                b"buf != NULL\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                    as *const core::ffi::c_char,
-                1409 as u32,
-                (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                    *b"tf_setup_filtering_buffer\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            !buf.is_null(),
+            c"buf != NULL",
+            c"upstream/aom/av1/encoder/temporal_filter.c",
+            1409,
+            c"tf_setup_filtering_buffer"
+        );
         let fresh11 = &raw mut *frames.offset(frame as isize);
         *fresh11 = &raw mut (*buf).img;
         frame += 1;
     }
     (*tf_ctx).num_frames = num_frames;
     (*tf_ctx).filter_frame_idx = num_before;
-    if cfg!(debug_assertions) as i32 != 0
-        && !(*frames.offset((*tf_ctx).filter_frame_idx as isize)
-            == to_filter_frame as *mut YV12_BUFFER_CONFIG)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"frames[tf_ctx->filter_frame_idx] == to_filter_frame\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1414 as u32,
-            (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                *b"tf_setup_filtering_buffer\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        *frames.offset((*tf_ctx).filter_frame_idx as isize)
+            == to_filter_frame as *mut YV12_BUFFER_CONFIG,
+        c"frames[tf_ctx->filter_frame_idx] == to_filter_frame",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        1414,
+        c"tf_setup_filtering_buffer"
+    );
     av1_setup_src_planes(
         &raw mut (*cpi).td.mb,
         &(*to_filter_buf).img,
@@ -2380,29 +2295,20 @@ unsafe extern "C-unwind" fn init_tf_ctx(
     (*tf_ctx).output_frame = output_frame;
     (*tf_ctx).compute_frame_diff = compute_frame_diff;
     tf_setup_filtering_buffer(cpi, filter_frame_lookahead_idx, gf_frame_index);
-    if cfg!(debug_assertions) as i32 != 0 && !((*tf_ctx).num_frames > 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"tf_ctx->num_frames > 0\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1552 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"init_tf_ctx\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !((*tf_ctx).filter_frame_idx < (*tf_ctx).num_frames) {
-        crate::platform::ferrisma_assert_fail(
-            b"tf_ctx->filter_frame_idx < tf_ctx->num_frames\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1553 as u32,
-            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(*b"init_tf_ctx\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*tf_ctx).num_frames > 0,
+        c"tf_ctx->num_frames > 0",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        1552,
+        c"init_tf_ctx"
+    );
+    c_assert!(
+        (*tf_ctx).filter_frame_idx < (*tf_ctx).num_frames,
+        c"tf_ctx->filter_frame_idx < tf_ctx->num_frames",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        1553,
+        c"init_tf_ctx"
+    );
     let sf: *mut scale_factors = &raw mut (*tf_ctx).sf;
     av1_setup_scale_factors_for_frame(
         sf,
@@ -2505,22 +2411,13 @@ pub unsafe extern "C-unwind" fn av1_temporal_filter(
     let tf_ctx: *mut TemporalFilterCtx = &raw mut (*cpi).tf_ctx;
     let tf_data: *mut TemporalFilterData = &raw mut (*cpi).td.tf_data;
     let compute_frame_diff: i32 = (frame_diff != core::ptr::null_mut::<FRAME_DIFF>()) as i32;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*(*cpi).ppi).gf_group.frame_parallel_level[gf_frame_index as usize] == 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"cpi->ppi->gf_group.frame_parallel_level[gf_frame_index] == 0\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/encoder/temporal_filter.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1627 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_temporal_filter\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cpi).ppi).gf_group.frame_parallel_level[gf_frame_index as usize] == 0,
+        c"cpi->ppi->gf_group.frame_parallel_level[gf_frame_index] == 0",
+        c"upstream/aom/av1/encoder/temporal_filter.c",
+        1627,
+        c"av1_temporal_filter"
+    );
     init_tf_ctx(
         cpi,
         filter_frame_lookahead_idx,

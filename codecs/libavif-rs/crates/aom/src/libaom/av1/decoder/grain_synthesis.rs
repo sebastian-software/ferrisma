@@ -19,6 +19,7 @@
 
 use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::aom_mem::aom_mem::{aom_calloc, aom_free, aom_malloc};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{fprintf, memcpy, memset};
 
@@ -2000,17 +2001,13 @@ pub unsafe extern "C-unwind" fn av1_add_film_grain(
             return -1;
         }
     }
-    if cfg!(debug_assertions) as i32 != 0 && !((*params).bit_depth == (*src).bit_depth) {
-        crate::platform::ferrisma_assert_fail(
-            b"params->bit_depth == src->bit_depth\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/decoder/grain_synthesis.c\0" as *const u8
-                as *const core::ffi::c_char,
-            1433 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"av1_add_film_grain\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*params).bit_depth == (*src).bit_depth,
+        c"params->bit_depth == src->bit_depth",
+        c"upstream/aom/av1/decoder/grain_synthesis.c",
+        1433,
+        c"av1_add_film_grain"
+    );
     (*dst).fmt = (*src).fmt;
     (*dst).bit_depth = (*src).bit_depth;
     (*dst).r_w = (*src).r_w;

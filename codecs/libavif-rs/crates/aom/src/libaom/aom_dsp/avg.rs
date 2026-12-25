@@ -12,6 +12,7 @@
 // Ported from upstream/aom/aom_dsp/avg.c.
 // C ABI, ownership, pointer validity, and bounds follow the original headers.
 
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::abs;
 
@@ -706,16 +707,13 @@ pub unsafe extern "C-unwind" fn aom_int_pro_row_c(
     height: i32,
     norm_factor: i32,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(height >= 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"height >= 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/aom_dsp/avg.c\0" as *const u8 as *const core::ffi::c_char,
-            532 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"aom_int_pro_row_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        height >= 2,
+        c"height >= 2",
+        c"upstream/aom/aom_dsp/avg.c",
+        532,
+        c"aom_int_pro_row_c"
+    );
     let mut idx: i32 = 0;
     while idx < width {
         *hbuf.offset(idx as isize) = 0 as i16;

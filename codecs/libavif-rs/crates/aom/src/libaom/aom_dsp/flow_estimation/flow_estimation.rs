@@ -14,6 +14,7 @@
 
 use crate::aom_dsp::flow_estimation::corner_match::av1_compute_global_motion_feature_match;
 use crate::aom_dsp::flow_estimation::disflow::av1_compute_global_motion_disflow;
+use crate::platform::c_assert;
 use crate::types::*;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -61,20 +62,13 @@ pub unsafe extern "C-unwind" fn aom_compute_global_motion(
             );
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Unknown global motion estimation type\"\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/aom_dsp/flow_estimation/flow_estimation.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    49 as u32,
-                    (::core::mem::transmute::<[u8; 26], [core::ffi::c_char; 26]>(
-                        *b"aom_compute_global_motion\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Unknown global motion estimation type\"",
+                c"upstream/aom/aom_dsp/flow_estimation/flow_estimation.c",
+                49,
+                c"aom_compute_global_motion"
+            );
         }
     }
     return 0 != 0;

@@ -28,6 +28,7 @@ use crate::av1::common::av1_rtcd::{
 };
 use crate::av1::common::common_data::{mi_size_high, mi_size_wide};
 use crate::av1::common::resize::{av1_superres_scaled, av1_upscale_normative_rows};
+use crate::platform::c_assert;
 use crate::types::*;
 use libc::{memcpy, memset};
 
@@ -57,7 +58,7 @@ pub type copy_fun = Option<
     ) -> (),
 >;
 #[inline]
-unsafe extern "C-unwind" fn get_conv_params_wiener(bd: i32) -> WienerConvolveParams {
+extern "C-unwind" fn get_conv_params_wiener(bd: i32) -> WienerConvolveParams {
     let mut conv_params: WienerConvolveParams = WienerConvolveParams {
         round_0: 0,
         round_1: 0,
@@ -65,18 +66,13 @@ unsafe extern "C-unwind" fn get_conv_params_wiener(bd: i32) -> WienerConvolvePar
     conv_params.round_0 = WIENER_ROUND0_BITS;
     conv_params.round_1 = 2 * FILTER_BITS - conv_params.round_0;
     let intbufrange: i32 = bd + FILTER_BITS - conv_params.round_0 + 2;
-    if cfg!(debug_assertions) as i32 != 0 && !(!(bd < 12) || intbufrange <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(bd < 12, intbufrange <= 16)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/convolve.h\0" as *const u8 as *const core::ffi::c_char,
-            112 as u32,
-            (::core::mem::transmute::<[u8; 23], [core::ffi::c_char; 23]>(
-                *b"get_conv_params_wiener\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(bd < 12) || intbufrange <= 16,
+        c"IMPLIES(bd < 12, intbufrange <= 16)",
+        c"upstream/aom/av1/common/convolve.h",
+        112,
+        c"get_conv_params_wiener"
+    );
     if intbufrange > 16 {
         conv_params.round_0 += intbufrange - 16;
         conv_params.round_1 -= intbufrange - 16;
@@ -244,18 +240,13 @@ pub unsafe extern "C-unwind" fn av1_alloc_restoration_struct(
     (*rsi).horz_units = horz_units;
     (*rsi).vert_units = vert_units;
     aom_free((*rsi).unit_info as *mut core::ffi::c_void);
-    if cfg!(debug_assertions) as i32 != 0 && (*(*cm).error).setjmp == 0 {
-        crate::platform::ferrisma_assert_fail(
-            b"((cm)->error)->setjmp\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            83 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_alloc_restoration_struct\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*(*cm).error).setjmp != 0,
+        c"((cm)->error)->setjmp",
+        c"upstream/aom/av1/common/restoration.c",
+        83,
+        c"av1_alloc_restoration_struct"
+    );
     (*rsi).unit_info = aom_memalign(
         16 as usize,
         (::core::mem::size_of::<RestorationUnitInfo>() as usize)
@@ -758,18 +749,13 @@ unsafe extern "C-unwind" fn wiener_filter_stripe(
     bit_depth: i32,
     error_info: *mut aom_internal_error_info,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(bit_depth == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"bit_depth == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            398 as u32,
-            (::core::mem::transmute::<[u8; 21], [core::ffi::c_char; 21]>(
-                *b"wiener_filter_stripe\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bit_depth == 8,
+        c"bit_depth == 8",
+        c"upstream/aom/av1/common/restoration.c",
+        398,
+        c"wiener_filter_stripe"
+    );
     let conv_params: WienerConvolveParams = get_conv_params_wiener(8) as WienerConvolveParams;
     let mut j: i32 = 0;
     while j < stripe_width {
@@ -810,24 +796,20 @@ unsafe extern "C-unwind" fn boxsum1(
     let mut a: i32 = 0;
     let mut b: i32 = 0;
     let mut c: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(width > 2 * 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"width > 2 * SGRPROJ_BORDER_HORZ\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            421 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"boxsum1\0")).as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height > 2 * 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"height > 2 * SGRPROJ_BORDER_VERT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            422 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"boxsum1\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        width > 2 * 3,
+        c"width > 2 * SGRPROJ_BORDER_HORZ",
+        c"upstream/aom/av1/common/restoration.c",
+        421,
+        c"boxsum1"
+    );
+    c_assert!(
+        height > 2 * 3,
+        c"height > 2 * SGRPROJ_BORDER_VERT",
+        c"upstream/aom/av1/common/restoration.c",
+        422,
+        c"boxsum1"
+    );
     if sqr == 0 {
         j = 0;
         while j < width {
@@ -905,24 +887,20 @@ unsafe extern "C-unwind" fn boxsum2(
     let mut c: i32 = 0;
     let mut d: i32 = 0;
     let mut e: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(width > 2 * 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"width > 2 * SGRPROJ_BORDER_HORZ\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            488 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"boxsum2\0")).as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(height > 2 * 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"height > 2 * SGRPROJ_BORDER_VERT\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            489 as u32,
-            (::core::mem::transmute::<[u8; 8], [core::ffi::c_char; 8]>(*b"boxsum2\0")).as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        width > 2 * 3,
+        c"width > 2 * SGRPROJ_BORDER_HORZ",
+        c"upstream/aom/av1/common/restoration.c",
+        488,
+        c"boxsum2"
+    );
+    c_assert!(
+        height > 2 * 3,
+        c"height > 2 * SGRPROJ_BORDER_VERT",
+        c"upstream/aom/av1/common/restoration.c",
+        489,
+        c"boxsum2"
+    );
     if sqr == 0 {
         j = 0;
         while j < width {
@@ -1019,16 +997,13 @@ unsafe extern "C-unwind" fn boxsum(
     } else if r == 2 {
         boxsum2(src, width, height, src_stride, sqr, dst, dst_stride);
     } else {
-        if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-            crate::platform::ferrisma_assert_fail(
-                b"0 && \"Invalid value of r in self-guided filter\"\0" as *const u8
-                    as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-                581 as u32,
-                (::core::mem::transmute::<[u8; 7], [core::ffi::c_char; 7]>(*b"boxsum\0")).as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            false,
+            c"0 && \"Invalid value of r in self-guided filter\"",
+            c"upstream/aom/av1/common/restoration.c",
+            581,
+            c"boxsum"
+        );
     };
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1094,34 +1069,14 @@ unsafe extern "C-unwind" fn calculate_intermediate_result(
     let step: i32 = if pass == 0 { 1 } else { 2 };
     let mut i: i32 = 0;
     let mut j: i32 = 0;
-    if cfg!(debug_assertions) as i32 != 0 && !(r <= 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"r <= MAX_RADIUS && \"Need MAX_RADIUS >= r\"\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            641 as u32,
-            (::core::mem::transmute::<[u8; 30], [core::ffi::c_char; 30]>(
-                *b"calculate_intermediate_result\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(r <= 3 - 1 && r <= 3 - 1) {
-        crate::platform::ferrisma_assert_fail(
-            b"r <= SGRPROJ_BORDER_VERT - 1 && r <= SGRPROJ_BORDER_HORZ - 1 && \"Need SGRPROJ_BORDER_* >= r+1\"\0"
-                as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8
-                as *const core::ffi::c_char,
-            643 as u32,
-            (::core::mem::transmute::<
-                [u8; 30],
-                [core::ffi::c_char; 30],
-            >(*b"calculate_intermediate_result\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        r <= 2,
+        c"r <= MAX_RADIUS && \"Need MAX_RADIUS >= r\"",
+        c"upstream/aom/av1/common/restoration.c",
+        641,
+        c"calculate_intermediate_result"
+    );
+    c_assert!(r <= 3 - 1 && r <= 3 - 1, c"r <= SGRPROJ_BORDER_VERT - 1 && r <= SGRPROJ_BORDER_HORZ - 1 && \"Need SGRPROJ_BORDER_* >= r+1\"", c"upstream/aom/av1/common/restoration.c", 643, c"calculate_intermediate_result");
     boxsum(
         dgd.offset(-((dgd_stride * SGRPROJ_BORDER_VERT) as isize))
             .offset(-(SGRPROJ_BORDER_HORZ as isize)),
@@ -1211,18 +1166,13 @@ unsafe extern "C-unwind" fn selfguided_restoration_fast_internal(
     );
     A = A.offset((SGRPROJ_BORDER_VERT * buf_stride + SGRPROJ_BORDER_HORZ) as isize);
     B = B.offset((SGRPROJ_BORDER_VERT * buf_stride + SGRPROJ_BORDER_HORZ) as isize);
-    if cfg!(debug_assertions) as i32 != 0 && !(r == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"r == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            741 as u32,
-            (::core::mem::transmute::<[u8; 37], [core::ffi::c_char; 37]>(
-                *b"selfguided_restoration_fast_internal\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        r == 2,
+        c"r == 2",
+        c"upstream/aom/av1/common/restoration.c",
+        741,
+        c"selfguided_restoration_fast_internal"
+    );
     i = 0;
     while i < height {
         if i & 1 == 0 {
@@ -1390,18 +1340,13 @@ pub unsafe extern "C-unwind" fn av1_selfguided_restoration_c(
     }
     let params: *const sgr_params_type =
         &*av1_sgr_params.as_ptr().offset(sgr_params_idx as isize) as *const sgr_params_type;
-    if cfg!(debug_assertions) as i32 != 0 && ((*params).r[0] == 0 && (*params).r[1] == 0) {
-        crate::platform::ferrisma_assert_fail(
-            b"!(params->r[0] == 0 && params->r[1] == 0)\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            851 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"av1_selfguided_restoration_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !((*params).r[0] == 0 && (*params).r[1] == 0),
+        c"!(params->r[0] == 0 && params->r[1] == 0)",
+        c"upstream/aom/av1/common/restoration.c",
+        851,
+        c"av1_selfguided_restoration_c"
+    );
     if (*params).r[0] > 0 {
         selfguided_restoration_fast_internal(
             dgd32,
@@ -1450,21 +1395,13 @@ pub unsafe extern "C-unwind" fn av1_apply_selfguided_restoration_c(
 ) -> i32 {
     let flt0: *mut i32 = tmpbuf;
     let flt1: *mut i32 = flt0.offset(RESTORATION_UNITPELS_MAX as isize);
-    if cfg!(debug_assertions) as i32 != 0
-        && !(width * height <= (256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8))
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"width * height <= RESTORATION_UNITPELS_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            870 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_apply_selfguided_restoration_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        width * height <= (256 * 3 / 2 + 2 * 3 + 16) * (256 * 3 / 2 + 2 * 3 + 8),
+        c"width * height <= RESTORATION_UNITPELS_MAX",
+        c"upstream/aom/av1/common/restoration.c",
+        870,
+        c"av1_apply_selfguided_restoration_c"
+    );
     let ret: i32 = av1_selfguided_restoration_c(
         dat8, width, height, stride, flt0, flt1, width, eps, bit_depth, highbd,
     ) as i32;
@@ -1521,18 +1458,13 @@ unsafe extern "C-unwind" fn sgrproj_filter_stripe(
     bit_depth: i32,
     error_info: *mut aom_internal_error_info,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && !(bit_depth == 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"bit_depth == 8\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            911 as u32,
-            (::core::mem::transmute::<[u8; 22], [core::ffi::c_char; 22]>(
-                *b"sgrproj_filter_stripe\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        bit_depth == 8,
+        c"bit_depth == 8",
+        c"upstream/aom/av1/common/restoration.c",
+        911,
+        c"sgrproj_filter_stripe"
+    );
     let mut j: i32 = 0;
     while j < stripe_width {
         let w: i32 = if procunit_width < stripe_width - j {
@@ -1695,18 +1627,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_unit(
         return;
     }
     let filter_idx: i32 = 2 * highbd + (unit_rtype as u32 == RESTORE_SGRPROJ as i32 as u32) as i32;
-    if cfg!(debug_assertions) as i32 != 0 && !(filter_idx < 4) {
-        crate::platform::ferrisma_assert_fail(
-            b"filter_idx < NUM_STRIPE_FILTERS\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            1009 as u32,
-            (::core::mem::transmute::<[u8; 33], [core::ffi::c_char; 33]>(
-                *b"av1_loop_restoration_filter_unit\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        filter_idx < 4,
+        c"filter_idx < NUM_STRIPE_FILTERS",
+        c"upstream/aom/av1/common/restoration.c",
+        1009,
+        c"av1_loop_restoration_filter_unit"
+    );
     let stripe_filter: stripe_filter_fun = stripe_filters[filter_idx as usize];
     let procunit_width: i32 = RESTORATION_PROC_UNIT_SIZE >> ss_x;
     let mut remaining_stripes: RestorationTileLimits = *limits;
@@ -1859,38 +1786,20 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_frame_init(
             let mut plane_w: i32 = 0;
             let mut plane_h: i32 = 0;
             av1_get_upsampled_plane_size(cm, is_uv, &raw mut plane_w, &raw mut plane_h);
-            if cfg!(debug_assertions) as i32 != 0
-                && !(plane_w == (*frame).c2rust_unnamed_1.crop_widths[is_uv as usize])
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"plane_w == frame->crop_widths[is_uv]\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/restoration.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1105 as u32,
-                    (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                        *b"av1_loop_restoration_filter_frame_init\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0
-                && !(plane_h == (*frame).c2rust_unnamed_2.crop_heights[is_uv as usize])
-            {
-                crate::platform::ferrisma_assert_fail(
-                    b"plane_h == frame->crop_heights[is_uv]\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/restoration.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    1106 as u32,
-                    (::core::mem::transmute::<[u8; 39], [core::ffi::c_char; 39]>(
-                        *b"av1_loop_restoration_filter_frame_init\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                plane_w == (*frame).c2rust_unnamed_1.crop_widths[is_uv as usize],
+                c"plane_w == frame->crop_widths[is_uv]",
+                c"upstream/aom/av1/common/restoration.c",
+                1105,
+                c"av1_loop_restoration_filter_frame_init"
+            );
+            c_assert!(
+                plane_h == (*frame).c2rust_unnamed_2.crop_heights[is_uv as usize],
+                c"plane_h == frame->crop_heights[is_uv]",
+                c"upstream/aom/av1/common/restoration.c",
+                1106,
+                c"av1_loop_restoration_filter_frame_init"
+            );
             av1_extend_frame(
                 (*frame).c2rust_unnamed_4.buffers[plane as usize],
                 plane_w,
@@ -1928,18 +1837,13 @@ unsafe extern "C-unwind" fn loop_restoration_copy_planes(
         Some(aom_yv12_partial_coloc_copy_u_c),
         Some(aom_yv12_partial_coloc_copy_v_c),
     ];
-    if cfg!(debug_assertions) as i32 != 0 && !(num_planes <= 3) {
-        crate::platform::ferrisma_assert_fail(
-            b"num_planes <= 3\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            1134 as u32,
-            (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                *b"loop_restoration_copy_planes\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        num_planes <= 3,
+        c"num_planes <= 3",
+        c"upstream/aom/av1/common/restoration.c",
+        1134,
+        c"loop_restoration_copy_planes"
+    );
     let mut plane: i32 = 0;
     while plane < num_planes {
         if !((*cm).rst_info[plane as usize].frame_restoration_type as u32
@@ -2001,18 +1905,13 @@ unsafe extern "C-unwind" fn foreach_rest_unit_in_plane(
         };
         limits.v_start = y0;
         limits.v_end = y0 + h;
-        if cfg!(debug_assertions) as i32 != 0 && !(limits.v_end <= plane_h) {
-            crate::platform::ferrisma_assert_fail(
-                b"limits.v_end <= plane_h\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-                1167 as u32,
-                (::core::mem::transmute::<[u8; 27], [core::ffi::c_char; 27]>(
-                    *b"foreach_rest_unit_in_plane\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            limits.v_end <= plane_h,
+            c"limits.v_end <= plane_h",
+            c"upstream/aom/av1/common/restoration.c",
+            1167,
+            c"foreach_rest_unit_in_plane"
+        );
         let voffset: i32 = RESTORATION_UNIT_OFFSET >> ss_y;
         limits.v_start = if 0 > limits.v_start - voffset {
             0
@@ -2078,18 +1977,13 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_filter_frame(
     optimized_lr: i32,
     lr_ctxt: *mut core::ffi::c_void,
 ) {
-    if cfg!(debug_assertions) as i32 != 0 && (*cm).features.all_lossless {
-        crate::platform::ferrisma_assert_fail(
-            b"!cm->features.all_lossless\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            1200 as u32,
-            (::core::mem::transmute::<[u8; 34], [core::ffi::c_char; 34]>(
-                *b"av1_loop_restoration_filter_frame\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(*cm).features.all_lossless,
+        c"!cm->features.all_lossless",
+        c"upstream/aom/av1/common/restoration.c",
+        1200,
+        c"av1_loop_restoration_filter_frame"
+    );
     let num_planes: i32 = av1_num_planes(cm) as i32;
     let loop_rest_ctxt: *mut AV1LrStruct = lr_ctxt as *mut AV1LrStruct;
     av1_loop_restoration_filter_frame_init(loop_rest_ctxt, frame, cm, optimized_lr, num_planes);
@@ -2130,18 +2024,13 @@ pub unsafe extern "C-unwind" fn av1_foreach_rest_unit_in_row(
         };
         (*limits).h_start = x0;
         (*limits).h_end = x0 + w;
-        if cfg!(debug_assertions) as i32 != 0 && !((*limits).h_end <= plane_w) {
-            crate::platform::ferrisma_assert_fail(
-                b"limits->h_end <= plane_w\0" as *const u8 as *const core::ffi::c_char,
-                b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-                1228 as u32,
-                (::core::mem::transmute::<[u8; 29], [core::ffi::c_char; 29]>(
-                    *b"av1_foreach_rest_unit_in_row\0",
-                ))
-                .as_ptr(),
-            );
-        } else {
-        };
+        c_assert!(
+            (*limits).h_end <= plane_w,
+            c"limits->h_end <= plane_w",
+            c"upstream/aom/av1/common/restoration.c",
+            1228,
+            c"av1_foreach_rest_unit_in_row"
+        );
         let unit_idx: i32 = row_number * hnum_rest_units + j;
         on_sync_read.expect("non-null function pointer")(
             lr_sync as *mut core::ffi::c_void,
@@ -2220,35 +2109,23 @@ pub unsafe extern "C-unwind" fn av1_loop_restoration_corners_in_sb(
     rrow0: *mut i32,
     rrow1: *mut i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0
-        && !(!rcol0.is_null() && !rcol1.is_null() && !rrow0.is_null() && !rrow1.is_null())
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"rcol0 && rcol1 && rrow0 && rrow1\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            1281 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_loop_restoration_corners_in_sb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !rcol0.is_null() && !rcol1.is_null() && !rrow0.is_null() && !rrow1.is_null(),
+        c"rcol0 && rcol1 && rrow0 && rrow1",
+        c"upstream/aom/av1/common/restoration.c",
+        1281,
+        c"av1_loop_restoration_corners_in_sb"
+    );
     if bsize as i32 != (*(*cm).seq_params).sb_size as i32 {
         return 0;
     }
-    if cfg!(debug_assertions) as i32 != 0 && (*cm).features.all_lossless {
-        crate::platform::ferrisma_assert_fail(
-            b"!cm->features.all_lossless\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            1285 as u32,
-            (::core::mem::transmute::<[u8; 35], [core::ffi::c_char; 35]>(
-                *b"av1_loop_restoration_corners_in_sb\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        !(*cm).features.all_lossless,
+        c"!cm->features.all_lossless",
+        c"upstream/aom/av1/common/restoration.c",
+        1285,
+        c"av1_loop_restoration_corners_in_sb"
+    );
     let is_uv: i32 = (plane > 0) as i32;
     let mi_row0: i32 = mi_row;
     let mi_col0: i32 = mi_col;
@@ -2361,18 +2238,13 @@ unsafe extern "C-unwind" fn save_deblock_boundary_lines(
     } else {
         (*frame).c2rust_unnamed_2.crop_heights[is_uv as usize] - row
     };
-    if cfg!(debug_assertions) as i32 != 0 && !(lines_to_save == 1 || lines_to_save == 2) {
-        crate::platform::ferrisma_assert_fail(
-            b"lines_to_save == 1 || lines_to_save == 2\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/restoration.c\0" as *const u8 as *const core::ffi::c_char,
-            1377 as u32,
-            (::core::mem::transmute::<[u8; 28], [core::ffi::c_char; 28]>(
-                *b"save_deblock_boundary_lines\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        lines_to_save == 1 || lines_to_save == 2,
+        c"lines_to_save == 1 || lines_to_save == 2",
+        c"upstream/aom/av1/common/restoration.c",
+        1377,
+        c"save_deblock_boundary_lines"
+    );
     let mut upscaled_width: i32 = 0;
     let mut line_bytes: i32 = 0;
     if av1_superres_scaled(cm) != 0 {

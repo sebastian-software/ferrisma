@@ -15,6 +15,7 @@
 use crate::aom_dsp::aom_dsp_common::{clamp, clamp64, clip_pixel, clip_pixel_highbd};
 use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::common_data::{block_size_high, block_size_wide};
+use crate::platform::c_assert;
 use crate::platform::libm::llabs;
 use crate::types::*;
 use libc::abs;
@@ -1989,16 +1990,13 @@ unsafe extern "C-unwind" fn resolve_divisor_64(D: u64, shift: *mut i16) -> i16 {
     } else {
         f = e << DIV_LUT_BITS - *shift as i32;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(f <= (1 << 8) as i64) {
-        crate::platform::ferrisma_assert_fail(
-            b"f <= DIV_LUT_NUM\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            183 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"resolve_divisor_64\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        f <= (1 << 8) as i64,
+        c"f <= DIV_LUT_NUM",
+        c"upstream/aom/av1/common/warped_motion.c",
+        183,
+        c"resolve_divisor_64"
+    );
     *shift = (*shift as i32 + DIV_LUT_PREC_BITS) as i16;
     return div_lut[f as usize] as i16;
 }
@@ -2011,16 +2009,13 @@ unsafe extern "C-unwind" fn resolve_divisor_32(D: u32, shift: *mut i16) -> i16 {
     } else {
         f = e << DIV_LUT_BITS - *shift as i32;
     }
-    if cfg!(debug_assertions) as i32 != 0 && !(f <= 1 << 8) {
-        crate::platform::ferrisma_assert_fail(
-            b"f <= DIV_LUT_NUM\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            199 as u32,
-            (::core::mem::transmute::<[u8; 19], [core::ffi::c_char; 19]>(*b"resolve_divisor_32\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        f <= 1 << 8,
+        c"f <= DIV_LUT_NUM",
+        c"upstream/aom/av1/common/warped_motion.c",
+        199,
+        c"resolve_divisor_32"
+    );
     *shift = (*shift as i32 + DIV_LUT_PREC_BITS) as i16;
     return div_lut[f as usize] as i16;
 }
@@ -2047,32 +2042,20 @@ unsafe extern "C-unwind" fn check_model_consistency(wm: *mut WarpedMotionParams)
     let mut current_block_12: u64;
     match (*wm).wmtype as i32 {
         0 => {
-            if cfg!(debug_assertions) as i32 != 0 && !((*wm).wmmat[0] == 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"wm->wmmat[0] == 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    225 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"check_model_consistency\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !((*wm).wmmat[1] == 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"wm->wmmat[1] == 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    226 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"check_model_consistency\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*wm).wmmat[0] == 0,
+                c"wm->wmmat[0] == 0",
+                c"upstream/aom/av1/common/warped_motion.c",
+                225,
+                c"check_model_consistency"
+            );
+            c_assert!(
+                (*wm).wmmat[1] == 0,
+                c"wm->wmmat[1] == 0",
+                c"upstream/aom/av1/common/warped_motion.c",
+                226,
+                c"check_model_consistency"
+            );
             current_block_12 = 0;
         }
         1 => {
@@ -2085,83 +2068,52 @@ unsafe extern "C-unwind" fn check_model_consistency(wm: *mut WarpedMotionParams)
             current_block_12 = 2;
         }
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"Bad wmtype\"\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    237 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"check_model_consistency\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"Bad wmtype\"",
+                c"upstream/aom/av1/common/warped_motion.c",
+                237,
+                c"check_model_consistency"
+            );
             current_block_12 = 2;
         }
     }
     match current_block_12 {
         0 => {
-            if cfg!(debug_assertions) as i32 != 0 && !((*wm).wmmat[2] == 1 << 16) {
-                crate::platform::ferrisma_assert_fail(
-                    b"wm->wmmat[2] == 1 << WARPEDMODEL_PREC_BITS\0" as *const u8
-                        as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    229 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"check_model_consistency\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !((*wm).wmmat[3] == 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"wm->wmmat[3] == 0\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    230 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"check_model_consistency\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*wm).wmmat[2] == 1 << 16,
+                c"wm->wmmat[2] == 1 << WARPEDMODEL_PREC_BITS",
+                c"upstream/aom/av1/common/warped_motion.c",
+                229,
+                c"check_model_consistency"
+            );
+            c_assert!(
+                (*wm).wmmat[3] == 0,
+                c"wm->wmmat[3] == 0",
+                c"upstream/aom/av1/common/warped_motion.c",
+                230,
+                c"check_model_consistency"
+            );
             current_block_12 = 1;
         }
         _ => {}
     }
     match current_block_12 {
         1 => {
-            if cfg!(debug_assertions) as i32 != 0 && !((*wm).wmmat[4] == -(*wm).wmmat[3]) {
-                crate::platform::ferrisma_assert_fail(
-                    b"wm->wmmat[4] == -wm->wmmat[3]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    233 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"check_model_consistency\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
-            if cfg!(debug_assertions) as i32 != 0 && !((*wm).wmmat[5] == (*wm).wmmat[2]) {
-                crate::platform::ferrisma_assert_fail(
-                    b"wm->wmmat[5] == wm->wmmat[2]\0" as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    234 as u32,
-                    (::core::mem::transmute::<[u8; 24], [core::ffi::c_char; 24]>(
-                        *b"check_model_consistency\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                (*wm).wmmat[4] == -(*wm).wmmat[3],
+                c"wm->wmmat[4] == -wm->wmmat[3]",
+                c"upstream/aom/av1/common/warped_motion.c",
+                233,
+                c"check_model_consistency"
+            );
+            c_assert!(
+                (*wm).wmmat[5] == (*wm).wmmat[2],
+                c"wm->wmmat[5] == wm->wmmat[2]",
+                c"upstream/aom/av1/common/warped_motion.c",
+                234,
+                c"check_model_consistency"
+            );
         }
         _ => {}
     };
@@ -2271,34 +2223,20 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
     let offset_bits_vert: i32 = bd + 2 * FILTER_BITS - reduce_bits_horiz;
     let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
     let offset_bits: i32 = bd + 2 * FILTER_BITS - (*conv_params).round_0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).is_compound == 0 || !((*conv_params).dst).is_null())
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(conv_params->is_compound, conv_params->dst != NULL)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            306 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_highbd_warp_affine_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0 && !(bd + 7 + 2 - (*conv_params).round_0 <= 16) {
-        crate::platform::ferrisma_assert_fail(
-            b"bd + FILTER_BITS + 2 - conv_params->round_0 <= 16\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            310 as u32,
-            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                *b"av1_highbd_warp_affine_c\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*conv_params).is_compound == 0 || !((*conv_params).dst).is_null(),
+        c"IMPLIES(conv_params->is_compound, conv_params->dst != NULL)",
+        c"upstream/aom/av1/common/warped_motion.c",
+        306,
+        c"av1_highbd_warp_affine_c"
+    );
+    c_assert!(
+        bd + 7 + 2 - (*conv_params).round_0 <= 16,
+        c"bd + FILTER_BITS + 2 - conv_params->round_0 <= 16",
+        c"upstream/aom/av1/common/warped_motion.c",
+        310,
+        c"av1_highbd_warp_affine_c"
+    );
     let mut i: i32 = p_row;
     while i < p_row + p_height {
         let mut j: i32 = p_col;
@@ -2329,20 +2267,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
                 while l < 4 {
                     let ix: i32 = ix4 as i32 + l - 3;
                     let offs: i32 = (sx + (1 << 16 - 6 >> 1) >> 16 - 6) + WARPEDPIXEL_PREC_SHIFTS;
-                    if cfg!(debug_assertions) as i32 != 0 && !(offs >= 0 && offs <= (1 << 6) * 3) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            347 as u32,
-                            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                                *b"av1_highbd_warp_affine_c\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        offs >= 0 && offs <= (1 << 6) * 3,
+                        c"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3",
+                        c"upstream/aom/av1/common/warped_motion.c",
+                        347,
+                        c"av1_highbd_warp_affine_c"
+                    );
                     let coeffs: *const WarpedFilterCoeff =
                         (av1_warped_filter[offs as usize]).as_ptr();
                     let mut sum: i32 = 1 << offset_bits_horiz;
@@ -2356,22 +2287,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
                         m += 1;
                     }
                     sum = sum + (1 << reduce_bits_horiz >> 1) >> reduce_bits_horiz;
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(0 <= sum && sum < 1 << max_bits_horiz)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0 <= sum && sum < (1 << max_bits_horiz)\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            356 as u32,
-                            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                                *b"av1_highbd_warp_affine_c\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        0 <= sum && sum < 1 << max_bits_horiz,
+                        c"0 <= sum && sum < (1 << max_bits_horiz)",
+                        c"upstream/aom/av1/common/warped_motion.c",
+                        356,
+                        c"av1_highbd_warp_affine_c"
+                    );
                     tmp[((k + 7) * 8 + (l + 4)) as usize] = sum;
                     sx += alpha as i32;
                     l += 1;
@@ -2396,22 +2318,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
                     })
                 {
                     let offs_0: i32 = (sy + (1 << 16 - 6 >> 1) >> 16 - 6) + WARPEDPIXEL_PREC_SHIFTS;
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(offs_0 >= 0 && offs_0 <= (1 << 6) * 3)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            368 as u32,
-                            (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                                *b"av1_highbd_warp_affine_c\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        offs_0 >= 0 && offs_0 <= (1 << 6) * 3,
+                        c"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3",
+                        c"upstream/aom/av1/common/warped_motion.c",
+                        368,
+                        c"av1_highbd_warp_affine_c"
+                    );
                     let coeffs_0: *const WarpedFilterCoeff =
                         (av1_warped_filter[offs_0 as usize]).as_ptr();
                     let mut sum_0: i32 = 1 << offset_bits_vert;
@@ -2457,22 +2370,13 @@ pub unsafe extern "C-unwind" fn av1_highbd_warp_affine_c(
                             ((i - p_row + k_0 + 4) * p_stride + (j - p_col + l_0 + 4)) as isize,
                         ) as *mut u16;
                         sum_0 = sum_0 + (1 << reduce_bits_vert >> 1) >> reduce_bits_vert;
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !(0 <= sum_0 && sum_0 < 1 << bd + 2)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"0 <= sum && sum < (1 << (bd + 2))\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                405 as u32,
-                                (::core::mem::transmute::<[u8; 25], [core::ffi::c_char; 25]>(
-                                    *b"av1_highbd_warp_affine_c\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            0 <= sum_0 && sum_0 < 1 << bd + 2,
+                            c"0 <= sum && sum < (1 << (bd + 2))",
+                            c"upstream/aom/av1/common/warped_motion.c",
+                            405,
+                            c"av1_highbd_warp_affine_c"
+                        );
                         *p_0 = clip_pixel_highbd(sum_0 as i32 - (1 << bd - 1) - (1 << bd), bd);
                     }
                     sy += gamma as i32;
@@ -2566,32 +2470,20 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
     let offset_bits_vert: i32 = bd + 2 * FILTER_BITS - reduce_bits_horiz;
     let round_bits: i32 = 2 * FILTER_BITS - (*conv_params).round_0 - (*conv_params).round_1;
     let offset_bits: i32 = bd + 2 * FILTER_BITS - (*conv_params).round_0;
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).is_compound == 0 || !((*conv_params).dst).is_null())
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(conv_params->is_compound, conv_params->dst != NULL)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            537 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_warp_affine_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !((*conv_params).do_average == 0 || (*conv_params).is_compound != 0)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"IMPLIES(conv_params->do_average, conv_params->is_compound)\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            538 as u32,
-            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(*b"av1_warp_affine_c\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*conv_params).is_compound == 0 || !((*conv_params).dst).is_null(),
+        c"IMPLIES(conv_params->is_compound, conv_params->dst != NULL)",
+        c"upstream/aom/av1/common/warped_motion.c",
+        537,
+        c"av1_warp_affine_c"
+    );
+    c_assert!(
+        (*conv_params).do_average == 0 || (*conv_params).is_compound != 0,
+        c"IMPLIES(conv_params->do_average, conv_params->is_compound)",
+        c"upstream/aom/av1/common/warped_motion.c",
+        538,
+        c"av1_warp_affine_c"
+    );
     let mut i: i32 = p_row;
     while i < p_row + p_height {
         let mut j: i32 = p_col;
@@ -2622,20 +2514,13 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
                 while l < 4 {
                     let ix: i32 = ix4 as i32 + l - 3;
                     let offs: i32 = (sx + (1 << 16 - 6 >> 1) >> 16 - 6) + WARPEDPIXEL_PREC_SHIFTS;
-                    if cfg!(debug_assertions) as i32 != 0 && !(offs >= 0 && offs <= (1 << 6) * 3) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            578 as u32,
-                            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                *b"av1_warp_affine_c\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        offs >= 0 && offs <= (1 << 6) * 3,
+                        c"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3",
+                        c"upstream/aom/av1/common/warped_motion.c",
+                        578,
+                        c"av1_warp_affine_c"
+                    );
                     let coeffs: *const WarpedFilterCoeff =
                         (av1_warped_filter[offs as usize]).as_ptr();
                     let mut sum: i32 = 1 << offset_bits_horiz;
@@ -2649,22 +2534,13 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
                         m += 1;
                     }
                     sum = sum + (1 << reduce_bits_horiz >> 1) >> reduce_bits_horiz;
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(0 <= sum && sum < 1 << max_bits_horiz)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"0 <= sum && sum < (1 << max_bits_horiz)\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            589 as u32,
-                            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                *b"av1_warp_affine_c\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        0 <= sum && sum < 1 << max_bits_horiz,
+                        c"0 <= sum && sum < (1 << max_bits_horiz)",
+                        c"upstream/aom/av1/common/warped_motion.c",
+                        589,
+                        c"av1_warp_affine_c"
+                    );
                     tmp[((k + 7) * 8 + (l + 4)) as usize] = sum;
                     sx += alpha as i32;
                     l += 1;
@@ -2689,22 +2565,13 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
                     })
                 {
                     let offs_0: i32 = (sy + (1 << 16 - 6 >> 1) >> 16 - 6) + WARPEDPIXEL_PREC_SHIFTS;
-                    if cfg!(debug_assertions) as i32 != 0
-                        && !(offs_0 >= 0 && offs_0 <= (1 << 6) * 3)
-                    {
-                        crate::platform::ferrisma_assert_fail(
-                            b"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            602 as u32,
-                            (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                *b"av1_warp_affine_c\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        offs_0 >= 0 && offs_0 <= (1 << 6) * 3,
+                        c"offs >= 0 && offs <= WARPEDPIXEL_PREC_SHIFTS * 3",
+                        c"upstream/aom/av1/common/warped_motion.c",
+                        602,
+                        c"av1_warp_affine_c"
+                    );
                     let coeffs_0: *const WarpedFilterCoeff =
                         (av1_warped_filter[offs_0 as usize]).as_ptr();
                     let mut sum_0: i32 = 1 << offset_bits_vert;
@@ -2747,22 +2614,13 @@ pub unsafe extern "C-unwind" fn av1_warp_affine_c(
                             ((i - p_row + k_0 + 4) * p_stride + (j - p_col + l_0 + 4)) as isize,
                         ) as *mut u8;
                         sum_0 = sum_0 + (1 << reduce_bits_vert >> 1) >> reduce_bits_vert;
-                        if cfg!(debug_assertions) as i32 != 0
-                            && !(0 <= sum_0 && sum_0 < 1 << bd + 2)
-                        {
-                            crate::platform::ferrisma_assert_fail(
-                                b"0 <= sum && sum < (1 << (bd + 2))\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                b"upstream/aom/av1/common/warped_motion.c\0" as *const u8
-                                    as *const core::ffi::c_char,
-                                638 as u32,
-                                (::core::mem::transmute::<[u8; 18], [core::ffi::c_char; 18]>(
-                                    *b"av1_warp_affine_c\0",
-                                ))
-                                .as_ptr(),
-                            );
-                        } else {
-                        };
+                        c_assert!(
+                            0 <= sum_0 && sum_0 < 1 << bd + 2,
+                            c"0 <= sum && sum < (1 << (bd + 2))",
+                            c"upstream/aom/av1/common/warped_motion.c",
+                            638,
+                            c"av1_warp_affine_c"
+                        );
                         *p_0 = clip_pixel(sum_0 as i32 - (1 << bd - 1) - (1 << bd));
                     }
                     sy += gamma as i32;
@@ -2956,104 +2814,55 @@ unsafe extern "C-unwind" fn find_affine_int(
         }
         i += 1;
     }
-    if cfg!(debug_assertions) as i32 != 0
-        && !(A[0][0] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1)
-            && A[0][0] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"A[0][0] >= LS_MAT_MIN && A[0][0] <= LS_MAT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            855 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_affine_int\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(A[0][1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1)
-            && A[0][1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"A[0][1] >= LS_MAT_MIN && A[0][1] <= LS_MAT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            856 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_affine_int\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(A[1][1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1)
-            && A[1][1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"A[1][1] >= LS_MAT_MIN && A[1][1] <= LS_MAT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            857 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_affine_int\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(Bx[0] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1)
-            && Bx[0] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"Bx[0] >= LS_MAT_MIN && Bx[0] <= LS_MAT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            858 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_affine_int\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(Bx[1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1)
-            && Bx[1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"Bx[1] >= LS_MAT_MIN && Bx[1] <= LS_MAT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            859 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_affine_int\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(By[0] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1)
-            && By[0] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"By[0] >= LS_MAT_MIN && By[0] <= LS_MAT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            860 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_affine_int\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
-    if cfg!(debug_assertions) as i32 != 0
-        && !(By[1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1)
-            && By[1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1)
-    {
-        crate::platform::ferrisma_assert_fail(
-            b"By[1] >= LS_MAT_MIN && By[1] <= LS_MAT_MAX\0" as *const u8
-                as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            861 as u32,
-            (::core::mem::transmute::<[u8; 16], [core::ffi::c_char; 16]>(*b"find_affine_int\0"))
-                .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        A[0][0] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1) && A[0][0] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1,
+        c"A[0][0] >= LS_MAT_MIN && A[0][0] <= LS_MAT_MAX",
+        c"upstream/aom/av1/common/warped_motion.c",
+        855,
+        c"find_affine_int"
+    );
+    c_assert!(
+        A[0][1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1) && A[0][1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1,
+        c"A[0][1] >= LS_MAT_MIN && A[0][1] <= LS_MAT_MAX",
+        c"upstream/aom/av1/common/warped_motion.c",
+        856,
+        c"find_affine_int"
+    );
+    c_assert!(
+        A[1][1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1) && A[1][1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1,
+        c"A[1][1] >= LS_MAT_MIN && A[1][1] <= LS_MAT_MAX",
+        c"upstream/aom/av1/common/warped_motion.c",
+        857,
+        c"find_affine_int"
+    );
+    c_assert!(
+        Bx[0] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1) && Bx[0] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1,
+        c"Bx[0] >= LS_MAT_MIN && Bx[0] <= LS_MAT_MAX",
+        c"upstream/aom/av1/common/warped_motion.c",
+        858,
+        c"find_affine_int"
+    );
+    c_assert!(
+        Bx[1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1) && Bx[1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1,
+        c"Bx[1] >= LS_MAT_MIN && Bx[1] <= LS_MAT_MAX",
+        c"upstream/aom/av1/common/warped_motion.c",
+        859,
+        c"find_affine_int"
+    );
+    c_assert!(
+        By[0] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1) && By[0] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1,
+        c"By[0] >= LS_MAT_MIN && By[0] <= LS_MAT_MAX",
+        c"upstream/aom/av1/common/warped_motion.c",
+        860,
+        c"find_affine_int"
+    );
+    c_assert!(
+        By[1] >= -(1 << (7 + 4) * 2 + 3 - 2 - 1) && By[1] <= (1 << (7 + 4) * 2 + 3 - 2 - 1) - 1,
+        c"By[1] >= LS_MAT_MIN && By[1] <= LS_MAT_MAX",
+        c"upstream/aom/av1/common/warped_motion.c",
+        861,
+        c"find_affine_int"
+    );
     let Det: i64 = A[0][0] as i64 * A[1][1] as i64 - A[0][1] as i64 * A[0][1] as i64;
     if Det == 0 as i64 {
         return 1;
@@ -3109,18 +2918,13 @@ pub unsafe extern "C-unwind" fn av1_find_projection(
     mi_row: i32,
     mi_col: i32,
 ) -> i32 {
-    if cfg!(debug_assertions) as i32 != 0 && !((*wm_params).wmtype as i32 == AFFINE as i32) {
-        crate::platform::ferrisma_assert_fail(
-            b"wm_params->wmtype == AFFINE\0" as *const u8 as *const core::ffi::c_char,
-            b"upstream/aom/av1/common/warped_motion.c\0" as *const u8 as *const core::ffi::c_char,
-            909 as u32,
-            (::core::mem::transmute::<[u8; 20], [core::ffi::c_char; 20]>(
-                *b"av1_find_projection\0",
-            ))
-            .as_ptr(),
-        );
-    } else {
-    };
+    c_assert!(
+        (*wm_params).wmtype as i32 == AFFINE as i32,
+        c"wm_params->wmtype == AFFINE",
+        c"upstream/aom/av1/common/warped_motion.c",
+        909,
+        c"av1_find_projection"
+    );
     if find_affine_int(np, pts1, pts2, bsize, mvy, mvx, wm_params, mi_row, mi_col) != 0 {
         return 1;
     }

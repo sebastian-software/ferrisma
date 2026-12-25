@@ -16,6 +16,7 @@ use crate::aom_dsp::aom_dsp_common::clamp;
 use crate::av1::common::blockd::av1_get_adjusted_tx_size;
 use crate::av1::common::common_data::tx_size_2d;
 use crate::av1::common::seg_common::{get_segdata, segfeature_active};
+use crate::platform::c_assert;
 use crate::types::*;
 
 static dc_qlookup_QTX: [i16; 256] = [
@@ -132,20 +133,13 @@ pub unsafe extern "C-unwind" fn av1_dc_quant_QTX(
         10 => return dc_qlookup_10_QTX[q_clamped as usize],
         12 => return dc_qlookup_12_QTX[q_clamped as usize],
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/quant_common.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    205 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"av1_dc_quant_QTX\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"",
+                c"upstream/aom/av1/common/quant_common.c",
+                205,
+                c"av1_dc_quant_QTX"
+            );
             return -1 as i16;
         }
     };
@@ -163,20 +157,13 @@ pub unsafe extern "C-unwind" fn av1_ac_quant_QTX(
         10 => return ac_qlookup_10_QTX[q_clamped as usize],
         12 => return ac_qlookup_12_QTX[q_clamped as usize],
         _ => {
-            if cfg!(debug_assertions) as i32 != 0 && !(0 != 0) {
-                crate::platform::ferrisma_assert_fail(
-                    b"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"\0"
-                        as *const u8 as *const core::ffi::c_char,
-                    b"upstream/aom/av1/common/quant_common.c\0" as *const u8
-                        as *const core::ffi::c_char,
-                    217 as u32,
-                    (::core::mem::transmute::<[u8; 17], [core::ffi::c_char; 17]>(
-                        *b"av1_ac_quant_QTX\0",
-                    ))
-                    .as_ptr(),
-                );
-            } else {
-            };
+            c_assert!(
+                false,
+                c"0 && \"bit_depth should be AOM_BITS_8, AOM_BITS_10 or AOM_BITS_12\"",
+                c"upstream/aom/av1/common/quant_common.c",
+                217,
+                c"av1_ac_quant_QTX"
+            );
             return -1 as i16;
         }
     };
@@ -273,38 +260,25 @@ pub unsafe extern "C-unwind" fn av1_qm_init(quant_params: *mut CommonQuantParams
                     (*quant_params).giqmatrix[q as usize][c as usize][t as usize] =
                         0 as *const qm_val_t;
                 } else if t != qm_tx_size {
-                    if cfg!(debug_assertions) as i32 != 0 && !(t > qm_tx_size) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"t > qm_tx_size\0" as *const u8 as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/quant_common.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            289 as u32,
-                            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                                *b"av1_qm_init\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        t > qm_tx_size,
+                        c"t > qm_tx_size",
+                        c"upstream/aom/av1/common/quant_common.c",
+                        289,
+                        c"av1_qm_init"
+                    );
                     (*quant_params).gqmatrix[q as usize][c as usize][t as usize] =
                         (*quant_params).gqmatrix[q as usize][c as usize][qm_tx_size as usize];
                     (*quant_params).giqmatrix[q as usize][c as usize][t as usize] =
                         (*quant_params).giqmatrix[q as usize][c as usize][qm_tx_size as usize];
                 } else {
-                    if cfg!(debug_assertions) as i32 != 0 && !(current + size <= 3344) {
-                        crate::platform::ferrisma_assert_fail(
-                            b"current + size <= QM_TOTAL_SIZE\0" as *const u8
-                                as *const core::ffi::c_char,
-                            b"upstream/aom/av1/common/quant_common.c\0" as *const u8
-                                as *const core::ffi::c_char,
-                            295 as u32,
-                            (::core::mem::transmute::<[u8; 12], [core::ffi::c_char; 12]>(
-                                *b"av1_qm_init\0",
-                            ))
-                            .as_ptr(),
-                        );
-                    } else {
-                    };
+                    c_assert!(
+                        current + size <= 3344,
+                        c"current + size <= QM_TOTAL_SIZE",
+                        c"upstream/aom/av1/common/quant_common.c",
+                        295,
+                        c"av1_qm_init"
+                    );
                     (*quant_params).gqmatrix[q as usize][c as usize][t as usize] =
                         &*(*(*core::ptr::addr_of!(wt_matrix_ref)
                             .cast::<[[qm_val_t; 3344]; 2]>()
