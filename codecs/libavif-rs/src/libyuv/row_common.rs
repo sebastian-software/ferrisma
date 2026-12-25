@@ -15,7 +15,7 @@ use libc::memcpy;
 
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyRow_C")]
-pub unsafe extern "C" fn CopyRow_C(mut src: *const u8, mut dst: *mut u8, mut count: i32) {
+pub unsafe extern "C" fn CopyRow_C(src: *const u8, dst: *mut u8, count: i32) {
     memcpy(
         dst as *mut core::ffi::c_void,
         src as *const core::ffi::c_void,
@@ -23,34 +23,34 @@ pub unsafe extern "C" fn CopyRow_C(mut src: *const u8, mut dst: *mut u8, mut cou
     );
 }
 unsafe extern "C" fn HalfRow_C(
-    mut src_uv: *const u8,
-    mut src_uv_stride: isize,
-    mut dst_uv: *mut u8,
-    mut width: i32,
+    src_uv: *const u8,
+    src_uv_stride: isize,
+    dst_uv: *mut u8,
+    width: i32,
 ) {
     let mut x: i32 = 0;
-    x = 0 as i32;
+    x = 0;
     while x < width {
         *dst_uv.offset(x as isize) = (*src_uv.offset(x as isize) as i32
-            + *src_uv.offset((src_uv_stride + x as isize) as isize) as i32
-            + 1 as i32
-            >> 1 as i32) as u8;
+            + *src_uv.offset((src_uv_stride + x as isize)) as i32
+            + 1
+            >> 1) as u8;
         x += 1;
     }
 }
 unsafe extern "C" fn HalfRow_16_C(
-    mut src_uv: *const u16,
-    mut src_uv_stride: isize,
-    mut dst_uv: *mut u16,
-    mut width: i32,
+    src_uv: *const u16,
+    src_uv_stride: isize,
+    dst_uv: *mut u16,
+    width: i32,
 ) {
     let mut x: i32 = 0;
-    x = 0 as i32;
+    x = 0;
     while x < width {
         *dst_uv.offset(x as isize) = (*src_uv.offset(x as isize) as i32
-            + *src_uv.offset((src_uv_stride + x as isize) as isize) as i32
-            + 1 as i32
-            >> 1 as i32) as u16;
+            + *src_uv.offset((src_uv_stride + x as isize)) as i32
+            + 1
+            >> 1) as u16;
         x += 1;
     }
 }
@@ -59,15 +59,15 @@ unsafe extern "C" fn HalfRow_16_C(
 pub unsafe extern "C" fn InterpolateRow_C(
     mut dst_ptr: *mut u8,
     mut src_ptr: *const u8,
-    mut src_stride: isize,
-    mut width: i32,
-    mut source_y_fraction: i32,
+    src_stride: isize,
+    width: i32,
+    source_y_fraction: i32,
 ) {
-    let mut y1_fraction: i32 = source_y_fraction;
-    let mut y0_fraction: i32 = 256 as i32 - y1_fraction;
-    let mut src_ptr1: *const u8 = src_ptr.offset(src_stride as isize);
+    let y1_fraction: i32 = source_y_fraction;
+    let y0_fraction: i32 = 256 - y1_fraction;
+    let mut src_ptr1: *const u8 = src_ptr.offset(src_stride);
     let mut x: i32 = 0;
-    if y1_fraction == 0 as i32 {
+    if y1_fraction == 0 {
         memcpy(
             dst_ptr as *mut core::ffi::c_void,
             src_ptr as *const core::ffi::c_void,
@@ -75,20 +75,17 @@ pub unsafe extern "C" fn InterpolateRow_C(
         );
         return;
     }
-    if y1_fraction == 128 as i32 {
+    if y1_fraction == 128 {
         HalfRow_C(src_ptr, src_stride, dst_ptr, width);
         return;
     }
-    x = 0 as i32;
+    x = 0;
     while x < width {
-        *dst_ptr.offset(0 as i32 as isize) = (*src_ptr.offset(0 as i32 as isize) as i32
-            * y0_fraction
-            + *src_ptr1.offset(0 as i32 as isize) as i32 * y1_fraction
-            + 128 as i32
-            >> 8 as i32) as u8;
-        src_ptr = src_ptr.offset(1);
-        src_ptr1 = src_ptr1.offset(1);
-        dst_ptr = dst_ptr.offset(1);
+        *dst_ptr =
+            (*src_ptr as i32 * y0_fraction + *src_ptr1 as i32 * y1_fraction + 128 >> 8) as u8;
+        src_ptr = src_ptr.add(1);
+        src_ptr1 = src_ptr1.add(1);
+        dst_ptr = dst_ptr.add(1);
         x += 1;
     }
 }
@@ -97,36 +94,33 @@ pub unsafe extern "C" fn InterpolateRow_C(
 pub unsafe extern "C" fn InterpolateRow_16_C(
     mut dst_ptr: *mut u16,
     mut src_ptr: *const u16,
-    mut src_stride: isize,
-    mut width: i32,
-    mut source_y_fraction: i32,
+    src_stride: isize,
+    width: i32,
+    source_y_fraction: i32,
 ) {
-    let mut y1_fraction: i32 = source_y_fraction;
-    let mut y0_fraction: i32 = 256 as i32 - y1_fraction;
-    let mut src_ptr1: *const u16 = src_ptr.offset(src_stride as isize);
+    let y1_fraction: i32 = source_y_fraction;
+    let y0_fraction: i32 = 256 - y1_fraction;
+    let mut src_ptr1: *const u16 = src_ptr.offset(src_stride);
     let mut x: i32 = 0;
-    if y1_fraction == 0 as i32 {
+    if y1_fraction == 0 {
         memcpy(
             dst_ptr as *mut core::ffi::c_void,
             src_ptr as *const core::ffi::c_void,
-            (width * 2 as i32) as usize,
+            (width * 2) as usize,
         );
         return;
     }
-    if y1_fraction == 128 as i32 {
+    if y1_fraction == 128 {
         HalfRow_16_C(src_ptr, src_stride, dst_ptr, width);
         return;
     }
-    x = 0 as i32;
+    x = 0;
     while x < width {
-        *dst_ptr.offset(0 as i32 as isize) = (*src_ptr.offset(0 as i32 as isize) as i32
-            * y0_fraction
-            + *src_ptr1.offset(0 as i32 as isize) as i32 * y1_fraction
-            + 128 as i32
-            >> 8 as i32) as u16;
-        src_ptr = src_ptr.offset(1);
-        src_ptr1 = src_ptr1.offset(1);
-        dst_ptr = dst_ptr.offset(1);
+        *dst_ptr =
+            (*src_ptr as i32 * y0_fraction + *src_ptr1 as i32 * y1_fraction + 128 >> 8) as u16;
+        src_ptr = src_ptr.add(1);
+        src_ptr1 = src_ptr1.add(1);
+        dst_ptr = dst_ptr.add(1);
         x += 1;
     }
 }

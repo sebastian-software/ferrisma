@@ -33,22 +33,21 @@ pub struct avifCodecInternal {
 unsafe fn codecInternal(codec: *mut avifCodec) -> *mut avifCodecInternal {
     (*codec).internal.cast()
 }
-unsafe extern "C" fn avifDav1dFreeCallback(mut buf: *const u8, mut cookie: *mut core::ffi::c_void) {
-}
+unsafe extern "C" fn avifDav1dFreeCallback(buf: *const u8, cookie: *mut core::ffi::c_void) {}
 unsafe extern "C" fn avifDav1dLogCallback(
-    mut cookie: *mut core::ffi::c_void,
-    mut format: *const core::ffi::c_char,
-    mut ap: core::ffi::VaList,
+    cookie: *mut core::ffi::c_void,
+    format: *const core::ffi::c_char,
+    ap: core::ffi::VaList,
 ) {
-    let mut codec: *mut avifCodec = cookie as *mut avifCodec;
+    let codec: *mut avifCodec = cookie as *mut avifCodec;
     vsnprintf(
-        ((*(*codec).diag).error).as_mut_ptr(),
+        (*(*codec).diag).error.as_mut_ptr(),
         AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE as usize,
         format,
         ap,
     );
 }
-unsafe extern "C" fn dav1dCodecDestroyInternal(mut codec: *mut avifCodec) {
+unsafe extern "C" fn dav1dCodecDestroyInternal(codec: *mut avifCodec) {
     if (*codecInternal(codec)).hasPicture != 0 {
         dav1d_picture_unref(&mut (*codecInternal(codec)).dav1dPicture);
     }
@@ -58,29 +57,28 @@ unsafe extern "C" fn dav1dCodecDestroyInternal(mut codec: *mut avifCodec) {
     avifFree((*codec).internal as *mut core::ffi::c_void);
 }
 unsafe extern "C" fn dav1dCodecGetNextImage(
-    mut codec: *mut avifCodec,
-    mut sample: *const avifDecodeSample,
-    mut alpha: avifBool,
-    mut isLimitedRangeAlpha: *mut avifBool,
-    mut image: *mut avifImage,
+    codec: *mut avifCodec,
+    sample: *const avifDecodeSample,
+    alpha: avifBool,
+    isLimitedRangeAlpha: *mut avifBool,
+    image: *mut avifImage,
 ) -> avifBool {
-    if ((*codecInternal(codec)).dav1dContext).is_null() {
+    if (*codecInternal(codec)).dav1dContext.is_null() {
         let mut dav1dSettings: Dav1dSettings = core::mem::zeroed();
         dav1d_default_settings(&mut dav1dSettings);
-        dav1dSettings.max_frame_delay = 1 as i32;
-        dav1dSettings.n_threads = if (*codec).maxThreads < 1 as i32 {
-            1 as i32
-        } else if (256 as i32) < (*codec).maxThreads {
-            256 as i32
+        dav1dSettings.max_frame_delay = 1;
+        dav1dSettings.n_threads = if (*codec).maxThreads < 1 {
+            1
+        } else if (256) < (*codec).maxThreads {
+            256
         } else {
             (*codec).maxThreads
         };
-        dav1dSettings.frame_size_limit = (if (::core::mem::size_of::<usize>() as usize) < 8 as usize
-        {
-            if (*codec).imageSizeLimit < (8192 as i32 * 8192 as i32) as u32 {
+        dav1dSettings.frame_size_limit = (if (size_of::<usize>()) < 8 {
+            if (*codec).imageSizeLimit < (8192 * 8192) {
                 (*codec).imageSizeLimit
             } else {
-                (8192 as i32 * 8192 as i32) as u32
+                (8192 * 8192)
             }
         } else {
             (*codec).imageSizeLimit
@@ -88,12 +86,8 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
         dav1dSettings.logger.cookie = codec as *mut core::ffi::c_void;
         dav1dSettings.logger.callback = Some(avifDav1dLogCallback);
         dav1dSettings.operating_point = (*codec).operatingPoint as i32;
-        dav1dSettings.all_layers = (*codec).allLayers as i32;
-        if dav1d_open(
-            &mut (*codecInternal(codec)).dav1dContext,
-            &mut dav1dSettings,
-        ) != 0 as i32
-        {
+        dav1dSettings.all_layers = (*codec).allLayers;
+        if dav1d_open(&mut (*codecInternal(codec)).dav1dContext, &dav1dSettings) != 0 {
             return AVIF_FALSE;
         }
     }
@@ -106,27 +100,27 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
         (*sample).data.size,
         Some(avifDav1dFreeCallback),
         core::ptr::null_mut(),
-    ) != 0 as i32
+    ) != 0
     {
         return AVIF_FALSE;
     }
     let mut res: i32 = 0;
     loop {
-        if !(dav1dData.data).is_null() {
+        if !dav1dData.data.is_null() {
             res = dav1d_send_data((*codecInternal(codec)).dav1dContext, &mut dav1dData);
-            if res < 0 as i32 && res != -libc::EAGAIN {
+            if res < 0 && res != -libc::EAGAIN {
                 dav1d_data_unref(&mut dav1dData);
                 return AVIF_FALSE;
             }
         }
         res = dav1d_get_picture((*codecInternal(codec)).dav1dContext, &mut nextFrame);
         if res == -libc::EAGAIN {
-            if !(dav1dData.data).is_null() {
+            if !dav1dData.data.is_null() {
                 continue;
             }
             return AVIF_FALSE;
-        } else if res < 0 as i32 {
-            if !(dav1dData.data).is_null() {
+        } else if res < 0 {
+            if !dav1dData.data.is_null() {
                 dav1d_data_unref(&mut dav1dData);
             }
             return AVIF_FALSE;
@@ -139,13 +133,13 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
             break;
         }
     }
-    if !(dav1dData.data).is_null() {
+    if !dav1dData.data.is_null() {
         dav1d_data_unref(&mut dav1dData);
     }
     let mut bufferedFrame: Dav1dPicture = core::mem::zeroed();
     loop {
         res = dav1d_get_picture((*codecInternal(codec)).dav1dContext, &mut bufferedFrame);
-        if res < 0 as i32 {
+        if res < 0 {
             if res != -libc::EAGAIN {
                 if gotPicture != 0 {
                     dav1d_picture_unref(&mut nextFrame);
@@ -155,7 +149,7 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
         } else {
             dav1d_picture_unref(&mut bufferedFrame);
         }
-        if !(res == 0 as i32) {
+        if (res != 0) {
             break;
         }
     }
@@ -173,11 +167,11 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
     } else {
         return AVIF_FALSE;
     }
-    let mut dav1dImage: *mut Dav1dPicture = &mut (*codecInternal(codec)).dav1dPicture;
-    let mut isColor: avifBool = (alpha == 0) as i32;
+    let dav1dImage: *mut Dav1dPicture = &mut (*codecInternal(codec)).dav1dPicture;
+    let isColor: avifBool = (alpha == 0) as i32;
     if isColor != 0 {
         let mut yuvFormat: avifPixelFormat = AVIF_PIXEL_FORMAT_NONE;
-        match (*dav1dImage).p.layout as u32 {
+        match (*dav1dImage).p.layout {
             0 => {
                 yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
             }
@@ -197,27 +191,24 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
         (*image).depth = (*dav1dImage).p.bpc as u32;
         (*image).yuvFormat = yuvFormat;
         (*image).yuvRange = (*codecInternal(codec)).colorRange;
-        (*image).yuvChromaSamplePosition = (*(*dav1dImage).seq_hdr).chr as avifChromaSamplePosition;
+        (*image).yuvChromaSamplePosition = (*(*dav1dImage).seq_hdr).chr;
         (*image).colorPrimaries = (*(*dav1dImage).seq_hdr).pri as avifColorPrimaries;
         (*image).transferCharacteristics =
             (*(*dav1dImage).seq_hdr).trc as avifTransferCharacteristics;
         (*image).matrixCoefficients = (*(*dav1dImage).seq_hdr).mtrx as avifMatrixCoefficients;
-        avifImageFreePlanes(image, AVIF_PLANES_YUV as i32 as avifPlanesFlags);
-        let mut yuvPlaneCount: i32 = if yuvFormat as u32 == AVIF_PIXEL_FORMAT_YUV400 as i32 as u32 {
-            1 as i32
+        avifImageFreePlanes(image, AVIF_PLANES_YUV);
+        let yuvPlaneCount: i32 = if yuvFormat == AVIF_PIXEL_FORMAT_YUV400 {
+            1
         } else {
-            3 as i32
+            3
         };
-        let mut yuvPlane: i32 = 0 as i32;
+        let mut yuvPlane: i32 = 0;
         while yuvPlane < yuvPlaneCount {
             (*image).yuvPlanes[yuvPlane as usize] =
                 (*dav1dImage).data[yuvPlane as usize] as *mut u8;
-            (*image).yuvRowBytes[yuvPlane as usize] =
-                (*dav1dImage).stride[(if yuvPlane == AVIF_CHAN_Y as i32 {
-                    0 as i32
-                } else {
-                    1 as i32
-                }) as usize] as u32;
+            (*image).yuvRowBytes[yuvPlane as usize] = (*dav1dImage).stride
+                [(if yuvPlane == AVIF_CHAN_Y as i32 { 0 } else { 1 }) as usize]
+                as u32;
             yuvPlane += 1;
         }
         (*image).imageOwnsYUVPlanes = AVIF_FALSE;
@@ -225,27 +216,26 @@ unsafe extern "C" fn dav1dCodecGetNextImage(
         (*image).width = (*dav1dImage).p.w as u32;
         (*image).height = (*dav1dImage).p.h as u32;
         (*image).depth = (*dav1dImage).p.bpc as u32;
-        avifImageFreePlanes(image, AVIF_PLANES_A as i32 as avifPlanesFlags);
-        (*image).alphaPlane = (*dav1dImage).data[0 as i32 as usize] as *mut u8;
-        (*image).alphaRowBytes = (*dav1dImage).stride[0 as i32 as usize] as u32;
-        *isLimitedRangeAlpha = ((*codecInternal(codec)).colorRange as u32
-            == AVIF_RANGE_LIMITED as i32 as u32) as i32 as avifBool;
+        avifImageFreePlanes(image, AVIF_PLANES_A);
+        (*image).alphaPlane = (*dav1dImage).data[0] as *mut u8;
+        (*image).alphaRowBytes = (*dav1dImage).stride[0] as u32;
+        *isLimitedRangeAlpha =
+            ((*codecInternal(codec)).colorRange == AVIF_RANGE_LIMITED) as i32 as avifBool;
         (*image).imageOwnsAlphaPlane = AVIF_FALSE;
     }
-    return AVIF_TRUE;
+    AVIF_TRUE
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecVersionDav1d")]
 pub unsafe extern "C" fn avifCodecVersionDav1d() -> *const core::ffi::c_char {
-    return dav1d_version();
+    dav1d_version()
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifCodecCreateDav1d")]
 pub unsafe extern "C" fn avifCodecCreateDav1d() -> *mut avifCodec {
-    let mut codec: *mut avifCodec =
-        avifCalloc(1 as usize, ::core::mem::size_of::<avifCodec>() as usize) as *mut avifCodec;
+    let codec: *mut avifCodec = avifCalloc(1, size_of::<avifCodec>()) as *mut avifCodec;
     if codec.is_null() {
-        return 0 as *mut avifCodec;
+        return core::ptr::null_mut();
     }
     (*codec).getNextImage = Some(
         dav1dCodecGetNextImage
@@ -260,13 +250,11 @@ pub unsafe extern "C" fn avifCodecCreateDav1d() -> *mut avifCodec {
     (*codec).destroyInternal =
         Some(dav1dCodecDestroyInternal as unsafe extern "C" fn(*mut avifCodec) -> ())
             as avifCodecDestroyInternalFunc;
-    (*codec).internal = avifCalloc(
-        1 as usize,
-        ::core::mem::size_of::<avifCodecInternal>() as usize,
-    ) as *mut crate::types::avifCodecInternal;
-    if ((*codec).internal).is_null() {
+    (*codec).internal =
+        avifCalloc(1, size_of::<avifCodecInternal>()) as *mut crate::types::avifCodecInternal;
+    if (*codec).internal.is_null() {
         avifFree(codec as *mut core::ffi::c_void);
-        return 0 as *mut avifCodec;
+        return core::ptr::null_mut();
     }
-    return codec;
+    codec
 }

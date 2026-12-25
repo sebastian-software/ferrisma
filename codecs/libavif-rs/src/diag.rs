@@ -19,29 +19,29 @@ extern "C" {
     not(feature = "c-abi"),
     export_name = "ferrisma_avifDiagnosticsClearError"
 )]
-pub unsafe extern "C" fn avifDiagnosticsClearError(mut diag: *mut avifDiagnostics) {
-    *((*diag).error).as_mut_ptr() = '\0' as i32 as core::ffi::c_char;
+pub unsafe extern "C" fn avifDiagnosticsClearError(diag: *mut avifDiagnostics) {
+    *(*diag).error.as_mut_ptr() = '\0' as i32 as core::ffi::c_char;
 }
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_avifDiagnosticsPrintf")]
 pub unsafe extern "C" fn avifDiagnosticsPrintf(
-    mut diag: *mut avifDiagnostics,
-    mut format: *const core::ffi::c_char,
-    mut args: ...
+    diag: *mut avifDiagnostics,
+    format: *const core::ffi::c_char,
+    args: ...
 ) {
     if diag.is_null() {
         return;
     }
-    if *((*diag).error).as_mut_ptr() != 0 {
+    if *(*diag).error.as_mut_ptr() != 0 {
         return;
     }
     let args_0 = args.clone();
     vsnprintf(
-        ((*diag).error).as_mut_ptr(),
+        (*diag).error.as_mut_ptr(),
         AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE as usize,
         format,
         args_0,
     );
-    (*diag).error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1 as i32) as usize] =
+    (*diag).error[(AVIF_DIAGNOSTICS_ERROR_BUFFER_SIZE - 1) as usize] =
         '\0' as i32 as core::ffi::c_char;
 }

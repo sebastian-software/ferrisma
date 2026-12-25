@@ -24,26 +24,26 @@ pub unsafe extern "C" fn CopyPlane(
     mut height: i32,
 ) {
     let mut y: i32 = 0;
-    let mut CopyRow: Option<unsafe extern "C" fn(*const u8, *mut u8, i32) -> ()> =
+    let CopyRow: Option<unsafe extern "C" fn(*const u8, *mut u8, i32) -> ()> =
         Some(CopyRow_C as unsafe extern "C" fn(*const u8, *mut u8, i32) -> ());
-    if width <= 0 as i32 || height == 0 as i32 {
+    if width <= 0 || height == 0 {
         return;
     }
-    if height < 0 as i32 {
+    if height < 0 {
         height = -height;
-        dst_y = dst_y.offset(((height - 1 as i32) * dst_stride_y) as isize);
+        dst_y = dst_y.offset(((height - 1) * dst_stride_y) as isize);
         dst_stride_y = -dst_stride_y;
     }
     if src_stride_y == width && dst_stride_y == width {
         width *= height;
-        height = 1 as i32;
-        dst_stride_y = 0 as i32;
+        height = 1;
+        dst_stride_y = 0;
         src_stride_y = dst_stride_y;
     }
-    if src_y == dst_y as *const u8 && src_stride_y == dst_stride_y {
+    if core::ptr::eq(src_y, dst_y) && src_stride_y == dst_stride_y {
         return;
     }
-    y = 0 as i32;
+    y = 0;
     while y < height {
         CopyRow.expect("non-null function pointer")(src_y, dst_y, width);
         src_y = src_y.offset(src_stride_y as isize);
@@ -54,19 +54,19 @@ pub unsafe extern "C" fn CopyPlane(
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_CopyPlane_16")]
 pub unsafe extern "C" fn CopyPlane_16(
-    mut src_y: *const u16,
-    mut src_stride_y: i32,
-    mut dst_y: *mut u16,
-    mut dst_stride_y: i32,
-    mut width: i32,
-    mut height: i32,
+    src_y: *const u16,
+    src_stride_y: i32,
+    dst_y: *mut u16,
+    dst_stride_y: i32,
+    width: i32,
+    height: i32,
 ) {
     CopyPlane(
         src_y as *const u8,
-        src_stride_y * 2 as i32,
+        src_stride_y * 2,
         dst_y as *mut u8,
-        dst_stride_y * 2 as i32,
-        width * 2 as i32,
+        dst_stride_y * 2,
+        width * 2,
         height,
     );
 }

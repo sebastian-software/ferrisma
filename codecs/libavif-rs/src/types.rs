@@ -743,7 +743,7 @@ pub struct avifCodecDecodeInput {
     pub itemCategory: avifItemCategory,
 }
 
-pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff as i32;
+pub const AVIF_SPATIAL_ID_UNSET: i32 = 0xff;
 
 #[derive(Copy, Clone)]
 #[repr(C)]
