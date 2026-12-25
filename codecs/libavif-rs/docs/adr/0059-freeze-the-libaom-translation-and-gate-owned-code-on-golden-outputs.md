@@ -1138,8 +1138,10 @@ Resolved:
   `read_sample_access.rs`, so these structures can change.
   Miri parses five of the test files without an error: two with tracks and one each with
   a gain map, grids and a sample transform. It first found a pointer to the diagnostics
-  that a later mutable reference made invalid, which came from the translation. Two
-  things differ on purpose. The number of compatible brands has no limit any more,
+  that a later mutable reference made invalid, which came from the translation. Three
+  things differ on purpose. After an error in the content of a property, C keeps the
+  property with the fields that it has read, and the port drops it. Only a caller that
+  resets the decoder after the failed parser can see this. The number of compatible brands has no limit any more,
   because the decoder only keeps whether `tmap` is one of them. If the first cell of a
   grid in a sample transform has an unknown type, C looks for a property with the type
   `****` and reads it as a codec configuration, although it is not one. The port

@@ -118,8 +118,8 @@ impl SampleTable {
         Ok(sum)
     }
 
-    /// Calls `push` with the offset and the size of each sample. A limit or a hint of
-    /// zero is none.
+    /// Calls `push` with the offset and the size of each sample, also of the one that
+    /// ends the function with an error. A limit or a hint of zero is none.
     pub fn for_each_sample(
         &self,
         count_limit: u32,
@@ -148,6 +148,7 @@ impl SampleTable {
                     })?,
                     size => size,
                 };
+                push(offset, size)?;
                 let end = offset.checked_add(size.into()).ok_or_else(|| {
                     diag.report(format_args!(
                         "Sample table contains an offset/size pair which overflows: [{offset} / {size}]"
@@ -158,7 +159,6 @@ impl SampleTable {
                     diag.report("Exceeded avifIO's sizeHint, possibly truncated data");
                     return Err(AVIF_RESULT_BMFF_PARSE_FAILED);
                 }
-                push(offset, size)?;
                 offset = end;
             }
         }
@@ -260,7 +260,8 @@ impl SampleTable {
                 return Ok(());
             }
             for _ in 0..sample_count {
-                *push(&mut self.sample_sizes, 0)? = s.read_u32()?;
+                let size = push(&mut self.sample_sizes, 0)?;
+                *size = s.read_u32()?;
             }
             Ok(())
         })
@@ -677,6 +678,27 @@ mod tests {
             let table = sample_table(list).ok().unwrap();
             assert_eq!(samples(&table, 0, 0), expected);
         }
+    }
+
+    #[test]
+    fn an_error_keeps_the_same_samples_as_in_c() {
+        let mut table = SampleTable::default();
+        let content = boxes(&[
+            (b"stco", &words(&[1, 100])),
+            (b"stsc", &words(&[1, 1, 2, 1])),
+            (b"stsz", &words(&[0, 2, 7])),
+        ]);
+        let result = table.parse(0, &content, &mut Diagnostics::ignored());
+        assert_eq!(result, Err(PARSE_FAILED));
+        assert_eq!(table.sample_sizes, [7, 0]);
+
+        let mut samples = Vec::new();
+        let result = table.for_each_sample(0, 106, &mut Diagnostics::ignored(), |offset, size| {
+            samples.push((offset, size));
+            Ok(())
+        });
+        assert_eq!(result, Err(PARSE_FAILED));
+        assert_eq!(samples, [(100, 7)]);
     }
 
     #[test]
