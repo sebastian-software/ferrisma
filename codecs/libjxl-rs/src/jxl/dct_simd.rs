@@ -471,15 +471,19 @@ fn is_zero_group<D: SimdF32>(d: D, n: usize, from: &[f32], from_stride: usize) -
     if from[0].to_bits() != 0 {
         return false;
     }
-    (0..n).step_by(STEP).all(|start| {
+    // A loop, because a closure would leave the target's attribute context.
+    for start in (0..n).step_by(STEP) {
         let mut bits = d.zero();
         for y in start..start + STEP {
             bits = d.or(bits, d.load(&from[y * from_stride..]));
         }
         let mut lanes = [0; 16];
         d.store_bits(bits, &mut lanes[..D::LANES]);
-        lanes == [0; 16]
-    })
+        if lanes != [0; 16] {
+            return false;
+        }
+    }
+    true
 }
 
 /// IDCT1D<N, M>: the `fit` wrapper with `HWY_CAPPED(float, M)` when `M` is at

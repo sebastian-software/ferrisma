@@ -106,7 +106,11 @@ fn dequant_zero_lane_d<D: SimdF32>(
     k: usize,
     block: &mut [f32],
 ) {
-    let [x, y, b] = dequant_matrices.map(|table| d.mul(d.zero(), d.load(&table[k..])));
+    // Written out, because a closure would leave the target's attribute context.
+    let [x, y, b] = dequant_matrices;
+    let x = d.mul(d.zero(), d.load(&x[k..]));
+    let y = d.mul(d.zero(), d.load(&y[k..]));
+    let b = d.mul(d.zero(), d.load(&b[k..]));
     d.store(d.add(x, y), &mut block[k..]);
     d.store(y, &mut block[size + k..]);
     d.store(d.add(b, y), &mut block[2 * size + k..]);

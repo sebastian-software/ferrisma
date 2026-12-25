@@ -439,6 +439,13 @@ fn reaches(
     loss > 1e-30 && f64::from(loss) >= fourth * fourth * n * 1.001
 }
 
+/// The sum of the channels' losses and lanes, in the original's order.
+#[inline(always)]
+fn weighted_loss_d<D: SimdF32>(d: D, losses: &[D::V; 3], x_weight: f32) -> f32 {
+    let loss = d.mul(losses[0], d.set(x_weight));
+    d.get_lane(d.sum_of_lanes(d.add(d.add(loss, losses[1]), losses[2])))
+}
+
 /// EstimateEntropy for a caller that only acts on a cost below `limit`: the
 /// exact cost, or a lower bound that is not below `limit` as soon as one is
 /// known. A NaN `limit` always gives the exact cost.
@@ -485,10 +492,6 @@ fn estimate_entropy_below_d<D: SimdF32>(
         let entropy = bits[0].add_to(0.0, config) * x_weight;
         bits[2].add_to(bits[1].add_to(entropy, config), config) * entropy_mul
     };
-    let loss_of = |losses: &[D::V; 3]| {
-        let loss = d.mul(losses[0], d.set(x_weight));
-        d.get_lane(d.sum_of_lanes(d.add(d.add(loss, losses[1]), losses[2])))
-    };
     let matrices = |c: usize| {
         let inv_matrix = &config.dequant.inv_matrix(strategy, c)[..n];
         let matrix = &config.dequant.matrix(strategy, c)[..n];
@@ -528,7 +531,7 @@ fn estimate_entropy_below_d<D: SimdF32>(
     // X's words are still free and receive the pixels.
     transform_to_pixels_d(d, strategy, mem, block_x, stride, scratch_space);
     losses[1] = channel_loss_d(d, acs, 1, x, y, config, block_x);
-    let mut loss = loss_of(&losses);
+    let mut loss = weighted_loss_d(d, &losses, x_weight);
     if reaches(limit, entropy, loss, config, n, quant_norm16) {
         return Cost::at_least(limit);
     }
@@ -565,7 +568,7 @@ fn estimate_entropy_below_d<D: SimdF32>(
     for (c, error) in [(2, block_b), (0, block_x)] {
         transform_to_pixels_d(d, strategy, error, block_y, stride, scratch_space);
         losses[c] = channel_loss_d(d, acs, c, x, y, config, block_y);
-        loss = loss_of(&losses);
+        loss = weighted_loss_d(d, &losses, x_weight);
         if c == 2 && reaches(limit, entropy, loss, config, n, quant_norm16) {
             return Cost::at_least(limit);
         }
