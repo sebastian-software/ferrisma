@@ -1139,7 +1139,7 @@ pub(crate) static dc_coeff_scale: [u16; 19] = [
     0,
 ];
 #[inline]
-unsafe extern "C-unwind" fn av1_cost_skip_txb(
+pub(crate) unsafe extern "C-unwind" fn av1_cost_skip_txb(
     coeff_costs: *const CoeffCosts,
     txb_ctx: *const TXB_CTX,
     plane: i32,

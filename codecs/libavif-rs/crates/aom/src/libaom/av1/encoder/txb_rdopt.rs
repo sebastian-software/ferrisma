@@ -26,6 +26,7 @@ use crate::av1::common::scan::av1_scan_orders;
 use crate::av1::common::txb_common::{
     av1_eob_offset_bits, av1_nz_map_ctx_offset, clip_max3, nz_map_ctx_offset_1d, tx_type_to_class,
 };
+use crate::av1::encoder::encodemb::av1_cost_skip_txb;
 use crate::av1::encoder::encodetxb::{av1_get_eob_pos_token, av1_get_txb_entropy_context};
 use crate::av1::encoder::types::*;
 use crate::types::*;
