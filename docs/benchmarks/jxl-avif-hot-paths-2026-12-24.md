@@ -61,11 +61,11 @@ Peak resident memory of the lossless JPEG XL decodes falls from 304 to 166 MiB
 The photo is `ferrisma-mountain.jpg` from the [corpus](corpus-and-comparison.md)
 (SHA-256 `e1c73ee88188b350464d0b63599301c84585fc2ca0345416d84293f0fa5ba13b`).
 The base binary made the 12-megapixel inputs, each command with
-`4240 2832 --fit=inside --assume-srgb`:
+`4240 2832 --assume-srgb`, unless the table names CJXL:
 
 | File | Made from | Options | SHA-256 |
 | --- | --- | --- | --- |
-| `m12.png` | the photo | | `04f29812a82306281e280218e3d5303a00393775e588537f25f53a4ac2d3ab6a` |
+| `m12.png` | the photo | `--fit=inside` | `04f29812a82306281e280218e3d5303a00393775e588537f25f53a4ac2d3ab6a` |
 | `m12-d1.jxl` | `m12.png` | | `f36d9d0c3917debf739ee198365a3567c5274398bd44022691dda7f07caa1e32` |
 | `m12-ll.jxl` | `m12.png` | `--jxl-lossless` | `957539214f355f6f5d6686efbe42a47a1c332c95b4717c3c31e60bf0d39f4b18` |
 | `m12-420.avif` | `m12.png` | `--avif-quality=80 --avif-chroma=420` | `e6398d4f6e88bf5592631d86a1b25e974a302fbd93c2844003727e3a835d269c` |
