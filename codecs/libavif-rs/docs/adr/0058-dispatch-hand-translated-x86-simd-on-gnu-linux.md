@@ -364,9 +364,14 @@ closed: decision D4's gate replaces libaom's own SIMD-against-C tests.
 
 ## Amendment: shared helpers and tables (2026-12-25)
 
-The kernel files no longer have their own copy of helpers and tables of the
-libaom headers; they use the modules named after the headers, see
+Helpers and tables of the libaom headers that several kernel files had
+identically now stand once, in the module named after the header, see
 [ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md#amendment-log).
-For the printed files, a table or function that another printed file has is
-listed under `public` in the configuration of the file that keeps it and under
-`skip` in the others. The printer still reads a skipped table for its type.
+A few small helpers that a kernel file writes in its own way stay there, for
+example `clamp_value` in `av1_inv_txfm_neon.rs`.
+
+When two printed files need the same table or function of the original, one of
+them keeps it (`public`), and the configuration of the other names it under
+`shared` together with the configuration that keeps it. The printer still prints
+both copies and `assemble.py` fails unless they are the same, so a difference
+that a later libaom brings does not pass unnoticed.

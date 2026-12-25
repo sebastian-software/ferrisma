@@ -16,6 +16,7 @@
 //
 // The DECLARE_ALIGNED(16, ...) alignment of the eob tables is not needed: they
 // are only read element by element.
+#![forbid(unsafe_code)]
 #![allow(non_camel_case_types, non_upper_case_globals)]
 
 // 1D itx types: `enum { ... } UENUM1BYTE(ITX_TYPE_1D)` is one byte wide.

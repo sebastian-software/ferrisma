@@ -16,6 +16,7 @@
 // HAVE_NEON=0, so these items do not exist there. Names and values are copied
 // exactly; the tables are referenced only by the hand-translated Neon kernels,
 // so they are plain Rust statics without exported C symbols.
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 // From av1/common/av1_txfm.h (shared by every translation unit).

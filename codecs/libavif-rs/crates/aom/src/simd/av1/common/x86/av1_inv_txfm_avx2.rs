@@ -130,8 +130,6 @@ pub unsafe fn lowbd_write_buffer_16xn_avx2(
 // ---------------------------------------------------------------------------
 // av1/common/x86/av1_inv_txfm_avx2.c
 
-// TODO(venkatsanampudi@ittiam.com): move this to header file
-// Sqrt2, Sqrt2^2, Sqrt2^3, Sqrt2^4, Sqrt2^5
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn idct16_stage5_avx2(x1: *mut __m256i, cospi: *const i32, _r: __m256i, cos_bit: i8) {

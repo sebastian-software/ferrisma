@@ -1230,6 +1230,30 @@ def walk(node):
         yield from walk(c)
 
 
+# What each configuration printed, by configuration and name, and the items that
+# a configuration leaves to another one (`shared`).
+PRINTED = {}
+SHARED = []
+
+
+def check_shared():
+    """Fail unless each shared item is the same as the one that stays."""
+    def code(text):
+        text = re.sub(r'//[^\n]*', '', text)
+        return re.sub(r'\bpub\s+', '', re.sub(r'\s+', ' ', text)).strip()
+    bad = []
+    for config, name, keeper in SHARED:
+        kept = PRINTED.get((keeper, name))
+        if any(name == n and keeper == k for k, n, _ in SHARED):
+            bad.append(f'{config}: {keeper} does not keep {name}')
+        elif kept is None:
+            bad.append(f'{config}: {keeper} has no {name}')
+        elif code(kept) != code(PRINTED[config, name]):
+            bad.append(f'{config}: {name} differs from the one of {keeper}')
+    if bad:
+        raise SystemExit('shared items: ' + '; '.join(bad))
+
+
 def last_line(node):
     return max((n.coord.line for n in walk(node) if n.coord), default=0) if node else 0
 
@@ -1556,15 +1580,33 @@ def translate(config_path, work=None):
             todo += [c.name for c in walk(defs[name]) if isinstance(c, c_ast.ID)]
         skip |= set(defs) - keep
     failed = []
-    for before, ext in zip([None, *ast.ext], ast.ext):
+    shared = cfg.get('shared', {})
+
+    def item(name, ext, mark):
+        # Record what was printed. An item that another module has does not
+        # stay in this file; check_shared() compares the two copies.
+        PRINTED[config_path.name, name] = '\n'.join(p.out[mark:])
+        if name in shared:
+            SHARED.append((config_path.name, name, shared[name]))
+            del p.out[mark:]
+            p.emitted_comments.update(l for l in p.comment_lines if l <= last_line(ext))
+
+    before = None
+    for ext in ast.ext:
         if ext.coord is None or ext.coord.file != src_path.name:
             continue
+        name = ext.decl.name if isinstance(ext, c_ast.FuncDef) else ext.name
+        if name in shared:
+            # The comments up to here belong to the item before.
+            p.flush_comments(last_line(before) + 1)
+        before, mark = ext, len(p.out)
         if isinstance(ext, c_ast.FuncDef):
             if ext.decl.name in skip:
                 p.emitted_comments.update(l for l in p.comment_lines if l < ext.decl.coord.line)
                 continue
             try:
                 p.function(ext)
+                item(ext.decl.name, ext, mark)
             except (Unsupported, KeyError, IndexError, TypeError, AttributeError, ValueError) as err:
                 print(f'error in {ext.decl.name}: {type(err).__name__} {err}', file=sys.stderr)
                 failed.append(ext.decl.name)
@@ -1574,14 +1616,9 @@ def translate(config_path, work=None):
             if isinstance(ext.type, c_ast.FuncDecl):
                 continue
             if ext.name in skip:
-                if ext.name in cfg.get('skip', []):
-                    # Another module has this table: its type is still needed,
-                    # its comments are not.
-                    p.globals[ext.name] = p.ctype(ext.type)
-                    p.flush_comments(last_line(before) + 1)
-                    p.emitted_comments.update(l for l in p.comment_lines if l <= last_line(ext))
                 continue
             p.global_decl(ext)
+            item(ext.name, ext, mark)
         elif isinstance(ext, c_ast.Typedef):
             continue
     p.flush_comments(10 ** 9)

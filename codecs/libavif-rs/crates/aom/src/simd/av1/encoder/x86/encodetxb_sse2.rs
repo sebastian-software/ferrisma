@@ -14,9 +14,8 @@
 // transliterated with a typing-aware C-subset printer (not C2Rust) and
 // reviewed against the C function by function: the same sequence of intrinsic
 // and helper calls, constants and operators in order (ADR 0058).
-// The TX_PAD_HOR, SIG_COEF_CONTEXTS_2D and TX_CLASS constants and get_txb_bhl,
-// get_txb_wide and get_txb_high (with av1_get_adjusted_tx_size) of
-// av1/common/txb_common.h and blockd.h were transcribed by hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).
+// The TX_PAD_HOR, SIG_COEF_CONTEXTS_2D and TX_CLASS constants were transcribed by
+// hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).
 //
 // Translation notes:
 // - Every function carries `sse2`, the flag upstream compiles the file with.
@@ -39,7 +38,8 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
-use crate::av1::common::common_data::{tx_size_high, tx_size_high_log2, tx_size_wide};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
+use crate::av1::common::txb_common::{get_txb_bhl, get_txb_high, get_txb_wide};
 use crate::simd::aom_dsp__x86__mem_sse2::{
     load_8bit_4x4_to_1_reg_sse2, load_8bit_8x2_to_1_reg_sse2,
 };
@@ -51,41 +51,6 @@ const SIG_COEF_CONTEXTS_2D: i32 = 26;
 const TX_CLASS_2D: u8 = 0;
 const TX_CLASS_HORIZ: u8 = 1;
 const TX_CLASS_VERT: u8 = 2;
-const TX_32X32: u8 = 3;
-const TX_64X64: u8 = 4;
-const TX_32X16: u8 = 10;
-const TX_16X32: u8 = 9;
-const TX_32X64: u8 = 11;
-const TX_64X32: u8 = 12;
-const TX_16X64: u8 = 17;
-const TX_64X16: u8 = 18;
-
-// From av1/common/blockd.h.
-#[inline]
-fn av1_get_adjusted_tx_size(tx_size: u8) -> u8 {
-    match tx_size {
-        TX_64X64 | TX_64X32 | TX_32X64 => TX_32X32,
-        TX_64X16 => TX_32X16,
-        TX_16X64 => TX_16X32,
-        _ => tx_size,
-    }
-}
-
-// From av1/common/txb_common.h.
-#[inline]
-fn get_txb_bhl(tx_size: u8) -> i32 {
-    tx_size_high_log2[av1_get_adjusted_tx_size(tx_size) as usize]
-}
-
-#[inline]
-fn get_txb_wide(tx_size: u8) -> i32 {
-    tx_size_wide[av1_get_adjusted_tx_size(tx_size) as usize]
-}
-
-#[inline]
-fn get_txb_high(tx_size: u8) -> i32 {
-    tx_size_high[av1_get_adjusted_tx_size(tx_size) as usize]
-}
 
 // SSE2
 #[inline]

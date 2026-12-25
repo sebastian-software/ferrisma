@@ -11,6 +11,8 @@
 
 // Ported from upstream/aom/aom_ports/mem.h: the macro that more than one module uses.
 
+#![forbid(unsafe_code)]
+
 /// The address that a high-bitdepth buffer passed as `uint8_t *` stands for:
 /// `CONVERT_TO_BYTEPTR` halved it.
 #[inline(always)]

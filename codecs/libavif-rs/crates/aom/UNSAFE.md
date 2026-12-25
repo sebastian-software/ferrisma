@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 1.42 % |
-| Function-body lines | 346,115 |
-| Safe function-body lines | 4,916 |
+| Safe share of function-body lines | 1.41 % |
+| Function-body lines | 346,097 |
+| Safe function-body lines | 4,898 |
 | `unsafe` function-body lines | 341,199 |
 | `unsafe` regions | 8,526 |
 | Regions without a `SAFETY:` comment | 8,519 |
 | Modules | 329 |
 | Modules without an `unsafe` region | 24 |
-| Modules under `#![forbid(unsafe_code)]` | 2 |
+| Modules under `#![forbid(unsafe_code)]` | 10 |
 
 ## Categories
 
@@ -343,7 +343,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/arm/av1_fwd_txfm2d_neon.rs` | 79 | 79 | 0 | 1,867 | SIMD kernel |
 | `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | 2 | 2 | 0 | 53 | SIMD kernel |
 | `simd/av1/encoder/arm/cnn_neon.rs` | 5 | 5 | 0 | 308 | SIMD kernel |
-| `simd/av1/encoder/arm/encodetxb_neon.rs` | 18 | 18 | 9 | 393 | SIMD kernel |
+| `simd/av1/encoder/arm/encodetxb_neon.rs` | 18 | 18 | 0 | 393 | SIMD kernel |
 | `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | 57 | 57 | 0 | 1,757 | SIMD kernel |
 | `simd/av1/encoder/arm/highbd_rdopt_neon.rs` | 1 | 1 | 0 | 23 | SIMD kernel |
 | `simd/av1/encoder/arm/hybrid_fwd_txfm_neon.rs` | 2 | 2 | 0 | 45 | SIMD kernel |
@@ -363,7 +363,7 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | 2 | 2 | 0 | 27 | SIMD kernel |
 | `simd/av1/encoder/x86/cnn_avx2.rs` | 10 | 10 | 0 | 421 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_avx2.rs` | 1 | 1 | 0 | 132 | SIMD kernel |
-| `simd/av1/encoder/x86/encodetxb_sse2.rs` | 14 | 14 | 9 | 548 | SIMD kernel |
+| `simd/av1/encoder/x86/encodetxb_sse2.rs` | 14 | 14 | 0 | 548 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_sse4.rs` | 1 | 1 | 0 | 74 | SIMD kernel |
 | `simd/av1/encoder/x86/error_intrin_avx2.rs` | 6 | 6 | 0 | 124 | SIMD kernel |
 | `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | 1 | 1 | 0 | 42 | SIMD kernel |
@@ -387,19 +387,19 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/aom_dsp/entcode.rs` | 19 | no |
 | `libaom/aom_dsp/odintrin.rs` | 0 | no |
 | `libaom/aom_dsp/recenter.rs` | 28 | no |
-| `libaom/aom_ports/bitops.rs` | 12 | no |
-| `libaom/aom_ports/mem.rs` | 1 | no |
+| `libaom/aom_ports/bitops.rs` | 12 | yes |
+| `libaom/aom_ports/mem.rs` | 1 | yes |
 | `libaom/av1/arg_defs.rs` | 0 | no |
-| `libaom/av1/common/common.rs` | 5 | no |
+| `libaom/av1/common/common.rs` | 5 | yes |
 | `libaom/av1/common/common_data.rs` | 0 | no |
 | `libaom/av1/decoder/types.rs` | 0 | no |
 | `libaom/av1/encoder/types.rs` | 9 | no |
 | `libaom/generated/gen_src/aom_av1_no_op.rs` | 0 | no |
 | `libaom/generated/gen_src/aom_dsp_no_op.rs` | 0 | no |
 | `libaom/types.rs` | 18 | no |
-| `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | no |
-| `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 21 | no |
-| `simd/aom_dsp/x86/txfm_common_sse2.rs` | 6 | no |
-| `simd/av1/common/av1_txfm.rs` | 3 | no |
-| `simd/av1/common/inv_txfm_tables.rs` | 0 | no |
+| `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | yes |
+| `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 21 | yes |
+| `simd/aom_dsp/x86/txfm_common_sse2.rs` | 6 | yes |
+| `simd/av1/common/av1_txfm.rs` | 3 | yes |
+| `simd/av1/common/inv_txfm_tables.rs` | 0 | yes |
 | `simd/mod.rs` | 0 | no |

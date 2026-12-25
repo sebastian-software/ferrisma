@@ -19,6 +19,8 @@
 // the casts inside are those of the macros, so a narrower argument widened
 // with `as i32` produces the same lanes.
 
+#![forbid(unsafe_code)]
+
 use core::arch::x86_64::*;
 
 #[inline]

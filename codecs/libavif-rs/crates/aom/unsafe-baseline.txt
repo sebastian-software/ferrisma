@@ -8,7 +8,7 @@
 #   [forbid]: the file is under #![forbid(unsafe_code)].
 # copies <n>: the functions and statics that stand identically in more than one
 #   place, counted without the first of each; copy <kind> <name> <n> lists them.
-lines 4916 341199
+lines 4898 341199
 module api.rs 0 0
 module fast_paths.rs 0 0 forbid
 module jump.rs 0 0 forbid
@@ -62,8 +62,8 @@ module libaom/aom_dsp/subtract.rs 2 2
 module libaom/aom_dsp/sum_squares.rs 5 5
 module libaom/aom_dsp/variance.rs 572 572
 module libaom/aom_mem/aom_mem.rs 8 8
-module libaom/aom_ports/bitops.rs 0 0
-module libaom/aom_ports/mem.rs 0 0
+module libaom/aom_ports/bitops.rs 0 0 forbid
+module libaom/aom_ports/mem.rs 0 0 forbid
 module libaom/aom_ports/mem_ops.rs 1 1
 module libaom/aom_ports/x86.rs 3 2
 module libaom/aom_scale/aom_scale_rtcd.rs 4 4
@@ -85,7 +85,7 @@ module libaom/av1/common/blockd.rs 30 30
 module libaom/av1/common/cdef.rs 15 15
 module libaom/av1/common/cdef_block.rs 17 17
 module libaom/av1/common/cfl.rs 156 156
-module libaom/av1/common/common.rs 0 0
+module libaom/av1/common/common.rs 0 0 forbid
 module libaom/av1/common/common_data.rs 0 0
 module libaom/av1/common/convolve.rs 37 37
 module libaom/av1/common/debugmodes.rs 2 2
@@ -223,8 +223,8 @@ module simd/aom_dsp/arm/sum_squares_neon.rs 18 18
 module simd/aom_dsp/arm/transpose_neon.rs 44 44
 module simd/aom_dsp/arm/variance_neon.rs 17 17
 module simd/aom_dsp/simd/v128_intrinsics_x86.rs 3 3
-module simd/aom_dsp/simd/v256_intrinsics_v128.rs 0 0
-module simd/aom_dsp/simd/v256_intrinsics_x86.rs 0 0
+module simd/aom_dsp/simd/v256_intrinsics_v128.rs 0 0 forbid
+module simd/aom_dsp/simd/v256_intrinsics_x86.rs 0 0 forbid
 module simd/aom_dsp/simd/v64_intrinsics_x86.rs 4 4
 module simd/aom_dsp/x86/avg_intrin_avx2.rs 11 11
 module simd/aom_dsp/x86/avg_intrin_sse2.rs 13 13
@@ -266,7 +266,7 @@ module simd/aom_dsp/x86/synonyms.rs 10 10
 module simd/aom_dsp/x86/synonyms_avx2.rs 7 7
 module simd/aom_dsp/x86/transpose_sse2.rs 10 10
 module simd/aom_dsp/x86/txfm_common_avx2.rs 21 21
-module simd/aom_dsp/x86/txfm_common_sse2.rs 0 0
+module simd/aom_dsp/x86/txfm_common_sse2.rs 0 0 forbid
 module simd/aom_dsp/x86/variance_avx2.rs 42 42
 module simd/aom_dsp/x86/variance_sse2.rs 49 49
 module simd/aom_ports/aarch64_cpudetect.rs 5 5
@@ -280,8 +280,8 @@ module simd/av1/common/arm/highbd_wiener_convolve_neon.rs 9 9
 module simd/av1/common/arm/reconintra_neon.rs 4 4
 module simd/av1/common/arm/selfguided_neon.rs 23 23
 module simd/av1/common/arm/wiener_convolve_neon.rs 10 10
-module simd/av1/common/av1_txfm.rs 0 0
-module simd/av1/common/inv_txfm_tables.rs 0 0
+module simd/av1/common/av1_txfm.rs 0 0 forbid
+module simd/av1/common/inv_txfm_tables.rs 0 0 forbid
 module simd/av1/common/x86/av1_inv_txfm_avx2.rs 57 57
 module simd/av1/common/x86/av1_inv_txfm_ssse3.rs 79 79
 module simd/av1/common/x86/av1_txfm_sse2.rs 23 23

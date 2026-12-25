@@ -28,6 +28,8 @@
 // Only the functions that cdef_block_avx2.c and av1/common/cdef_block_simd.h
 // use, directly or through other abstraction functions, are translated; they
 // keep the order of the header.
+#![forbid(unsafe_code)]
+
 use core::arch::x86_64::*;
 
 use crate::simd::aom_dsp__simd__v128_intrinsics_x86::*;

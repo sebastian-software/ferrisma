@@ -11,6 +11,10 @@ printer was used). Without --out the files are written into
 crates/aom/src/simd; --check writes them into a scratch directory and fails
 unless every one equals the committed file.
 
+Items that two printed files need stand in one of them: the configuration of the
+other names them under `shared` with the configuration that keeps them. Both
+copies are printed, and the script fails unless they are the same.
+
 Families: the 8-bit inverse transform, the loop filters and the 8-bit intra
 predictors (port ADR 0058, amendment of 2026-11-14).
 """
@@ -482,15 +486,15 @@ def horver_correlation():
                 'use crate::simd::aom_dsp__x86__synonyms_avx2::*;\n', SQRTF, note=HORVER_NOTE)
 
 
-NZ_NOTE = ('// The TX_PAD_HOR, SIG_COEF_CONTEXTS_2D and TX_CLASS constants and get_txb_bhl,\n'
-           '// get_txb_wide and get_txb_high (with av1_get_adjusted_tx_size) of\n'
-           '// av1/common/txb_common.h and blockd.h were transcribed by hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).\n')
+NZ_NOTE = ('// The TX_PAD_HOR, SIG_COEF_CONTEXTS_2D and TX_CLASS constants were transcribed by\n'
+           '// hand (tools/x86_c2r/parts/txb_common_sse2.hand.rs).\n')
 
 
 def nz_map_contexts():
     simple_file('av1/encoder/x86/encodetxb_sse2.rs', 'encodetxb_sse2.json', 'av1/encoder/x86/encodetxb_sse2.c', 'sse2',
                 'use crate::simd::aom_dsp__x86__mem_sse2::{load_8bit_4x4_to_1_reg_sse2, load_8bit_8x2_to_1_reg_sse2};\n'
-                'use crate::av1::common::common_data::{tx_size_high, tx_size_high_log2, tx_size_wide};\n',
+                'use crate::av1::common::common_data::{tx_size_high, tx_size_wide};\n'
+                'use crate::av1::common::txb_common::{get_txb_bhl, get_txb_high, get_txb_wide};\n',
                 '\n' + part('txb_common_sse2.hand.rs'), note=NZ_NOTE)
 
 
@@ -578,6 +582,7 @@ def main():
         hadamard()
         nn()
         highbd_quantize_fp_sse4()
+        c2r.check_shared()
         if args.check:
             bad = []
             for path in sorted(OUT.rglob('*.rs')):
