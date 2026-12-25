@@ -23,6 +23,8 @@
 //
 // Only the functions that av1/common/cdef_block_simd.h uses are translated;
 // they keep the order of the header.
+#![forbid(unsafe_code)]
+
 use crate::simd::aom_dsp__simd__v128_intrinsics_x86::*;
 use crate::simd::aom_dsp__simd__v64_intrinsics_x86::*;
 
@@ -35,117 +37,117 @@ pub struct v256 {
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_low_v128(a: v256) -> v128 {
+pub fn v256_low_v128(a: v256) -> v128 {
     a.val[0]
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_high_v128(a: v256) -> v128 {
+pub fn v256_high_v128(a: v256) -> v128 {
     a.val[1]
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_from_v128(hi: v128, lo: v128) -> v256 {
+pub fn v256_from_v128(hi: v128, lo: v128) -> v256 {
     v256 { val: [lo, hi] }
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_from_v64(a: v64, b: v64, c: v64, d: v64) -> v256 {
+pub fn v256_from_v64(a: v64, b: v64, c: v64, d: v64) -> v256 {
     v256_from_v128(v128_from_v64(a, b), v128_from_v64(c, d))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_zero() -> v256 {
+pub fn v256_zero() -> v256 {
     v256_from_v128(v128_zero(), v128_zero())
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_dup_16(x: u16) -> v256 {
+pub fn v256_dup_16(x: u16) -> v256 {
     let t = v128_dup_16(x);
     v256_from_v128(t, t)
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_xor(a: v256, b: v256) -> v256 {
+pub fn v256_xor(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_xor(a.val[1], b.val[1]), v128_xor(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_and(a: v256, b: v256) -> v256 {
+pub fn v256_and(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_and(a.val[1], b.val[1]), v128_and(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_add_16(a: v256, b: v256) -> v256 {
+pub fn v256_add_16(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_add_16(a.val[1], b.val[1]), v128_add_16(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_sub_16(a: v256, b: v256) -> v256 {
+pub fn v256_sub_16(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_sub_16(a.val[1], b.val[1]), v128_sub_16(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_ssub_u16(a: v256, b: v256) -> v256 {
+pub fn v256_ssub_u16(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_ssub_u16(a.val[1], b.val[1]), v128_ssub_u16(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_abs_s16(a: v256) -> v256 {
+pub fn v256_abs_s16(a: v256) -> v256 {
     v256_from_v128(v128_abs_s16(a.val[1]), v128_abs_s16(a.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_mullo_s16(a: v256, b: v256) -> v256 {
+pub fn v256_mullo_s16(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_mullo_s16(a.val[1], b.val[1]), v128_mullo_s16(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_max_u8(a: v256, b: v256) -> v256 {
+pub fn v256_max_u8(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_max_u8(a.val[1], b.val[1]), v128_max_u8(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_min_s16(a: v256, b: v256) -> v256 {
+pub fn v256_min_s16(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_min_s16(a.val[1], b.val[1]), v128_min_s16(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_max_s16(a: v256, b: v256) -> v256 {
+pub fn v256_max_s16(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_max_s16(a.val[1], b.val[1]), v128_max_s16(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_pack_s16_u8(a: v256, b: v256) -> v256 {
+pub fn v256_pack_s16_u8(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_pack_s16_u8(a.val[1], a.val[0]),
                    v128_pack_s16_u8(b.val[1], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_cmplt_s16(a: v256, b: v256) -> v256 {
+pub fn v256_cmplt_s16(a: v256, b: v256) -> v256 {
     v256_from_v128(v128_cmplt_s16(a.val[1], b.val[1]), v128_cmplt_s16(a.val[0], b.val[0]))
 }
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_shr_u16(a: v256, c: u32) -> v256 {
+pub fn v256_shr_u16(a: v256, c: u32) -> v256 {
     v256_from_v128(v128_shr_u16(a.val[1], c), v128_shr_u16(a.val[0], c))
 }
 
@@ -153,6 +155,6 @@ pub unsafe fn v256_shr_u16(a: v256, c: u32) -> v256 {
 //   v256_from_v128(v128_shr_n_s16(a.val[1], n), v128_shr_n_s16(a.val[0], n))
 #[inline]
 #[target_feature(enable = "sse4.1")]
-pub unsafe fn v256_shr_n_s16<const N: i32>(a: v256) -> v256 {
+pub fn v256_shr_n_s16<const N: i32>(a: v256) -> v256 {
     v256_from_v128(v128_shr_n_s16::<N>(a.val[1]), v128_shr_n_s16::<N>(a.val[0]))
 }

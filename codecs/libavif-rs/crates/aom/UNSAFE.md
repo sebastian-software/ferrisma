@@ -24,15 +24,15 @@ it; its amendment of 2026-12-03 defines what is counted. In short:
 
 | Measure | Value |
 | --- | ---: |
-| Safe share of function-body lines | 1.40 % |
-| Function-body lines | 346,556 |
-| Safe function-body lines | 4,856 |
-| `unsafe` function-body lines | 341,700 |
-| `unsafe` regions | 8,687 |
-| Regions without a `SAFETY:` comment | 8,677 |
-| Modules | 327 |
-| Modules without an `unsafe` region | 18 |
-| Modules under `#![forbid(unsafe_code)]` | 4 |
+| Safe share of function-body lines | 1.42 % |
+| Function-body lines | 346,075 |
+| Safe function-body lines | 4,939 |
+| `unsafe` function-body lines | 341,136 |
+| `unsafe` regions | 8,524 |
+| Regions without a `SAFETY:` comment | 8,516 |
+| Modules | 329 |
+| Modules without an `unsafe` region | 24 |
+| Modules under `#![forbid(unsafe_code)]` | 10 |
 
 ## Categories
 
@@ -46,8 +46,8 @@ No region is a measured exception so far.
 | --- | ---: | ---: | --- |
 | foreign call | 6 | 0 | A region in a handwritten module that names a function or static of an `extern` block, or a `libc::` item. |
 | CPU feature dispatch | 17 | 17 | A region in a translated RTCD unit (`libaom/**/*_rtcd.rs`) or in the CPU detection (`simd/aom_ports/`). |
-| SIMD kernel | 2,963 | 2,961 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
-| translated C | 5,701 | 5,699 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
+| SIMD kernel | 2,799 | 2,799 | Any other region below `simd/`: the intrinsics kernels, which keep the raw-pointer signatures of the original. Not reviewed. |
+| translated C | 5,702 | 5,700 | Any other region below `libaom/`: the owned translation of the C sources, raw pointers and C calling conventions throughout. Not reviewed. |
 | unclassified | 0 | 0 | A region in a handwritten module that names nothing foreign. It needs a reviewed reason. |
 
 ## Regions with a `SAFETY:` comment
@@ -65,8 +65,6 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `platform.rs` | `fn ferrisma_feenableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn ferrisma_fedisableexcept` | foreign call | changes only the calling thread's floating-point trap mask. |
 | `platform.rs` | `fn sync_op` | foreign call | callers uphold POSIX mutex/condvar initialization, lock ownership, and lifetime contracts for the pointed-to synchronization objects. |
-| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | `unsafe` block in `get_flip_cfg` | SIMD kernel | the callers pass pointers to their own locals. |
-| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | `unsafe` block in `get_flip_cfg` | SIMD kernel | the callers pass pointers to their own locals. |
 
 ## Modules with `unsafe` regions
 
@@ -132,10 +130,10 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/av1/common/av1_inv_txfm2d.rs` | 26 | 26 | 49 | 644 | translated C |
 | `libaom/av1/common/av1_loopfilter.rs` | 20 | 20 | 0 | 2,663 | translated C |
 | `libaom/av1/common/av1_rtcd.rs` | 4 | 4 | 0 | 731 | CPU feature dispatch |
-| `libaom/av1/common/av1_txfm.rs` | 3 | 3 | 49 | 54 | translated C |
+| `libaom/av1/common/av1_txfm.rs` | 3 | 3 | 55 | 54 | translated C |
 | `libaom/av1/common/blockd.rs` | 30 | 30 | 254 | 432 | translated C |
 | `libaom/av1/common/cdef.rs` | 15 | 15 | 0 | 622 | translated C |
-| `libaom/av1/common/cdef_block.rs` | 16 | 16 | 15 | 517 | translated C |
+| `libaom/av1/common/cdef_block.rs` | 17 | 17 | 15 | 518 | translated C |
 | `libaom/av1/common/cfl.rs` | 156 | 156 | 83 | 703 | translated C |
 | `libaom/av1/common/convolve.rs` | 37 | 37 | 47 | 2,066 | translated C |
 | `libaom/av1/common/debugmodes.rs` | 2 | 2 | 0 | 41 | translated C |
@@ -253,24 +251,22 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/arm/blk_sse_sum_neon.rs` | 4 | 4 | 0 | 75 | SIMD kernel |
 | `simd/aom_dsp/arm/hadamard_neon.rs` | 9 | 9 | 0 | 209 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_hadamard_neon.rs` | 5 | 5 | 0 | 141 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | 93 | 93 | 5 | 1,338 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_intrapred_neon.rs` | 93 | 93 | 3 | 1,338 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_loopfilter_neon.rs` | 34 | 34 | 0 | 729 | SIMD kernel |
 | `simd/aom_dsp/arm/highbd_quantize_neon.rs` | 14 | 14 | 0 | 210 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_sse_neon.rs` | 10 | 10 | 1 | 184 | SIMD kernel |
-| `simd/aom_dsp/arm/highbd_variance_neon.rs` | 20 | 20 | 1 | 202 | SIMD kernel |
-| `simd/aom_dsp/arm/intrapred_neon.rs` | 168 | 168 | 23 | 1,466 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_sse_neon.rs` | 10 | 10 | 0 | 184 | SIMD kernel |
+| `simd/aom_dsp/arm/highbd_variance_neon.rs` | 20 | 20 | 0 | 202 | SIMD kernel |
+| `simd/aom_dsp/arm/intrapred_neon.rs` | 166 | 166 | 23 | 1,464 | SIMD kernel |
 | `simd/aom_dsp/arm/loopfilter_neon.rs` | 39 | 39 | 0 | 615 | SIMD kernel |
 | `simd/aom_dsp/arm/mem_neon.rs` | 107 | 107 | 0 | 896 | SIMD kernel |
 | `simd/aom_dsp/arm/sse_neon.rs` | 11 | 11 | 0 | 140 | SIMD kernel |
-| `simd/aom_dsp/arm/subtract_neon.rs` | 2 | 2 | 1 | 168 | SIMD kernel |
+| `simd/aom_dsp/arm/subtract_neon.rs` | 2 | 2 | 0 | 168 | SIMD kernel |
 | `simd/aom_dsp/arm/sum_neon.rs` | 25 | 25 | 0 | 71 | SIMD kernel |
-| `simd/aom_dsp/arm/sum_squares_neon.rs` | 18 | 18 | 1 | 380 | SIMD kernel |
+| `simd/aom_dsp/arm/sum_squares_neon.rs` | 18 | 18 | 0 | 380 | SIMD kernel |
 | `simd/aom_dsp/arm/transpose_neon.rs` | 44 | 44 | 0 | 484 | SIMD kernel |
 | `simd/aom_dsp/arm/variance_neon.rs` | 17 | 17 | 0 | 263 | SIMD kernel |
-| `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 45 | 45 | 0 | 47 | SIMD kernel |
-| `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 20 | 20 | 0 | 22 | SIMD kernel |
-| `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 20 | 20 | 1 | 20 | SIMD kernel |
-| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 7 | 7 | 0 | 7 | SIMD kernel |
+| `simd/aom_dsp/simd/v128_intrinsics_x86.rs` | 3 | 3 | 44 | 3 | SIMD kernel |
+| `simd/aom_dsp/simd/v64_intrinsics_x86.rs` | 4 | 4 | 3 | 4 | SIMD kernel |
 | `simd/aom_dsp/x86/avg_intrin_avx2.rs` | 11 | 11 | 0 | 501 | SIMD kernel |
 | `simd/aom_dsp/x86/avg_intrin_sse2.rs` | 13 | 13 | 0 | 394 | SIMD kernel |
 | `simd/aom_dsp/x86/bitdepth_conversion_avx2.rs` | 2 | 2 | 0 | 10 | SIMD kernel |
@@ -278,13 +274,13 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/blk_sse_sum_avx2.rs` | 5 | 5 | 0 | 153 | SIMD kernel |
 | `simd/aom_dsp/x86/blk_sse_sum_sse2.rs` | 3 | 3 | 0 | 104 | SIMD kernel |
 | `simd/aom_dsp/x86/convolve_avx2.rs` | 3 | 3 | 0 | 24 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | 10 | 10 | 0 | 374 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 7 | 7 | 0 | 236 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_avx2.rs` | 9 | 9 | 1 | 373 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_adaptive_quantize_sse2.rs` | 6 | 6 | 2 | 234 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_intrapred_sse2.rs` | 69 | 69 | 0 | 619 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_avx2.rs` | 6 | 6 | 0 | 18 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_loopfilter_sse2.rs` | 37 | 37 | 0 | 2,230 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | 12 | 12 | 0 | 164 | SIMD kernel |
-| `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | 8 | 8 | 1 | 226 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_quantize_intrin_avx2.rs` | 10 | 10 | 13 | 151 | SIMD kernel |
+| `simd/aom_dsp/x86/highbd_subtract_sse2.rs` | 7 | 7 | 36 | 190 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_avx2.rs` | 24 | 24 | 0 | 533 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse2.rs` | 3 | 3 | 0 | 94 | SIMD kernel |
 | `simd/aom_dsp/x86/highbd_variance_sse4.rs` | 4 | 4 | 0 | 72 | SIMD kernel |
@@ -307,37 +303,35 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/aom_dsp/x86/subtract_avx2.rs` | 6 | 6 | 0 | 56 | SIMD kernel |
 | `simd/aom_dsp/x86/sum_squares_avx2.rs` | 8 | 8 | 0 | 266 | SIMD kernel |
 | `simd/aom_dsp/x86/sum_squares_sse2.rs` | 17 | 17 | 0 | 379 | SIMD kernel |
-| `simd/aom_dsp/x86/synonyms.rs` | 17 | 17 | 0 | 31 | SIMD kernel |
-| `simd/aom_dsp/x86/synonyms_avx2.rs` | 10 | 10 | 0 | 20 | SIMD kernel |
+| `simd/aom_dsp/x86/synonyms.rs` | 10 | 10 | 17 | 14 | SIMD kernel |
+| `simd/aom_dsp/x86/synonyms_avx2.rs` | 7 | 7 | 4 | 16 | SIMD kernel |
 | `simd/aom_dsp/x86/transpose_sse2.rs` | 10 | 10 | 0 | 135 | SIMD kernel |
-| `simd/aom_dsp/x86/txfm_common_avx2.rs` | 24 | 24 | 0 | 220 | SIMD kernel |
-| `simd/aom_dsp/x86/txfm_common_sse2.rs` | 3 | 3 | 0 | 6 | SIMD kernel |
+| `simd/aom_dsp/x86/txfm_common_avx2.rs` | 21 | 21 | 9 | 211 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_avx2.rs` | 42 | 42 | 0 | 678 | SIMD kernel |
 | `simd/aom_dsp/x86/variance_sse2.rs` | 49 | 49 | 0 | 654 | SIMD kernel |
 | `simd/aom_ports/aarch64_cpudetect.rs` | 5 | 5 | 11 | 44 | CPU feature dispatch |
-| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 50 | 49 | 66 | 3,337 | SIMD kernel |
+| `simd/av1/common/arm/av1_inv_txfm_neon.rs` | 48 | 48 | 22 | 3,332 | SIMD kernel |
 | `simd/av1/common/arm/av1_txfm_neon.rs` | 1 | 1 | 0 | 13 | SIMD kernel |
-| `simd/av1/common/arm/cdef_block_neon.rs` | 22 | 22 | 5 | 857 | SIMD kernel |
+| `simd/av1/common/arm/cdef_block_neon.rs` | 19 | 19 | 2 | 854 | SIMD kernel |
 | `simd/av1/common/arm/cfl_neon.rs` | 32 | 32 | 0 | 442 | SIMD kernel |
-| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | 100 | 99 | 52 | 9,595 | SIMD kernel |
+| `simd/av1/common/arm/highbd_inv_txfm_neon.rs` | 97 | 97 | 0 | 9,589 | SIMD kernel |
 | `simd/av1/common/arm/highbd_reconintra_neon.rs` | 2 | 2 | 0 | 166 | SIMD kernel |
-| `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | 10 | 10 | 2 | 310 | SIMD kernel |
+| `simd/av1/common/arm/highbd_wiener_convolve_neon.rs` | 9 | 9 | 1 | 305 | SIMD kernel |
 | `simd/av1/common/arm/reconintra_neon.rs` | 4 | 4 | 0 | 273 | SIMD kernel |
-| `simd/av1/common/arm/selfguided_neon.rs` | 23 | 23 | 1 | 1,736 | SIMD kernel |
+| `simd/av1/common/arm/selfguided_neon.rs` | 23 | 23 | 0 | 1,736 | SIMD kernel |
 | `simd/av1/common/arm/wiener_convolve_neon.rs` | 10 | 10 | 0 | 296 | SIMD kernel |
-| `simd/av1/common/av1_txfm.rs` | 3 | 3 | 0 | 3 | SIMD kernel |
 | `simd/av1/common/x86/av1_inv_txfm_avx2.rs` | 57 | 57 | 0 | 3,153 | SIMD kernel |
-| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 82 | 82 | 28 | 4,472 | SIMD kernel |
+| `simd/av1/common/x86/av1_inv_txfm_ssse3.rs` | 79 | 79 | 0 | 4,443 | SIMD kernel |
 | `simd/av1/common/x86/av1_txfm_sse2.rs` | 23 | 23 | 0 | 97 | SIMD kernel |
-| `simd/av1/common/x86/av1_txfm_sse4.rs` | 4 | 4 | 0 | 44 | SIMD kernel |
-| `simd/av1/common/x86/cdef_block_avx2.rs` | 30 | 30 | 3 | 870 | SIMD kernel |
-| `simd/av1/common/x86/cdef_block_sse4.rs` | 26 | 26 | 3 | 638 | SIMD kernel |
+| `simd/av1/common/x86/av1_txfm_sse4.rs` | 3 | 3 | 5 | 39 | SIMD kernel |
+| `simd/av1/common/x86/cdef_block_avx2.rs` | 24 | 24 | 26 | 841 | SIMD kernel |
+| `simd/av1/common/x86/cdef_block_sse4.rs` | 20 | 20 | 26 | 609 | SIMD kernel |
 | `simd/av1/common/x86/cfl_avx2.rs` | 58 | 58 | 0 | 475 | SIMD kernel |
 | `simd/av1/common/x86/cfl_sse2.rs` | 17 | 17 | 0 | 130 | SIMD kernel |
 | `simd/av1/common/x86/cfl_ssse3.rs` | 133 | 133 | 0 | 649 | SIMD kernel |
 | `simd/av1/common/x86/filterintra_sse4.rs` | 5 | 5 | 0 | 176 | SIMD kernel |
-| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 48 | 48 | 40 | 6,766 | SIMD kernel |
-| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 75 | 75 | 41 | 8,490 | SIMD kernel |
+| `simd/av1/common/x86/highbd_inv_txfm_avx2.rs` | 43 | 43 | 26 | 6,712 | SIMD kernel |
+| `simd/av1/common/x86/highbd_inv_txfm_sse4.rs` | 68 | 68 | 45 | 8,416 | SIMD kernel |
 | `simd/av1/common/x86/highbd_txfm_utility_sse4.rs` | 5 | 5 | 0 | 71 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_avx2.rs` | 1 | 1 | 0 | 176 | SIMD kernel |
 | `simd/av1/common/x86/highbd_wiener_convolve_ssse3.rs` | 1 | 1 | 0 | 176 | SIMD kernel |
@@ -347,11 +341,11 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/common/x86/wiener_convolve_avx2.rs` | 1 | 1 | 0 | 201 | SIMD kernel |
 | `simd/av1/common/x86/wiener_convolve_sse2.rs` | 1 | 1 | 0 | 179 | SIMD kernel |
 | `simd/av1/encoder/arm/av1_error_neon.rs` | 2 | 2 | 0 | 54 | SIMD kernel |
-| `simd/av1/encoder/arm/av1_fwd_txfm2d_neon.rs` | 80 | 80 | 0 | 1,894 | SIMD kernel |
-| `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | 4 | 4 | 0 | 58 | SIMD kernel |
+| `simd/av1/encoder/arm/av1_fwd_txfm2d_neon.rs` | 79 | 79 | 0 | 1,867 | SIMD kernel |
+| `simd/av1/encoder/arm/av1_highbd_quantize_neon.rs` | 2 | 2 | 0 | 53 | SIMD kernel |
 | `simd/av1/encoder/arm/cnn_neon.rs` | 5 | 5 | 0 | 308 | SIMD kernel |
-| `simd/av1/encoder/arm/encodetxb_neon.rs` | 18 | 18 | 9 | 393 | SIMD kernel |
-| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | 59 | 59 | 0 | 1,785 | SIMD kernel |
+| `simd/av1/encoder/arm/encodetxb_neon.rs` | 18 | 18 | 0 | 393 | SIMD kernel |
+| `simd/av1/encoder/arm/highbd_fwd_txfm_neon.rs` | 57 | 57 | 0 | 1,757 | SIMD kernel |
 | `simd/av1/encoder/arm/highbd_rdopt_neon.rs` | 1 | 1 | 0 | 23 | SIMD kernel |
 | `simd/av1/encoder/arm/hybrid_fwd_txfm_neon.rs` | 2 | 2 | 0 | 45 | SIMD kernel |
 | `simd/av1/encoder/arm/ml_neon.rs` | 10 | 10 | 0 | 233 | SIMD kernel |
@@ -359,23 +353,23 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `simd/av1/encoder/arm/rdopt_neon.rs` | 2 | 2 | 0 | 333 | SIMD kernel |
 | `simd/av1/encoder/arm/shift_neon.rs` | 1 | 1 | 0 | 9 | SIMD kernel |
 | `simd/av1/encoder/arm/txfm_neon.rs` | 1 | 1 | 0 | 4 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | 4 | 4 | 0 | 1,304 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_fwd_txfm1d_sse4.rs` | 3 | 3 | 0 | 1,303 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_avx2.rs` | 41 | 41 | 0 | 5,539 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm2d_sse4.rs` | 13 | 13 | 7 | 413 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_fwd_txfm_sse2.rs` | 33 | 33 | 0 | 4,187 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs` | 5 | 5 | 0 | 81 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_highbd_quantize_avx2.rs` | 4 | 4 | 3 | 78 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_highbd_quantize_sse4.rs` | 5 | 5 | 0 | 194 | SIMD kernel |
-| `simd/av1/encoder/x86/av1_quantize_avx2.rs` | 18 | 18 | 0 | 320 | SIMD kernel |
+| `simd/av1/encoder/x86/av1_quantize_avx2.rs` | 14 | 14 | 0 | 297 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_quantize_sse2.rs` | 7 | 7 | 0 | 246 | SIMD kernel |
 | `simd/av1/encoder/x86/av1_txfm1d_sse4.rs` | 2 | 2 | 0 | 27 | SIMD kernel |
 | `simd/av1/encoder/x86/cnn_avx2.rs` | 10 | 10 | 0 | 421 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_avx2.rs` | 1 | 1 | 0 | 132 | SIMD kernel |
-| `simd/av1/encoder/x86/encodetxb_sse2.rs` | 14 | 14 | 9 | 548 | SIMD kernel |
+| `simd/av1/encoder/x86/encodetxb_sse2.rs` | 14 | 14 | 0 | 548 | SIMD kernel |
 | `simd/av1/encoder/x86/encodetxb_sse4.rs` | 1 | 1 | 0 | 74 | SIMD kernel |
 | `simd/av1/encoder/x86/error_intrin_avx2.rs` | 6 | 6 | 0 | 124 | SIMD kernel |
 | `simd/av1/encoder/x86/highbd_block_error_intrin_avx2.rs` | 1 | 1 | 0 | 42 | SIMD kernel |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | 35 | 35 | 2 | 2,946 | SIMD kernel |
-| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | 52 | 52 | 2 | 2,841 | SIMD kernel |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_avx2.rs` | 33 | 33 | 0 | 2,918 | SIMD kernel |
+| `simd/av1/encoder/x86/highbd_fwd_txfm_sse4.rs` | 49 | 49 | 0 | 2,812 | SIMD kernel |
 | `simd/av1/encoder/x86/ml_avx2.rs` | 5 | 5 | 0 | 247 | SIMD kernel |
 | `simd/av1/encoder/x86/ml_sse3.rs` | 12 | 12 | 0 | 229 | SIMD kernel |
 | `simd/av1/encoder/x86/model_rd_sse2.rs` | 1 | 1 | 0 | 28 | SIMD kernel |
@@ -390,11 +384,12 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `fast_paths.rs` | 2,112 | yes |
 | `jump.rs` | 14 | yes |
 | `lib.rs` | 0 | no |
-| `libaom/aom_dsp/aom_dsp_common.rs` | 48 | no |
+| `libaom/aom_dsp/aom_dsp_common.rs` | 58 | no |
 | `libaom/aom_dsp/entcode.rs` | 19 | no |
 | `libaom/aom_dsp/odintrin.rs` | 0 | no |
 | `libaom/aom_dsp/recenter.rs` | 28 | no |
 | `libaom/aom_ports/bitops.rs` | 12 | yes |
+| `libaom/aom_ports/mem.rs` | 1 | yes |
 | `libaom/av1/arg_defs.rs` | 0 | no |
 | `libaom/av1/common/common.rs` | 5 | yes |
 | `libaom/av1/common/common_data.rs` | 0 | no |
@@ -403,4 +398,9 @@ module below and have no reason listed: nobody has reviewed them yet.
 | `libaom/generated/gen_src/aom_av1_no_op.rs` | 0 | no |
 | `libaom/generated/gen_src/aom_dsp_no_op.rs` | 0 | no |
 | `libaom/types.rs` | 18 | no |
+| `simd/aom_dsp/simd/v256_intrinsics_v128.rs` | 22 | yes |
+| `simd/aom_dsp/simd/v256_intrinsics_x86.rs` | 21 | yes |
+| `simd/aom_dsp/x86/txfm_common_sse2.rs` | 6 | yes |
+| `simd/av1/common/av1_txfm.rs` | 3 | yes |
+| `simd/av1/common/inv_txfm_tables.rs` | 0 | yes |
 | `simd/mod.rs` | 0 | no |

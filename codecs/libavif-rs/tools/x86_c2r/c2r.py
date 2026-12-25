@@ -1115,7 +1115,7 @@ class Printer:
             self.line(f'{vis}static {name}: Aligned{a}<{rust_type(t)}> = Aligned{a}({init});')
             self.line('')
             return
-        vis = 'pub ' if self.cfg.get('public_all') else ''
+        vis = 'pub ' if self.cfg.get('public_all') or name in self.public else ''
         self.line(f'{vis}static {name}: {rust_type(t)} = {init};')
         self.line('')
 
@@ -1228,6 +1228,67 @@ def walk(node):
     yield node
     for _, c in node.children():
         yield from walk(c)
+
+
+# What each configuration printed, by configuration and name, the values of its
+# object-like macros, and the items that a configuration leaves to another one
+# (`shared`).
+PRINTED = {}
+CONSTS = {}
+SHARED = []
+
+
+def check_shared():
+    """Fail unless each shared item is the same as the one that stays.
+
+    What an item refers to is compared as well where both files define it."""
+    def code(text):
+        text = re.sub(r'//[^\n]*', '', text)
+        return re.sub(r'\bpub\s+', '', re.sub(r'\s+', ' ', text)).strip()
+
+    def difference(config, keeper, name, seen):
+        if name in seen:
+            return None
+        seen.add(name)
+        for known in (CONSTS, PRINTED):
+            if (config, name) in known and (keeper, name) in known:
+                mine, kept = code(known[config, name]), code(known[keeper, name])
+                if mine != kept:
+                    return name
+                for used in re.findall(r'[A-Za-z_]\w*', mine):
+                    found = difference(config, keeper, used, seen)
+                    if found:
+                        return found
+        return None
+
+    bad = []
+    left = {(config, name) for config, name, _ in SHARED}
+    for config, name, keeper in SHARED:
+        if (config, name) not in PRINTED:
+            bad.append(f'{config}: no {name} to compare')
+        elif (keeper, name) in left or (keeper, name) not in PRINTED:
+            bad.append(f'{config}: {keeper} does not keep {name}')
+        else:
+            found = difference(config, keeper, name, set())
+            if found:
+                bad.append(f'{config}: {name} differs from the one of {keeper}' + (f' in {found}' if found != name else ''))
+    if bad:
+        raise SystemExit('shared items: ' + '; '.join(bad))
+
+
+def end_line(lines, start):
+    """The line where the function or table that starts at line `start` ends."""
+    depth, opened = 0, False
+    for number in range(start, len(lines) + 1):
+        for c in lines[number - 1]:
+            if c in '{(':
+                depth += 1
+                opened |= c == '{'
+            elif c in '})':
+                depth -= 1
+            if depth == 0 and (c == ';' or c == '}' and opened):
+                return number
+    return len(lines)
 
 
 def address_taken(node, var):
@@ -1552,15 +1613,34 @@ def translate(config_path, work=None):
             todo += [c.name for c in walk(defs[name]) if isinstance(c, c_ast.ID)]
         skip |= set(defs) - keep
     failed = []
+    shared = cfg.get('shared', {})
+
+    def item(name, ext, mark):
+        # Record what was printed. An item that another module has does not
+        # stay in this file; check_shared() compares the two copies.
+        PRINTED[config_path.name, name] = '\n'.join(p.out[mark:])
+        if name in shared:
+            del p.out[mark:]
+            p.emitted_comments.update(l for l in p.comment_lines if l <= end_line(source, ext.coord.line))
+
+    SHARED.extend((config_path.name, name, keeper) for name, keeper in shared.items())
+    CONSTS.update(((config_path.name, name), value) for name, value, _ in object_consts)
+    source, before = clean.split('\n'), None
     for ext in ast.ext:
         if ext.coord is None or ext.coord.file != src_path.name:
             continue
+        name = ext.decl.name if isinstance(ext, c_ast.FuncDef) else ext.name
+        if name in shared:
+            # The comments up to here belong to the item before.
+            p.flush_comments(end_line(source, before.coord.line) + 1 if before else 0)
+        before, mark = ext, len(p.out)
         if isinstance(ext, c_ast.FuncDef):
             if ext.decl.name in skip:
                 p.emitted_comments.update(l for l in p.comment_lines if l < ext.decl.coord.line)
                 continue
             try:
                 p.function(ext)
+                item(ext.decl.name, ext, mark)
             except (Unsupported, KeyError, IndexError, TypeError, AttributeError, ValueError) as err:
                 print(f'error in {ext.decl.name}: {type(err).__name__} {err}', file=sys.stderr)
                 failed.append(ext.decl.name)
@@ -1572,6 +1652,7 @@ def translate(config_path, work=None):
             if ext.name in skip:
                 continue
             p.global_decl(ext)
+            item(ext.name, ext, mark)
         elif isinstance(ext, c_ast.Typedef):
             continue
     p.flush_comments(10 ** 9)

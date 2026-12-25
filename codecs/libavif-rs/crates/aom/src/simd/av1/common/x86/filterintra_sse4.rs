@@ -18,9 +18,6 @@
 //   read here through a raw pointer to that same object (it is a `static mut`
 //   in the translation), so the aligned `xx_load_128` loads see the original
 //   alignment.
-// - `tx_size_wide` / `tx_size_high` (av1/common/common_data.h) are
-//   header-local in the original and are transcribed below, as in
-//   reconintra_neon.rs.
 // - `(int8_t)` arguments of `_mm_insert_epi8` become `as i8 as i32`, the
 //   C integer promotion of the `int` parameter; the instruction keeps the
 //   low 8 bits either way.
@@ -29,19 +26,12 @@
 use core::arch::x86_64::*;
 use core::ffi::c_void;
 
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::common::reconintra::av1_filter_intra_taps;
 use crate::simd::aom_dsp__x86__synonyms::*;
 
 /// `TX_SIZE` from av1/common/enums.h.
 pub type TX_SIZE = u8;
-
-// Transcribed from upstream/aom/av1/common/common_data.h (header-local).
-// Transform block width in pixels
-static tx_size_wide: [i32; 19] = [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
-
-// Transcribed from upstream/aom/av1/common/common_data.h (header-local).
-// Transform block height in pixels
-static tx_size_high: [i32; 19] = [4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16];
 
 /// `av1_filter_intra_taps[mode][k]` as a pointer into the translated table.
 #[inline]

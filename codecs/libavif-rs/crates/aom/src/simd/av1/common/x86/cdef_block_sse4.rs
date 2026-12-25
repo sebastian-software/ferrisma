@@ -34,17 +34,18 @@
 // like the rest of the file. CDEF_INLINE and SIMD_INLINE (static
 // AOM_FORCE_INLINE outside 32-bit MSVC) become `#[inline]`. C `static` /
 // `static inline` functions are private. The scalar helpers get_msb()
-// (aom_ports/bitops.h), AOMMAX (aom_dsp/aom_dsp_common.h) and the
-// cdef_block.h constants are translated privately below, as in
-// cdef_block_avx2.rs.
+// (aom_ports/bitops.h), AOMMAX (aom_dsp/aom_dsp_common.h) and cdef_dir()
+// (cdef_block.h) come from the modules named after their headers; the
+// cdef_block.h constants are defined below, as in cdef_block_avx2.rs.
 //
 // cdef_find_dir_dual_sse4_1 calls cdef_find_dir through its RTCD pointer, as
 // the C does (config/av1_rtcd.h makes the bare name the pointer).
 use core::ffi::c_void;
-use core::ptr::addr_of;
 
+use crate::aom_dsp::aom_dsp_common::AOMMAX;
+use crate::aom_ports::bitops::get_msb;
 use crate::av1::common::av1_rtcd::cdef_find_dir;
-use crate::av1::common::cdef_block::{cdef_directions, cdef_pri_taps, cdef_sec_taps};
+use crate::av1::common::cdef_block::{cdef_dir, cdef_pri_taps, cdef_sec_taps};
 use crate::simd::aom_dsp__simd__v128_intrinsics_x86::*;
 use crate::simd::aom_dsp__simd__v256_intrinsics_v128::*;
 use crate::simd::aom_dsp__simd__v64_intrinsics_x86::*;
@@ -54,36 +55,6 @@ use crate::simd::aom_dsp__simd__v64_intrinsics_x86::*;
 const CDEF_BSTRIDE: i32 = 144;
 // av1/common/cdef_block.h
 const CDEF_VERY_LARGE: i32 = 0x4000;
-
-// aom_ports/bitops.h get_msb(): the index of the most significant set bit.
-#[inline]
-fn get_msb(n: u32) -> i32 {
-    debug_assert!(n != 0);
-    (31 ^ n.leading_zeros()) as i32
-}
-
-// AOMMAX(a, b) from aom_dsp/aom_dsp_common.h
-#[inline]
-fn aommax(a: i32, b: i32) -> i32 {
-    if a > b { a } else { b }
-}
-
-/// `cdef_directions[i][j]` from av1/common/cdef_block.c (a pointer two
-/// entries into cdef_directions_padded, so `i` may range over -2..=9).
-#[inline]
-unsafe fn cdef_dir(i: i32, j: usize) -> i32 {
-    (*cdef_directions.offset(i as isize))[j]
-}
-
-#[inline]
-unsafe fn cdef_pri_taps_row(i: i32) -> *const i32 {
-    (*addr_of!(cdef_pri_taps))[i as usize].as_ptr()
-}
-
-#[inline]
-unsafe fn cdef_sec_taps_ptr() -> *const i32 {
-    (*addr_of!(cdef_sec_taps)).as_ptr()
-}
 
 // ---------------------------------------------------------------------------
 // av1/common/cdef_block_simd.h, instantiated with SIMD_FUNC(name) name##_sse4_1
@@ -97,7 +68,7 @@ unsafe fn cdef_sec_taps_ptr() -> *const i32 {
    and const2. */
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn fold_mul_and_sum(mut partiala: v128, mut partialb: v128, const1: v128,
+fn fold_mul_and_sum(mut partiala: v128, mut partialb: v128, const1: v128,
                            const2: v128) -> v128 {
     let tmp: v128;
     /* Reverse partial B. */
@@ -120,7 +91,7 @@ unsafe fn fold_mul_and_sum(mut partiala: v128, mut partialb: v128, const1: v128,
 
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn hsum4(mut x0: v128, mut x1: v128, mut x2: v128, mut x3: v128) -> v128 {
+fn hsum4(mut x0: v128, mut x1: v128, mut x2: v128, mut x3: v128) -> v128 {
     let t0 = v128_ziplo_32(x1, x0);
     let t1 = v128_ziplo_32(x3, x2);
     let t2 = v128_ziphi_32(x1, x0);
@@ -287,7 +258,7 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_sse4_1(img: *const u16, stride: i3
 // sign(a-b) * min(abs(a-b), max(0, threshold - (abs(a-b) >> adjdamp)))
 #[inline]
 #[target_feature(enable = "sse4.1")]
-unsafe fn constrain16(a: v256, b: v256, threshold: u32, adjdamp: u32) -> v256 {
+fn constrain16(a: v256, b: v256, threshold: u32, adjdamp: u32) -> v256 {
     let mut diff = v256_sub_16(a, b);
     let sign = v256_shr_n_s16::<15>(diff);
     diff = v256_abs_s16(diff);
@@ -378,15 +349,15 @@ unsafe fn filter_block_4x4(is_lowbd: i32, dest: *mut c_void, dstride: i32, in_: 
     let s1o2 = cdef_dir(dir + 2, 1);
     let s2o1 = cdef_dir(dir - 2, 0);
     let s2o2 = cdef_dir(dir - 2, 1);
-    let pri_taps = cdef_pri_taps_row((pri_strength >> coeff_shift) & 1);
-    let sec_taps = cdef_sec_taps_ptr();
+    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
+    let sec_taps = cdef_sec_taps.as_ptr();
     let mut i: i32;
 
     if enable_primary != 0 && pri_strength != 0 {
-        pri_damping = aommax(0, pri_damping - get_msb(pri_strength as u32));
+        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
     if enable_secondary != 0 && sec_strength != 0 {
-        sec_damping = aommax(0, sec_damping - get_msb(sec_strength as u32));
+        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
 
     i = 0;
@@ -583,14 +554,14 @@ unsafe fn filter_block_8x8(is_lowbd: i32, dest: *mut c_void, dstride: i32, in_: 
     let s1o2 = cdef_dir(dir + 2, 1);
     let s2o1 = cdef_dir(dir - 2, 0);
     let s2o2 = cdef_dir(dir - 2, 1);
-    let pri_taps = cdef_pri_taps_row((pri_strength >> coeff_shift) & 1);
-    let sec_taps = cdef_sec_taps_ptr();
+    let pri_taps = cdef_pri_taps[((pri_strength >> coeff_shift) & 1) as usize].as_ptr();
+    let sec_taps = cdef_sec_taps.as_ptr();
 
     if enable_primary != 0 && pri_strength != 0 {
-        pri_damping = aommax(0, pri_damping - get_msb(pri_strength as u32));
+        pri_damping = AOMMAX(0, pri_damping - get_msb(pri_strength as u32));
     }
     if enable_secondary != 0 && sec_strength != 0 {
-        sec_damping = aommax(0, sec_damping - get_msb(sec_strength as u32));
+        sec_damping = AOMMAX(0, sec_damping - get_msb(sec_strength as u32));
     }
 
     i = 0;

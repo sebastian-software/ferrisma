@@ -21,6 +21,7 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::types::sgr_params_type;
 use core::arch::aarch64::*;
 use core::ffi::c_void;
@@ -56,12 +57,6 @@ const SGRPROJ_SGR: i32 = 1 << SGRPROJ_SGR_BITS;
 const MAX_RADIUS: i32 = 2;
 const SGRPROJ_MTABLE_BITS: i32 = 20;
 const SGRPROJ_RECIP_BITS: i32 = 12;
-
-// aom_ports/mem.h
-#[inline(always)]
-fn CONVERT_TO_SHORTPTR(x: *const u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
-}
 
 // Constants used for right shift in final_filter calculation.
 const NB_EVEN: i32 = 5;

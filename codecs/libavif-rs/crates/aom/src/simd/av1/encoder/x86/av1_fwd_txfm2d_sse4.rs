@@ -39,6 +39,7 @@
 
 use core::arch::x86_64::*;
 
+use crate::av1::common::common_data::tx_size_wide;
 use crate::av1::encoder::av1_fwd_txfm2d::av1_get_fwd_txfm_cfg;
 use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_array_32_sse4_1;
 use crate::simd::av1__encoder__x86__av1_txfm1d_sse4::{
@@ -58,11 +59,6 @@ type TXFM_TYPE = u8;
 const TXFM_TYPE_DCT32: TXFM_TYPE = 3;
 const TXFM_TYPE_DCT64: TXFM_TYPE = 4;
 const TXFM_TYPE_IDENTITY32: TXFM_TYPE = 11;
-
-// From av1/common/common_data.h.
-const tx_size_wide: [i32; 19] = [
-    4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64,
-];
 
 #[repr(C, align(16))]
 struct Aligned16<T>(T);
@@ -312,13 +308,15 @@ pub unsafe extern "C-unwind" fn av1_fwd_txfm2d_64x64_sse4_1(
 // reviewed against the C function by function: the same sequence of intrinsic
 // and helper calls, constants and operators in order (ADR 0058).
 
+use crate::aom_dsp::aom_dsp_common::AOMMIN;
+use crate::av1::common::av1_txfm::{get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx};
+use crate::av1::common::common_data::tx_size_high;
 use crate::av1::encoder::av1_fwd_txfm2d::{
     av1_fwd_cos_bit_col, av1_fwd_cos_bit_row, av1_fwd_txfm_shift_ls,
 };
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
-    get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, tx_size_high, NewSqrt2, AOMMIN,
-    DCT_DCT, TX_32X64, TX_4X4, TX_64X32, TX_SIZES_ALL,
+    NewSqrt2, DCT_DCT, TX_32X64, TX_4X4, TX_64X32, TX_SIZES_ALL,
 };
 use crate::simd::av1__common__x86__av1_txfm_sse2::*;
 use crate::simd::av1__common__x86__av1_txfm_sse4::av1_round_shift_rect_array_32_sse4_1;

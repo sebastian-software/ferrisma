@@ -21,6 +21,10 @@
 #![allow(non_snake_case, non_upper_case_globals, unused_assignments, unused_mut, unused_parens)]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::aom_dsp::aom_dsp_common::{AOMMAX, AOMMIN};
+use crate::av1::common::av1_txfm::{cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
+use crate::simd::av1__common__inv_txfm_tables::{av1_eob_to_eobxy_default, eob_fill, hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, tx_size_wide_log2_eob, vitx_1d_tab};
 use crate::types::{TxfmParam, tran_low_t};
 use core::arch::aarch64::*;
 
@@ -30,14 +34,13 @@ use crate::av1::common::av1_inv_txfm1d::{
 };
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
 use crate::av1::common::av1_rtcd::av1_round_shift_array;
-use crate::av1::common::av1_txfm::av1_cospi_arr_data;
 use crate::av1::common::idct::av1_inv_txfm_add_c;
 use crate::simd::aom_dsp__arm__transpose_neon::transpose_arrays_s16_8x8;
 
 // ---------------------------------------------------------------------------
-// Header items used by the original translation unit. Header-local (`static`)
-// tables, inline functions, and macros are transcribed here; exported tables
-// and functions come from the translated modules imported above.
+// Header items used by the original translation unit: constants, types, and a
+// few helpers that are written differently here. The tables and the other
+// functions come from the modules imported above.
 
 // av1/common/enums.h
 type TX_TYPE = u8;
@@ -72,78 +75,15 @@ const TX_TYPES: usize = 16;
 const INV_COS_BIT: i32 = 12;
 
 // av1/common/av1_txfm.h
-const cos_bit_min: i32 = 10;
 const NewSqrt2Bits: i32 = 12;
 // 2^12 / sqrt(2)
 const NewInvSqrt2: i32 = 2896;
 const MAX_TXFM_STAGE_NUM: usize = 12;
 
 #[inline(always)]
-unsafe fn cospi_arr(n: i32) -> *const i32 {
-    (&raw const av1_cospi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
-
-#[inline(always)]
 fn round_shift(value: i64, bit: i32) -> i32 {
     debug_assert!(bit >= 1);
     ((value + (1i64 << (bit - 1))) >> bit) as i32
-}
-
-#[inline(always)]
-fn get_flip_cfg(tx_type: TX_TYPE, ud_flip: *mut i32, lr_flip: *mut i32) {
-    let (ud, lr) = match tx_type as i32 {
-        DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST => (0, 0),
-        IDTX | V_DCT | H_DCT | V_ADST | H_ADST => (0, 0),
-        FLIPADST_DCT | FLIPADST_ADST | V_FLIPADST => (1, 0),
-        DCT_FLIPADST | ADST_FLIPADST | H_FLIPADST => (0, 1),
-        FLIPADST_FLIPADST => (1, 1),
-        _ => {
-            debug_assert!(false);
-            (0, 0)
-        }
-    };
-    // SAFETY: the callers pass pointers to their own locals.
-    unsafe {
-        *ud_flip = ud;
-        *lr_flip = lr;
-    }
-}
-
-// Utility function that returns the log of the ratio of the col and row
-// sizes.
-#[inline(always)]
-fn get_rect_tx_log_ratio(col: i32, row: i32) -> i32 {
-    if col == row {
-        return 0;
-    }
-    if col > row {
-        if col == row * 2 {
-            return 1;
-        }
-        if col == row * 4 {
-            return 2;
-        }
-        debug_assert!(false, "Unsupported transform size");
-    } else {
-        if row == col * 2 {
-            return -1;
-        }
-        if row == col * 4 {
-            return -2;
-        }
-        debug_assert!(false, "Unsupported transform size");
-    }
-    0 // Invalid
-}
-
-#[inline(always)]
-fn get_txw_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_wide_log2[tx_size as usize] - tx_size_wide_log2[0]
-}
-
-#[inline(always)]
-fn get_txh_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_high_log2[tx_size as usize] - tx_size_high_log2[0]
 }
 
 // av1/common/av1_inv_txfm1d.h
@@ -164,37 +104,8 @@ unsafe fn clamp_buf(buf: *mut i32, size: i32, bit: i8) {
     }
 }
 
-// av1/common/common_data.h
-// Transform block width in pixels
-static tx_size_wide: [i32; 19] =
-    [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
-// Transform block height in pixels
-static tx_size_high: [i32; 19] =
-    [4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16];
-// Transform block width in log2
-static tx_size_wide_log2: [i32; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6];
-// Transform block height in log2
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
 
 // aom_dsp/aom_dsp_common.h
-#[inline(always)]
-fn AOMMIN(x: i32, y: i32) -> i32 {
-    if x < y {
-        x
-    } else {
-        y
-    }
-}
-
-#[inline(always)]
-fn AOMMAX(x: i32, y: i32) -> i32 {
-    if x > y {
-        x
-    } else {
-        y
-    }
-}
-
 #[inline(always)]
 fn clamp64(value: i64, low: i64, high: i64) -> i64 {
     if value < low {
@@ -221,86 +132,6 @@ fn clip_pixel(val: i32) -> u8 {
 type transform_1d_neon = Option<unsafe extern "C-unwind" fn(*const i32, *mut i32, i8, *const i8)>;
 type transform_neon = Option<unsafe fn(*mut int16x8_t, *mut int16x8_t, i8)>;
 
-// The DECLARE_ALIGNED(16, ...) alignment of these tables is not needed:
-// they are only read element by element.
-static av1_eob_to_eobxy_8x8_default: [i16; 8] =
-    [0x0707, 0x0707, 0x0707, 0x0707, 0x0707, 0x0707, 0x0707, 0x0707];
-
-static av1_eob_to_eobxy_16x16_default: [i16; 16] = [
-    0x0707, 0x0707, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f,
-    0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f,
-];
-
-static av1_eob_to_eobxy_32x32_default: [i16; 32] = [
-    0x0707, 0x0f0f, 0x0f0f, 0x0f0f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f,
-    0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f,
-    0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f, 0x1f1f,
-];
-
-static av1_eob_to_eobxy_8x16_default: [i16; 16] = [
-    0x0707, 0x0707, 0x0707, 0x0707, 0x0707, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07,
-    0x0f07, 0x0f07, 0x0f07, 0x0f07,
-];
-
-static av1_eob_to_eobxy_16x8_default: [i16; 8] =
-    [0x0707, 0x0707, 0x070f, 0x070f, 0x070f, 0x070f, 0x070f, 0x070f];
-
-static av1_eob_to_eobxy_16x32_default: [i16; 32] = [
-    0x0707, 0x0707, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f0f, 0x1f0f, 0x1f0f, 0x1f0f,
-    0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f,
-    0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f, 0x1f0f,
-];
-
-static av1_eob_to_eobxy_32x16_default: [i16; 16] = [
-    0x0707, 0x0f0f, 0x0f0f, 0x0f0f, 0x0f1f, 0x0f1f, 0x0f1f, 0x0f1f, 0x0f1f, 0x0f1f, 0x0f1f, 0x0f1f,
-    0x0f1f, 0x0f1f, 0x0f1f, 0x0f1f,
-];
-
-static av1_eob_to_eobxy_8x32_default: [i16; 32] = [
-    0x0707, 0x0707, 0x0707, 0x0707, 0x0707, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07, 0x0f07,
-    0x0f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07,
-    0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07, 0x1f07,
-];
-
-static av1_eob_to_eobxy_32x8_default: [i16; 8] =
-    [0x0707, 0x070f, 0x070f, 0x071f, 0x071f, 0x071f, 0x071f, 0x071f];
-
-// DECLARE_ALIGNED(16, ...) in the original; `static mut` because the
-// table holds raw pointers.
-static mut av1_eob_to_eobxy_default: [*const i16; 19] = [
-    core::ptr::null(),
-    av1_eob_to_eobxy_8x8_default.as_ptr(),
-    av1_eob_to_eobxy_16x16_default.as_ptr(),
-    av1_eob_to_eobxy_32x32_default.as_ptr(),
-    av1_eob_to_eobxy_32x32_default.as_ptr(),
-    core::ptr::null(),
-    core::ptr::null(),
-    av1_eob_to_eobxy_8x16_default.as_ptr(),
-    av1_eob_to_eobxy_16x8_default.as_ptr(),
-    av1_eob_to_eobxy_16x32_default.as_ptr(),
-    av1_eob_to_eobxy_32x16_default.as_ptr(),
-    av1_eob_to_eobxy_32x32_default.as_ptr(),
-    av1_eob_to_eobxy_32x32_default.as_ptr(),
-    core::ptr::null(),
-    core::ptr::null(),
-    av1_eob_to_eobxy_8x32_default.as_ptr(),
-    av1_eob_to_eobxy_32x8_default.as_ptr(),
-    av1_eob_to_eobxy_16x32_default.as_ptr(),
-    av1_eob_to_eobxy_32x16_default.as_ptr(),
-];
-
-static lowbd_txfm_all_1d_zeros_idx: [i32; 32] = [
-    0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-];
-
-// Transform block width in log2 for eob (size of 64 map to 32)
-static tx_size_wide_log2_eob: [i32; 19] = [2, 3, 4, 5, 5, 2, 3, 3, 4, 4, 5, 5, 5, 2, 4, 3, 5, 4, 5];
-
-static eob_fill: [i32; 32] = [
-    0, 7, 7, 7, 7, 7, 7, 7, 15, 15, 15, 15, 15, 15, 15, 15, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31,
-    31, 31, 31, 31, 31, 31,
-];
-
 #[inline(always)]
 unsafe fn get_eobx_eoby_scan_default(
     mut eobx: *mut i32,
@@ -316,7 +147,7 @@ unsafe fn get_eobx_eoby_scan_default(
 
     let tx_w_log2: i32 = tx_size_wide_log2_eob[tx_size as usize];
     let eob_row: i32 = (eob - 1) >> tx_w_log2;
-    let eobxy: i32 = *av1_eob_to_eobxy_default[tx_size as usize].offset(eob_row as isize) as i32;
+    let eobxy: i32 = av1_eob_to_eobxy_default[tx_size as usize][eob_row as usize] as i32;
     *eobx = eobxy & 0xFF;
     *eoby = eobxy >> 8;
 }
@@ -354,50 +185,7 @@ unsafe fn get_eobx_eoby_scan_h_identity(
 // ---------------------------------------------------------------------------
 
 // 1D itx types
-type ITX_TYPE_1D = u8;
-const IDCT_1D: ITX_TYPE_1D = 0;
-const IADST_1D: ITX_TYPE_1D = 1;
-const IFLIPADST_1D: ITX_TYPE_1D = IADST_1D;
-const IIDENTITY_1D: ITX_TYPE_1D = 2;
 const ITX_TYPES_1D: usize = 3;
-
-static vitx_1d_tab: [ITX_TYPE_1D; TX_TYPES] = [
-    IDCT_1D,
-    IADST_1D,
-    IDCT_1D,
-    IADST_1D,
-    IFLIPADST_1D,
-    IDCT_1D,
-    IFLIPADST_1D,
-    IADST_1D,
-    IFLIPADST_1D,
-    IIDENTITY_1D,
-    IDCT_1D,
-    IIDENTITY_1D,
-    IADST_1D,
-    IIDENTITY_1D,
-    IFLIPADST_1D,
-    IIDENTITY_1D,
-];
-
-static hitx_1d_tab: [ITX_TYPE_1D; TX_TYPES] = [
-    IDCT_1D,
-    IDCT_1D,
-    IADST_1D,
-    IADST_1D,
-    IDCT_1D,
-    IFLIPADST_1D,
-    IFLIPADST_1D,
-    IFLIPADST_1D,
-    IADST_1D,
-    IIDENTITY_1D,
-    IIDENTITY_1D,
-    IDCT_1D,
-    IIDENTITY_1D,
-    IADST_1D,
-    IIDENTITY_1D,
-    IFLIPADST_1D,
-];
 
 // 1D functions
 static lowbd_txfm_all_1d_arr: [[transform_1d_neon; ITX_TYPES_1D]; TX_SIZES] = [

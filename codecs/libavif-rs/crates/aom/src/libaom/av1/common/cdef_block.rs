@@ -158,6 +158,18 @@ pub unsafe extern "C-unwind" fn cdef_find_dir_dual_c(
     *out1 = cdef_find_dir_c(img1, stride, var1, coeff_shift);
     *out2 = cdef_find_dir_c(img2, stride, var2, coeff_shift);
 }
+/// `cdef_directions[i][j]`, for the SIMD kernels: `i` may range over -2..=9,
+/// because the pointer is two entries into `cdef_directions_padded`.
+///
+/// # Safety
+///
+/// `i` is in that range.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) unsafe fn cdef_dir(i: i32, j: usize) -> i32 {
+    (*cdef_directions.offset(i as isize))[j]
+}
+
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_cdef_pri_taps")]
 pub static cdef_pri_taps: [[i32; 2]; 2] = [[4, 2], [3, 3]];

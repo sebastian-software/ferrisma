@@ -1,6 +1,8 @@
 """Compare, function by function, the ordered sequence of called names and
-numeric constants between a C file and its Rust translation."""
+numeric constants between a C file and its Rust translation. A function that the
+translation imports from another kernel file is looked up there."""
 import re, sys
+from pathlib import Path
 from c2r import clean_source
 IGN_RS = {'offset', 'as_mut_ptr', 'as_ptr', 'unwrap', 'Some', 'read_unaligned', 'write_unaligned', 'debug_assert',
           'size_of', 'zeroed', 'is_null', 'is_none', 'step_by', '_mm_cvtsi32_si128', 'if', 'while', 'match', 'for', 'in', 'return', 'add', 'sub', 'cast', 'copy_nonoverlapping', 'write_bytes'}
@@ -13,7 +15,7 @@ SHIFT = {'_mm_sll_epi16': '_mm_slli_epi16', '_mm_sra_epi16': '_mm_srai_epi16', '
 def bodies(text, lang):
     out = {}
     pat = (r'\n(?:static\s+)?(?:inline\s+)?[\w\s\*]*?\b(\w+)\s*\(([^;{]*?)\)\s*\{' if lang == 'c'
-           else r'\n(?:pub\s+)?unsafe\s+(?:extern\s+"C-unwind"\s+)?fn\s+(\w+)\s*\(')
+           else r'\n(?:pub(?:\(crate\))?\s+)?(?:unsafe\s+)?(?:extern\s+"C-unwind"\s+)?fn\s+(\w+)\s*\(')
     for m in re.finditer(pat, text, re.S):
         name = m.group(1)
         if name in ('if', 'for', 'while', 'switch'):
@@ -37,9 +39,17 @@ def calls(body, lang):
         seq.append(n)
     return seq
 c = clean_source(open(sys.argv[1]).read())[0]
-r = open(sys.argv[2]).read()
-r = re.sub(r'//[^\n]*', '', r).replace('.unwrap()(', '(')
+def rust(path):
+    return re.sub(r'//[^\n]*', '', Path(path).read_text()).replace('.unwrap()(', '(')
+r = rust(sys.argv[2])
 cb, rb = bodies(c, 'c'), bodies(r, 'rs')
+SIMD = Path(__file__).resolve().parents[2] / 'crates/aom/src/simd'
+for module, names in re.findall(r'\nuse crate::simd::(\w+)::(\w+|\{[^}]*\});', r):
+    source = SIMD / (module.replace('__', '/') + '.rs')
+    if source.exists():
+        there = bodies(rust(source), 'rs')
+        for name in set(re.findall(r'\w+', names)) & set(there):
+            rb.setdefault(name, there[name])
 bad = 0
 for name, body in cb.items():
     if name not in rb:

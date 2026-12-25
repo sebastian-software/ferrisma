@@ -73,7 +73,9 @@
  },
  "output": "av1_inv_txfm_ssse3.rs",
  "prelude": "preludes/prelude_ssse3.h",
- "public": [],
+ "public": [
+  "NewSqrt2list"
+ ],
  "rtcd": [
   "av1_inv_txfm_add_ssse3"
  ],

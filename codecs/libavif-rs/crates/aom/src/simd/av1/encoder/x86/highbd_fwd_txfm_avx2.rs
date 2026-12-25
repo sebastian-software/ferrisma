@@ -38,9 +38,9 @@
 // - btf_32_avx2_type0 and btf_32_type0_avx2_new stay macros (macro_rules)
 //   because out0 and out1 are assignment targets; the expansion evaluates every
 //   argument where the C macro names it.
-// - The av1/common/av1_txfm.h, av1/common/enums.h, and
-//   av1/common/common_data.h items this file uses are defined locally, as in
-//   the Neon translations. The coefficient and shift tables come from the
+// - The constants of av1/common/av1_txfm.h and av1/common/enums.h that this
+//   file uses are defined locally, as in the Neon translations. The functions
+//   and tables of the C headers come from the modules named after them. The coefficient and shift tables come from the
 //   translated C (av1_cospi_arr_data, av1_fwd_txfm_shift_ls,
 //   av1_fwd_cos_bit_col, av1_fwd_cos_bit_row).
 // - transform_1d_avx2 becomes an `Option<unsafe fn ..>` alias so the 32x32
@@ -51,7 +51,8 @@
 
 use core::arch::x86_64::*;
 
-use crate::av1::common::av1_txfm::av1_cospi_arr_data;
+use crate::av1::common::av1_txfm::{cospi_arr, get_flip_cfg, get_txh_idx, get_txw_idx};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::encoder::av1_fwd_txfm2d::{
     av1_fwd_cos_bit_col, av1_fwd_cos_bit_row, av1_fwd_txfm_shift_ls,
 };
@@ -86,69 +87,11 @@ const TX_64X64: TX_SIZE = 4;
 const TX_8X16: TX_SIZE = 7;
 const TX_16X8: TX_SIZE = 8;
 
-// From av1/common/common_data.h.
-const tx_size_wide: [i32; 19] =
-    [4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64];
-const tx_size_high: [i32; 19] =
-    [4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16];
-const tx_size_wide_log2: [i32; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6];
-const tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
 
 // From av1/common/av1_txfm.h.
-const cos_bit_min: i32 = 10;
 const NewSqrt2Bits: i32 = 12;
 // 2^12 * sqrt(2)
 const NewSqrt2: i32 = 5793;
-
-// From av1/common/av1_txfm.h.
-#[inline]
-unsafe fn cospi_arr(n: i32) -> *const i32 {
-    (&raw const av1_cospi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
-
-// From av1/common/av1_txfm.h.
-#[inline]
-fn get_txw_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_wide_log2[tx_size as usize] - tx_size_wide_log2[0]
-}
-
-// From av1/common/av1_txfm.h.
-#[inline]
-fn get_txh_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_high_log2[tx_size as usize] - tx_size_high_log2[0]
-}
-
-// From av1/common/av1_txfm.h.
-#[inline]
-unsafe fn get_flip_cfg(tx_type: TX_TYPE, ud_flip: *mut i32, lr_flip: *mut i32) {
-    match tx_type {
-        DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        IDTX | V_DCT | H_DCT | V_ADST | H_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        FLIPADST_DCT | FLIPADST_ADST | V_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 0;
-        }
-        DCT_FLIPADST | ADST_FLIPADST | H_FLIPADST => {
-            *ud_flip = 0;
-            *lr_flip = 1;
-        }
-        FLIPADST_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 1;
-        }
-        _ => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-            debug_assert!(false);
-        }
-    }
-}
 
 #[inline]
 #[target_feature(enable = "avx2")]

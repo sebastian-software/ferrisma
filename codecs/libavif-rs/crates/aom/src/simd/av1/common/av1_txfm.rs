@@ -16,6 +16,7 @@
 // HAVE_NEON=0, so these items do not exist there. Names and values are copied
 // exactly; the tables are referenced only by the hand-translated Neon kernels,
 // so they are plain Rust statics without exported C symbols.
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 // From av1/common/av1_txfm.h (shared by every translation unit).
@@ -179,16 +180,16 @@ pub static av1_cospi_arr_s32_data: [[i32; 66]; 4] = [
 // See: https://en.wikipedia.org/wiki/Q_(number_format)
 
 #[inline(always)]
-pub unsafe fn cospi_arr_q13(n: i32) -> *const i16 {
+pub fn cospi_arr_q13(n: i32) -> *const i16 {
     av1_cospi_arr_q13_data[(n - cos_bit_min) as usize].as_ptr()
 }
 
 #[inline(always)]
-pub unsafe fn sinpi_arr_q13(n: i32) -> *const i16 {
+pub fn sinpi_arr_q13(n: i32) -> *const i16 {
     av1_sinpi_arr_q13_data[(n - cos_bit_min) as usize].as_ptr()
 }
 
 #[inline(always)]
-pub unsafe fn cospi_arr_s32(n: i32) -> *const i32 {
+pub fn cospi_arr_s32(n: i32) -> *const i32 {
     av1_cospi_arr_s32_data[(n - cos_bit_min) as usize].as_ptr()
 }

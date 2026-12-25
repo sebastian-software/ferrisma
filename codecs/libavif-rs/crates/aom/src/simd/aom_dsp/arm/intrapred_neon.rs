@@ -26,6 +26,7 @@
 
 use core::arch::aarch64::*;
 
+use crate::aom_ports::bitops::get_msb;
 use crate::simd::aom_dsp__arm__mem_neon::*;
 use crate::simd::aom_dsp__arm__sum_neon::*;
 use crate::simd::aom_dsp__arm__transpose_neon::*;
@@ -1206,7 +1207,7 @@ static smooth_weights: [u8; 124] = [
 ];
 
 #[inline(always)]
-unsafe fn smooth_weights_ptr() -> *const u8 {
+fn smooth_weights_ptr() -> *const u8 {
     smooth_weights.as_ptr()
 }
 
@@ -2079,7 +2080,7 @@ struct Align16<T>(T);
 static BaseMask: Align32<[[u8; 32]; 33]> = Align32(base_mask_table());
 
 #[inline(always)]
-unsafe fn base_mask(n: i32) -> *const u8 {
+fn base_mask(n: i32) -> *const u8 {
     BaseMask.0[n as usize].as_ptr()
 }
 
@@ -2892,13 +2893,6 @@ unsafe fn aom_reinterpret_u8_u16_x2(src: uint16x4x2_t) -> uint8x8x2_t {
 #[inline(always)]
 unsafe fn aom_reinterpretq_u8_u16_x2(src: uint16x8x2_t) -> uint8x16x2_t {
     uint8x16x2_t(vreinterpretq_u8_u16(src.0), vreinterpretq_u8_u16(src.1))
-}
-
-// Transcribed from upstream/aom/aom_ports/bitops.h (GNU builtin branch).
-#[inline(always)]
-fn get_msb(n: u32) -> i32 {
-    debug_assert!(n != 0);
-    (31 ^ n.leading_zeros()) as i32
 }
 
 #[inline(always)]

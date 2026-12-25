@@ -362,3 +362,18 @@ saturates) are not compared with the original, only the absence of a crash
 or memory error is required, and every other word stays bit-exact. #122 is
 closed: decision D4's gate replaces libaom's own SIMD-against-C tests.
 
+## Amendment: shared helpers and tables (2026-12-25)
+
+Helpers and tables of the libaom headers that several kernel files had
+identically now stand once, in the module named after the header, see
+[ADR 0059](0059-freeze-the-libaom-translation-and-gate-owned-code-on-golden-outputs.md#amendment-log).
+A few small helpers that a kernel file writes in its own way stay there, for
+example `clamp_value` in `av1_inv_txfm_neon.rs`.
+
+When two printed files need the same table or function of the original, one of
+them keeps it (`public`), and the configuration of the other names it under
+`shared` together with the configuration that keeps it. The printer still prints
+both copies and `assemble.py` fails unless they are the same, so a difference
+that a later libaom brings does not pass unnoticed. It also compares the
+constants, tables and functions they refer to, where both files define them.
+What comes from a header or a hand-written part is not compared.

@@ -46,96 +46,11 @@ pub const TX_TYPES: i32 = 16;
 pub const INV_COS_BIT: i32 = 12;
 
 // From av1/common/av1_txfm.h.
-const cos_bit_min: i32 = 10;
 pub const NewSqrt2Bits: i32 = 12;
 // 2^12 * sqrt(2)
 pub const NewSqrt2: i32 = 5793;
 // 2^12 / sqrt(2)
 pub const NewInvSqrt2: i32 = 2896;
-
-#[inline]
-pub unsafe fn cospi_arr(n: i32) -> *const i32 {
-    (&raw const av1_cospi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
-
-#[inline]
-pub unsafe fn sinpi_arr(n: i32) -> *const i32 {
-    (&raw const av1_sinpi_arr_data[(n - cos_bit_min) as usize]).cast::<i32>()
-}
-
-#[inline]
-pub unsafe fn get_flip_cfg(tx_type: TX_TYPE, ud_flip: *mut i32, lr_flip: *mut i32) {
-    match tx_type as i32 {
-        DCT_DCT | ADST_DCT | DCT_ADST | ADST_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        IDTX | V_DCT | H_DCT | V_ADST | H_ADST => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-        }
-        FLIPADST_DCT | FLIPADST_ADST | V_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 0;
-        }
-        DCT_FLIPADST | ADST_FLIPADST | H_FLIPADST => {
-            *ud_flip = 0;
-            *lr_flip = 1;
-        }
-        FLIPADST_FLIPADST => {
-            *ud_flip = 1;
-            *lr_flip = 1;
-        }
-        _ => {
-            *ud_flip = 0;
-            *lr_flip = 0;
-            debug_assert!(false);
-        }
-    }
-}
-
-// Utility function that returns the log of the ratio of the col and row
-// sizes.
-#[inline]
-pub fn get_rect_tx_log_ratio(col: i32, row: i32) -> i32 {
-    if col == row {
-        return 0;
-    }
-    if col > row {
-        if col == row * 2 {
-            return 1;
-        }
-        if col == row * 4 {
-            return 2;
-        }
-        debug_assert!(false, "Unsupported transform size");
-    } else {
-        if row == col * 2 {
-            return -1;
-        }
-        if row == col * 4 {
-            return -2;
-        }
-        debug_assert!(false, "Unsupported transform size");
-    }
-    0 // Invalid
-}
-
-// From av1/common/common_data.h.
-// Transform block width in log2
-static tx_size_wide_log2: [i32; 19] = [2, 3, 4, 5, 6, 2, 3, 3, 4, 4, 5, 5, 6, 2, 4, 3, 5, 4, 6];
-// Transform block height in log2
-static tx_size_high_log2: [i32; 19] = [2, 3, 4, 5, 6, 3, 2, 4, 3, 5, 4, 6, 5, 4, 2, 5, 3, 6, 4];
-
-#[inline]
-pub fn get_txw_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_wide_log2[tx_size as usize] - tx_size_wide_log2[0]
-}
-
-#[inline]
-pub fn get_txh_idx(tx_size: TX_SIZE) -> i32 {
-    tx_size_high_log2[tx_size as usize] - tx_size_high_log2[0]
-}
 
 // From av1/common/x86/av1_inv_txfm_ssse3.h.
 macro_rules! btf_16_ssse3 {

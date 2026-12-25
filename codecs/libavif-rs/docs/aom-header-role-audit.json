@@ -393,7 +393,7 @@
     }
   },
   "indirect_helper_calls": {
-    "translated_libaom_units_audited": 190,
+    "translated_libaom_units_audited": 191,
     "rtcd_function_pointers": 633,
     "rtcd_units": {
       "aom_dsp/aom_dsp_rtcd.rs": {

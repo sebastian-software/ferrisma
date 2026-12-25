@@ -17,13 +17,8 @@
 
 use core::arch::aarch64::*;
 
+use crate::aom_ports::mem::CONVERT_TO_SHORTPTR;
 use crate::simd::aom_dsp__arm__sum_neon::*;
-
-// aom_dsp/aom_dsp_common.h
-#[inline(always)]
-fn CONVERT_TO_SHORTPTR(x: *const u8) -> *mut u16 {
-    ((x as usize) << 1) as *mut u16
-}
 
 #[inline(always)]
 unsafe fn highbd_sse_8x1_init_neon(mut src: *const u16, mut ref_: *const u16, mut sse_acc0: *mut uint32x4_t, mut sse_acc1: *mut uint32x4_t) {

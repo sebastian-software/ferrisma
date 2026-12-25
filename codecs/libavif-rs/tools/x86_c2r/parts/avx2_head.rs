@@ -40,6 +40,12 @@ use core::arch::x86_64::*;
 
 use crate::av1::common::av1_inv_txfm2d::av1_inv_txfm_shift_ls;
 use crate::av1::common::idct::av1_inv_txfm_add_c;
+use crate::aom_dsp::aom_dsp_common::AOMMIN;
+use crate::av1::common::av1_txfm::{
+    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
+use crate::simd::av1__common__inv_txfm_tables::{hitx_1d_tab, lowbd_txfm_all_1d_zeros_idx, vitx_1d_tab};
 use crate::types::TxfmParam;
 use crate::simd::aom_dsp__x86__transpose_sse2::{
     transpose_16bit_4x4, transpose_16bit_4x8, transpose_16bit_8x4, transpose_16bit_8x8,

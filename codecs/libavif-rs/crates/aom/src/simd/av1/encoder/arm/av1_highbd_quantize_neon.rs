@@ -12,6 +12,7 @@
 // Translated by hand from upstream/aom/av1/encoder/arm/av1_highbd_quantize_neon.c
 // (ADR 0056). Intrinsic sequences, helper structure, and names follow the
 // original; only the AOM_ARCH_AARCH64 branches are retained.
+use crate::simd::av1__encoder__arm__quantize_neon::{get_max_eob, get_max_lane_eob};
 use crate::types::tran_low_t;
 use core::arch::aarch64::*;
 
@@ -50,19 +51,6 @@ unsafe fn quantize_4(
     // Used to find eob.
     let nz_qcoeff_mask = vcgtq_s32(v_abs_qcoeff, vdupq_n_s32(0));
     vmovn_u32(nz_qcoeff_mask)
-}
-
-#[inline(always)]
-unsafe fn get_max_lane_eob(iscan: *const i16, v_eobmax: int16x8_t, v_mask: uint16x8_t) -> int16x8_t {
-    let v_iscan = vld1q_s16(iscan);
-    let v_nz_iscan = vbslq_s16(v_mask, v_iscan, vdupq_n_s16(-1));
-    vmaxq_s16(v_eobmax, v_nz_iscan)
-}
-
-#[inline(always)]
-unsafe fn get_max_eob(v_eobmax: int16x8_t) -> u16 {
-    let max_val: i16 = vmaxvq_s16(v_eobmax);
-    (max_val as u16).wrapping_add(1)
 }
 
 #[cfg_attr(feature = "c-abi", no_mangle)]

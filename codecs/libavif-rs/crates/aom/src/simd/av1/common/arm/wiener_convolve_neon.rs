@@ -408,7 +408,7 @@ unsafe fn convolve_add_src_vert_7tap_neon(
 }
 
 #[inline(always)]
-unsafe fn get_wiener_filter_taps(filter: *const i16) -> i32 {
+pub(crate) unsafe fn get_wiener_filter_taps(filter: *const i16) -> i32 {
     debug_assert!(*filter.offset(7) == 0);
     if *filter.offset(0) == 0 && *filter.offset(6) == 0 {
         return WIENER_WIN_REDUCED;

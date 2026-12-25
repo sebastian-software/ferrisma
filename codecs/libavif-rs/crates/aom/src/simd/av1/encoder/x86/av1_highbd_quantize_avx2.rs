@@ -33,7 +33,7 @@ unsafe fn init_one_qp(p: *const __m128i, qp: *mut __m256i) {
 
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn update_qp(qp: &mut [__m256i; 3]) {
+fn update_qp(qp: &mut [__m256i; 3]) {
     qp[0] = _mm256_permute2x128_si256::<0x11>(qp[0], qp[0]);
     qp[1] = _mm256_permute2x128_si256::<0x11>(qp[1], qp[1]);
     qp[2] = _mm256_permute2x128_si256::<0x11>(qp[2], qp[2]);

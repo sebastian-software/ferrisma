@@ -38,18 +38,21 @@
 )]
 #![allow(unused_variables, dead_code, clippy::all)]
 
+use crate::aom_dsp::aom_dsp_common::AOMMIN;
+use crate::av1::common::av1_txfm::{
+    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
+};
+use crate::av1::common::common_data::{tx_size_high, tx_size_wide};
 use crate::av1::encoder::av1_fwd_txfm2d::*;
 use crate::simd::aom_dsp__x86__transpose_sse2::*;
 use crate::simd::aom_dsp__x86__txfm_common_avx2::*;
 use crate::simd::aom_dsp__x86__txfm_common_sse2::*;
 use crate::simd::av1__common__x86__av1_inv_txfm_ssse3::{
-    cospi_arr, get_flip_cfg, get_rect_tx_log_ratio, get_txh_idx, get_txw_idx, sinpi_arr,
-    tx_size_high, tx_size_wide, NewInvSqrt2, NewSqrt2, NewSqrt2Bits, ADST_ADST, ADST_DCT,
-    ADST_FLIPADST, AOMMIN, DCT_ADST, DCT_DCT, DCT_FLIPADST, FLIPADST_ADST, FLIPADST_DCT,
-    FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, IDTX, TX_16X16, TX_16X32, TX_16X4, TX_16X64,
-    TX_16X8, TX_32X16, TX_32X32, TX_32X64, TX_32X8, TX_4X16, TX_4X4, TX_4X8, TX_64X16, TX_64X32,
-    TX_64X64, TX_8X16, TX_8X32, TX_8X4, TX_8X8, TX_SIZES, TX_SIZES_ALL, TX_TYPES, V_ADST, V_DCT,
-    V_FLIPADST,
+    NewInvSqrt2, NewSqrt2, NewSqrt2Bits, ADST_ADST, ADST_DCT, ADST_FLIPADST, DCT_ADST, DCT_DCT,
+    DCT_FLIPADST, FLIPADST_ADST, FLIPADST_DCT, FLIPADST_FLIPADST, H_ADST, H_DCT, H_FLIPADST, IDTX,
+    TX_16X16, TX_16X32, TX_16X4, TX_16X64, TX_16X8, TX_32X16, TX_32X32, TX_32X64, TX_32X8, TX_4X16,
+    TX_4X4, TX_4X8, TX_64X16, TX_64X32, TX_64X64, TX_8X16, TX_8X32, TX_8X4, TX_8X8, TX_SIZES,
+    TX_SIZES_ALL, TX_TYPES, V_ADST, V_DCT, V_FLIPADST,
 };
 use crate::simd::av1__common__x86__av1_txfm_sse2::*;
 use crate::simd::av1__encoder__x86__av1_fwd_txfm_sse2::*;
@@ -4269,76 +4272,6 @@ static row_txfm16x16_arr: [transform_1d_avx2; (TX_TYPES) as usize] = [
     Some(fadst16x16_new_avx2),
     Some(fidentity16x16_new_avx2),
     Some(fadst16x16_new_avx2),
-];
-
-// DCT_DCT
-// ADST_DCT
-// DCT_ADST
-// ADST_ADST
-// FLIPADST_DCT
-// DCT_FLIPADST
-// FLIPADST_FLIPADST
-// ADST_FLIPADST
-// FLIPADST_ADST
-// IDTX
-// V_DCT
-// H_DCT
-// V_ADST
-// H_ADST
-// V_FLIPADST
-// H_FLIPADST
-static col_txfm8x8_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
-    Some(fdct8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fdct8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fdct8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-    Some(fdct8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-];
-
-// DCT_DCT
-// ADST_DCT
-// DCT_ADST
-// ADST_ADST
-// FLIPADST_DCT
-// DCT_FLIPADST
-// FLIPADST_FLIPADST
-// ADST_FLIPADST
-// FLIPADST_ADST
-// IDTX
-// V_DCT
-// H_DCT
-// V_ADST
-// H_ADST
-// V_FLIPADST
-// H_FLIPADST
-static row_txfm8x8_arr: [transform_1d_sse2; (TX_TYPES) as usize] = [
-    Some(fdct8x8_new_sse2),
-    Some(fdct8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fdct8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-    Some(fdct8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
-    Some(fidentity8x8_new_sse2),
-    Some(fadst8x8_new_sse2),
 ];
 
 // DCT_DCT
