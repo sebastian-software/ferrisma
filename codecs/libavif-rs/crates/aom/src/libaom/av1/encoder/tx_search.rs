@@ -51,7 +51,9 @@ use crate::av1::encoder::ml::av1_nn_fast_softmax_16_c;
 use crate::av1::encoder::rd::{
     av1_get_entropy_contexts, av1_model_rd_curvfit, av1_model_rd_from_var_lapndz,
 };
-use crate::av1::encoder::txb_rdopt::{av1_cost_coeffs_txb, av1_cost_coeffs_txb_laplacian};
+use crate::av1::encoder::txb_rdopt::{
+    av1_cost_coeffs_txb, av1_cost_coeffs_txb_laplacian, optimize_b_below,
+};
 use crate::av1::encoder::types::*;
 use crate::platform::libm::{llabs, log1pf, log2, sqrtf};
 use crate::types::*;
@@ -12401,7 +12403,6 @@ unsafe extern "C-unwind" fn recon_intra(
                     best_tx_type,
                     txb_ctx,
                     rate_cost,
-                    i32::MAX,
                 );
             }
         }
@@ -14616,7 +14617,7 @@ unsafe extern "C-unwind" fn search_tx_type(
             );
             av1_quant(x, plane, block, &raw mut txfm_param, &raw mut quant_param);
             if quant_param.use_optimize_b != 0 {
-                av1_optimize_b(
+                optimize_b_below(
                     cpi as *const AV1_COMP,
                     x,
                     plane,

@@ -1292,14 +1292,83 @@ unsafe extern "C-unwind" fn update_coeff_simple_facade(
         *si -= 1;
     }
 }
-/// Adds `rate_limit` to the source function, for a caller that has no use for a
-/// block costing that much or more. The rate only grows, so the search ends as
-/// soon as it gets there. `rate_cost` is then a lower bound of at least
-/// `rate_limit`, and the coefficients, the eob and the entropy context are not
-/// final. `i32::MAX` is the full search.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_optimize_txb")]
 pub unsafe extern "C-unwind" fn av1_optimize_txb(
+    cpi: *const AV1_COMP,
+    x: *mut MACROBLOCK,
+    plane: i32,
+    block: i32,
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+    txb_ctx: *const TXB_CTX,
+    rate_cost: *mut i32,
+    sharpness: i32,
+) -> i32 {
+    return optimize_txb_below(
+        cpi,
+        x,
+        plane,
+        block,
+        tx_size,
+        tx_type,
+        txb_ctx,
+        rate_cost,
+        sharpness,
+        i32::MAX,
+    );
+}
+/// `av1_optimize_b` with the `rate_limit` of `optimize_txb_below`.
+///
+/// # Safety
+///
+/// As for `av1_optimize_b`.
+pub(crate) unsafe fn optimize_b_below(
+    cpi: *const AV1_COMP,
+    x: *mut MACROBLOCK,
+    plane: i32,
+    block: i32,
+    tx_size: TX_SIZE,
+    tx_type: TX_TYPE,
+    txb_ctx: *const TXB_CTX,
+    rate_cost: *mut i32,
+    rate_limit: i32,
+) -> i32 {
+    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
+    let p: *mut macroblock_plane =
+        &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
+    let eob: i32 = *((*p).eobs).offset(block as isize) as i32;
+    let segment_id: i32 = (**((*xd).mi).offset(0)).segment_id() as i32;
+    if eob == 0
+        || (*cpi).optimize_seg_arr[segment_id as usize] == 0
+        || (*xd).lossless[segment_id as usize] != 0
+    {
+        *rate_cost = av1_cost_skip_txb(&raw mut (*x).coeff_costs, txb_ctx, plane, tx_size);
+        return eob;
+    }
+    return optimize_txb_below(
+        cpi,
+        x,
+        plane,
+        block,
+        tx_size,
+        tx_type,
+        txb_ctx,
+        rate_cost,
+        (*cpi).oxcf.algo_cfg.sharpness,
+        rate_limit,
+    );
+}
+/// `av1_optimize_txb` for a caller that has no use for a block costing
+/// `rate_limit` or more. The rate only grows, so the search ends as soon as it
+/// gets there. `rate_cost` is then a lower bound of at least `rate_limit`, and
+/// the coefficients, the eob and the entropy context are not final. `i32::MAX`
+/// is the full search.
+///
+/// # Safety
+///
+/// As for `av1_optimize_txb`.
+unsafe fn optimize_txb_below(
     cpi: *const AV1_COMP,
     x: *mut MACROBLOCK,
     plane: i32,
