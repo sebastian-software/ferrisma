@@ -45,7 +45,8 @@ pub(super) struct Leaves {
     regions: Vec<Region>,
 }
 impl Leaves {
-    /// Returns `None` if the tree reads other channels or has too many leaves.
+    /// Returns `None` if the tree reads other channels or has too many leaves,
+    /// or if there is no memory for them.
     pub(super) fn new(tree: &[FlatDecisionNode], max_leaves: usize) -> Option<Self> {
         let mut result = Self {
             leaves: Vec::new(),
@@ -55,7 +56,7 @@ impl Leaves {
             after: [i64::MIN; NUM_NONREF_PROPERTIES],
             upto: [i64::MAX; NUM_NONREF_PROPERTIES],
         };
-        let mut pending = vec![(0, everything)];
+        let mut pending = filled((0, everything), 1)?;
         loop {
             // Every pending region is not empty, so it leads to a leaf.
             if result.leaves.len() + pending.len() > max_leaves {
@@ -66,13 +67,14 @@ impl Leaves {
             };
             let node: &FlatDecisionNode = &tree[pos];
             if node.property0 < 0 {
-                result.leaves.push(Leaf {
+                let leaf = Leaf {
                     context: node.child_id,
                     predictor: node.predictor(),
                     offset: node.predictor_offset(),
                     multiplier: node.multiplier(),
-                });
-                result.regions.push(region);
+                };
+                push(&mut result.leaves, leaf)?;
+                push(&mut result.regions, region)?;
                 continue;
             }
             let property0 = node.property0 as usize;
@@ -88,7 +90,7 @@ impl Leaves {
                 let child = node.child_id as usize + 2 * i;
                 if property < NUM_STATIC_PROPERTIES as usize {
                     // A leaf one level up fills both places.
-                    pending.push((child, half));
+                    push(&mut pending, (child, half))?;
                     continue;
                 }
                 if property >= NUM_NONREF_PROPERTIES {
@@ -96,7 +98,7 @@ impl Leaves {
                 }
                 for (j, upper) in [(0, true), (1, false)] {
                     if let Some(quarter) = half.split(property, node.splitvals()[i], upper) {
-                        pending.push((child + j, quarter));
+                        push(&mut pending, (child + j, quarter))?;
                     }
                 }
             }
@@ -107,6 +109,12 @@ impl Leaves {
     }
 }
 
+/// `None` instead of an abort if there is no memory for the value.
+fn push<T>(values: &mut Vec<T>, value: T) -> Option<()> {
+    values.try_reserve(1).ok()?;
+    values.push(value);
+    Some(())
+}
 /// `None` instead of an abort if there is no memory for it.
 pub(super) fn filled<T: Copy>(value: T, len: usize) -> Option<Vec<T>> {
     let mut values = Vec::new();
@@ -126,13 +134,13 @@ pub(super) struct PropertyLeaves<const W: usize> {
     sets: Vec<LeafSet<W>>,
 }
 impl<const W: usize> PropertyLeaves<W> {
-    /// Admits every leaf, whatever the value.
-    pub(super) fn any() -> Self {
-        Self {
+    /// Admits every leaf, whatever the value. `None` if there is no memory.
+    pub(super) fn any() -> Option<Self> {
+        Some(Self {
             property: 0,
             first: 0,
-            sets: vec![[!0; W]],
-        }
+            sets: filled([!0; W], 1)?,
+        })
     }
     /// Removes the leaves that `value` does not admit.
     #[inline(always)]
@@ -199,11 +207,12 @@ impl<const W: usize> LeafSets<W> {
                     *mark = *word;
                 }
             }
-            properties.push(PropertyLeaves {
+            let leaves = PropertyLeaves {
                 property,
                 first: first as i32,
                 sets,
-            });
+            };
+            push(&mut properties, leaves)?;
         }
         Some(Self { leaves, properties })
     }

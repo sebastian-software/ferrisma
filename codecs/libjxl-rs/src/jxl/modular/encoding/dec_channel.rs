@@ -335,16 +335,14 @@ impl<const W: usize> LeafSets<W> {
             h,
         } = plane;
         assert!(w >= MIN_WIDTH);
-        let any = PropertyLeaves::any();
+        let any = PropertyLeaves::any()?;
         let [by_gradient, by_left_step, by_error] = COMMON_LEFT.map(|property| {
             let mut found = self.properties.iter().filter(|p| p.property == property);
             found.next().unwrap_or(&any)
         });
-        let by_left: Vec<_> = self
-            .properties
-            .iter()
-            .filter(|p| reads_left(p.property))
-            .collect();
+        let mut by_left = Vec::new();
+        by_left.try_reserve_exact(self.properties.len()).ok()?;
+        by_left.extend(self.properties.iter().filter(|p| reads_left(p.property)));
         let wp_width = if USES_WP { w } else { 0 };
         let mut wp = WeightedRows::new(wp_width)?;
         let mut above_sets = filled([!0; W], w)?;
@@ -525,6 +523,51 @@ mod tests {
     use crate::jxl::enc_bit_writer::BitWriter;
     use crate::jxl::memory_manager_internal::MemoryManagerPtr;
     use crate::jxl::modular::modular_image::Image;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    /// Refuses one allocation of a thread that asks for it.
+    struct Refusing;
+    thread_local! {
+        /// The number of allocations before the refused one.
+        static UNTIL_REFUSAL: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+    impl Refusing {
+        fn refuses() -> bool {
+            let refuses = UNTIL_REFUSAL.try_with(|until| {
+                let left = until.get();
+                until.set(left.and_then(|n| n.checked_sub(1)));
+                left == Some(0)
+            });
+            refuses.unwrap_or(false)
+        }
+    }
+    // SAFETY: Every block comes from `System` with the caller's layout and goes
+    // back to it. A null pointer reports a refused request, which leaves the old
+    // block of `realloc` as it was. The counter is a constant-initialized `Cell`
+    // without a destructor, so using it does not allocate.
+    unsafe impl GlobalAlloc for Refusing {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if Self::refuses() {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: The caller's guarantees are those `System` needs.
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+            // SAFETY: As in `alloc`; the block is from `System`.
+            unsafe { System.dealloc(block, layout) }
+        }
+        unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            if Self::refuses() {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: As in `dealloc`.
+            unsafe { System.realloc(block, layout, size) }
+        }
+    }
+    #[global_allocator]
+    static ALLOCATOR: Refusing = Refusing;
 
     /// A code with residuals of up to `bits` bits for each of the contexts.
     fn code(contexts: usize, force_huffman: bool, bits: i32, seed: &mut u32) -> (ANSCode, Vec<u8>) {
@@ -715,6 +758,51 @@ mod tests {
                 check(vec![Node::leaf(Predictor::WEIGHTED, 0, 1)]);
                 check(vec![Node::leaf(Predictor::AVERAGE4, 1, 2)]);
             }
+        }
+    }
+
+    /// Without memory for its tables the loop reads nothing, so that the
+    /// caller's loops can decode the channel.
+    #[test]
+    #[cfg_attr(miri, ignore = "too slow, and the loops are safe code")]
+    fn a_refused_allocation_leaves_the_channel_to_the_other_loops() {
+        let (size, mut seed) = ((64, 64), 13);
+        let all: Vec<i32> = (0..=15).collect();
+        for leaves in [1, 100, 250] {
+            let tree = random_tree(&all, leaves, 20, random_leaf, &mut seed);
+            let code = code(leaves, false, 16, &mut seed);
+            let bytes = random_bytes(size, &mut seed);
+            let header = weighted::Header::default();
+            let expected = decoded_by_tree::<true>(&code, &bytes, size, &tree, &header);
+            let mut wp = false;
+            let mut flat =
+                filter_tree(&tree, &mut [0, 20], &mut 0, &mut wp, &mut false, &mut false);
+            for node in flat.iter_mut().filter(|n| n.property0 == -1) {
+                node.child_id = u32::from(code.1[node.child_id as usize]);
+            }
+            let wp = wp.then_some(&header);
+            let mut refused = 0;
+            loop {
+                let mut accepted = false;
+                let actual = decoded(&code, &bytes, size, |br, reader, image| {
+                    let plane = &mut image.channel[0].plane;
+                    let stride = plane.pixels_per_row() as usize;
+                    let samples = plane.pixels_mut().unwrap();
+                    let mut decode =
+                        || decode_channel(br, reader, &flat, wp, samples, stride, size.0, size.1);
+                    UNTIL_REFUSAL.set(Some(refused));
+                    accepted = decode();
+                    let reached = UNTIL_REFUSAL.replace(None).is_none();
+                    assert_ne!(accepted, reached, "allocation {refused}");
+                    assert!(accepted || decode());
+                });
+                assert!(actual == expected, "{leaves} leaves, allocation {refused}");
+                if accepted {
+                    break;
+                }
+                refused += 1;
+            }
+            assert!(refused >= 5, "{refused} allocations");
         }
     }
 
