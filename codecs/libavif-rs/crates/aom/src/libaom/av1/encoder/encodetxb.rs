@@ -319,19 +319,23 @@ static eob_to_pos_large: [i8; 17] = [6, 7, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 10,
 #[cfg_attr(feature = "c-abi", no_mangle)]
 #[cfg_attr(not(feature = "c-abi"), export_name = "ferrisma_av1_get_eob_pos_token")]
 pub unsafe extern "C-unwind" fn av1_get_eob_pos_token(eob: i32, extra: *mut i32) -> i32 {
-    let mut t: i32 = 0;
-    if eob < 33 {
-        t = eob_to_pos_small[eob as usize] as i32;
+    let (t, eob_extra) = eob_pos_token(eob);
+    *extra = eob_extra;
+    return t;
+}
+/// `av1_get_eob_pos_token` with its second result by value.
+pub(crate) fn eob_pos_token(eob: i32) -> (i32, i32) {
+    let t: i32 = if eob < 33 {
+        eob_to_pos_small[eob as usize] as i32
     } else {
         let e: i32 = if (eob - 1 >> 5) < 16 {
             eob - 1 >> 5
         } else {
             16
         };
-        t = eob_to_pos_large[e as usize] as i32;
-    }
-    *extra = eob - av1_eob_group_start[t as usize] as i32;
-    return t;
+        eob_to_pos_large[e as usize] as i32
+    };
+    return (t, eob - av1_eob_group_start[t as usize] as i32);
 }
 unsafe extern "C-unwind" fn update_eob_context(
     eob: i32,

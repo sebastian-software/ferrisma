@@ -1,6 +1,6 @@
 // Copyright (c) the JPEG XL Project Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license in LICENSE.
-use jxl::jxl::ac_context::BlockCtxMap;
+use jxl::jxl::ac_context::{BlockCtxMap, zero_density_context};
 use jxl::jxl::ac_strategy::{AcStrategy, AcStrategyType};
 use jxl::jxl::base::status::StatusCode;
 use jxl::jxl::coeff_order::{COEFF_ORDER_OFFSET, STRATEGY_ORDER};
@@ -221,4 +221,136 @@ fn multiblock_scatter_retains_neighbor_rows_and_zero_count_retains_coefficients(
     assert_eq!(block, vec![-20; 256]);
     assert!(reader.check_ans_final_state());
     br.close().unwrap();
+}
+/// Every coefficient of random blocks against the source's loop, which looks
+/// its context up from the previous symbol, on ANS and prefix codes.
+#[test]
+fn random_blocks_match_the_symbol_by_symbol_loop() {
+    let ctx_map = BlockCtxMap::default();
+    let contexts = ctx_map.num_ac_contexts() as usize + 16;
+    let mut seed = 1u32;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(0x915f_77f5).wrapping_add(1);
+        (seed >> 16) as usize % n
+    };
+    for prefix in [false, true] {
+        for strategy in [0u32, 4, 5, 18] {
+            let acs = AcStrategy::from_raw_strategy(AcStrategyType(strategy));
+            let log2 = acs.log2_covered_blocks();
+            let (covered, size) = (1usize << log2, 64usize << log2);
+            let (order, offset) = order(acs);
+            let ord = usize::from(STRATEGY_ORDER[usize::from(acs.raw_strategy())]);
+            let block_ctx = ctx_map.context(0, 1, ord, 0) as u32;
+            let density = ctx_map.zero_density_contexts_offset(block_ctx) as usize;
+            // Blocks as (nonzeros, symbols), then their tokens in context.
+            let mut tokens = Vec::new();
+            let mut blocks = Vec::new();
+            for block in 0..24 {
+                let last = covered + random(size - covered);
+                let mut symbols: Vec<u32> = (covered..=last)
+                    .map(|_| match random(8) {
+                        0..4 => 0,
+                        4..7 => 1 + random(4) as u32,
+                        _ => random(9000) as u32,
+                    })
+                    .collect();
+                *symbols.last_mut().unwrap() = 2;
+                if block % 6 == 0 {
+                    symbols.clear();
+                }
+                let nzeros = symbols.iter().filter(|&&v| v != 0).count();
+                let nzero_ctx = ctx_map.non_zero_context(32, block_ctx) as usize;
+                tokens.push(Token::new(nzero_ctx as u32, nzeros as u32));
+                let mut left = nzeros;
+                let mut prev = usize::from(nzeros <= size / 16);
+                for (i, &symbol) in symbols.iter().enumerate() {
+                    let ctx = zero_density_context(left, covered + i, covered, log2, prev);
+                    tokens.push(Token::new((density + ctx) as u32, symbol));
+                    prev = usize::from(symbol != 0);
+                    left -= prev;
+                }
+                blocks.push((nzeros, symbols));
+            }
+            let mut streams = vec![tokens];
+            let mut codes = EntropyEncodingData {
+                use_prefix_code: prefix,
+                ..EntropyEncodingData::default()
+            };
+            let params = HistogramParams {
+                force_huffman: prefix,
+                initialize_global_state: false,
+                lz77_method: LZ77Method::None,
+                ..HistogramParams::default()
+            };
+            let mut writer = BitWriter::new();
+            let ac = LayerType::Ac;
+            build_and_encode_histograms(
+                &params,
+                contexts,
+                &mut streams,
+                &mut codes,
+                Some(&mut writer),
+                ac,
+                None,
+            )
+            .unwrap();
+            write_tokens_with_allotment(&streams[0], &codes, 0, &mut writer, ac, None).unwrap();
+            let pad = |w: &mut BitWriter| {
+                w.zero_pad_to_byte();
+                Ok(())
+            };
+            writer
+                .with_max_bits(7, ac, None, |w, _| pad(w), false)
+                .unwrap();
+            let bytes = writer.get_span().to_vec();
+
+            let mut br = BitReader::new(&bytes);
+            let mut code = ANSCode::default();
+            let mut map = Vec::new();
+            let memory = jxl::jxl::memory_manager_internal::MemoryManagerPtr::NATIVE;
+            decode_histograms(memory, &mut br, contexts, &mut code, &mut map, false).unwrap();
+            assert_eq!(code.use_prefix_code, prefix);
+            let mut reader = ANSSymbolReader::create(&code, &mut br, 0).unwrap();
+            for (nzeros, symbols) in blocks {
+                let mut row = vec![0; 64 * 8];
+                let mut actual = vec![5i32; size];
+                let mut expected = actual.clone();
+                for (i, &symbol) in symbols.iter().enumerate() {
+                    let magnitude = (symbol >> 1) as i32;
+                    let value = if symbol % 2 == 0 {
+                        magnitude
+                    } else {
+                        !magnitude
+                    };
+                    expected[order[offset + covered + i] as usize] += value << 1;
+                }
+                decode_ac_var_block::<false>(
+                    0,
+                    log2,
+                    &mut row,
+                    None,
+                    64,
+                    0,
+                    0,
+                    0,
+                    0,
+                    acs,
+                    &order,
+                    &mut br,
+                    &mut reader,
+                    &map,
+                    &[0],
+                    &[1],
+                    &ctx_map,
+                    AcPtrMut::I32(&mut actual),
+                    1,
+                )
+                .unwrap();
+                assert_eq!(row[0], nzeros.div_ceil(covered) as i32);
+                assert_eq!(actual, expected);
+            }
+            assert!(reader.check_ans_final_state());
+            br.close().unwrap();
+        }
+    }
 }

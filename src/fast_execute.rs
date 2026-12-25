@@ -319,6 +319,8 @@ const ENCODER_BUCKETS: usize = 4096;
 pub(crate) struct Tables {
     /// `decode_srgb(code / 255)` rounded to `f32`.
     decode_u8: [f32; 256],
+    /// `decode_srgb` of [`scaled8`] of each code, rounded to `f32`.
+    decode_scaled8: [f32; 256],
     /// `encode_linear_srgb8(bucket / 4096)` for bucket `0..=4096`.
     bucket_code: Vec<u8>,
     /// `threshold[c]` is the smallest `f32` in `[0, 1]` that the reference
@@ -334,6 +336,13 @@ impl Tables {
             {
                 *value =
                     decode_srgb(f64::from(u8::try_from(code).unwrap_or(u8::MAX)) / 255.0) as f32;
+            }
+        }
+        let mut decode_scaled8 = [0.0_f32; 256];
+        for (code, value) in (0..=u8::MAX).zip(&mut decode_scaled8) {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *value = decode_srgb(f64::from(scaled8(f32::from(code)))) as f32;
             }
         }
         let reference = |value: f32| encode_linear_srgb8(f64::from(value)).unwrap_or(u8::MAX);
@@ -363,6 +372,7 @@ impl Tables {
         assert!(bucket_code.windows(2).all(|pair| pair[1] - pair[0] <= 1));
         Self {
             decode_u8,
+            decode_scaled8,
             bucket_code,
             threshold,
         }
@@ -452,7 +462,7 @@ pub(crate) fn build_srgb_u16_lut(kernels: &Kernels) -> Result<Box<Unorm16Table>,
     let mut decoded = [0.0_f64; CHUNK as usize];
     for chunk in 0..=u16::MAX / CHUNK {
         for (code, encoded) in (chunk * CHUNK..=u16::MAX).zip(&mut encoded) {
-            *encoded = unorm16(code);
+            *encoded = unorm16(f32::from(code));
         }
         kernels
             .srgb_to_linear(&encoded, &mut decoded)
@@ -470,41 +480,81 @@ pub(crate) fn build_srgb_u16_lut(kernels: &Kernels) -> Result<Box<Unorm16Table>,
 
 /// The encoded sample of a 16-bit code, as the readers normalize it.
 #[inline]
-fn unorm16(code: u16) -> f32 {
-    f32::from(code) / 65_535.0
+fn unorm16(code: f32) -> f32 {
+    code / 65_535.0
 }
 
-/// Find the 16-bit code of every finite sample. Returns `false` unless each
-/// sample has exactly the bits of [`unorm16`] of its code, so negative zero and
-/// samples outside `[0, 1]` never qualify.
+/// The encoded sample of an 8-bit code, as the JPEG XL modular decoder scales
+/// it. The product rounds differently from `code / 255` for some codes.
 #[inline]
-fn unorm16_codes(encoded: &[f32], codes: &mut [u16]) -> bool {
-    let mut difference = 0_u32;
+fn scaled8(code: f32) -> f32 {
+    code * (1.0 / 255.0)
+}
+
+/// Find the integer code in `0..=MAX` of every sample. Returns `false` unless
+/// each sample has exactly the bits of `encode` of its code, so negative zero,
+/// samples outside `[0, 1]` and non-finite ones never qualify.
+///
+/// Adding `2^23` rounds to an integer and leaves it in the low mantissa bits.
+/// A saturating `as` cast says the same but costs several instructions per
+/// vector on x86-64.
+#[inline]
+fn grid_codes<const MAX: u16>(
+    encoded: &[f32],
+    encode: impl Fn(f32) -> f32,
+    codes: &mut [u32],
+) -> bool {
+    const INTEGERS: f32 = 8_388_608.0;
+    let (mut difference, mut all_codes) = (0_u32, 0_u32);
     for (&sample, code) in encoded.iter().zip(codes.iter_mut()) {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            *code = (sample * 65_535.0 + 0.5) as i32 as u16;
-        }
-        difference |= unorm16(*code).to_bits() ^ sample.to_bits();
+        let shifted = sample * f32::from(MAX) + INTEGERS;
+        *code = shifted.to_bits() ^ INTEGERS.to_bits();
+        all_codes |= *code;
+        difference |= encode(shifted - INTEGERS).to_bits() ^ sample.to_bits();
     }
-    difference == 0
+    // `MAX` is all ones, so a larger code sets a bit above it.
+    difference == 0 && all_codes <= u32::from(MAX)
 }
 
-/// Looks up opaque sRGB chunks of one row in [`Unorm16Table`].
-struct Unorm16Row {
-    codes: [u16; TRANSFER_CHUNK_PIXELS * 3],
-    /// Cleared by the first chunk that is not made of 16-bit codes: a row of
-    /// arbitrary floats (JPEG XL) then pays for one failed check only, and
-    /// never builds the table. Display P3 starts cleared because its matrix
+/// Write one linear pixel per three `codes`, with `fourth` as its last value.
+#[inline]
+fn look_up(codes: &[u32], table: impl Fn(u32) -> f32, fourth: f32, out: &mut [[f32; 4]]) {
+    for (code, linear) in codes.as_chunks::<3>().0.iter().zip(out) {
+        let [red, green, blue] = code.map(&table);
+        *linear = [red, green, blue, fourth];
+    }
+}
+
+/// The integer codes that the samples of a row may be made of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodeGrid {
+    /// [`scaled8`]: 8-bit lossless JPEG XL.
+    Scaled8,
+    /// [`unorm16`]: integer sources deeper than 8 bits.
+    Unorm16,
+    None,
+}
+
+/// Looks up opaque sRGB chunks of one row that hold integer codes instead of
+/// decoding them.
+struct CodeRow {
+    codes: [u32; TRANSFER_CHUNK_PIXELS * 3],
+    /// Advanced by the first chunk that is off the grid: a row of arbitrary
+    /// floats then pays for one failed check per grid only, and never builds
+    /// the 16-bit table. Display P3 starts without one because its matrix
     /// needs the `f64` samples.
-    active: bool,
+    grid: CodeGrid,
 }
 
-impl Unorm16Row {
+impl CodeRow {
     fn new(primaries: Primaries) -> Self {
         Self {
             codes: [0; TRANSFER_CHUNK_PIXELS * 3],
-            active: primaries == Primaries::Srgb,
+            grid: if primaries == Primaries::Srgb {
+                CodeGrid::Scaled8
+            } else {
+                CodeGrid::None
+            },
         }
     }
 
@@ -518,16 +568,26 @@ impl Unorm16Row {
         out: &mut [[f32; 4]],
     ) -> Result<bool, Error> {
         let codes = &mut self.codes[..encoded.len()];
-        self.active = self.active && unorm16_codes(encoded, codes);
-        if !self.active {
-            return Ok(false);
+        // The casts keep every bit of a code and prove the index in range.
+        #[allow(clippy::cast_possible_truncation)]
+        if self.grid == CodeGrid::Scaled8 {
+            if grid_codes::<{ u8::MAX as u16 }>(encoded, scaled8, codes) {
+                let table = &tables().decode_scaled8;
+                look_up(codes, |code| table[usize::from(code as u8)], fourth, out);
+                return Ok(true);
+            }
+            self.grid = CodeGrid::Unorm16;
         }
-        let table = unorm16_table(kernels)?;
-        for (code, linear) in codes.as_chunks::<3>().0.iter().zip(out) {
-            let [red, green, blue] = code.map(|code| table[usize::from(code)]);
-            *linear = [red, green, blue, fourth];
+        #[allow(clippy::cast_possible_truncation)]
+        if self.grid == CodeGrid::Unorm16 {
+            if grid_codes::<{ u16::MAX }>(encoded, unorm16, codes) {
+                let table = unorm16_table(kernels)?;
+                look_up(codes, |code| table[usize::from(code as u16)], fourth, out);
+                return Ok(true);
+            }
+            self.grid = CodeGrid::None;
         }
-        Ok(true)
+        Ok(false)
     }
 }
 
@@ -879,6 +939,9 @@ pub(crate) fn linearize_row<const C: usize>(
 ) -> Result<(), Error> {
     let lut = &tables().decode_u8;
     match row {
+        DecodedRow::F32(samples) if primaries == Primaries::LinearSrgb && C == 3 => {
+            copy_linear_rgb_row(samples, None, kernels, out)?;
+        }
         // Linear input (the ICC adapter's output): copy, check, premultiply.
         DecodedRow::F32(samples) if primaries == Primaries::LinearSrgb => {
             for (pixel, linear) in samples
@@ -890,15 +953,11 @@ pub(crate) fn linearize_row<const C: usize>(
                 if pixel.iter().any(|value| !value.is_finite()) {
                     return Err(Error::NonFinitePixelSample);
                 }
-                if C == 4 {
-                    let alpha = pixel[3];
-                    if !(0.0..=1.0).contains(&alpha) {
-                        return Err(Error::InvalidAlphaValue);
-                    }
-                    *linear = [pixel[0] * alpha, pixel[1] * alpha, pixel[2] * alpha, alpha];
-                } else {
-                    *linear = [pixel[0], pixel[1], pixel[2], 0.0];
+                let alpha = pixel[3];
+                if !(0.0..=1.0).contains(&alpha) {
+                    return Err(Error::InvalidAlphaValue);
                 }
+                *linear = [pixel[0] * alpha, pixel[1] * alpha, pixel[2] * alpha, alpha];
             }
         }
         DecodedRow::U8(samples) if primaries == Primaries::LinearSrgb => {
@@ -975,29 +1034,32 @@ fn linearize_f32_rgb_row(
     kernels: &Kernels,
     out: &mut [f32],
 ) -> Result<(), Error> {
-    let peak = max_abs_bits(samples);
-    if peak >= 0x7F80_0000 {
-        return Err(Error::NonFinitePixelSample);
-    }
-    let has_extended = peak > 0x3F80_0000;
+    let mut has_extended = false;
     let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
-    let mut unorm16_row = Unorm16Row::new(primaries);
+    let mut code_row = CodeRow::new(primaries);
     let in_pixels = samples.as_chunks::<3>().0;
     let out_pixels = out.as_chunks_mut::<4>().0;
     for (chunk_in, chunk_out) in in_pixels
         .chunks(TRANSFER_CHUNK_PIXELS)
         .zip(out_pixels.chunks_mut(TRANSFER_CHUNK_PIXELS))
     {
+        // Integer codes are finite and in range, so only other chunks need the
+        // checks below. Display P3 has no such chunks.
+        if code_row.linearize(chunk_in.as_flattened(), 0.0, kernels, chunk_out)? {
+            continue;
+        }
+        let peak = max_abs_bits(chunk_in.as_flattened());
+        if peak >= 0x7F80_0000 {
+            return Err(Error::NonFinitePixelSample);
+        }
+        has_extended |= peak > 0x3F80_0000;
         if primaries == Primaries::DisplayP3
-            && ((has_extended && max_abs_bits(chunk_in.as_flattened()) > 0x3F80_0000)
+            && (peak > 0x3F80_0000
                 || chunk_in
                     .iter()
                     .any(|p| p[0] == 0.0 && p[1] == 0.0 && p[2] != 0.0))
         {
             linearize_p3_direct_chunk_rgb(chunk_in, kernels, &mut linear_buf, chunk_out)?;
-            continue;
-        }
-        if unorm16_row.linearize(chunk_in.as_flattened(), 0.0, kernels, chunk_out)? {
             continue;
         }
         let rgb_len = chunk_in.len() * 3;
@@ -1042,7 +1104,7 @@ fn linearize_f32_rgba_row(
 ) -> Result<(), Error> {
     let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
     let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
-    let mut unorm16_row = Unorm16Row::new(primaries);
+    let mut code_row = CodeRow::new(primaries);
     let in_pixels = samples.as_chunks::<4>().0;
     let out_pixels = out.as_chunks_mut::<4>().0;
     let mut has_extended = false;
@@ -1096,7 +1158,7 @@ fn linearize_f32_rgba_row(
         }
         // Translucent pixels premultiply in `f64` before the one narrowing, which
         // the table's `f32` values cannot reproduce.
-        if opaque && unorm16_row.linearize(&encoded_buf[..rgb_len], 1.0, kernels, chunk_out)? {
+        if opaque && code_row.linearize(&encoded_buf[..rgb_len], 1.0, kernels, chunk_out)? {
             continue;
         }
         kernels
@@ -1189,72 +1251,85 @@ pub(crate) fn source_row_to_linear<const C: usize>(
         }
         None => row,
     };
-    linearize_row::<C>(row, plan.primaries, &plan.p3, kernels, linear)?;
     match (plan.left_out, row) {
-        (Some(encode), DecodedRow::F32(samples)) => {
-            linearize_extended_samples::<C>(samples, encode, kernels, linear)
+        // Only opaque rows arrive linear (`reads_linear_rows`).
+        (Some(encode), DecodedRow::F32(samples)) if C == 3 => {
+            copy_linear_rgb_row(samples, Some(encode), kernels, linear)
         }
-        _ => Ok(()),
+        (Some(_), _) => Err(Error::PlanInvariant),
+        (None, _) => linearize_row::<C>(row, plan.primaries, &plan.p3, kernels, linear),
     }
 }
 
-/// Replace the color samples beyond `[-1, 1]` of a row that a source emitted
-/// without its encoding step ([`prefer_linear_rows`]) by what the encoded row
-/// linearizes to. libjxl's approximation of the sRGB curve is only close to
-/// the curve in `[-1, 1]`; beyond, its error grows with the value, and the
-/// reference executor, which reads encoded rows, carries that error. A sample's
-/// result does not depend on its neighbors, so crops and threads agree.
-fn linearize_extended_samples<const C: usize>(
+/// Widen a row of linear RGB to four values per pixel and refuse non-finite
+/// samples. With the step that a source `left_out` ([`prefer_linear_rows`]),
+/// replace the samples beyond `[-1, 1]` by what the encoded row linearizes to:
+/// libjxl's approximation of the sRGB curve is only close to the curve in
+/// `[-1, 1]`; beyond, its error grows with the value, and the reference
+/// executor, which reads encoded rows, carries that error. A sample's result
+/// does not depend on its neighbors, so crops and threads agree.
+fn copy_linear_rgb_row(
     samples: &[f32],
-    encode: EncodeSrgbRow,
+    left_out: Option<EncodeSrgbRow>,
     kernels: &Kernels,
     out: &mut [f32],
 ) -> Result<(), Error> {
-    const ONE: u32 = 0x3F80_0000;
-    const INFINITE: u32 = 0x7F80_0000;
-    // The usual row has none and pays for this scan only.
-    if max_abs_bits(samples) <= ONE {
-        return Ok(());
-    }
-    let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
-    let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
     for (chunk_in, chunk_out) in samples
-        .as_chunks::<C>()
+        .as_chunks::<3>()
         .0
         .chunks(TRANSFER_CHUNK_PIXELS)
         .zip(out.as_chunks_mut::<4>().0.chunks_mut(TRANSFER_CHUNK_PIXELS))
     {
-        if max_abs_bits(chunk_in.as_flattened()) <= ONE {
-            continue;
-        }
-        let encoded = &mut encoded_buf[..chunk_in.len() * 3];
-        let decoded = &mut linear_buf[..chunk_in.len() * 3];
-        for (encoded, pixel) in encoded.as_chunks_mut::<3>().0.iter_mut().zip(chunk_in) {
-            *encoded = [pixel[0], pixel[1], pixel[2]];
-        }
-        encode(encoded, 3);
-        if max_abs_bits(encoded) >= INFINITE {
+        let peak = max_abs_bits(chunk_in.as_flattened());
+        if peak >= f32::INFINITY.to_bits() {
             return Err(Error::NonFinitePixelSample);
         }
-        kernels
-            .srgb_to_linear(encoded, decoded)
-            .map_err(kernel_error)?;
-        for (((pixel, encoded), decoded), linear) in chunk_in
-            .iter()
-            .zip(encoded.as_chunks::<3>().0)
-            .zip(decoded.as_chunks::<3>().0)
-            .zip(chunk_out.iter_mut())
+        for (pixel, linear) in chunk_in.iter().zip(chunk_out.iter_mut()) {
+            *linear = [pixel[0], pixel[1], pixel[2], 0.0];
+        }
+        if peak > 1.0_f32.to_bits()
+            && let Some(encode) = left_out
         {
-            let alpha = if C == 4 { f64::from(pixel[3]) } else { 1.0 };
-            for channel in 0..3 {
-                if pixel[channel].to_bits() & 0x7FFF_FFFF > ONE {
-                    linear[channel] =
-                        narrow_srgb_channel(encoded[channel], decoded[channel], alpha);
-                }
+            linearize_extended_samples(chunk_in, encode, kernels, chunk_out)?;
+        }
+    }
+    Ok(())
+}
+
+/// The extended-range correction of [`copy_linear_rgb_row`] for one chunk.
+#[cold]
+#[inline(never)]
+fn linearize_extended_samples(
+    chunk_in: &[[f32; 3]],
+    encode: EncodeSrgbRow,
+    kernels: &Kernels,
+    chunk_out: &mut [[f32; 4]],
+) -> Result<(), Error> {
+    let mut encoded_buf = [0.0_f32; TRANSFER_CHUNK_PIXELS * 3];
+    let mut linear_buf = [0.0_f64; TRANSFER_CHUNK_PIXELS * 3];
+    let encoded = &mut encoded_buf[..chunk_in.len() * 3];
+    let decoded = &mut linear_buf[..chunk_in.len() * 3];
+    encoded.copy_from_slice(chunk_in.as_flattened());
+    encode(encoded, 3);
+    if max_abs_bits(encoded) >= f32::INFINITY.to_bits() {
+        return Err(Error::NonFinitePixelSample);
+    }
+    kernels
+        .srgb_to_linear(encoded, decoded)
+        .map_err(kernel_error)?;
+    for (((pixel, encoded), decoded), linear) in chunk_in
+        .iter()
+        .zip(encoded.as_chunks::<3>().0)
+        .zip(decoded.as_chunks::<3>().0)
+        .zip(chunk_out.iter_mut())
+    {
+        for channel in 0..3 {
+            if pixel[channel].to_bits() & 0x7FFF_FFFF > 1.0_f32.to_bits() {
+                linear[channel] = narrow_srgb_channel(encoded[channel], decoded[channel], 1.0);
             }
         }
     }
-    if max_abs_bits(out) >= INFINITE {
+    if max_abs_bits(chunk_out.as_flattened()) >= f32::INFINITY.to_bits() {
         return Err(Error::NonFinitePixelSample);
     }
     Ok(())

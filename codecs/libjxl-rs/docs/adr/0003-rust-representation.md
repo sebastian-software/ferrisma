@@ -2,7 +2,7 @@
 
 - Status: accepted (superseded in part by engine ADR-0041, 2026-11-13)
 - Created: 2026-10-31
-- Updated: 2026-12-03 (records the simple pipeline's two undefined inputs, moved from the removed status document; before: 2026-11-14)
+- Updated: 2026-12-24 (loops with another structure than the source; before: 2026-12-03, records the simple pipeline's two undefined inputs, moved from the removed status document)
 
 > **2026-11-13: superseded in part by engine [ADR-0041](../../../../docs/adr/0041-v1-quality-gate-equivalence-with-the-ported-original.md).** Representations kept only to reproduce the original's NaN payloads or NaN operand order (out-of-line per-operation helpers, the AArch64-only row kernels and the `pre_r1` render stages off AArch64) are no longer required by the comparison: NaN payload bits are not part of the gate, except on copy-only paths, which keep bit-exact NaNs. Finite words, infinities and signed zeros stay bit-identical, and target-specific contraction stays as the original's. The decisions below remain until the code changes; each such change is checked against ADR-0041's gate on both targets.
 
@@ -2882,3 +2882,48 @@ The vector product used by adaptation and primaries keeps its existing mapping.
 No NaN bits are classified or rewritten by the runtime mapping. Independent
 native source captures cover all 27 cell/term positions with both operand orders
 and quiet/signaling inputs.
+
+## Loops with another structure than the source (2026-12-24)
+
+Some hot loops no longer follow the statements of the source. They keep its
+results bit for bit, and a test compares each of them with the translated loop
+or with the C++ oracle. Measurements:
+[benchmark record](../../../../docs/benchmarks/jxl-avif-hot-paths-2026-12-24.md).
+
+- **MA trees** (`modular/encoding/leaf_sets.rs`, `dec_channel.rs`). For streams
+  without LZ77, one table per property maps a value to the set of leaves it
+  admits, and the intersection of the sets is the leaf. The loop takes trees
+  with up to 512 leaves, 256 KiB of tables and as much for the sets of a row, and
+  in small channels at most one leaf per 16 samples and one 64-bit table word per
+  sample. Larger trees, wider channels, reference properties and channels below 9
+  columns keep the translated loops, and so does a channel for whose tables there
+  is no memory.
+  Trees that use only the gradient predictor and the gradient property keep the
+  source's lookup table, but their loop (`decode_gradient_channel` in
+  `encoding.rs`) walks a row and the row above together without the source's edge
+  checks. One tree
+  must stay with them for its result: with only the weighted predictor and a
+  split at -8193, the source's table loop clamps the property to -8192 and never
+  reaches the lower leaf, although a walk of the tree does
+  (`splits_below_table`).
+- **AC coefficients** (`dec_group.rs`). Both contexts that can follow a symbol
+  are looked up while it decodes. The reader's state is in local values for the
+  length of a block.
+- **Zero coefficients** (`dec_group_simd.rs`, `dct_simd.rs`). Runs of zeros skip
+  the quantization bias, and in both passes of the IDCT a vector of all-zero
+  columns skips the one-dimensional transform if that has 16 or more points.
+  Both write what the source writes, including the zeros that the IDCT
+  leaves in its scratch space, which the oracle compares.
+- **AC strategy search** (`enc_ac_strategy_simd.rs`). A candidate ends when a
+  monotone partial sum of its cost reaches the cost it has to beat, and the
+  costs of half squares are kept within a rect. Decisions and stored estimates
+  are the source's, but the scratch memory is not, so `process_rect` keeps the
+  exhaustive search for the oracle.
+- **Zeroed planes** (`memory_manager.rs`). `JxlMemoryManager` has no request for
+  zeroed memory, so the port has to clear the planes of a caller's manager by
+  hand, which makes all of their pages resident. `ZeroingAllocator` is an
+  addition for Rust callers that can offer zeroed blocks. Other managers see the
+  same requests as before.
+
+Reconsider one of these loops when upstream changes the corresponding source
+loop, or when it no longer pays for its extra code on a supported target.

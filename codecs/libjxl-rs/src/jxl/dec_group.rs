@@ -12,16 +12,20 @@
 //! base color correlation from the guards its caller holds; the entry points
 //! that take a `PassesSharedState` build it for the length of their call.
 
-use super::ac_context::{BlockCtxMap, zero_density_context};
+use super::ac_context::{
+    BlockCtxMap, COEFF_FREQ_CONTEXT, COEFF_NUM_NONZERO_CONTEXT, ZERO_DENSITY_CONTEXT_LIMIT,
+    zero_density_context,
+};
 use super::ac_strategy::AcStrategy;
 use super::base::status::{Status, StatusCode};
 use super::coeff_order::{COEFF_ORDER_OFFSET, STRATEGY_ORDER};
 use super::coeff_order_fwd::CoeffOrder;
 use super::dct_util::AcPtrMut;
-use super::dec_ans::ANSSymbolReader;
+use super::dec_ans::{ANSSymbolReader, AnsRun};
 use super::dec_bit_reader::BitReader;
 use super::entropy_coder::predict_from_top_and_left;
 use super::frame_dimensions::DCT_BLOCK_SIZE;
+use std::hint::select_unpredictable;
 
 /// Decodes one quantized AC block, retaining its LLF coefficients and adding
 /// this pass to existing coefficients. All source array, context, strategy,
@@ -47,7 +51,7 @@ pub fn decode_ac_var_block<const USES_LZ77: bool>(
     qdc_row: &[u8],
     qf_row: &[i32],
     block_ctx_map: &BlockCtxMap,
-    mut block: AcPtrMut<'_>,
+    block: AcPtrMut<'_>,
     shift: usize,
 ) -> Status {
     let covered_blocks = 1usize << log2_covered_blocks;
@@ -61,52 +65,165 @@ pub fn decode_ac_var_block<const USES_LZ77: bool>(
     let nzero_ctx = (block_ctx_map.non_zero_context(predicted_nzeros as u32, block_ctx as u32)
         as usize)
         .wrapping_add(ctx_offset) as i32;
-    let mut nzeros =
-        decoder.read_hybrid_uint_inlined::<USES_LZ77>(nzero_ctx as usize, br, context_map);
-    if nzeros > size - covered_blocks {
-        return Err(StatusCode::GenericError);
-    }
-    for y in 0..acs.covered_blocks_y() {
-        for x in 0..acs.covered_blocks_x() {
-            row_nzeros[bx + x + y * nzeros_stride] =
-                ((nzeros + covered_blocks - 1) >> log2_covered_blocks) as i32;
-        }
-    }
+    let nzero_histo = usize::from(context_map[nzero_ctx as usize]);
     let histo_offset = ctx_offset
         .wrapping_add(block_ctx_map.zero_density_contexts_offset(block_ctx as u32) as usize);
-    let mut prev = usize::from(nzeros <= size / 16);
-    for (k, &position) in order.iter().enumerate().take(size).skip(covered_blocks) {
+    let coefficients = BlockCoefficients {
+        covered_blocks,
+        log2_covered_blocks,
+        order: &order[..size],
+        contexts: context_map[histo_offset..]
+            .first_chunk()
+            .expect("the caller pads the context map for every zero-density context"),
+        shift,
+    };
+    let store_nzeros = move |nzeros: usize| {
+        for y in 0..acs.covered_blocks_y() {
+            for x in 0..acs.covered_blocks_x() {
+                row_nzeros[bx + x + y * nzeros_stride] =
+                    ((nzeros + covered_blocks - 1) >> log2_covered_blocks) as i32;
+            }
+        }
+    };
+    if !USES_LZ77 && decoder.is_plain_ans() {
+        let mut run = decoder.begin_run(br);
+        let status = coefficients.decode(nzero_histo, store_nzeros, block, &mut run);
+        decoder.end_run(run, br);
+        return status;
+    }
+    let mut reader = AnySymbols::<USES_LZ77> { decoder, br };
+    coefficients.decode(nzero_histo, store_nzeros, block, &mut reader)
+}
+
+/// ReadHybridUintClustered on the state the symbol loop borrows. A trait
+/// rather than a closure, whose inlining the loop could not force.
+trait ReadHybridUint {
+    fn read(&mut self, histo: usize) -> usize;
+}
+impl ReadHybridUint for AnsRun<'_, '_> {
+    #[inline(always)]
+    fn read(&mut self, histo: usize) -> usize {
+        self.read_hybrid_uint(histo)
+    }
+}
+struct AnySymbols<'s, 'a, 'i, const USES_LZ77: bool> {
+    decoder: &'s mut ANSSymbolReader<'a>,
+    br: &'s mut BitReader<'i>,
+}
+impl<const USES_LZ77: bool> ReadHybridUint for AnySymbols<'_, '_, '_, USES_LZ77> {
+    #[inline(always)]
+    fn read(&mut self, histo: usize) -> usize {
+        self.decoder
+            .read_hybrid_uint_clustered_inlined::<USES_LZ77>(histo, self.br)
+    }
+}
+
+/// The symbol loop of DecodeACVarBlock and the block facts it needs, apart
+/// from the entropy decoder.
+struct BlockCoefficients<'a> {
+    covered_blocks: usize,
+    log2_covered_blocks: usize,
+    /// The scan order of all `covered_blocks * DCT_BLOCK_SIZE` coefficients.
+    order: &'a [CoeffOrder],
+    /// The histograms of this block's zero-density contexts.
+    contexts: &'a [u8; ZERO_DENSITY_CONTEXT_LIMIT as usize],
+    shift: usize,
+}
+impl BlockCoefficients<'_> {
+    #[inline(always)]
+    fn decode(
+        &self,
+        nzero_histo: usize,
+        store_nzeros: impl FnOnce(usize),
+        block: AcPtrMut<'_>,
+        symbols: &mut impl ReadHybridUint,
+    ) -> Status {
+        let nzeros = symbols.read(nzero_histo);
+        if nzeros > self.order.len() - self.covered_blocks {
+            return Err(StatusCode::GenericError);
+        }
+        store_nzeros(nzeros);
+        // Both source conversions narrow with the low bits on Clang.
+        match block {
+            AcPtrMut::I16(values) => self.accumulate(nzeros, values, symbols, |value, coeff| {
+                (value as isize).wrapping_add(coeff) as i16
+            }),
+            AcPtrMut::I32(values) => self.accumulate(nzeros, values, symbols, |value, coeff| {
+                (value as isize).wrapping_add(coeff) as i32
+            }),
+        }
+    }
+
+    #[inline(always)]
+    fn accumulate<T: Copy>(
+        &self,
+        mut nzeros: usize,
+        values: &mut [T],
+        symbols: &mut impl ReadHybridUint,
+        add: impl Fn(T, isize) -> T,
+    ) -> Status {
         if nzeros == 0 {
-            break;
+            return Ok(());
         }
-        let ctx = histo_offset.wrapping_add(zero_density_context(
+        let prev = usize::from(nzeros <= self.order.len() / 16);
+        let mut histo = self.contexts[zero_density_context(
             nzeros,
-            k,
-            covered_blocks,
-            log2_covered_blocks,
+            self.covered_blocks,
+            self.covered_blocks,
+            self.log2_covered_blocks,
             prev,
-        ));
-        let u_coeff = decoder.read_hybrid_uint_inlined::<USES_LZ77>(ctx, br, context_map);
-        let magnitude = u_coeff >> 1;
-        let neg_sign = (!u_coeff) & 1;
-        let coeff = ((magnitude ^ neg_sign.wrapping_sub(1)) << shift) as isize;
-        match &mut block {
-            AcPtrMut::I16(values) => {
-                let value = &mut values[position as usize];
-                *value = (*value as isize).wrapping_add(coeff) as i16;
-            }
-            AcPtrMut::I32(values) => {
-                let value = &mut values[position as usize];
-                *value = (*value as isize).wrapping_add(coeff) as i32;
+        )];
+        for (k, &position) in (self.covered_blocks..).zip(&self.order[self.covered_blocks..]) {
+            // A symbol's context depends on whether the symbol before it is
+            // zero. Looking up the next histogram for both outcomes while this
+            // symbol decodes leaves only a select on the dependency chain,
+            // instead of two table loads per symbol.
+            let [after_zero, after_nonzero] = self.next_histograms(nzeros, k + 1);
+            let u_coeff = symbols.read(usize::from(histo));
+            let magnitude = u_coeff >> 1;
+            let neg_sign = (!u_coeff) & 1;
+            let coeff = ((magnitude ^ neg_sign.wrapping_sub(1)) << self.shift) as isize;
+            let value = &mut values[position as usize];
+            *value = add(*value, coeff);
+            histo = select_unpredictable(u_coeff != 0, after_nonzero, after_zero);
+            nzeros -= usize::from(u_coeff != 0);
+            if nzeros == 0 {
+                break;
             }
         }
-        prev = usize::from(u_coeff != 0);
-        nzeros -= prev;
+        if nzeros != 0 {
+            return Err(StatusCode::GenericError);
+        }
+        Ok(())
     }
-    if nzeros != 0 {
-        return Err(StatusCode::GenericError);
+
+    /// The histograms of coefficient `k` with `nzeros` (at least one) left
+    /// before its predecessor, if that one is zero and if it is not. A block
+    /// that ends there gives an unused, valid entry.
+    #[inline(always)]
+    fn next_histograms(&self, nzeros: usize, k: usize) -> [u8; 2] {
+        let freq = FREQ_CONTEXT[(k >> self.log2_covered_blocks) % 64];
+        [(nzeros, 0), (nzeros - 1, 1)].map(|(nzeros, prev)| {
+            let blocks = (nzeros + self.covered_blocks - 1) >> self.log2_covered_blocks;
+            let context = NUM_NONZERO_CONTEXT[blocks % 64] + freq + prev;
+            self.contexts[usize::from(context)]
+        })
     }
-    Ok(())
+}
+
+/// The two halves of `zero_density_context`, already doubled, with zero in
+/// place of the source's 0xBAD entries: a lookup past the last coefficient
+/// then stays inside the context range.
+const FREQ_CONTEXT: [u16; 64] = doubled_contexts(&COEFF_FREQ_CONTEXT);
+const NUM_NONZERO_CONTEXT: [u16; 64] = doubled_contexts(&COEFF_NUM_NONZERO_CONTEXT);
+const fn doubled_contexts(source: &[u16; 64]) -> [u16; 64] {
+    let mut result = [0; 64];
+    let mut i = 1;
+    while i < 64 {
+        result[i] = 2 * source[i];
+        i += 1;
+    }
+    result
 }
 
 /// The PassesSharedState fields a group body reads, as plain shared
@@ -976,4 +1093,50 @@ pub fn decode_ac_group_pixels(
         false,
         should_run_pipeline,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_histograms_are_those_of_the_zero_density_contexts() {
+        // The low byte of each context, then the high one, as its histogram.
+        for shift in [0, 8] {
+            let contexts = std::array::from_fn(|context| (context >> shift) as u8);
+            for log2_covered_blocks in 0..=10 {
+                let covered_blocks = 1 << log2_covered_blocks;
+                let size = covered_blocks * DCT_BLOCK_SIZE;
+                let coefficients = BlockCoefficients {
+                    covered_blocks,
+                    log2_covered_blocks,
+                    order: &[],
+                    contexts: &contexts,
+                    shift: 0,
+                };
+                // Miri takes every 16th of the positions and of the counts.
+                let step = covered_blocks.div_ceil(2) * if cfg!(miri) { 16 } else { 1 };
+                for k in (covered_blocks..size).step_by(step) {
+                    for nzeros in (1..=size - covered_blocks).step_by(step) {
+                        let [after_zero, after_nonzero] = coefficients.next_histograms(nzeros, k);
+                        let expected = |nzeros, prev| {
+                            contexts[zero_density_context(
+                                nzeros,
+                                k,
+                                covered_blocks,
+                                log2_covered_blocks,
+                                prev,
+                            )]
+                        };
+                        assert_eq!(after_zero, expected(nzeros, 0));
+                        if nzeros > 1 {
+                            assert_eq!(after_nonzero, expected(nzeros - 1, 1));
+                        }
+                    }
+                }
+                // Past the last coefficient the result is unused but valid.
+                coefficients.next_histograms(1, size);
+            }
+        }
+    }
 }

@@ -174,16 +174,18 @@ impl Kernel for SrgbRow<'_> {
     type Output = ();
     #[inline(always)]
     fn run<D: SimdF32>(self, d: D) {
+        let mut vectors = self.0.chunks_exact_mut(D::LANES);
+        for lanes in &mut vectors {
+            d.store(srgb_encoded_from_display(d, d.load(lanes)), lanes);
+        }
         // A partial last vector is padded, as the pipeline's rows are.
+        let rest = vectors.into_remainder();
         let mut padded = [0.0f32; 16];
         const { assert!(D::LANES <= 16) };
-        for lanes in self.0.chunks_mut(D::LANES) {
-            let target = &mut padded[..D::LANES];
-            target[..lanes.len()].copy_from_slice(lanes);
-            let encoded = srgb_encoded_from_display(d, d.load(target));
-            d.store(encoded, target);
-            lanes.copy_from_slice(&target[..lanes.len()]);
-        }
+        padded[..rest.len()].copy_from_slice(rest);
+        let encoded = srgb_encoded_from_display(d, d.load(&padded));
+        d.store(encoded, &mut padded);
+        rest.copy_from_slice(&padded[..rest.len()]);
     }
 }
 

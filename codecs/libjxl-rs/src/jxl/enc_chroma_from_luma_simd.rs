@@ -125,6 +125,7 @@ impl<D: SimdF32> CflFunction<'_, D> {
         let thres = d.set(Self::THRES);
         let coeffx2 = d.set(Self::COEFF * 2.0);
         let one = d.set(1.0);
+        let minus_one = d.set(-1.0);
         let zero = d.set(0.0);
         let base_v = d.set(self.base);
         let x_v = d.set(x);
@@ -134,33 +135,29 @@ impl<D: SimdF32> CflFunction<'_, D> {
         let mut fdpe_v = d.zero();
         let mut fdme_v = d.zero();
 
-        let mut i = 0;
-        while i < self.num {
+        let values_m = self.values_m[..self.num].chunks_exact(D::LANES);
+        let values_s = self.values_s[..self.num].chunks_exact(D::LANES);
+        for (m, s) in values_m.zip(values_s) {
             // color residual = ax + b
-            let a = d.mul(inv_color_factor, d.load(&self.values_m[i..]));
-            let b = d.sub(
-                d.mul(base_v, d.load(&self.values_m[i..])),
-                d.load(&self.values_s[i..]),
-            );
+            let m = d.load(m);
+            let a = d.mul(inv_color_factor, m);
+            let b = d.sub(d.mul(base_v, m), d.load(s));
             let v = d.mul_add(a, x_v, b);
             let vpe = d.mul_add(a, xpe_v, b);
             let vme = d.mul_add(a, xme_v, b);
-            let av = d.abs(v);
-            let avpe = d.abs(vpe);
-            let avme = d.abs(vme);
             let acoeffx2 = d.mul(coeffx2, a);
-            let mut dv = d.mul(acoeffx2, d.add(av, one));
-            let mut dpe = d.mul(acoeffx2, d.add(avpe, one));
-            let mut dme = d.mul(acoeffx2, d.add(avme, one));
-            dv = d.if_then_else(d.lt(v, zero), d.sub(zero, dv), dv);
-            dpe = d.if_then_else(d.lt(vpe, zero), d.sub(zero, dpe), dpe);
-            dme = d.if_then_else(d.lt(vme, zero), d.sub(zero, dme), dme);
-            let above = d.ge(av, thres);
-            // TODO(eustas): use IfThenElseZero
-            fd_v = d.add(fd_v, d.if_then_else(above, zero, dv));
-            fdpe_v = d.add(fdpe_v, d.if_then_else(above, zero, dpe));
-            fdme_v = d.add(fdme_v, d.if_then_else(above, zero, dme));
-            i += D::LANES;
+            // The original multiplies by |v| + 1 and negates the product where
+            // v < 0. Taking v - 1 there gives the same product without the
+            // three absolute values and subtractions; only the sign of a zero
+            // can differ, which no sum below shows.
+            let grow = |v: D::V| d.add(v, d.if_then_else(d.lt(v, zero), minus_one, one));
+            let dv = d.mul(acoeffx2, grow(v));
+            let dpe = d.mul(acoeffx2, grow(vpe));
+            let dme = d.mul(acoeffx2, grow(vme));
+            let above = d.ge(d.abs(v), thres);
+            fd_v = d.add(fd_v, d.if_then_zero_else(above, dv));
+            fdpe_v = d.add(fdpe_v, d.if_then_zero_else(above, dpe));
+            fdme_v = d.add(fdme_v, d.if_then_zero_else(above, dme));
         }
 
         *fpeps = first_derivative_peps + d.reduce_sum(fdpe_v);
@@ -222,7 +219,18 @@ pub fn find_best_multiplier_d<D: SimdF32>(
         // Up to 20 Newton iterations, with approximate derivatives.
         // Derivatives are approximate due to the high amount of noise in the
         // exact derivatives.
-        for _ in 0..20 {
+        const ITERATIONS: usize = 20;
+        let mut visited = [0.0f32; ITERATIONS];
+        for i in 0..ITERATIONS {
+            // The next x depends on x alone, and noisy tiles often alternate
+            // between the same few values: once one returns, the last x is
+            // known without running the remaining iterations.
+            let returned = |v: &f32| v.to_bits() == x.to_bits();
+            if let Some(first) = visited[..i].iter().position(returned) {
+                x = visited[first + (ITERATIONS - i) % (i - first)];
+                break;
+            }
+            visited[i] = x;
             let mut dfpeps = 0.0f32;
             let mut dfmeps = 0.0f32;
             let d_f = function.compute(x, eps, &mut dfpeps, &mut dfmeps);
@@ -574,4 +582,146 @@ pub fn find_best_multiplier_simd(
             fast,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CFLFunction::Compute and the Newton search as the original writes them.
+    struct Original<'a> {
+        values_m: &'a [f32],
+        values_s: &'a [f32],
+        base: f32,
+        distance_mul: f32,
+    }
+    impl Original<'_> {
+        fn compute<D: SimdF32>(&self, d: D, x: f32, eps: f32) -> [f32; 3] {
+            let num = self.values_m.len();
+            let zero = d.zero();
+            let mut sums = [zero; 3];
+            for i in (0..num).step_by(D::LANES) {
+                let m = d.load(&self.values_m[i..]);
+                let a = d.mul(d.set(1.0 / DEFAULT_COLOR_FACTOR as f32), m);
+                let b = d.sub(d.mul(d.set(self.base), m), d.load(&self.values_s[i..]));
+                let above = d.ge(d.abs(d.mul_add(a, d.set(x), b)), d.set(100.0));
+                for (sum, x) in sums.iter_mut().zip([x, x + eps, x - eps]) {
+                    let v = d.mul_add(a, d.set(x), b);
+                    let slope = d.mul(d.set(1.0f32 / 3.0 * 2.0), a);
+                    let dv = d.mul(slope, d.add(d.abs(v), d.set(1.0)));
+                    let dv = d.if_then_else(d.lt(v, zero), d.sub(zero, dv), dv);
+                    *sum = d.add(*sum, d.if_then_else(above, zero, dv));
+                }
+            }
+            let mut i = 0;
+            [x, x + eps, x - eps].map(|x| {
+                i += 1;
+                2.0 * self.distance_mul * num as f32 * x + d.reduce_sum(sums[i - 1])
+            })
+        }
+        fn best<D: SimdF32>(&self, d: D) -> (f32, bool) {
+            let mut x = 0.0f32;
+            let mut visited = Vec::new();
+            for _ in 0..20 {
+                visited.push(x.to_bits());
+                let [d_f, dfpeps, dfmeps] = self.compute(d, x, 100.0);
+                let ddf = (dfpeps - dfmeps) / 200.0;
+                let step = d_f / (ddf + 0.85);
+                x -= min_f32(20.0, max_f32(-20.0, step));
+                if f64::from(step.abs()) < 3e-3 {
+                    break;
+                }
+            }
+            visited.sort_unstable();
+            (x, visited.windows(2).any(|pair| pair[0] == pair[1]))
+        }
+    }
+
+    struct Compare<'a>(Original<'a>);
+    impl Kernel for Compare<'_> {
+        /// Whether the search came back to an earlier value.
+        type Output = bool;
+        fn run<D: SimdF32>(self, d: D) -> bool {
+            let original = self.0;
+            let num = original.values_m.len();
+            let function = CflFunction {
+                d,
+                values_m: original.values_m,
+                values_s: original.values_s,
+                num,
+                base: original.base,
+                distance_mul: original.distance_mul,
+            };
+            for x in [0.0f32, -0.0, 1.5, -37.25, 120.0] {
+                let mut sums = [0.0; 3];
+                let [f, peps, meps] = &mut sums;
+                *f = function.compute(x, 100.0, peps, meps);
+                let expected = original.compute(d, x, 100.0);
+                assert_eq!(sums.map(f32::to_bits), expected.map(f32::to_bits), "{x}");
+            }
+            let (x, returned) = original.best(d);
+            let towards_zero = 2.6f32;
+            let expected = if x >= towards_zero {
+                x - towards_zero
+            } else if x <= -towards_zero {
+                x + towards_zero
+            } else {
+                0.0
+            };
+            assert_eq!(
+                find_best_multiplier_d(
+                    d,
+                    original.values_m,
+                    original.values_s,
+                    num,
+                    original.base,
+                    original.distance_mul,
+                    false,
+                ),
+                clamp_f32(expected.round(), -128.0, 127.0) as i32
+            );
+            returned
+        }
+    }
+
+    #[test]
+    fn the_newton_search_equals_the_original_loop() {
+        let Some(target) = Target::detect() else {
+            return;
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u32 << 23) as f32 - 1.0
+        };
+        let mut returned = 0;
+        for case in 0..400 {
+            let num = [16, 64, 256, 1024][case % 4];
+            let strength = [0.3f32, 2.0, 20.0, 150.0][case / 4 % 4];
+            let slope = unit();
+            let (mut m, mut s) = (vec![0.0f32; num], vec![0.0f32; num]);
+            for i in 0..num {
+                match i % 16 {
+                    // The zeroed low frequencies, of either sign.
+                    0 => {}
+                    1 => m[i] = -0.0,
+                    2 => s[i] = strength * unit(),
+                    _ => {
+                        m[i] = strength * unit() * unit();
+                        s[i] = slope * m[i] + 0.2 * strength * unit() * unit();
+                    }
+                }
+            }
+            let original = Original {
+                values_m: &m,
+                values_s: &s,
+                base: [0.0, Y_TO_B_RATIO][case % 2],
+                distance_mul: 1e-9,
+            };
+            returned += usize::from(dispatch(target, Compare(original)));
+        }
+        assert!(returned > 0, "no search alternated between values");
+    }
 }

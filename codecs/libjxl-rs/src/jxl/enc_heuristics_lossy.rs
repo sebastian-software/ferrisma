@@ -298,6 +298,7 @@ impl TileShared<'_> {
             owner.acs_memory.f32s_mut(),
             owner.acs_quantized.u32s_mut(),
             &planes,
+            false,
         )?;
 
         // Always set the initial quant field, so we can compute the CfL map
@@ -531,7 +532,13 @@ pub unsafe fn lossy_frame_heuristics(
             mask1x1: &enc_state.initial_quant_masking1x1,
             dequant: &shared.matrices,
         };
-        acs_heuristics.process_rect(r, &shared.cmap, &mut shared.ac_strategy, thread, &planes)?;
+        acs_heuristics.process_rect_with_shortcuts(
+            r,
+            &shared.cmap,
+            &mut shared.ac_strategy,
+            thread,
+            &planes,
+        )?;
 
         // Always set the initial quant field, so we can compute the CfL map
         // with more accuracy.

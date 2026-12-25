@@ -79,6 +79,7 @@ pub mod simd;
 pub mod types;
 pub mod common {
     pub mod cdf;
+    pub(crate) mod coefs;
     pub mod cpu;
     pub mod ctx;
     pub mod data;
@@ -100,6 +101,7 @@ pub mod common {
     pub mod r#ref;
     pub mod refmvs;
     pub mod scan;
+    pub(crate) mod symbol_reader;
     pub mod tables;
     pub mod thread_task;
     pub mod warpmv;

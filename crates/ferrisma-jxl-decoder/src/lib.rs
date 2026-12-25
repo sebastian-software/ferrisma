@@ -22,11 +22,11 @@ use jxl::jxl::decode::{
     self as api, JxlColorProfileTarget, JxlDecoder, JxlDecoderFrameLimits,
     JxlDecoderStatus as Status, JxlFrameLimitError,
 };
-use jxl::jxl::memory_manager::JxlMemoryManager;
+use jxl::jxl::memory_manager::{JxlMemoryManager, ZeroingAllocator};
 use jxl::jxl::render_pipeline::stage_from_linear::srgb_from_linear_row;
 use jxl::jxl::types::{JxlDataType, JxlEndianness, JxlPixelFormat};
 use jxl::threads::thread_parallel_runner::{LazyThreadParallelRunner, RunnerError};
-use std::alloc::{Layout, alloc, dealloc};
+use std::alloc::{Layout, alloc, alloc_zeroed, dealloc};
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -92,7 +92,7 @@ pub fn decompress_brob_streaming<E>(
     // Declared first so `decoder` drops strictly before `memory_manager` on
     // every exit path (reverse declaration order).
     let memory_manager = MemoryManagerGuard::new(in_use_cap, total_cap);
-    let opaque = memory_manager.as_jxl().opaque;
+    let opaque = memory_manager.ptr.as_ptr().cast::<c_void>();
     // SAFETY: `capped_alloc`/`capped_free` satisfy Brotli's allocator contract
     // (non-unwinding, atomic-only, heap-pinned `CappedMemoryManager`), and
     // `decoder` is dropped strictly before `memory_manager`.
@@ -610,7 +610,9 @@ impl CappedMemoryManager {
         self.live_allocs.fetch_sub(1, Ordering::Release);
     }
 
-    fn alloc_block(&self, size: usize) -> *mut c_void {
+    /// A block of `size` bytes, or null. With `zeroed`, all of them are zero;
+    /// the pages of a large fresh block then stay untouched until written.
+    fn alloc_block(&self, size: usize, zeroed: bool) -> *mut c_void {
         let Some(physical_size) = size.max(1).checked_add(ALLOC_HEADER) else {
             self.allocation_failed.store(true, Ordering::Release);
             return std::ptr::null_mut();
@@ -631,9 +633,10 @@ impl CappedMemoryManager {
         let base = if simulated_oom {
             std::ptr::null_mut()
         } else {
+            let allocate = if zeroed { alloc_zeroed } else { alloc };
             // SAFETY: `layout` has non-zero size (`>= 1 + ALLOC_HEADER`) and
             // valid power-of-two alignment `ALLOC_ALIGN`.
-            unsafe { alloc(layout) }
+            unsafe { allocate(layout) }
         };
         if base.is_null() {
             self.rollback_reserve(bytes);
@@ -677,12 +680,28 @@ impl CappedMemoryManager {
     }
 }
 
-/// Allocation callback registered in [`JxlMemoryManager`].
+/// Allocation callback registered in [`ZeroingAllocator`].
 ///
 /// # Safety
 /// `opaque` is null or points to a live, heap-pinned [`CappedMemoryManager`]
 /// whose owner outlives the decoder and any parallel runner using it.
 unsafe extern "C" fn capped_alloc(opaque: *mut c_void, size: usize) -> *mut c_void {
+    // SAFETY: The caller's contract is the same.
+    unsafe { capped_alloc_with(opaque, size, false) }
+}
+
+/// As [`capped_alloc`], returning a zeroed block.
+///
+/// # Safety
+/// As for [`capped_alloc`].
+unsafe extern "C" fn capped_alloc_zeroed(opaque: *mut c_void, size: usize) -> *mut c_void {
+    // SAFETY: The caller's contract is the same.
+    unsafe { capped_alloc_with(opaque, size, true) }
+}
+
+/// # Safety
+/// As for [`capped_alloc`].
+unsafe fn capped_alloc_with(opaque: *mut c_void, size: usize, zeroed: bool) -> *mut c_void {
     if opaque.is_null() {
         return std::ptr::null_mut();
     }
@@ -690,10 +709,10 @@ unsafe extern "C" fn capped_alloc(opaque: *mut c_void, size: usize) -> *mut c_vo
     // `MemoryManagerGuard`, accessed only through shared atomic operations;
     // never unwinds.
     let manager = unsafe { &*opaque.cast_const().cast::<CappedMemoryManager>() };
-    manager.alloc_block(size)
+    manager.alloc_block(size, zeroed)
 }
 
-/// Deallocation callback registered in [`JxlMemoryManager`].
+/// Deallocation callback registered in [`ZeroingAllocator`].
 ///
 /// # Safety
 /// `opaque` is null or points to the live [`CappedMemoryManager`] that
@@ -720,6 +739,8 @@ unsafe extern "C" fn capped_free(opaque: *mut c_void, address: *mut c_void) {
 /// manager.
 struct MemoryManagerGuard {
     ptr: NonNull<CappedMemoryManager>,
+    /// The callbacks libjxl holds, pinned like the manager they forward to.
+    callbacks: NonNull<ZeroingAllocator>,
 }
 
 impl MemoryManagerGuard {
@@ -729,18 +750,26 @@ impl MemoryManagerGuard {
             .with(std::cell::Cell::get)
             .unwrap_or((in_use_cap, total_cap));
         let raw = Box::into_raw(Box::new(CappedMemoryManager::new(in_use_cap, total_cap)));
+        let callbacks = Box::into_raw(Box::new(ZeroingAllocator::new(
+            raw.cast(),
+            capped_alloc,
+            capped_alloc_zeroed,
+            capped_free,
+        )));
         Self {
             // SAFETY: `Box::into_raw` never returns null.
             ptr: unsafe { NonNull::new_unchecked(raw) },
+            // SAFETY: As above.
+            callbacks: unsafe { NonNull::new_unchecked(callbacks) },
         }
     }
 
     fn as_jxl(&self) -> JxlMemoryManager {
-        JxlMemoryManager {
-            opaque: self.ptr.as_ptr().cast::<c_void>(),
-            alloc: Some(capped_alloc),
-            free: Some(capped_free),
-        }
+        // SAFETY: `callbacks` stays pinned and unmodified until this guard
+        // drops, after every decoder and runner holding the manager. The
+        // callbacks obey the memory manager contract for `ptr`, and
+        // `capped_alloc_zeroed` zeroes the whole block.
+        unsafe { ZeroingAllocator::manager(self.callbacks.as_ptr()) }
     }
 
     fn manager(&self) -> &CappedMemoryManager {
@@ -756,6 +785,8 @@ impl Drop for MemoryManagerGuard {
         // here, and every decoder and runner holding its `opaque` pointer has
         // already been destroyed before this guard drops.
         let manager = unsafe { Box::from_raw(self.ptr.as_ptr()) };
+        // SAFETY: As for `ptr`.
+        drop(unsafe { Box::from_raw(self.callbacks.as_ptr()) });
         #[cfg(test)]
         {
             LAST_PEAK_CODEC_BYTES.with(|cell| cell.set(manager.peak_bytes.load(Ordering::Acquire)));
@@ -1308,6 +1339,22 @@ pub fn can_render_linear_srgb(
         Status::ERROR => Err(decoder.decode_error()),
         _ => Err(Error::Decode),
     }
+}
+
+/// `count` zero samples for one of the decode functions, or `None` when the
+/// allocation fails. Unlike a reserved and then filled `Vec`, a large buffer
+/// comes zeroed from the system, so that the decoder's own writes are the
+/// first to touch its pages.
+pub fn zeroed_samples(count: usize) -> Option<Vec<f32>> {
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let layout = Layout::array::<f32>(count).ok()?;
+    // SAFETY: `layout` has a nonzero size.
+    let samples = NonNull::new(unsafe { alloc_zeroed(layout) })?;
+    // SAFETY: The global allocator returned this block for the layout of a
+    // `Vec<f32>` with capacity `count`, and all-zero bytes are valid samples.
+    Some(unsafe { Vec::from_raw_parts(samples.as_ptr().cast(), count, count) })
 }
 
 /// Reconstruct `region` as linear sRGB samples, without the round trip
@@ -3323,7 +3370,7 @@ mod tests {
 
         let mm = Arc::new(super::CappedMemoryManager::new(4096, 8192));
         // Zero-size allocation returns a non-null, aligned, freeable pointer.
-        let z = mm.alloc_block(0);
+        let z = mm.alloc_block(0, false);
         assert!(!z.is_null());
         assert_eq!((z as usize) % super::ALLOC_ALIGN, 0);
         // SAFETY: `z` was returned by `mm.alloc_block` and has not been freed.
@@ -3332,10 +3379,10 @@ mod tests {
         assert_eq!(mm.live_allocs.load(Ordering::Acquire), 0);
 
         // Exceeding `in_use_cap` fails cleanly and marks `allocation_failed`.
-        let p1 = mm.alloc_block(2000);
+        let p1 = mm.alloc_block(2000, false);
         assert!(!p1.is_null());
         assert_eq!((p1 as usize) % super::ALLOC_ALIGN, 0);
-        let p2 = mm.alloc_block(2200);
+        let p2 = mm.alloc_block(2200, false);
         assert!(p2.is_null());
         assert!(mm.allocation_failed());
         // SAFETY: `p1` was returned by `mm.alloc_block`.
@@ -3350,7 +3397,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 for i in 0..200 {
                     let size = (i % 64) * 32;
-                    let ptr = mt.alloc_block(size);
+                    let ptr = mt.alloc_block(size, false);
                     assert!(!ptr.is_null());
                     assert_eq!((ptr as usize) % super::ALLOC_ALIGN, 0);
                     if size > 0 {
@@ -3368,6 +3415,18 @@ mod tests {
         assert_eq!(mt.live_bytes.load(Ordering::Acquire), 0);
         assert_eq!(mt.live_allocs.load(Ordering::Acquire), 0);
         assert!(mt.peak_bytes.load(Ordering::Acquire) > 0);
+    }
+
+    #[test]
+    fn zeroed_samples_are_zero_and_fail_without_aborting() {
+        assert_eq!(super::zeroed_samples(0), Some(Vec::new()));
+        for count in [1, 1000, 1 << 20] {
+            let samples = super::zeroed_samples(count).unwrap();
+            assert_eq!(samples.len(), count);
+            assert!(samples.iter().all(|sample| sample.to_bits() == 0));
+        }
+        assert_eq!(super::zeroed_samples(usize::MAX), None);
+        assert_eq!(super::zeroed_samples(isize::MAX as usize / 4), None);
     }
 
     #[test]

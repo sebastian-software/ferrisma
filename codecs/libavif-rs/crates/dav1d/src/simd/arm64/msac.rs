@@ -232,7 +232,7 @@ unsafe fn strh_rng(s: *mut MsacContext, w: u32) {
 /// the next bytes into `dif` below its valid bits and returns the new
 /// `cnt` and `dif` (`w6`, `x7`); `buf_pos` is stored here.
 #[inline(always)]
-unsafe fn refill(s: *mut MsacContext, mut w6: u32, mut x7: u64) -> (u32, u64) {
+pub(crate) unsafe fn refill(s: *mut MsacContext, mut w6: u32, mut x7: u64) -> (u32, u64) {
     // ldp x3, x4, [x0]  // BUF_POS, BUF_END
     let x3 = (*s).buf_pos;
     let x4 = (*s).buf_end;

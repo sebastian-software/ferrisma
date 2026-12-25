@@ -36,13 +36,29 @@ impl<'a> BitReader<'a> {
     pub fn refill(&mut self) {
         let bytes = self.bytes.unwrap_or_default();
         if bytes.len() - self.next_byte < 8 {
-            self.bounds_checked_refill();
+            // By value, so a reader the caller holds in registers never needs
+            // an address for the sake of this cold call.
+            (
+                self.buf,
+                self.bits_in_buf,
+                self.next_byte,
+                self.overread_bytes,
+            ) = bounds_checked_refill(
+                bytes,
+                self.buf,
+                self.bits_in_buf,
+                self.next_byte,
+                self.overread_bytes,
+            );
         } else {
             self.buf |= load_le64(&bytes[self.next_byte..]) << self.bits_in_buf;
             self.next_byte += (63 - self.bits_in_buf) >> 3;
-            self.bits_in_buf |= 56;
-            debug_assert!(56 <= self.bits_in_buf && self.bits_in_buf < 64);
         }
+        // Both paths leave 56..64 bits, so this changes nothing after the
+        // bounds-checked one. Stating it here lets the compiler drop the
+        // checks of the reads that one refill covers.
+        self.bits_in_buf |= 56;
+        debug_assert!(56 <= self.bits_in_buf && self.bits_in_buf < 64);
     }
 
     #[inline(always)]
@@ -160,25 +176,34 @@ impl<'a> BitReader<'a> {
         }
         Ok(())
     }
+}
 
-    // JXL_NOINLINE in the source: cold code kept out of its callers.
-    #[inline(never)]
-    fn bounds_checked_refill(&mut self) {
-        let bytes = self.bytes.unwrap_or_default();
-        while self.bits_in_buf < 56 {
-            if self.next_byte >= bytes.len() {
-                break;
-            }
-            self.buf |= u64::from(bytes[self.next_byte]) << self.bits_in_buf;
-            self.next_byte += 1;
-            self.bits_in_buf += 8;
+/// BoundsCheckedRefill on the reader's `buf`, `bits_in_buf`, `next_byte` and
+/// `overread_bytes`, returned in that order. JXL_NOINLINE in the source: cold
+/// code kept out of its callers.
+#[cold]
+#[inline(never)]
+fn bounds_checked_refill(
+    bytes: &[u8],
+    mut buf: u64,
+    mut bits_in_buf: usize,
+    mut next_byte: usize,
+    overread_bytes: u64,
+) -> (u64, usize, usize, u64) {
+    while bits_in_buf < 56 {
+        if next_byte >= bytes.len() {
+            break;
         }
-        debug_assert!(self.bits_in_buf < 64);
-        let extra_bytes = (63 - self.bits_in_buf) / 8;
-        self.overread_bytes = self.overread_bytes.wrapping_add(extra_bytes as u64);
-        self.bits_in_buf += extra_bytes * 8;
-        debug_assert!(56 <= self.bits_in_buf && self.bits_in_buf < 64);
+        buf |= u64::from(bytes[next_byte]) << bits_in_buf;
+        next_byte += 1;
+        bits_in_buf += 8;
     }
+    debug_assert!(bits_in_buf < 64);
+    let extra_bytes = (63 - bits_in_buf) / 8;
+    let overread_bytes = overread_bytes.wrapping_add(extra_bytes as u64);
+    bits_in_buf += extra_bytes * 8;
+    debug_assert!((56..64).contains(&bits_in_buf));
+    (buf, bits_in_buf, next_byte, overread_bytes)
 }
 
 impl Drop for BitReader<'_> {

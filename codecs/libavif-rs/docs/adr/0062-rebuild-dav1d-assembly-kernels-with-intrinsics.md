@@ -123,6 +123,22 @@ no dependent enables it, `check_dav1d_linkage.py` rejects a product library
 that carries them, and the PR stage of `cargo xtask codecs --codec avif`
 checks that the crate still compiles with it.
 
+**Coefficients without the msac kernels** (amended 2026-12-24).
+`decode_coefs` still reads the skip flag, the transform type and the class of
+the end-of-block position with the kernels. From there to the last sign it no
+longer calls a kernel per symbol. `common/symbol_reader.rs` takes the window,
+the range and the bit count out of `MsacContext` for that part of the block and
+decodes symbols with scalar selections, in plain Rust for every target;
+`common/coefs.rs` is the one copy for both pixel sizes. The reason is latency:
+each kernel call stored and reloaded the state, and the multi-symbol kernels
+also moved the comparison through vector registers and stored a CDF in two
+parts, which kept the next load of the same CDF from being served by the store
+buffer. Tests compare the reader with the C functions up to the end of the data,
+and with the kernels of the target also past it. All other syntax elements still
+use the kernels. The `hi_tok` kernel has no caller in the decoder any more; it
+keeps its gate like the others. Measurements:
+[benchmark record](../../../../docs/benchmarks/jxl-avif-hot-paths-2026-12-24.md).
+
 **msac on x86-64** (amended 2026-11-17). `src/x86/msac.h` renames six of
 the seven calls to the SSE2 functions at compile time (SSE2 is part of
 x86-64; `dav1d_set_cpu_flags_mask` does not reach them) and calls the
@@ -2169,6 +2185,7 @@ engine's decoder choice changes.
 
 ## Amendment log
 
+- 2026-12-24 — coefficients are decoded without the msac kernels (decision paragraph "Coefficients without the msac kernels").
 - 2026-11-20 — CDEF and the inverse transforms written from the algorithm on `fearless_simd` are the shipped kernels on NEON and AVX2; the 1:1 ports of their assembly and the pilot switches removed (decision paragraph "Kernels written from the algorithm" and validation above).
 - 2026-11-19 — plain Rust, no codegen steering (owner principle of 2026-11-18): the compiler tricks removed, the edge reads kept inside the caller's array, the rule "no `call` in an entry point" withdrawn and the per-call ratio a measurement, not a target (decision paragraph and validation above).
 - 2026-11-18 — intra prediction on AVX2, 8 and 16 bpc (validation above).

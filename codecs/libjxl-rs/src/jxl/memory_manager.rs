@@ -102,6 +102,110 @@ pub(crate) unsafe extern "C" fn default_free(_opaque: *mut c_void, address: *mut
     }
 }
 
+/// A caller's allocator that can also return blocks that are already zeroed.
+///
+/// The port's safe image storage starts zeroed. `JxlMemoryManager::alloc`
+/// promises nothing about a block's contents, so behind such a manager every
+/// block is cleared explicitly, which makes all of its pages resident, also
+/// those of a plane that is dropped unused. [`Self::manager`] is a manager the
+/// port recognizes: image storage then comes from `alloc_zeroed` and is not
+/// cleared again. All other requests go to `alloc`.
+#[repr(C)]
+pub struct ZeroingAllocator {
+    /// The opaque value of all three callbacks.
+    pub context: *mut c_void,
+    pub alloc: JpegxlAllocFunc,
+    /// As `alloc`; every byte of a returned block is zero.
+    pub alloc_zeroed: JpegxlAllocFunc,
+    /// Releases the blocks of both callbacks.
+    pub free: JpegxlFreeFunc,
+    /// `&ZEROING_TAG`, see `zeroing_alloc`.
+    tag: *const u8,
+}
+static ZEROING_TAG: [u8; 16] = *b"ZeroingAllocator";
+impl ZeroingAllocator {
+    pub fn new(
+        context: *mut c_void,
+        alloc: JpegxlAllocFunc,
+        alloc_zeroed: JpegxlAllocFunc,
+        free: JpegxlFreeFunc,
+    ) -> Self {
+        Self {
+            context,
+            alloc,
+            alloc_zeroed,
+            free,
+            tag: ZEROING_TAG.as_ptr(),
+        }
+    }
+    /// The manager that forwards to `this`.
+    ///
+    /// # Safety
+    /// `this` must be readable, initialized and unmodified for as long as the
+    /// returned manager or a copy of it is used. Its callbacks must obey the
+    /// `JxlMemoryManager` contract with `context`, and `alloc_zeroed` must
+    /// zero the whole block it returns.
+    pub unsafe fn manager(this: *const Self) -> JxlMemoryManager {
+        JxlMemoryManager {
+            opaque: this.cast_mut().cast(),
+            alloc: Some(zeroing_alloc),
+            free: Some(zeroing_free),
+        }
+    }
+}
+/// The callback that `memory_manager_alloc_zeroed` recognizes by its address.
+///
+/// A linker may give functions with the same code one address. The comparison
+/// with a private static keeps this code different from that of any callback
+/// outside of the port, which could forward to a similar record.
+unsafe extern "C" fn zeroing_alloc(opaque: *mut c_void, size: usize) -> *mut c_void {
+    // SAFETY: Only ZeroingAllocator::manager installs this callback, with a
+    // live allocator as its opaque value.
+    unsafe {
+        let this = opaque.cast_const().cast::<ZeroingAllocator>();
+        if !std::ptr::eq((*this).tag, ZEROING_TAG.as_ptr()) {
+            return std::ptr::null_mut();
+        }
+        ((*this).alloc)((*this).context, size)
+    }
+}
+unsafe extern "C" fn zeroing_free(opaque: *mut c_void, address: *mut c_void) {
+    // SAFETY: As in zeroing_alloc; both allocation callbacks share `free`.
+    unsafe {
+        let this = opaque.cast_const().cast::<ZeroingAllocator>();
+        ((*this).free)((*this).context, address);
+    }
+}
+/// A zeroed block of `size` bytes for `memory_manager_free`, or null when the
+/// allocation fails; `None` when `manager` cannot return zeroed blocks.
+///
+/// # Safety
+/// As for [`memory_manager_alloc`].
+pub(crate) unsafe fn memory_manager_alloc_zeroed(
+    manager: *const JxlMemoryManager,
+    size: usize,
+) -> Option<*mut c_void> {
+    // SAFETY: The caller supplies a readable, initialized manager.
+    if unsafe { uses_default_alloc(manager) } {
+        // The default callback ignores its opaque and has no observable
+        // history.
+        return Some(default_alloc_zeroed(size));
+    }
+    // SAFETY: As above.
+    let (alloc, opaque) = unsafe { ((*manager).alloc, (*manager).opaque) };
+    // `zeroing_alloc` shares its address with no other function. If it has
+    // several addresses itself, a miss only costs the explicit clearing.
+    if alloc.map(|f| f as usize) != Some(zeroing_alloc as *const () as usize) {
+        return None;
+    }
+    // SAFETY: Only ZeroingAllocator::manager installs `zeroing_alloc`; its
+    // caller keeps the allocator live and its callbacks valid.
+    unsafe {
+        let this = opaque.cast_const().cast::<ZeroingAllocator>();
+        Some(((*this).alloc_zeroed)((*this).context, size))
+    }
+}
+
 /// Original MemoryManagerInit, including a failed pair's copied partial state.
 ///
 /// # Safety

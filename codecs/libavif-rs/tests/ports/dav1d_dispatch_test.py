@@ -1,4 +1,5 @@
 """The owned dav1d tree selects its kernels where the original's HAVE_ASM code does (ADR 0062)."""
+from itertools import groupby
 from pathlib import Path
 import re
 import sys
@@ -20,7 +21,7 @@ FAMILIES = {
     'loopfilter': ('loop_filter', 'loop_filter_dsp_init', 'c'),
     'looprestoration': ('loop_restoration', 'loop_restoration_dsp_init', 'c, bpc'),
 }
-MSAC_UNITS = ('common/decode.rs', 'b8/recon_tmpl.rs', 'b16/recon_tmpl.rs', 'common/msac.rs')
+MSAC_UNITS = ('common/decode.rs', 'common/coefs.rs', 'b8/recon_tmpl.rs', 'b16/recon_tmpl.rs', 'common/msac.rs')
 SYMBOL_ADAPT = re.compile(r'dav1d_msac_decode_symbol_adapt(4|8|16|##ns)\(')
 OS_SPECIFIC = ('__stderrp', '__stdoutp', '__error(', 'sysctlbyname', 'pthread_setname_np', 'pthread_once(',
                'pub type va_list = __darwin_va_list;')
@@ -66,7 +67,12 @@ def symbol_reader_problems(source, sizes):
 
 
 def original_symbol_sizes():
-    """The symbol size of each `symbol_adapt` call in the original units, macros expanded."""
+    """The symbol size of each `symbol_adapt` call in the original units, macros expanded.
+
+    `decode_coefs` of recon_tmpl.c is common/coefs.rs. That unit reads the
+    coefficients themselves, all of the 4-symbol calls, with `SymbolReader`
+    and without a kernel, and has one call per size for the end-of-block bin.
+    """
     decode = [int(size) for size in SYMBOL_ADAPT.findall((UPSTREAM / 'decode.c').read_text())]
     recon = (UPSTREAM / 'recon_tmpl.c').read_text()
     cases = [int(size) for size in re.findall(r'^\s*case_sz\(\s*\d+,\s*\d+,\s*(\d+),', recon, re.M)]
@@ -78,7 +84,12 @@ def original_symbol_sizes():
         return [size for found in SYMBOL_ADAPT.findall(text) for size in (cases if found == '##ns' else [int(found)])]
     expanded = sizes(recon[:begin]) + sizes(recon[begin:end]) * classes + sizes(recon[end:])
     hi_tok = (UPSTREAM / 'msac.c').read_text().split('dav1d_msac_decode_hi_tok_c(', 1)[1].split('\n}', 1)[0]
-    return dict(zip(MSAC_UNITS, [decode, expanded, expanded, sizes(hi_tok)]))
+    first, last = expanded.index(4), len(expanded) - expanded[::-1].index(4)
+    transform, bins, coefficients = expanded[:first - len(cases)], expanded[first - len(cases):first], expanded[first:last]
+    if bins != cases or set(coefficients) != {4}:
+        raise AssertionError('Unexpected order of the symbols in recon_tmpl.c')
+    coefs = transform + [size for size, _ in groupby(cases)]
+    return dict(zip(MSAC_UNITS, [decode, coefs, expanded[last:], expanded[last:], sizes(hi_tok)]))
 
 
 class Dav1dDispatchTest(unittest.TestCase):
@@ -117,7 +128,7 @@ class Dav1dDispatchTest(unittest.TestCase):
     def test_symbol_reader_uses_the_kernels_with_the_original_sizes(self):
         original = original_symbol_sizes()
         self.assertEqual({unit: len(sizes) for unit, sizes in original.items()},
-                         dict(zip(MSAC_UNITS, [27, 20, 20, 4])))
+                         dict(zip(MSAC_UNITS, [27, 6, 1, 1, 4])))
         for unit, sizes in original.items():
             with self.subTest(unit=unit):
                 self.assertEqual(symbol_reader_problems((SRC / unit).read_text(), sizes), [])

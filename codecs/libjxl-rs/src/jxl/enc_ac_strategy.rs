@@ -1345,7 +1345,10 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
             .map(|mem| &mut mem.f32s_mut()[thread * n..(thread + 1) * n])
     }
 
-    /// ProcessRect over the owners that Init received.
+    /// ProcessRect over the owners that Init received, evaluating every
+    /// candidate as the original does, so that [`Self::thread_memory_mut`]
+    /// shows the original's words too. The encoder takes
+    /// [`Self::process_rect_with_shortcuts`], whose result is the same.
     pub fn process_rect(
         &mut self,
         rect: Rect,
@@ -1353,6 +1356,30 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
         ac_strategy: &mut AcStrategyImage,
         thread: usize,
         planes: &AcsPlanes<'_>,
+    ) -> Status {
+        self.process_rect_on_thread(rect, cmap, ac_strategy, thread, planes, true)
+    }
+
+    /// ProcessRect without the evaluations that cannot change its result.
+    pub(crate) fn process_rect_with_shortcuts(
+        &mut self,
+        rect: Rect,
+        cmap: &ColorCorrelationMap,
+        ac_strategy: &mut AcStrategyImage,
+        thread: usize,
+        planes: &AcsPlanes<'_>,
+    ) -> Status {
+        self.process_rect_on_thread(rect, cmap, ac_strategy, thread, planes, false)
+    }
+
+    fn process_rect_on_thread(
+        &mut self,
+        rect: Rect,
+        cmap: &ColorCorrelationMap,
+        ac_strategy: &mut AcStrategyImage,
+        thread: usize,
+        planes: &AcsPlanes<'_>,
+        exhaustive: bool,
     ) -> Status {
         // In Cheetah mode, use DCT8 everywhere and uniform quantization.
         if self.cparams.speed_tier >= SpeedTier::Cheetah {
@@ -1380,6 +1407,7 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
             &mut mem[thread * mem_per_thread..(thread + 1) * mem_per_thread],
             &mut qmem[thread * qmem_per_thread..(thread + 1) * qmem_per_thread],
             planes,
+            exhaustive,
         )
     }
 
@@ -1389,7 +1417,8 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
     /// part of the heuristics' own allocations; the concurrent tile tasks
     /// (`enc_heuristics_lossy.rs`) pass memory that their thread owns. Of
     /// `cparams` the function reads the speed tier, the decoding speed tier
-    /// and the distance.
+    /// and the distance. `exhaustive` is `process_rect_acs_simd`'s; the scalar
+    /// translation always is.
     #[expect(
         clippy::too_many_arguments,
         reason = "ProcessRect's owners, one by one"
@@ -1403,6 +1432,7 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
         memory: &mut [f32],
         quantized: &mut [u32],
         planes: &AcsPlanes<'_>,
+        exhaustive: bool,
     ) -> Status {
         // In Cheetah mode, use DCT8 everywhere and uniform quantization.
         if cparams.speed_tier >= SpeedTier::Cheetah {
@@ -1422,6 +1452,7 @@ impl<'c, 'p> AcStrategyHeuristics<'c, 'p> {
                 memory,
                 quantized,
                 ac_strategy,
+                exhaustive,
             );
         }
         process_rect_acs(cparams, &config, rect, cmap, memory, quantized, ac_strategy)

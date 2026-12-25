@@ -184,6 +184,7 @@ MIRI_SMOKE_INVOCATIONS: tuple[dict[str, object], ...] = (
             "--test", "decoder_api",
             "--test", "headers",
             "--test", "retained_frame_owners",
+            "--test", "zeroing_allocator",
         ),
         "test_args": (),
     },

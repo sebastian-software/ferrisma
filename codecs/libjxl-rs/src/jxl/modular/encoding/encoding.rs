@@ -15,6 +15,7 @@ use super::context_predict::{
     MATreeLookup, PixelPosition, clamped_gradient, init_props_row, precompute_references,
     predict_tree_no_wp, predict_tree_no_wp_nec, predict_tree_wp, predict_tree_wp_nec,
 };
+use super::dec_channel::decode_channel;
 use super::dec_ma::PropertyDecisionNode;
 use super::dec_ma::{Tree, decode_tree};
 use crate::jxl::base::status::{Status, StatusCode};
@@ -287,16 +288,64 @@ pub fn tree_to_lookup_table<T: TreeLutWord, const O: bool, const M: bool>(
     true
 }
 
-fn make_pixel(v: u64, multiplier: i32, offset: i64) -> i32 {
+#[inline(always)]
+pub(super) fn make_pixel(v: u64, multiplier: i32, offset: i64) -> i32 {
     // The source explicitly permits the final narrowing to overflow.
     let val = i64::from(unpack_signed(v as usize));
     (val * i64::from(multiplier) + offset) as i32
+}
+/// Adds the residuals that `residual` returns for the unclamped gradients to
+/// the predictions of the gradient predictor.
+#[inline(always)]
+fn decode_gradient_channel(
+    samples: &mut [i32],
+    stride: usize,
+    w: usize,
+    h: usize,
+    mut residual: impl FnMut(i64) -> u32,
+) {
+    let mut next = |top: i32, left: i32, topleft: i32| {
+        let gradient = i64::from(top) + i64::from(left) - i64::from(topleft);
+        let guess = clamped_gradient(top, left, topleft);
+        make_pixel(u64::from(residual(gradient)), 1, i64::from(guess))
+    };
+    for y in 0..h {
+        let (above, row) = samples.split_at_mut(y * stride);
+        let row = &mut row[..w];
+        if y == 0 {
+            let mut left = 0;
+            for sample in row {
+                left = next(left, left, left);
+                *sample = left;
+            }
+            continue;
+        }
+        let above = &above[(y - 1) * stride..][..w];
+        // The first column takes the sample above for its left neighbors.
+        let (mut left, mut topleft) = (above[0], above[0]);
+        for (sample, &top) in row.iter_mut().zip(above) {
+            left = next(top, left, topleft);
+            topleft = top;
+            *sample = left;
+        }
+    }
+}
+
+/// Whether a tree of `is_wp_only` splits just below the range of its lookup
+/// table. The table loop clamps the values below that split to the range, so
+/// it never reaches the leaf that a walk of the tree finds for them.
+fn splits_below_table(tree: &[FlatDecisionNode]) -> bool {
+    const SPLIT: i32 = -PROP_RANGE_FAST - 1;
+    tree.iter().filter(|n| n.property0 >= 0).any(|n| {
+        n.splitval0() == SPLIT
+            || (0..2).any(|i| n.properties()[i] as usize == WP_PROP && n.splitvals()[i] == SPLIT)
+    })
 }
 #[expect(
     clippy::too_many_arguments,
     reason = "Preserve the source channel/tree/reader/RLE boundaries"
 )]
-fn decode_modular_channel_maans_impl<const USES_LZ77: bool>(
+pub(super) fn decode_modular_channel_maans_impl<const USES_LZ77: bool>(
     br: &mut BitReader<'_>,
     reader: &mut ANSSymbolReader<'_>,
     context_map: &[u8],
@@ -421,32 +470,28 @@ fn decode_modular_channel_maans_impl<const USES_LZ77: bool>(
             }
             return Ok(());
         } else if predictor == Predictor::GRADIENT && offset == 0 && multiplier == 1 {
-            for y in 0..h {
-                let row0 = y * stride;
-                let samples = image.channel[ci].plane.pixels_mut().unwrap();
-                for x in 0..w {
-                    let p = PixelPosition::new(samples, row0 + x, onerow);
-                    let left = if x != 0 {
-                        samples[row0 + x - 1]
-                    } else if y != 0 {
-                        p.read_pixel(-onerow)
-                    } else {
-                        0
-                    };
-                    let top = if y != 0 { p.read_pixel(-onerow) } else { left };
-                    let topleft = if x != 0 && y != 0 {
-                        p.read_pixel(-1 - onerow)
-                    } else {
-                        left
-                    };
-                    let guess = clamped_gradient(top, left, topleft);
-                    let v = reader.read_hybrid_uint_clustered_maybe_inlined::<USES_LZ77>(ctx_id, br)
-                        as u64;
-                    samples[row0 + x] = make_pixel(v, 1, i64::from(guess));
-                }
-            }
+            let samples = image.channel[ci].plane.pixels_mut().unwrap();
+            decode_gradient_channel(samples, stride, w, h, |_| {
+                reader.read_hybrid_uint_clustered_maybe_inlined::<USES_LZ77>(ctx_id, br) as u32
+            });
             return Ok(());
         }
+    }
+    if !USES_LZ77
+        && !is_gradient_only
+        && !(is_wp_only && splits_below_table(&tree))
+        && decode_channel(
+            br,
+            reader,
+            &tree,
+            tree_has_wp_prop_or_pred.then_some(wp_header),
+            image.channel[ci].plane.pixels_mut().unwrap(),
+            stride,
+            w,
+            h,
+        )
+    {
+        return Ok(());
     }
     if is_wp_only {
         is_wp_only = tree_to_lookup_table(&tree, tree_lut);
@@ -455,39 +500,13 @@ fn decode_modular_channel_maans_impl<const USES_LZ77: bool>(
         is_gradient_only = tree_to_lookup_table(&tree, tree_lut);
     }
     if is_gradient_only {
-        for y in 0..h {
-            let row0 = y * stride;
-            let samples = image.channel[ci].plane.pixels_mut().unwrap();
-            for x in 0..w {
-                let p = PixelPosition::new(samples, row0 + x, onerow);
-                let left = i64::from(if x != 0 {
-                    samples[row0 + x - 1]
-                } else if y != 0 {
-                    p.read_pixel(-onerow)
-                } else {
-                    0
-                });
-                let top = if y != 0 {
-                    i64::from(p.read_pixel(-onerow))
-                } else {
-                    left
-                };
-                let topleft = if x != 0 && y != 0 {
-                    i64::from(p.read_pixel(-1 - onerow))
-                } else {
-                    left
-                };
-                let guess = clamped_gradient(top as i32, left as i32, topleft as i32);
-                let pos = (i64::from(PROP_RANGE_FAST)
-                    + (top + left - topleft)
-                        .clamp(i64::from(-PROP_RANGE_FAST), i64::from(PROP_RANGE_FAST - 1)))
-                    as u32;
-                let ctx_id = tree_lut.context_lookup[pos as usize] as usize;
-                let v =
-                    reader.read_hybrid_uint_clustered_maybe_inlined::<USES_LZ77>(ctx_id, br) as u64;
-                samples[row0 + x] = make_pixel(v, 1, i64::from(guess));
-            }
-        }
+        let samples = image.channel[ci].plane.pixels_mut().unwrap();
+        decode_gradient_channel(samples, stride, w, h, |gradient| {
+            let range = i64::from(PROP_RANGE_FAST);
+            let pos = (range + gradient.clamp(-range, range - 1)) as usize;
+            let ctx_id = usize::from(tree_lut.context_lookup[pos]);
+            reader.read_hybrid_uint_clustered_maybe_inlined::<USES_LZ77>(ctx_id, br) as u32
+        });
     } else if !USES_LZ77 && is_wp_only && w > 8 {
         let mut wp_state = weighted::State::new(wp_header, w, h);
         let mut properties = vec![0; 1];

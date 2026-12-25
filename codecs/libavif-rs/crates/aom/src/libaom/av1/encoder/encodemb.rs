@@ -41,7 +41,7 @@ use crate::av1::encoder::encodetxb::av1_get_txb_entropy_context;
 use crate::av1::encoder::hybrid_fwd_txfm::av1_fwd_txfm;
 use crate::av1::encoder::rd::av1_get_entropy_contexts;
 use crate::av1::encoder::rdopt_utils::get_visible_dimensions;
-use crate::av1::encoder::txb_rdopt::av1_optimize_txb;
+use crate::av1::encoder::txb_rdopt::optimize_b_below;
 use crate::av1::encoder::types::*;
 use crate::platform::c_assert;
 use crate::types::*;
@@ -95,7 +95,7 @@ pub(crate) static dc_coeff_scale: [u16; 19] = [
     0,
 ];
 #[inline]
-unsafe extern "C-unwind" fn av1_cost_skip_txb(
+pub(crate) unsafe extern "C-unwind" fn av1_cost_skip_txb(
     coeff_costs: *const CoeffCosts,
     txb_ctx: *const TXB_CTX,
     plane: i32,
@@ -513,19 +513,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_b(
     txb_ctx: *const TXB_CTX,
     rate_cost: *mut i32,
 ) -> i32 {
-    let xd: *mut MACROBLOCKD = &raw mut (*x).e_mbd;
-    let p: *mut macroblock_plane =
-        &raw mut *((*x).plane).as_mut_ptr().offset(plane as isize) as *mut macroblock_plane;
-    let eob: i32 = *((*p).eobs).offset(block as isize) as i32;
-    let segment_id: i32 = (**((*xd).mi).offset(0)).segment_id() as i32;
-    if eob == 0
-        || (*cpi).optimize_seg_arr[segment_id as usize] == 0
-        || (*xd).lossless[segment_id as usize] != 0
-    {
-        *rate_cost = av1_cost_skip_txb(&raw mut (*x).coeff_costs, txb_ctx, plane, tx_size);
-        return eob;
-    }
-    return av1_optimize_txb(
+    return optimize_b_below(
         cpi,
         x,
         plane,
@@ -534,7 +522,7 @@ pub unsafe extern "C-unwind" fn av1_optimize_b(
         tx_type,
         txb_ctx,
         rate_cost,
-        (*cpi).oxcf.algo_cfg.sharpness,
+        i32::MAX,
     );
 }
 static DROPOUT_COEFF_MAX: tran_low_t = 2 as tran_low_t;
