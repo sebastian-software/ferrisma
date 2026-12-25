@@ -1114,7 +1114,8 @@ mod tests {
                     contexts: &contexts,
                     shift: 0,
                 };
-                let step = covered_blocks.div_ceil(2);
+                // Miri takes every 16th of the positions and of the counts.
+                let step = covered_blocks.div_ceil(2) * if cfg!(miri) { 16 } else { 1 };
                 for k in (covered_blocks..size).step_by(step) {
                     for nzeros in (1..=size - covered_blocks).step_by(step) {
                         let [after_zero, after_nonzero] = coefficients.next_histograms(nzeros, k);

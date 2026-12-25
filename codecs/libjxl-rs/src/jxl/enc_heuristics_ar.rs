@@ -596,7 +596,9 @@ mod tests {
     #[test]
     fn block_distances_equal_the_source_loop() {
         // More blocks than one step takes, and a partial one at both edges.
-        let (xsize, ysize) = (8 * 21 + 3, 8 * 2 + 5);
+        // Miri takes a smaller image.
+        let (columns, rows) = if cfg!(miri) { (17, 1) } else { (21, 2) };
+        let (xsize, ysize) = (8 * columns + 3, 8 * rows + 5);
         let mut seed = 7u32;
         let mut unit = || {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

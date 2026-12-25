@@ -319,6 +319,7 @@ pub(super) mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow, and the lookup is safe code")]
     fn leaf_sets_select_the_leaf_of_the_tree_walk() {
         let mut seed = 1;
         for spread in [1, 2, 30, 250, 250, 250] {

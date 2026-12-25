@@ -68,7 +68,10 @@ fn planes_start_zeroed_and_other_requests_stay_plain() {
         let pointer = unsafe { MemoryManagerPtr::from_raw(manager) };
         let plane = Plane::<f32>::create_in(100, 7, 3, pointer).unwrap();
         assert!(plane.pixels().unwrap().iter().all(|v| v.to_bits() == 0));
-        assert_eq!((heap.plain.get(), heap.zeroed.get()), counts);
+        let actual = (heap.plain.get(), heap.zeroed.get());
+        // Miri gives a function several addresses, so the port may not
+        // recognize the allocator there. It then clears the block itself.
+        assert!(actual == counts || cfg!(miri) && actual == (1, 0));
         drop(plane);
         assert!(heap.blocks.borrow().is_empty());
 

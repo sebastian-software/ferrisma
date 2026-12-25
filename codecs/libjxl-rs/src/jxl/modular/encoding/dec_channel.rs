@@ -669,6 +669,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow, and the loops are safe code")]
     fn channels_match_the_tree_walking_loops() {
         let all: Vec<i32> = (0..=15).collect();
         let gradient = |_: &mut u32| Node::leaf(Predictor::GRADIENT, 0, 1);
@@ -720,6 +721,7 @@ mod tests {
     /// The channels of transforms can be much wider than a group. This loop
     /// leaves them alone where its rows would take more than their limit.
     #[test]
+    #[cfg_attr(miri, ignore = "too slow, and the loops are safe code")]
     fn very_wide_channels_match_the_tree_walking_loops() {
         let mut seed = 11;
         for (leaves, limit) in [(40, MAX_WORDS), (200, MAX_WORDS / 4)] {
@@ -741,6 +743,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow, and the loops are safe code")]
     fn channels_with_distant_splits_match_the_tree_walking_loops() {
         let mut seed = 3;
         for property in [5, 7, 9, 13, 15] {
@@ -768,6 +771,7 @@ mod tests {
     /// The table loop, as the original has it, clamps the property to -8192
     /// before it finds the leaf, so nothing reaches the leaf at the other side.
     #[test]
+    #[cfg_attr(miri, ignore = "too slow, and the loops are safe code")]
     fn values_below_the_table_get_the_leaf_of_its_first_entry() {
         let (size, mut seed) = ((70, 70), 5);
         let leaf = |context| {
